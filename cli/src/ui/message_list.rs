@@ -6,7 +6,7 @@ use std::rc::Rc;
 use serde_json::Value;
 
 use super::layout::{El, col, render, row, styled};
-use super::render_cache::{ImageStore, MarkdownCache};
+use super::render_cache::{CACHED_MESSAGES, ImageStore, MarkdownCache};
 use crate::attachments::format_file_size;
 use crate::images::bitmap::{MAX_IMAGE_ROWS, image_columns};
 use crate::images::graphics::{Cell, TerminalGraphics};
@@ -58,7 +58,7 @@ impl RowCache {
 
     fn put(&self, key: RowKey, lines: Rc<Vec<Line>>) {
         let mut rows = self.rows.borrow_mut();
-        if rows.len() > 200 {
+        if rows.len() >= CACHED_MESSAGES {
             rows.clear();
         }
         rows.insert(key.entry.message.id.clone(), (key, lines));

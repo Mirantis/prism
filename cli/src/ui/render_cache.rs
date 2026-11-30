@@ -23,6 +23,10 @@ use crate::term::text::Line;
 /// Four pictures at the largest decoded size.
 const CACHE_BYTES: usize = 4 * 2048 * 2048 * 4;
 
+/// The messages a per-message cache holds before it starts over. The message
+/// list draws the newest 50, so a frame never renders more than that.
+pub const CACHED_MESSAGES: usize = 200;
+
 #[derive(Default)]
 struct ImageState {
     bitmaps: HashMap<String, Arc<Bitmap>>,
@@ -183,6 +187,9 @@ fn cached<T>(
         return rendered.clone();
     }
     let rendered = Rc::new(render());
+    if map.len() >= CACHED_MESSAGES {
+        map.clear();
+    }
     map.insert(
         id.to_string(),
         (content.to_string(), width, rendered.clone()),
@@ -218,6 +225,20 @@ mod tests {
             expired: false,
             inline: true,
         }
+    }
+
+    #[test]
+    fn the_markdown_cache_keeps_a_bounded_number_of_messages() {
+        let cache = MarkdownCache::default();
+        for i in 0..CACHED_MESSAGES * 3 {
+            cache.lines(&format!("m{i}"), "**hi**", 40);
+            cache.parts(&format!("m{i}"), "**hi**", 40);
+        }
+        assert!(cache.lines.borrow().len() <= CACHED_MESSAGES);
+        assert!(cache.parts.borrow().len() <= CACHED_MESSAGES);
+        // The newest message is still cached.
+        let last = format!("m{}", CACHED_MESSAGES * 3 - 1);
+        assert!(cache.lines.borrow().contains_key(&last));
     }
 
     #[test]
