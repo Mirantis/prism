@@ -102,6 +102,24 @@ jobs:
       - if: runner.os != 'Windows'
         run: npm install -g npm@11.12.1 && npm ci
 
+      # PROBE (to be removed): measure memory pressure and per-unit compile time
+      # of a full, non-incremental backend test build on macOS.
+      - name: Probe macOS memory during the test build
+        if: runner.os == 'macOS'
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: |
+          sysctl hw.memsize hw.ncpu
+          ( while true; do echo "$(date -u +%H:%M:%S) $(sysctl -n vm.swapusage) | $(memory_pressure -Q 2>/dev/null | tail -1)"; ps -axo rss=,comm= | awk '/rustc/{n++; s+=$1} END{printf "  rustc procs=%d rss=%.1fGiB\n", n, s/1048576}'; sleep 15; done ) > "$RUNNER_TEMP/mem.log" 2>&1 &
+          sampler=$!
+          start=$(date +%s)
+          cargo test --manifest-path backend/Cargo.toml --locked --all-features --no-run --timings
+          echo "build took $(( $(date +%s) - start ))s"
+          kill $sampler
+          cat "$RUNNER_TEMP/mem.log"
+          ls backend/target/cargo-timings/
+          grep -oE '"name":"prism-runtime"[^}]*' backend/target/cargo-timings/cargo-timing.html | head -10 || true
+
       - name: Run tests
         if: runner.os != 'Windows'
         run: cargo test --manifest-path backend/Cargo.toml --locked --all-features
