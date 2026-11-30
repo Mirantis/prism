@@ -973,6 +973,9 @@ pub struct CronTask {
     pub created_at: DateTime<Utc>,
     #[serde(with = "crate::support::serde_iso")]
     pub updated_at: DateTime<Utc>,
+    /// The conversations the task's runs may search, kept from the run that
+    /// created it (see `SearchScope::stored`); NULL = every conversation.
+    pub search_scope: Option<String>,
 }
 
 /// One `CronTask` row to insert. [`Self::new`] takes the fields the schema requires
@@ -996,6 +999,7 @@ pub struct NewCronTask {
     pub channel_ids: Option<String>,
     pub created_at: DbDateTime,
     pub updated_at: DbDateTime,
+    pub search_scope: Option<String>,
 }
 
 impl NewCronTask {
@@ -1024,6 +1028,7 @@ impl NewCronTask {
             channel_ids: None,
             created_at: now.into(),
             updated_at: now.into(),
+            search_scope: None,
         }
     }
 }
@@ -1049,6 +1054,7 @@ pub struct CronTaskChangeset {
     pub channel_ids: Option<Option<String>>,
     pub created_at: Option<DbDateTime>,
     pub updated_at: Option<DbDateTime>,
+    pub search_scope: Option<Option<String>>,
 }
 
 impl Default for CronTaskChangeset {
@@ -1069,6 +1075,7 @@ impl Default for CronTaskChangeset {
             channel_ids: None,
             created_at: None,
             updated_at: Some(DbDateTime::now()),
+            search_scope: None,
         }
     }
 }

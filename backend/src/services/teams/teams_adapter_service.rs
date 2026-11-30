@@ -46,7 +46,7 @@ use crate::config::CONFIG;
 use crate::constants::MAX_FILE_SIZE_BYTES;
 use crate::db::models::{
     ConversationMessage, MessageRole, MessageTrigger, NewTeamsMapping, TeamsMapping,
-    TeamsVerificationCode, TeamsVerificationType,
+    TeamsVerificationCode, TeamsVerificationType, ThreadSource,
 };
 use crate::db::schema::{
     conversation_threads as ct, teams_mappings as tm, teams_verification_codes as tvc,
@@ -64,7 +64,7 @@ use crate::services::channel_adapter_interface::{
 use crate::services::conversation_engine_service::{
     CONVERSATION_ENGINE_SERVICE, ChatInput, ChatMetadata,
 };
-use crate::services::conversation_service::{CONVERSATION_SERVICE, MessageInput};
+use crate::services::conversation_service::{CONVERSATION_SERVICE, LiveThread, MessageInput};
 use crate::services::teams::teams_attachments::{
     TeamsFileFetchers, TeamsFileTooLargeError, TeamsInboundAttachment, TeamsInboundFiles,
     build_file_failure_notice, describe_shared_files, read_inbound_files,
@@ -1825,7 +1825,9 @@ impl TeamsAdapterService {
     }
 
     /// One turn in the reply chain rooted at `root_message_id`: one conversation
-    /// thread per reply chain, keyed `{channel};messageid={root}`, database-sourced.
+    /// thread per reply chain, keyed `{channel};messageid={root}`, a database thread
+    /// in the channel, so the conversation search finds every reply chain of the
+    /// channel from any of them.
     /// The message is sender-tagged, and the metadata names the channel, the reply
     /// root, the channel label and the sender.
     async fn run_channel_turn(
@@ -1839,13 +1841,16 @@ impl TeamsAdapterService {
         let sender = self.sender(activity);
 
         // One conversation thread per Teams reply chain, keyed by the threaded
-        // conversation id. DATABASE-sourced (no live provider in v1).
+        // conversation id. DATABASE-sourced (no live provider in v1), in the channel.
         let thread = CONVERSATION_SERVICE
             .get_or_create_thread_by_external_id(
                 &mapping.lens_user_id,
                 &mapping.agent_id,
                 &format!("{channel_conversation_id};messageid={root_message_id}"),
-                None,
+                Some(LiveThread {
+                    source: ThreadSource::Database,
+                    channel_id: channel_conversation_id.to_string(),
+                }),
             )
             .await?;
 
@@ -2490,6 +2495,7 @@ impl TeamsAdapterService {
         Some(PostedHistory {
             user_id,
             thread_key: format!("{};messageid={root_message_id}", target.conversation_id),
+            channel_id: Some(target.conversation_id.clone()),
             ..PostedHistory::default()
         })
     }

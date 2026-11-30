@@ -255,6 +255,7 @@ fn reads_a_date_a_time_and_a_span_back_from_now() {
     );
     assert_eq!(parse_time("last week", now), None);
     assert_eq!(parse_time("7y", now), None);
+    assert_eq!(parse_time("20000000w", now), None);
     assert_eq!(parse_time("", now), None);
 }
 

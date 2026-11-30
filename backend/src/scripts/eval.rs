@@ -59,6 +59,7 @@ use crate::services::agent_workspace_service::{
 };
 use crate::services::channel_adapter_interface::{ChannelName, ChatPlatform, LinkedTarget};
 use crate::services::context_service::{AgentContextOptions, CONTEXT_SERVICE};
+use crate::services::conversation_search_service::SearchScope;
 use crate::services::delivery_target_service::{DeliveryTarget, PostingCeiling, ceiling_of};
 use crate::services::generated_ui::generated_ui_reference::UI_REFERENCE;
 use crate::services::heartbeat_service::{HEARTBEAT_PROMPT, HEARTBEAT_SERVICE};
@@ -501,6 +502,7 @@ async fn turn(
         origin_channel_id: None,
         posting_ceiling: params.posting_ceiling.clone(),
         heartbeat_triggered: params.heartbeat_triggers.is_some(),
+        search_scope_limit: SearchScope::All,
         workspace_root: None,
         task_invoker,
         register_attachment_injection: None,
@@ -691,6 +693,7 @@ async fn risk_gate(params: RiskGateParams) -> anyhow::Result<Value> {
         origin_channel_id: None,
         posting_ceiling: None,
         heartbeat_triggered: false,
+        search_scope_limit: SearchScope::All,
         workspace_root: None,
         task_invoker,
         register_attachment_injection: None,
@@ -948,6 +951,7 @@ async fn prompt_size() -> anyhow::Result<Value> {
         origin_channel_id: None,
         posting_ceiling: None,
         heartbeat_triggered: false,
+        search_scope_limit: SearchScope::All,
         workspace_root: None,
         task_invoker,
         register_attachment_injection: None,

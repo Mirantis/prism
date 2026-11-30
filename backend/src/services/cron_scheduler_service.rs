@@ -41,6 +41,7 @@ use crate::lib::timezone::{is_timezone, resolve_timezone};
 use crate::lib::visible_text::visible_text;
 use crate::prompts::scheduled_run_prompt::scheduled_run_prompt;
 use crate::services::channel_adapter_interface::ChannelName;
+use crate::services::conversation_search_service::SearchScope;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::cron_schedule::{CronMatcher, ScheduleOptions, parse_schedule, validate_cron};
 use crate::services::delivery_target_service::{
@@ -91,6 +92,9 @@ pub struct BackendCronTask {
     pub channel_ids: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// The conversations the task's runs may search (see `SearchScope::stored`).
+    #[serde(default)]
+    pub search_scope: Option<String>,
 }
 
 /// A stored task in the scheduler's shape, its dates as ISO strings.
@@ -112,6 +116,7 @@ pub fn to_backend_cron_task(row: &CronTask) -> BackendCronTask {
         channel_ids: row.channel_ids.clone(),
         created_at: iso(&row.created_at),
         updated_at: iso(&row.updated_at),
+        search_scope: row.search_scope.clone(),
     }
 }
 
@@ -285,6 +290,10 @@ pub struct TaskOwner {
 pub struct UpdateTaskOptions {
     pub owner: Option<TaskOwner>,
     pub invoke_mode: Option<String>,
+    /// The conversations the editing run may search. An edit narrows the task's own
+    /// scope to it, so a run cannot reach further through an owner's task than it
+    /// could itself. `All` (the owner's REST edit) narrows nothing.
+    pub search_scope: SearchScope,
 }
 
 /// The running job of a scheduled task: a cron job for a recurring schedule, or
@@ -1061,6 +1070,11 @@ impl CronSchedulerService {
                 next_run_at: Some(timing.1),
                 deliver_to: Some(delivery.deliver_to),
                 channel_ids: Some(delivery.channel_ids),
+                search_scope: Some(
+                    SearchScope::from_stored(task.search_scope.as_deref())
+                        .narrowed(opts.search_scope.clone())
+                        .stored(),
+                ),
                 ..CronTaskChangeset::default()
             };
             let updated = crate::db::run(move |conn| {
@@ -1498,6 +1512,8 @@ impl CronSchedulerService {
             user_id: task.user_id.clone(),
             agent_id: task.agent_id.clone(),
             mode: InvokeMode::Cron,
+            // No further than the run that scheduled the task.
+            search_scope_limit: SearchScope::from_stored(task.search_scope.as_deref()),
             source_id: Some(task.id.clone()),
             prompt: if bound_thread_id.is_some() {
                 instruction.to_string()

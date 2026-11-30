@@ -614,6 +614,7 @@ impl VoiceChatService {
             agent_id: input.agent_id.clone(),
             thread_id: thread_id.clone(),
             locked_in: voice.locked_in,
+            voice_chat: true,
         })
         .await?;
         let conversation_cell = locals.conversation_cell.clone();

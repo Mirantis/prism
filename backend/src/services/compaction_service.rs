@@ -100,6 +100,7 @@ use crate::services::context_service::{AgentContextOptions, CONTEXT_SERVICE};
 use crate::services::context_usage_service::{
     CONTEXT_USAGE_SERVICE, ContextUsageSnapshot, EstimateInput,
 };
+use crate::services::conversation_search_service::SearchScope;
 use crate::services::conversation_service::{CONVERSATION_SERVICE, MessageStored};
 use crate::services::generated_ui::generated_ui_schema::is_generated_ui;
 use crate::services::llm_call_service::{LLM_CALL_SERVICE, LlmCallPurpose};
@@ -1087,6 +1088,7 @@ impl CompactionService {
                     origin_channel_id: None,
                     posting_ceiling: None,
                     heartbeat_triggered: false,
+                    search_scope_limit: SearchScope::All,
                     workspace_root: workspace_root.clone(),
                     task_invoker: never_invoke(),
                     register_attachment_injection: None,

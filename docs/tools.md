@@ -66,10 +66,13 @@ your own words, such as "what codename did I give you last week?". A search
 finds the words of messages and of the agent's tool calls, and what a tool
 returned only in a search of one conversation. The agent also reads with it the
 earlier part of a conversation that a [compaction](compaction.md) summary
-replaced. Who is in the run decides what it reaches: a run on your own surfaces
-searches every conversation, a run a channel started searches that channel's
-conversations and its own, and a voice meeting, a webhook run or a heartbeat
-run that channel messages triggered searches only its own conversation.
+replaced. Who is in the run decides what it reaches: a run on your own surfaces,
+your voice chat included, searches every conversation, a run a channel started
+searches that channel's conversations (every Slack thread or Teams reply chain
+of it) and its own, and a voice meeting, a webhook run or a heartbeat run that
+channel messages triggered searches only its own conversation. A scheduled task
+searches no further than the run that scheduled it, and a run that edits a task
+narrows the task to what that run may search.
 
 ## Self-management
 

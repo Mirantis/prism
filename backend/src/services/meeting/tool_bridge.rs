@@ -30,6 +30,7 @@ use crate::lib::llm_providers::deferred_tools::REALTIME_DEFERRED_TOOLS;
 use crate::lib::tool_collection::{CollectToolsInput, collect_tools};
 use crate::lib::tool_search::plan::{PlanToolSearchInput, ToolSearchTelemetry, plan_tool_search};
 use crate::log_info;
+use crate::services::conversation_search_service::SearchScope;
 use crate::services::voice::realtime_tools::{
     PreparedTools, RealtimeToolsOptions, prepare_realtime_tools,
 };
@@ -55,6 +56,10 @@ pub struct MeetingToolBridgeInput {
     /// the call. A lock turned on mid-call is still enforced by the refusal in the
     /// tools; a lock turned off does not hand the writers back until the next call.
     pub locked_in: bool,
+    /// The owner's own voice chat, which searches the conversations their text chat
+    /// does. Otherwise a meeting, where anyone with the link can speak, so the search
+    /// reaches only the meeting's own conversation.
+    pub voice_chat: bool,
 }
 
 /// Collect the agent's tools in `meeting` mode and adapt them for the Realtime API.
@@ -85,6 +90,11 @@ pub async fn prepare_meeting_tools(input: MeetingToolBridgeInput) -> anyhow::Res
         origin_channel_id: None,
         posting_ceiling: None,
         heartbeat_triggered: false,
+        search_scope_limit: if input.voice_chat {
+            SearchScope::All
+        } else {
+            SearchScope::Current
+        },
         // A meeting has no workspace: it is not launched from a repo checkout, so only
         // global skills apply — the same position autonomous runs are in.
         workspace_root: None,
@@ -163,6 +173,7 @@ mod tests {
             agent_id: "a1".into(),
             thread_id: None,
             locked_in: false,
+            voice_chat: false,
         }
     }
 

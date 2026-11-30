@@ -437,6 +437,11 @@ model CronTask {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // The conversations the task's runs may search, kept from the run that created
+  // it: NULL = every conversation, `current` = only the run's own, `channel:<id>` =
+  // that channel's conversations. An update narrows it to the updating run's.
+  searchScope String?
+
   agentWorkspace AgentWorkspace      @relation(fields: [agentId], references: [id], onDelete: Cascade)
   thread         ConversationThread? @relation(fields: [threadId], references: [id], onDelete: Cascade)
 

@@ -14,6 +14,7 @@ use crate::lib::tool_lifecycle::ToolLifecycleListener;
 use crate::prompts::context_builder::{ConversationMessage, SteeringMessage};
 use crate::protocol::chat_protocol::AgentMessageKind;
 use crate::services::channel_adapter_interface::ChannelName;
+use crate::services::conversation_search_service::SearchScope;
 use crate::services::delivery_target_service::PostingCeiling;
 
 // ============================================================================
@@ -167,6 +168,10 @@ pub struct InvokeRequest {
     pub last_send: Option<TaskLastSend>,
     /// Messages that channels queued for this heartbeat, one entry per channel.
     pub heartbeat_triggers: Option<Vec<HeartbeatTrigger>>,
+    /// Narrows the conversations the run may search beyond what its mode and origin
+    /// give: a scheduled task's run gets the scope the task kept from the run that
+    /// created it. The default, `All`, narrows nothing.
+    pub search_scope_limit: SearchScope,
     /// Transient, authoritative notices about events that occurred while
     /// preparing this turn (e.g. an attachment that failed to download). Injected
     /// into the system prompt: the model follows these far more reliably than
