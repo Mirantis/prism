@@ -39,11 +39,14 @@ const PYTHON: &str = "/usr/bin/python3";
 const DUMP_TIMEOUT_MS: u64 = 15_000;
 
 /// Widgets a person clicks, types into or reads, plus the windows they sit in.
-pub const ACTIONABLE_ROLES: [&str; 21] = [
+pub const ACTIONABLE_ROLES: [&str; 22] = [
     "menu item",
     "menu",
     "check menu item",
     "radio menu item",
+    // at-spi2-core 2.56 (Debian 13) names the push-button role "button"; 2.46 (Debian 12)
+    // names it "push button".
+    "button",
     "push button",
     "toggle button",
     "check box",
@@ -375,6 +378,25 @@ mod tests {
             .collect();
         assert_eq!(roles, vec!["page tab"]);
         assert!(find_elements(&all, "Distributor").is_empty());
+    }
+
+    #[test]
+    fn finds_a_button_under_either_role_name() {
+        let all = vec![
+            element("xfce4-about", "button", "Close", 1184.0, 617.0, 86.0, 36.0),
+            element(
+                "xfce4-about",
+                "push button",
+                "Help",
+                1090.0,
+                617.0,
+                86.0,
+                36.0,
+            ),
+        ];
+        assert_eq!(names(&find_elements(&all, "Close")), vec!["Close"]);
+        assert_eq!(names(&find_elements(&all, "Help")), vec!["Help"]);
+        assert!(DUMP_SCRIPT.contains(r#""button""#));
     }
 
     #[test]
