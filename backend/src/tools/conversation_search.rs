@@ -263,7 +263,9 @@ fn parse_time(text: &str, now: DateTime<Utc>) -> Option<i64> {
         'w' => Duration::try_weeks(amount)?,
         _ => return None,
     };
-    Some((now - span).timestamp_millis())
+    // `Duration` reaches far past the dates `DateTime` holds, so a huge span is an
+    // invalid date rather than a panic.
+    Some(now.checked_sub_signed(span)?.timestamp_millis())
 }
 
 fn search_result(outcome: &SearchOutcome, current: Option<&str>) -> Value {

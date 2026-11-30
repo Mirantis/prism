@@ -63,6 +63,45 @@ pub enum SearchScope {
     Current,
 }
 
+/// How a scheduled task stores [`SearchScope::Current`].
+const STORED_CURRENT: &str = "current";
+/// How a scheduled task stores [`SearchScope::Channel`]: this prefix and the channel id.
+const STORED_CHANNEL_PREFIX: &str = "channel:";
+
+impl SearchScope {
+    /// What both scopes allow. Two different channels share only the run's own
+    /// conversation.
+    pub fn narrowed(self, other: SearchScope) -> SearchScope {
+        match (self, other) {
+            (SearchScope::All, scope) | (scope, SearchScope::All) => scope,
+            (SearchScope::Channel(a), SearchScope::Channel(b)) if a == b => SearchScope::Channel(a),
+            _ => SearchScope::Current,
+        }
+    }
+
+    /// The scope as a scheduled task keeps it (`cron_tasks.searchScope`): `None` for
+    /// every conversation.
+    pub fn stored(&self) -> Option<String> {
+        match self {
+            SearchScope::All => None,
+            SearchScope::Channel(channel) => Some(format!("{STORED_CHANNEL_PREFIX}{channel}")),
+            SearchScope::Current => Some(STORED_CURRENT.to_string()),
+        }
+    }
+
+    /// The scope a scheduled task kept. Text this build does not know reads as
+    /// [`SearchScope::Current`], so an unreadable value never widens a run.
+    pub fn from_stored(value: Option<&str>) -> SearchScope {
+        match value {
+            None => SearchScope::All,
+            Some(text) => match text.strip_prefix(STORED_CHANNEL_PREFIX) {
+                Some(channel) if !channel.is_empty() => SearchScope::Channel(channel.to_string()),
+                _ => SearchScope::Current,
+            },
+        }
+    }
+}
+
 /// What [`ConversationSearchService::search`] looks for.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SearchOptions {

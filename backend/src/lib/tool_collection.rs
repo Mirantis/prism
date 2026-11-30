@@ -78,6 +78,11 @@ pub struct CollectToolsInput {
     /// writes those messages, and they are in the run's prompt, so the run searches
     /// only its own conversation (see `conversation_search_scope`).
     pub heartbeat_triggered: bool,
+    /// Narrows the conversations the run may search beyond what its mode and origin
+    /// give (see `conversation_search_scope`): a shared voice meeting's `Current`, or
+    /// the scope a scheduled task kept from the run that created it. `All` narrows
+    /// nothing.
+    pub search_scope_limit: SearchScope,
     pub workspace_root: Option<String>,
     /// Runs a subagent Task; injected so this module never imports `invoke.rs`.
     pub task_invoker: Invoker,
@@ -170,6 +175,16 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
     // the tools block has to be byte-identical from turn to turn for the prompt
     // cache. Memoized, so only a turn that beats boot to it pays anything.
     ensure_coding_agents_detected().await;
+    // Worked out before the cron tools, so a task this run schedules keeps it.
+    let search_scope = conversation_search_scope(
+        mode,
+        input.heartbeat_triggered,
+        thread_id,
+        origin_channel,
+        origin_channel_id,
+        input.search_scope_limit.clone(),
+    )
+    .await?;
     // Asked once per process, so the sign-in's agent list stays the same too.
     let sign_in_agents = if mode == "chat" {
         installed_clis(get_execution_environment().as_ref()).await
@@ -193,6 +208,7 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
         thread_id,
         Some(origin_channel),
         origin_channel_id,
+        &search_scope,
     ));
     built_in_tools.extend(get_goal_tools(
         &input.user_id,
@@ -280,14 +296,7 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
             user_id: input.user_id.clone(),
             thread_id: thread_id.map(str::to_string),
             workspace_root: workspace_root.map(str::to_string),
-            scope: conversation_search_scope(
-                mode,
-                input.heartbeat_triggered,
-                thread_id,
-                origin_channel,
-                origin_channel_id,
-            )
-            .await?,
+            scope: search_scope,
         },
     ));
     // Progressive disclosure: the `skill` tool loads a skill's full SKILL.md body on
@@ -531,21 +540,25 @@ fn omit(tools: ToolSet, names: &HashSet<&str>) -> ToolSet {
 }
 
 /// The conversations a run may search: the audience of the run sees what it finds.
-/// A voice meeting, where anyone with the link can speak, a webhook run, whose
-/// payload anyone can write, and a heartbeat run that channel messages triggered,
-/// whose prompt holds what any member of the channel wrote, reach only their own
-/// conversation (a heartbeat has none, so the tool says so). A timer heartbeat with
-/// no trigger messages follows only the owner's checks. A run in a channel's
-/// conversation, or one a channel started, reaches that channel's conversations and
-/// its own. A run on the owner's own surfaces reaches every conversation.
+/// A webhook run, whose payload anyone can write, and a heartbeat run that channel
+/// messages triggered, whose prompt holds what any member of the channel wrote,
+/// reach only their own conversation (a heartbeat has none, so the tool says so). A
+/// timer heartbeat with no trigger messages follows only the owner's checks. A run
+/// in a channel's conversation, or one a channel started, reaches that channel's
+/// conversations and its own. A run on the owner's own surfaces reaches every
+/// conversation. `limit` (`CollectToolsInput::search_scope_limit`) narrows that
+/// further: a shared voice meeting, where anyone
+/// with the link can speak, reaches only its own conversation, and a scheduled
+/// task's run reaches no further than the run that created the task.
 async fn conversation_search_scope(
     mode: &str,
     heartbeat_triggered: bool,
     thread_id: Option<&str>,
     origin_channel: ChannelName,
     origin_channel_id: Option<&str>,
+    limit: SearchScope,
 ) -> anyhow::Result<SearchScope> {
-    if mode == "meeting" || mode == "webhook" || (mode == "heartbeat" && heartbeat_triggered) {
+    if mode == "webhook" || (mode == "heartbeat" && heartbeat_triggered) {
         return Ok(SearchScope::Current);
     }
     let held_in = match thread_id {
@@ -561,7 +574,8 @@ async fn conversation_search_scope(
         .map(str::to_string);
     Ok(held_in
         .or(origin)
-        .map_or(SearchScope::All, SearchScope::Channel))
+        .map_or(SearchScope::All, SearchScope::Channel)
+        .narrowed(limit))
 }
 
 /// Filter the assembled tool set by invocation mode.
@@ -699,16 +713,28 @@ mod tests {
     #[tokio::test]
     async fn a_meeting_a_webhook_and_a_triggered_heartbeat_search_only_their_own_conversation() {
         let scope = |mode: &'static str, triggered: bool, channel: ChannelName| async move {
-            conversation_search_scope(mode, triggered, None, channel, Some("C1"))
+            conversation_search_scope(mode, triggered, None, channel, Some("C1"), SearchScope::All)
                 .await
                 .unwrap()
         };
-        for mode in ["meeting", "webhook"] {
-            assert_eq!(
-                scope(mode, false, ChannelName::Slack).await,
-                SearchScope::Current
-            );
-        }
+        assert_eq!(
+            scope("webhook", false, ChannelName::Slack).await,
+            SearchScope::Current
+        );
+        // The meeting bridge narrows a shared meeting to its own conversation.
+        assert_eq!(
+            conversation_search_scope(
+                "meeting",
+                false,
+                None,
+                ChannelName::Websocket,
+                None,
+                SearchScope::Current,
+            )
+            .await
+            .unwrap(),
+            SearchScope::Current
+        );
         assert_eq!(
             scope("heartbeat", true, ChannelName::Websocket).await,
             SearchScope::Current
@@ -723,6 +749,55 @@ mod tests {
         );
         assert_eq!(
             scope("chat", false, ChannelName::Websocket).await,
+            SearchScope::All
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_task_run_searches_no_further_than_the_run_that_created_it() {
+        let cron = |limit: SearchScope| async move {
+            conversation_search_scope("cron", false, None, ChannelName::Websocket, None, limit)
+                .await
+                .unwrap()
+        };
+        // A task the owner scheduled.
+        assert_eq!(cron(SearchScope::All).await, SearchScope::All);
+        // A task a channel turn scheduled.
+        assert_eq!(
+            cron(SearchScope::Channel("C1".into())).await,
+            SearchScope::Channel("C1".into())
+        );
+        // A task a webhook run, a meeting or a triggered heartbeat scheduled.
+        assert_eq!(cron(SearchScope::Current).await, SearchScope::Current);
+        // A bound task continuing another channel's conversation keeps the narrower scope.
+        assert_eq!(
+            conversation_search_scope(
+                "cron",
+                false,
+                None,
+                ChannelName::Slack,
+                Some("C2"),
+                SearchScope::Channel("C1".into()),
+            )
+            .await
+            .unwrap(),
+            SearchScope::Current
+        );
+    }
+
+    #[tokio::test]
+    async fn the_owners_voice_chat_searches_what_their_text_chat_does() {
+        assert_eq!(
+            conversation_search_scope(
+                "meeting",
+                false,
+                None,
+                ChannelName::Websocket,
+                None,
+                SearchScope::All,
+            )
+            .await
+            .unwrap(),
             SearchScope::All
         );
     }

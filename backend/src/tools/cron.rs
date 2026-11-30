@@ -12,6 +12,7 @@ use crate::ai::{Tool, ToolSet, execute_fn, tool, zod_schema};
 use crate::db::models::{CronTask, NewCronTask};
 use crate::db::schema::cron_tasks;
 use crate::services::channel_adapter_interface::ChannelName;
+use crate::services::conversation_search_service::SearchScope;
 use crate::services::cron_schedule::{ScheduleOptions, parse_schedule, validate_cron};
 use crate::services::cron_scheduler_service::{
     CRON_SCHEDULER_SERVICE, CronTaskChanges, CronTaskEdit, CurrentTaskDelivery,
@@ -237,6 +238,8 @@ struct CronToolContext {
     thread_id: Option<String>,
     origin_channel: ChannelName,
     origin_channel_id: Option<String>,
+    /// The conversations the run may search, kept on a task it schedules.
+    search_scope: SearchScope,
 }
 
 async fn run_schedule_task(ctx: CronToolContext, input: Value) -> anyhow::Result<Value> {
@@ -307,6 +310,9 @@ async fn run_schedule_task(ctx: CronToolContext, input: Value) -> anyhow::Result
     row.next_run_at = parsed.next_run_at;
     row.deliver_to = delivery.deliver_to;
     row.channel_ids = delivery.channel_ids;
+    // The task's runs search no further than this run may: an unbound task has no
+    // thread or origin of its own to scope it by.
+    row.search_scope = ctx.search_scope.stored();
     if bind_to_thread {
         row.thread_id = ctx.thread_id.clone();
         row.origin_channel = Some(ctx.origin_channel.as_str().to_string());
@@ -399,6 +405,7 @@ async fn run_update_scheduled_task(ctx: CronToolContext, input: Value) -> anyhow
                     agent_id: ctx.agent_id.clone(),
                 }),
                 invoke_mode: Some(ctx.mode.clone()),
+                search_scope: ctx.search_scope.clone(),
             },
         )
         .await?;
@@ -460,7 +467,8 @@ where
 
 /// schedule_task, list_scheduled_tasks, update_scheduled_task,
 /// delete_scheduled_task. `mode` is the invocation mode, for the scheduler's
-/// telemetry; `origin_channel` defaults to the chat socket.
+/// telemetry; `origin_channel` defaults to the chat socket. `search_scope` is the
+/// conversations the run may search: a task it schedules or edits keeps no wider one.
 pub fn get_cron_tools(
     user_id: &str,
     agent_id: &str,
@@ -468,6 +476,7 @@ pub fn get_cron_tools(
     thread_id: Option<&str>,
     origin_channel: Option<ChannelName>,
     origin_channel_id: Option<&str>,
+    search_scope: &SearchScope,
 ) -> ToolSet {
     let ctx = CronToolContext {
         user_id: user_id.to_string(),
@@ -476,6 +485,7 @@ pub fn get_cron_tools(
         thread_id: thread_id.map(str::to_string),
         origin_channel: origin_channel.unwrap_or(ChannelName::Websocket),
         origin_channel_id: origin_channel_id.map(str::to_string),
+        search_scope: search_scope.clone(),
     };
     let mut tools = ToolSet::new();
     tools.insert(
@@ -536,6 +546,7 @@ mod tests {
             Some("thread-1"),
             Some(ChannelName::Websocket),
             None,
+            &SearchScope::All,
         );
         crate::tools::schema_fixture::assert_matches_fixture("cron:chat", &tools);
     }
@@ -549,6 +560,7 @@ mod tests {
             None,
             Some(ChannelName::Websocket),
             None,
+            &SearchScope::All,
         );
         crate::tools::schema_fixture::assert_matches_fixture("cron:heartbeat", &tools);
     }
@@ -601,5 +613,77 @@ mod tests {
                 .to_string(),
             "Invalid time zone specified: Mars/Olympus"
         );
+    }
+
+    async fn stored_scope(task_id: &str) -> Option<String> {
+        let id = task_id.to_string();
+        crate::db::read(move |conn| {
+            Ok(cron_tasks::table
+                .filter(cron_tasks::id.eq(id))
+                .select(cron_tasks::search_scope)
+                .first::<Option<String>>(conn)?)
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_task_keeps_the_search_scope_of_the_run_that_scheduled_it_and_an_edit_only_narrows_it()
+     {
+        let _db = crate::db::testing::test_db();
+        crate::db::run(|conn| {
+            let mut agent = crate::db::models::NewAgentWorkspace::new("user-1", "", "", "", "", "");
+            agent.id = "agent-1".into();
+            diesel::insert_into(crate::db::schema::agent_workspaces::table)
+                .values(&agent)
+                .execute(conn)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let ctx = |search_scope: SearchScope| CronToolContext {
+            user_id: "user-1".into(),
+            agent_id: "agent-1".into(),
+            mode: "chat".into(),
+            thread_id: Some("thread-1".into()),
+            origin_channel: ChannelName::Slack,
+            origin_channel_id: Some("C1".into()),
+            search_scope,
+        };
+
+        // A Slack channel turn schedules an unbound task: it has no thread or origin
+        // of its own, so it keeps the channel's scope.
+        let scheduled = run_schedule_task(
+            ctx(SearchScope::Channel("C1".into())),
+            json!({ "name": "digest", "schedule": "in 1 hour", "instruction": "search" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scheduled["success"], json!(true), "{scheduled}");
+        let task_id = scheduled["taskId"].as_str().unwrap().to_string();
+        assert_eq!(stored_scope(&task_id).await.as_deref(), Some("channel:C1"));
+
+        // A webhook run edits it: the task narrows to the run's own conversation.
+        let edit = |scope: SearchScope, instruction: &'static str| {
+            let task_id = task_id.clone();
+            async move {
+                run_update_scheduled_task(
+                    ctx(scope),
+                    json!({ "taskId": task_id, "instruction": instruction }),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let edited = edit(SearchScope::Current, "search more").await;
+        assert_eq!(edited["success"], json!(true), "{edited}");
+        assert_eq!(stored_scope(&task_id).await.as_deref(), Some("current"));
+
+        // The owner's own edit does not widen it again.
+        edit(SearchScope::All, "search again").await;
+        assert_eq!(stored_scope(&task_id).await.as_deref(), Some("current"));
+
+        CRON_SCHEDULER_SERVICE.unschedule_task(&task_id, None, None);
     }
 }

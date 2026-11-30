@@ -820,3 +820,28 @@ async fn a_run_reaches_only_the_conversations_its_scope_allows() {
         ["private", "public", "web"]
     );
 }
+
+#[test]
+fn a_scope_narrows_to_what_both_allow_and_round_trips_through_its_stored_text() {
+    let channel = |id: &str| SearchScope::Channel(id.into());
+    assert_eq!(SearchScope::All.narrowed(channel("C1")), channel("C1"));
+    assert_eq!(channel("C1").narrowed(SearchScope::All), channel("C1"));
+    assert_eq!(channel("C1").narrowed(channel("C1")), channel("C1"));
+    assert_eq!(channel("C1").narrowed(channel("C2")), SearchScope::Current);
+    assert_eq!(
+        SearchScope::Current.narrowed(SearchScope::All),
+        SearchScope::Current
+    );
+    for scope in [SearchScope::All, channel("C1"), SearchScope::Current] {
+        assert_eq!(SearchScope::from_stored(scope.stored().as_deref()), scope);
+    }
+    // Text this build does not know never widens a run.
+    assert_eq!(
+        SearchScope::from_stored(Some("everything")),
+        SearchScope::Current
+    );
+    assert_eq!(
+        SearchScope::from_stored(Some("channel:")),
+        SearchScope::Current
+    );
+}

@@ -1800,6 +1800,7 @@ async fn sends_a_mention_as_an_at_tag_with_a_matching_entity_and_returns_the_mes
             history: Some(PostedHistory {
                 user_id: "user-1".to_string(),
                 thread_key: "19:release@thread.tacv2;messageid=1712345678901".to_string(),
+                channel_id: Some("19:release@thread.tacv2".to_string()),
                 ..PostedHistory::default()
             }),
         }
@@ -1847,6 +1848,7 @@ async fn replies_into_a_reply_chain_keyed_by_its_root() {
         Some(PostedHistory {
             user_id: "user-1".to_string(),
             thread_key: "19:release@thread.tacv2;messageid=1712345678000".to_string(),
+            channel_id: Some("19:release@thread.tacv2".to_string()),
             ..PostedHistory::default()
         })
     );
