@@ -67,7 +67,8 @@ const HELP: &str = "prism — Prism Agent terminal UI (connects to prism-server 
                  Work in the git worktree .prism/worktrees/<name> of this repository, on branch
                  worktree-<name>, created when it does not exist. On exit, a worktree this
                  session created is removed when it has no changes, and only if you confirm
-                 when it has some. Not with an agent that keeps one conversation.
+                 when it has some. One another open prism session uses is kept. Not with an
+                 agent that keeps one conversation.
 A terminal with program resume (OSC 7577) reopens the conversation after it restarts.";
 
 /// Long enough for a terminal across an SSH connection; a local one answers within milliseconds.
@@ -257,7 +258,7 @@ async fn chat(
                 Launch::Exit(message) => {
                     let code = fail(&message, resume_token.as_deref());
                     // The session never started, so a worktree it created goes with it.
-                    if let Some(worktree) = &worktree {
+                    if let Some(worktree) = worktree {
                         worktree::leave(worktree, &api, false).await;
                     }
                     return code;
@@ -282,7 +283,7 @@ async fn chat(
     let code = app::run(opts, reader, term_rx).await;
     terminal::disable_raw();
     // The app returns only after a user exit; a signal ends the process and keeps the worktree.
-    if let Some(worktree) = &worktree {
+    if let Some(worktree) = worktree {
         worktree::leave(worktree, &api, interactive).await;
     }
     code
