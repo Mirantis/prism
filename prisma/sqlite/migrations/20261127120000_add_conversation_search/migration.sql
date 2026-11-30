@@ -42,3 +42,7 @@ ALTER TABLE "cron_tasks" ADD COLUMN "searchScope" TEXT;
 
 -- AlterTable
 ALTER TABLE "goals" ADD COLUMN "searchScope" TEXT;
+
+-- Goals and scheduled tasks that exist at the upgrade search only the conversation they run in.
+UPDATE "cron_tasks" SET "searchScope" = 'current';
+UPDATE "goals" SET "searchScope" = 'current';

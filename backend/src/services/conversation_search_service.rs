@@ -63,9 +63,10 @@ pub enum SearchScope {
     Current,
 }
 
-/// How a scheduled task stores [`SearchScope::Current`].
+/// How a scheduled task or a goal stores [`SearchScope::Current`]. The migration that adds
+/// the column writes this value on the rows an upgrade finds.
 const STORED_CURRENT: &str = "current";
-/// How a scheduled task stores [`SearchScope::Channel`]: this prefix and the channel id.
+/// How a scheduled task or a goal stores [`SearchScope::Channel`]: this prefix and the channel id.
 const STORED_CHANNEL_PREFIX: &str = "channel:";
 
 impl SearchScope {
@@ -79,7 +80,7 @@ impl SearchScope {
         }
     }
 
-    /// The scope as a scheduled task keeps it (`cron_tasks.searchScope`): `None` for
+    /// The scope as a scheduled task or a goal keeps it (`searchScope`): `None` for
     /// every conversation.
     pub fn stored(&self) -> Option<String> {
         match self {
@@ -89,7 +90,7 @@ impl SearchScope {
         }
     }
 
-    /// The scope a scheduled task kept. Text this build does not know reads as
+    /// The scope a scheduled task or a goal kept. Text this build does not know reads as
     /// [`SearchScope::Current`], so an unreadable value never widens a run.
     pub fn from_stored(value: Option<&str>) -> SearchScope {
         match value {

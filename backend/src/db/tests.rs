@@ -19,6 +19,7 @@ use super::{Database, MIGRATIONS, migrate};
 use crate::lib::sqlite_path::SCHEMA_DIR;
 use crate::lib::workspace_docs::WORKSPACE_DOC_FIELDS;
 use crate::sea::migrate::{Migration, apply_migrations};
+use crate::services::conversation_search_service::SearchScope;
 
 #[derive(QueryableByName, Debug)]
 struct One {
@@ -256,6 +257,40 @@ fn the_spend_migration_stores_text_and_integer_timestamps_as_epoch_milliseconds_
             },
         ]
     );
+}
+
+const CONVERSATION_SEARCH_MIGRATION: &str = "20261127120000_add_conversation_search";
+
+/// A goal or a scheduled task created before its run had a search scope searches only
+/// the conversation it runs in after the upgrade, never every conversation.
+#[test]
+fn the_conversation_search_migration_limits_existing_goals_and_tasks_to_their_own_conversation() {
+    let cut = MIGRATIONS
+        .iter()
+        .position(|m| m.name == CONVERSATION_SEARCH_MIGRATION)
+        .unwrap();
+    let mut conn = super::open_connection(":memory:").unwrap();
+    apply_migrations(&mut conn, &MIGRATIONS[..cut]).unwrap();
+    insert_legacy_agent(&mut conn, "agent-1");
+    conn.batch_execute(
+        r#"INSERT INTO "conversation_threads" ("id", "agentId", "userId", "updatedAt") VALUES ('thread-1', 'agent-1', 'user-1', 1);
+           INSERT INTO "goals" ("id", "agentId", "userId", "threadId", "objective", "maxTurns", "originChannel", "updatedAt")
+             VALUES ('goal-1', 'agent-1', 'user-1', 'thread-1', 'o', 10, 'websocket', 1);
+           INSERT INTO "cron_tasks" ("id", "agentId", "userId", "name", "schedule", "instruction", "updatedAt")
+             VALUES ('task-1', 'agent-1', 'user-1', 'n', '0 9 * * *', 'i', 1);"#,
+    )
+    .unwrap();
+
+    apply_migrations(&mut conn, MIGRATIONS).unwrap();
+
+    let stored = texts(
+        &mut conn,
+        r#"SELECT "searchScope" AS value FROM "goals" UNION ALL SELECT "searchScope" AS value FROM "cron_tasks""#,
+    );
+    assert_eq!(stored.len(), 2);
+    for value in stored {
+        assert_eq!(SearchScope::from_stored(Some(&value)), SearchScope::Current);
+    }
 }
 
 const REVISIONS_MIGRATION: &str = "20260905120000_add_agent_workspace_revisions";
