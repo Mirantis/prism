@@ -11,6 +11,7 @@ use crate::protocol::{MAX_MESSAGE_CHARS, Role, TurnState};
 use crate::shell_command::{format_shell_record, run_shell_command, shell_command_of};
 use crate::term::input::{KeyEvent, key_event};
 use crate::term::text::js_len;
+use crate::ui::cursor_motion::Vertical;
 use crate::ui::text_input::Edit;
 
 impl App {
@@ -73,8 +74,12 @@ impl App {
     }
 
     fn on_chat_key(&mut self, ev: &KeyEvent) {
-        let edit = self.composer.handle(ev, !self.cfg.hide_cursor);
-        match edit {
+        let popup_open = (self.slash_mode() || self.attach_mode()) && self.popup_len() > 0;
+        // While the user walks history, Up and Down stay with the walk, even on an entry
+        // that opens the popup, so Down can still bring the draft back.
+        let popup_arrows = popup_open && self.history_index.is_none();
+        let rows = (!popup_arrows).then_some(self.composer_width);
+        match self.composer.handle(ev, !self.cfg.hide_cursor, rows) {
             Edit::Changed => {
                 // Typing leaves history browsing.
                 self.history_index = None;
@@ -84,6 +89,10 @@ impl App {
                 let value = self.composer.value.clone();
                 self.on_submit(&value);
                 self.clamp_command_index();
+                return;
+            }
+            Edit::Edge(direction) => {
+                self.recall_history(direction);
                 return;
             }
             Edit::None => {}
@@ -115,13 +124,17 @@ impl App {
             }
             return;
         }
-        let popup_len = self.popup_len();
-        if (self.slash_mode() || self.attach_mode()) && popup_len > 0 {
-            if k.up {
+        // While a popup is open, Tab completes, and Up and Down move its selection
+        // unless the user walks history (`popup_arrows`).
+        if popup_open {
+            let popup_len = self.popup_len();
+            if popup_arrows && k.up {
                 self.command_index = (self.command_index + popup_len - 1) % popup_len;
-            } else if k.down {
+            } else if popup_arrows && k.down {
                 self.command_index = (self.command_index + 1) % popup_len;
             } else if k.tab {
+                // A completion is an edit, so it ends a history walk and the popup takes Up and Down.
+                self.history_index = None;
                 if self.slash_mode() {
                     self.accept_highlighted_command();
                 } else if let Some(s) = self.path_suggestions().get(self.safe_index()) {
@@ -136,39 +149,39 @@ impl App {
                     self.clamp_command_index();
                 }
             }
-            return;
         }
-        if k.up {
-            if self.history.is_empty() {
-                return;
-            }
-            // Up enters history only from an empty composer, so a draft is never lost.
-            if self.history_index.is_none() && !self.composer.value.is_empty() {
-                return;
-            }
-            let next = match self.history_index {
-                None => self.history.len() - 1,
-                Some(i) => i.saturating_sub(1),
-            };
-            self.history_index = Some(next);
-            let value = self.history[next].clone();
-            self.composer.reset(&value);
-            self.clamp_command_index();
-            return;
-        }
-        if k.down {
-            let Some(i) = self.history_index else { return };
-            let next = i + 1;
-            if next >= self.history.len() {
-                self.history_index = None;
-                self.composer.reset("");
-            } else {
+    }
+
+    /// Recall history, for Up on the composer's first row and Down on its last. Up
+    /// keeps the draft, which Down past the newest entry brings back. Each recall
+    /// puts the cursor at the end of the value.
+    fn recall_history(&mut self, direction: Vertical) {
+        let value = match direction {
+            Vertical::Up => {
+                // At the oldest entry Up changes nothing, so the cursor stays.
+                if self.history.is_empty() || self.history_index == Some(0) {
+                    return;
+                }
+                if self.history_index.is_none() {
+                    self.draft = self.composer.value.clone();
+                }
+                let next = self.history_index.map_or(self.history.len() - 1, |i| i - 1);
                 self.history_index = Some(next);
-                let value = self.history[next].clone();
-                self.composer.reset(&value);
+                self.history[next].clone()
             }
-            self.clamp_command_index();
-        }
+            Vertical::Down => {
+                let Some(i) = self.history_index else { return };
+                if i + 1 >= self.history.len() {
+                    self.history_index = None;
+                    self.draft.clone()
+                } else {
+                    self.history_index = Some(i + 1);
+                    self.history[i + 1].clone()
+                }
+            }
+        };
+        self.composer.reset(&value);
+        self.clamp_command_index();
     }
 
     /// The highlighted slash command into the composer as "<name> ". The trailing

@@ -1,6 +1,7 @@
 //! The screens' building blocks: the layout, and the components of the chat.
 
 pub mod command_popup;
+pub mod cursor_motion;
 pub mod header;
 pub mod layout;
 pub mod llm_warning;

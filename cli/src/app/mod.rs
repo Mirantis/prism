@@ -31,6 +31,7 @@ use crate::panels::schedules::SchedulesPanel;
 use crate::panels::sign_in::SignInPanel;
 use crate::panels::webhooks::WebhooksPanel;
 use crate::panels::{PanelAction, PanelMsg};
+use crate::program_resume::{ResumeRecord, ResumeReporting, report};
 use crate::protocol::{
     AttachmentMeta, ContextUsage, Role, SignInRequest, TURN_FAILED_TEXT, ThreadMode, ThreadSummary,
     TuiMessage, TurnEvent, TurnOutcome, TurnState, Viewer, now_iso,
@@ -61,6 +62,10 @@ pub struct Options {
     pub version: String,
     pub graphics: TerminalGraphics,
     pub resume: Option<(Vec<ThreadSummary>, String)>,
+    /// The conversation the launch flags named (`--resume <id>`, `--continue`), opened with no picker.
+    pub thread: Option<Opened>,
+    /// Set when the terminal can resume this session after it restarts (OSC 7577).
+    pub resume_reporting: Option<ResumeReporting>,
     /// Keys typed while the terminal answered the start-up probe.
     pub typed_early: String,
     pub interactive: bool,
@@ -78,6 +83,11 @@ pub struct App {
     entries: Vec<ChatEntry>,
     /// The `--resume` picker, until a conversation is picked.
     resume: Option<ResumeList>,
+    /// The conversation the launch named, until `start` opens it.
+    launch_thread: Option<Opened>,
+    resume_reporting: Option<ResumeReporting>,
+    /// The conversation and suspension the last resume report was written for.
+    reported: (Option<String>, bool),
     /// A conversation was picked and its history is loading.
     resuming: bool,
     active_thread_id: Option<String>,
@@ -99,6 +109,10 @@ pub struct App {
     staged: Vec<AttachmentMeta>,
     history: Vec<String>,
     history_index: Option<usize>,
+    /// The composer's value when Up entered history, which Down past the newest entry brings back.
+    draft: String,
+    /// The width the composer's text was drawn at in the last frame, for Up and Down.
+    composer_width: usize,
     compacting: bool,
     update_available: Option<String>,
     llm_provider: Option<LlmProviderStatus>,
@@ -155,6 +169,9 @@ impl App {
             resume: opts
                 .resume
                 .map(|(sessions, cwd)| ResumeList::new(sessions, cwd)),
+            launch_thread: opts.thread,
+            resume_reporting: opts.resume_reporting,
+            reported: (None, false),
             resuming: false,
             active_thread_id: None,
             status_error: None,
@@ -173,6 +190,8 @@ impl App {
             staged: Vec::new(),
             history: Vec::new(),
             history_index: None,
+            draft: String::new(),
+            composer_width: 0,
             compacting: false,
             update_available: None,
             llm_provider: None,
@@ -189,7 +208,10 @@ impl App {
     }
 
     fn start(&mut self, typed_early: &str) {
-        if self.resume.is_none() {
+        // A thread the launch named is shown as the picker shows a picked one.
+        if let Some(opened) = self.launch_thread.take() {
+            self.open(opened);
+        } else if self.resume.is_none() {
             self.open_conversation();
         }
         let ctx = self.ctx.clone();
@@ -235,7 +257,7 @@ impl App {
                         })
                     }
                     ThreadMode::Single => {
-                        let conversation = ctx.api.list_threads().await.into_iter().next()?;
+                        let conversation = ctx.api.list_threads(None).await?.into_iter().next()?;
                         Some(Opened {
                             thread_id: conversation.id,
                             existing: true,
@@ -247,6 +269,53 @@ impl App {
             .await;
             ctx.send(AppEvent::Opened(opened));
         });
+    }
+
+    /// Make `opened` the session's conversation: an existing one with its history.
+    fn open(&mut self, opened: Opened) {
+        if opened.existing {
+            if let Some(usage) = opened.context_usage {
+                self.context_usage = Some(usage);
+            }
+            let outs = self.adapter.resume_thread(&opened.thread_id);
+            self.apply_outs(outs);
+        } else {
+            self.adapter.adopt(&opened.thread_id);
+        }
+        self.active_thread_id = Some(opened.thread_id);
+    }
+
+    /// Report to the terminal how to resume this session's conversation
+    /// (`--resume <id>`), when the conversation changes and when a child process
+    /// gives the terminal back.
+    fn report_program_resume(&mut self) {
+        let now = (self.active_thread_id.clone(), self.suspended);
+        if now == self.reported {
+            return;
+        }
+        self.reported = now;
+        let (Some(reporting), Some(thread_id)) = (&self.resume_reporting, &self.active_thread_id)
+        else {
+            return;
+        };
+        if self.suspended {
+            return;
+        }
+        let mut argv = reporting.command.clone();
+        argv.extend(["--resume".to_string(), thread_id.clone()]);
+        let record = ResumeRecord::Command {
+            argv: &argv,
+            cwd: &reporting.cwd,
+        };
+        report(&record, &reporting.token);
+    }
+
+    /// A user exit (Ctrl+C, /exit, Escape in the picker) clears the terminal's resume
+    /// record. A hang-up or a termination leaves it.
+    fn clear_program_resume(&self) {
+        if let Some(reporting) = &self.resume_reporting {
+            report(&ResumeRecord::Clear, &reporting.token);
+        }
     }
 
     fn append_system(&mut self, text: &str) {
@@ -360,18 +429,7 @@ impl App {
                 });
             }
             AppEvent::RetryOpen => self.open_conversation(),
-            AppEvent::Opened(Some(opened)) => {
-                if opened.existing {
-                    if let Some(usage) = opened.context_usage {
-                        self.context_usage = Some(usage);
-                    }
-                    let outs = self.adapter.resume_thread(&opened.thread_id);
-                    self.apply_outs(outs);
-                } else {
-                    self.adapter.adopt(&opened.thread_id);
-                }
-                self.active_thread_id = Some(opened.thread_id);
-            }
+            AppEvent::Opened(Some(opened)) => self.open(opened),
             AppEvent::History {
                 generation,
                 messages,
@@ -734,6 +792,7 @@ pub async fn run(
     let mut app = App::new(opts, tx.clone(), reader);
     terminal::write(terminal::HIDE_CURSOR);
     app.start(&typed_early);
+    app.report_program_resume();
     app.render();
     let mut next_tick = Instant::now() + Duration::from_millis(INTERVAL_MS);
     loop {
@@ -757,8 +816,10 @@ pub async fn run(
         while let Ok(ev) = rx.try_recv() {
             app.handle(ev);
         }
+        app.report_program_resume();
         app.render();
         if app.shutting_down {
+            app.clear_program_resume();
             break;
         }
     }

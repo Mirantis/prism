@@ -8,7 +8,7 @@ use crate::event::Ctx;
 use crate::protocol::SignInRequest;
 use crate::term::input::KeyEvent;
 use crate::term::style::{Color, Style};
-use crate::ui::layout::{BorderKind, El, col, row, styled, text_line};
+use crate::ui::layout::{BorderKind, El, col, row, styled};
 use crate::ui::text_input::TextInput;
 
 pub enum Msg {
@@ -27,7 +27,7 @@ impl SignInPanel {
     pub fn new(request: &SignInRequest) -> SignInPanel {
         SignInPanel {
             username: TextInput::default(),
-            password: TextInput::default(),
+            password: TextInput::masked('•'),
             focused: if request.password_only { 1 } else { 0 },
             submitting: false,
             error: None,
@@ -81,7 +81,7 @@ impl SignInPanel {
             } else {
                 &mut self.password
             };
-            field.handle(ev, true);
+            field.handle(ev, true, None);
         }
         let k = &ev.key;
         if self.submitting {
@@ -127,11 +127,9 @@ impl SignInPanel {
             children.push(
                 row(vec![
                     label("Username", self.focused == 0),
-                    text_line(self.username.line(
-                        self.focused == 0 && !self.submitting,
-                        true,
-                        None,
-                    )),
+                    self.username
+                        .view(self.focused == 0 && !self.submitting, true)
+                        .el(),
                 ])
                 .margin_top(1)
                 .el(),
@@ -140,11 +138,9 @@ impl SignInPanel {
         children.push(
             row(vec![
                 label("Password", self.focused == 1),
-                text_line(self.password.line(
-                    self.focused == 1 && !self.submitting,
-                    true,
-                    Some('•'),
-                )),
+                self.password
+                    .view(self.focused == 1 && !self.submitting, true)
+                    .el(),
             ])
             .el(),
         );
