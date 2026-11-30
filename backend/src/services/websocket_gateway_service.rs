@@ -25,10 +25,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
-use axum::extract::FromRequestParts;
 use axum::extract::Request;
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::response::{IntoResponse, Response};
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use axum::response::Response;
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use http::StatusCode;
@@ -703,14 +702,11 @@ impl WebSocketGatewayService {
         }
 
         let sender = sender_of(headers);
-        let protocol = crate::services::websocket_upgrades::first_offered_protocol(headers);
-        let (mut parts, _body) = req.into_parts();
-        let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+        let upgrade = match crate::services::websocket_upgrades::accept_upgrade(req).await {
             Ok(upgrade) => upgrade,
-            Err(rejection) => return rejection.into_response(),
+            Err(refusal) => return refusal,
         };
         upgrade
-            .protocols(protocol)
             .max_message_size(MAX_FRAME_BYTES)
             .max_frame_size(MAX_FRAME_BYTES)
             .on_upgrade(move |socket| WEB_SOCKET_GATEWAY_SERVICE.handle_connection(socket, sender))

@@ -30,7 +30,8 @@ POST /agents/computers
 ## Connecting
 
 1. Open `wss://<prism>/api/computer-link?computer=<id>`. Use `ws://` only to a
-   loopback address. Send no `Origin` header.
+   loopback address. Send no `Origin` header. If you offer subprotocols in
+   `Sec-WebSocket-Protocol`, the runtime answers with the first one you offer.
 2. `404` means the computer was removed. Add it again.
 3. Send `initialize` as the first message, within 10 seconds:
 

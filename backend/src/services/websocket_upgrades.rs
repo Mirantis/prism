@@ -17,16 +17,16 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use axum::extract::Request;
+use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::{FromRequest, Request};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use futures::future::BoxFuture;
 use parking_lot::RwLock;
 use url::Url;
 
-/// Serves one upgrade request: checks it, upgrades it (`WebSocketUpgrade`
-/// extracted from the request) and answers with the switching-protocols response,
-/// or answers the refusal.
+/// Serves one upgrade request: checks it, upgrades it (`accept_upgrade`) and answers with
+/// the switching-protocols response, or answers the refusal.
 pub type UpgradeHandler = Arc<dyn Fn(Request) -> BoxFuture<'static, Response> + Send + Sync>;
 
 static HANDLERS: LazyLock<RwLock<HashMap<String, UpgradeHandler>>> =
@@ -87,16 +87,26 @@ pub fn joined_header(headers: &http::HeaderMap, name: http::header::HeaderName) 
     (!values.is_empty()).then(|| values.join(", "))
 }
 
-/// The first subprotocol a handshake offers, for the switching-protocols response to
-/// name, as Node's `ws` chooses. A browser fails a handshake that offered a subprotocol
-/// and got none back. The sandbox ingress removes its bearer entry before the request
-/// arrives.
-pub fn first_offered_protocol(headers: &http::HeaderMap) -> Option<String> {
+/// The first subprotocol a handshake offers. A client names its own protocols, so the
+/// runtime answers with the client's first choice. A browser fails a handshake that
+/// offered a subprotocol and got none back. The sandbox ingress removes its bearer entry
+/// before the request arrives.
+fn first_offered_protocol(headers: &http::HeaderMap) -> Option<String> {
     joined_header(headers, http::header::SEC_WEBSOCKET_PROTOCOL)?
         .split(',')
         .map(str::trim)
         .find(|protocol| !protocol.is_empty())
         .map(str::to_string)
+}
+
+/// The upgrade of `req`, answering with `first_offered_protocol`, or the response that
+/// refuses a request that is not a valid upgrade.
+pub async fn accept_upgrade(req: Request) -> Result<WebSocketUpgrade, Response> {
+    let protocol = first_offered_protocol(req.headers());
+    WebSocketUpgrade::from_request(req, &())
+        .await
+        .map(|upgrade| upgrade.protocols(protocol))
+        .map_err(IntoResponse::into_response)
 }
 
 /// Serve WebSocket upgrades on `path` with `handler`.
