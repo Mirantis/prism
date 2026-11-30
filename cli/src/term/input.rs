@@ -102,11 +102,46 @@ fn parse_ss3(input: &[char], start: usize, prefix: usize) -> Parsed {
     Parsed::Pending
 }
 
+/// A terminal's reply in a string sequence: OSC (`ESC ]` and a number, as the
+/// background colour), DCS (`ESC P >`, as XTVERSION) or APC (`ESC _ G`, as a kitty
+/// graphics answer), up to BEL or ST (`ESC \`). The second character tells a
+/// reply from Alt with `]`, `P` or `_`, which stays a key.
+fn parse_string(input: &[char], start: usize, prefix: usize) -> Parsed {
+    let kind = input[start + prefix];
+    let Some(&lead) = input.get(start + prefix + 1) else {
+        return Parsed::Pending;
+    };
+    let reply = match kind {
+        ']' => lead.is_ascii_digit(),
+        'P' => lead == '>',
+        _ => lead == 'G',
+    };
+    if !reply {
+        return Parsed::Invalid;
+    }
+    let mut i = start + prefix + 2;
+    while i < input.len() {
+        match input[i] {
+            '\x07' => return Parsed::Sequence(i + 1),
+            ESC => {
+                return match input.get(i + 1) {
+                    None => Parsed::Pending,
+                    Some('\\') => Parsed::Sequence(i + 2),
+                    Some(_) => Parsed::Invalid,
+                };
+            }
+            _ => i += 1,
+        }
+    }
+    Parsed::Pending
+}
+
 fn parse_control(input: &[char], start: usize, prefix: usize) -> Parsed {
     match input.get(start + prefix) {
         None => Parsed::Pending,
         Some('[') => parse_csi(input, start, prefix),
         Some('O') => parse_ss3(input, start, prefix),
+        Some(']' | 'P' | '_') => parse_string(input, start, prefix),
         Some(_) => Parsed::Invalid,
     }
 }
@@ -347,7 +382,7 @@ fn parse_keypress(s: &str) -> Keypress {
     k
 }
 
-/// Whether `event` is exactly one complete CSI or SS3 sequence.
+/// Whether `event` is exactly one complete CSI, SS3 or string sequence.
 fn is_complete_control_sequence(event: &str) -> bool {
     let chars: Vec<char> = event.chars().collect();
     if chars.first() != Some(&ESC) {
@@ -449,6 +484,28 @@ mod tests {
     #[test]
     fn drops_terminal_replies() {
         assert_eq!(key_event("\x1b[?62;22c"), None);
+    }
+
+    #[test]
+    fn a_late_background_reply_is_one_event_and_no_key() {
+        let bel = "\x1b]11;rgb:1e1e/1e1e/2e2e\x07";
+        assert_eq!(events(&[bel]), vec![bel]);
+        let st = "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\";
+        assert_eq!(
+            events(&["ab\x1b]11;rgb:1e", "1e/1e1e/2e2e\x1b", "\\cd"]),
+            vec!["ab", st, "cd"]
+        );
+        assert_eq!(key_event(bel), None);
+        assert_eq!(key_event(st), None);
+        let version = "\x1bP>|kitty(0.36.4)\x1b\\";
+        assert_eq!(events(&[version]), vec![version]);
+        assert_eq!(key_event(version), None);
+    }
+
+    #[test]
+    fn alt_with_a_bracket_stays_a_key() {
+        assert_eq!(events(&["\x1b]x"]), vec!["\x1b]", "x"]);
+        assert_eq!(events(&["\x1bPa"]), vec!["\x1bP", "a"]);
     }
 
     #[test]

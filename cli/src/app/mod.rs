@@ -44,14 +44,14 @@ use crate::term::terminal::{self, Reader, TermInput};
 use crate::transcript::{ChatEntry, append_local, mark_failed, upsert_message, with_history};
 use crate::ui::logo::LogoImage;
 use crate::ui::message_list::{RowCache, TURN_END, TURN_FAILED};
-use crate::ui::question_card::{QuestionPanel, card_of};
+use crate::ui::question_card::{Card, QuestionPanel, card_of};
 use crate::ui::render_cache::{ImageStore, MarkdownCache};
 use crate::ui::spinner::{INTERVAL_MS, clock};
 use crate::ui::status_bar::prettify_model_id;
 use crate::ui::text_input::TextInput;
 use crate::ui::tool_call::count;
 
-/// What the welcome card names as the model while Auto mode picks one per turn.
+/// What the agent's model reads as while Auto mode picks one per turn.
 const AUTO_MODELS: &str = "Auto models";
 
 /// How long to wait before asking the runtime again for this session's conversation.
@@ -130,15 +130,19 @@ pub struct App {
     life: LifeReport,
     /// When the running or queued turn, or the compaction, began.
     turn_started: Option<Instant>,
+    /// The newest entry when the running turn began: the turn's rows come after it.
+    turn_from: Option<String>,
     compact_started: Option<Instant>,
     /// The panel answering the newest waiting question card.
     question: Option<QuestionPanel>,
-    /// The cards the person chose to answer in the chat.
-    dismissed_cards: std::collections::HashSet<String>,
+    /// The cards that had their one automatic opening. Tab opens one again.
+    offered_cards: std::collections::HashSet<String>,
     /// The generated UI whose buttons have the keyboard, and the button it is on.
     ui_focus: Option<(String, usize)>,
 
     logo: LogoImage,
+    /// The working folder as the welcome card names it, read once.
+    folder: String,
     images: ImageStore,
     markdown: MarkdownCache,
     rows_cache: RowCache,
@@ -163,6 +167,26 @@ fn system_message(text: &str) -> TuiMessage {
         sender_name: None,
         agent_message_kind: None,
     }
+}
+
+/// The tool calls of the agent rows after the entry `from`, the newest entry when the
+/// turn began. A message sent while the agent works is in the same turn, so it does
+/// not restart the count. Without `from` (a turn already running when this session
+/// opened), the count starts after your last message.
+fn calls_after(entries: &[ChatEntry], from: Option<&str>) -> usize {
+    let began = from.and_then(|id| entries.iter().position(|e| e.message.id == id));
+    let start = match began {
+        Some(at) => at + 1,
+        None => entries
+            .iter()
+            .rposition(|e| e.message.role == Role::User)
+            .map_or(0, |at| at + 1),
+    };
+    entries[start..]
+        .iter()
+        .filter(|e| e.message.role == Role::Agent)
+        .map(|e| e.message.tool_calls.as_array().map_or(0, Vec::len))
+        .sum()
 }
 
 impl App {
@@ -220,11 +244,18 @@ impl App {
             version: opts.version,
             life: LifeReport::default(),
             turn_started: None,
+            turn_from: None,
             compact_started: None,
             question: None,
-            dismissed_cards: std::collections::HashSet::new(),
+            offered_cards: std::collections::HashSet::new(),
             ui_focus: None,
             logo: LogoImage::new(),
+            folder: std::env::current_dir()
+                .map(|d| {
+                    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+                    view::tilde(&d, home.as_deref().map(std::path::Path::new))
+                })
+                .unwrap_or_default(),
             images: ImageStore::new(),
             markdown: MarkdownCache::default(),
             rows_cache: RowCache::default(),
@@ -266,7 +297,8 @@ impl App {
         }
     }
 
-    /// Read what the agent runs on its own: at start, after each turn and when a panel closes.
+    /// Read what the agent runs on its own: at start, after each turn and command, and
+    /// when a panel closes.
     /// A request that fails leaves its part of the report empty.
     fn refresh_life(&self) {
         let ctx = self.ctx.clone();
@@ -305,15 +337,9 @@ impl App {
         })
     }
 
-    /// The tool calls the agent made since your last message.
+    /// The tool calls the agent made in this turn.
     fn calls_this_turn(&self) -> usize {
-        self.entries
-            .iter()
-            .rev()
-            .take_while(|e| e.message.role != Role::User)
-            .filter(|e| e.message.role == Role::Agent)
-            .map(|e| e.message.tool_calls.as_array().map_or(0, Vec::len))
-            .sum()
+        calls_after(&self.entries, self.turn_from.as_deref())
     }
 
     /// The model the runtime last ran, or the one the settings name.
@@ -332,19 +358,37 @@ impl App {
         self.life.name.as_deref().unwrap_or(&self.cfg.agent_name)
     }
 
-    /// Open the panel for the newest card still waiting for an answer, and close a panel whose card closed.
+    /// The newest question card still waiting for an answer.
+    fn waiting_card(&self) -> Option<Card> {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|e| card_of(&e.message).filter(Card::waiting))
+    }
+
+    /// Open the panel for a card the first time it waits, unless the person is
+    /// typing: a key meant for the draft must not answer the card. Close a panel
+    /// whose card closed.
     fn sync_question(&mut self) {
-        let waiting = self.entries.iter().rev().find_map(|e| {
-            card_of(&e.message).filter(|c| c.waiting() && !self.dismissed_cards.contains(&c.id))
-        });
-        match waiting {
-            Some(card) => {
-                if self.question.as_ref().is_none_or(|q| q.card.id != card.id) {
-                    self.question = Some(QuestionPanel::new(card));
-                }
-            }
-            None => self.question = None,
+        let Some(card) = self.waiting_card() else {
+            self.question = None;
+            return;
+        };
+        if self.question.as_ref().is_some_and(|q| q.card.id == card.id) {
+            return;
         }
+        let first = self.offered_cards.insert(card.id.clone());
+        let open = self.question.is_some() || self.composer.value.is_empty();
+        self.question = (first && open).then(|| QuestionPanel::new(card));
+    }
+
+    /// Open the panel for the newest waiting card, for Tab.
+    fn open_question(&mut self) -> bool {
+        let Some(card) = self.waiting_card() else {
+            return false;
+        };
+        self.question = Some(QuestionPanel::new(card));
+        true
     }
 
     /// Start a fresh conversation, or open the agent's one conversation in
@@ -553,6 +597,13 @@ impl App {
                     self.append_system(&text);
                 }
             }
+            AppEvent::CommandDone(text) => {
+                if !text.is_empty() {
+                    self.append_system(&text);
+                }
+                // A command can rename the agent, change its model, its schedules or the goal.
+                self.refresh_life();
+            }
             AppEvent::SendMessage(text) => self.send_message(text, Vec::new()),
             AppEvent::OpenPanel(id) => {
                 self.ctx.open_panel.fetch_add(1, Ordering::Relaxed);
@@ -752,6 +803,7 @@ impl App {
         let working = turn.state != TurnState::Idle;
         if working && self.turn_started.is_none() {
             self.turn_started = Some(Instant::now());
+            self.turn_from = self.entries.last().map(|e| e.message.id.clone());
         }
         let took = (!working)
             .then(|| self.turn_started.take())
@@ -785,6 +837,7 @@ impl App {
             None => {}
         }
         if !working {
+            self.turn_from = None;
             self.refresh_life();
         }
     }
@@ -986,4 +1039,37 @@ pub async fn run(
     }
     app.finish();
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn entry(id: &str, role: &str, calls: usize) -> ChatEntry {
+        let tool_calls: Vec<_> = (0..calls)
+            .map(|_| json!({"tool":"shell_exec","input":{"command":"ls"}}))
+            .collect();
+        ChatEntry {
+            message: crate::protocol::coerce_message(
+                &json!({"id": id, "role": role, "content": "x", "toolCalls": tool_calls}),
+            )
+            .unwrap(),
+            local: false,
+            failed: None,
+        }
+    }
+
+    #[test]
+    fn a_message_sent_mid_turn_keeps_the_turns_count() {
+        let entries = vec![
+            entry("old", "AGENT", 9),
+            entry("ask", "USER", 0),
+            entry("a1", "AGENT", 4),
+            entry("steer", "USER", 0),
+            entry("a2", "AGENT", 2),
+        ];
+        assert_eq!(calls_after(&entries, Some("ask")), 6);
+        assert_eq!(calls_after(&entries, None), 2);
+    }
 }

@@ -77,10 +77,7 @@ impl App {
         };
         match panel.handle_key(ev) {
             PanelKey::None => {}
-            PanelKey::Dismiss => {
-                self.dismissed_cards.insert(panel.card.id.clone());
-                self.question = None;
-            }
+            PanelKey::Dismiss => self.question = None,
             PanelKey::Submit(answers) => {
                 panel.sending = true;
                 let card_id = panel.card.id.clone();
@@ -103,11 +100,10 @@ impl App {
         let Some((message_id, at)) = self.ui_focus.clone() else {
             return;
         };
-        let Some((id, ui)) = self.pressable_ui().filter(|(id, _)| *id == message_id) else {
+        let Some((_, ui)) = self.pressable_ui().filter(|(id, _)| *id == message_id) else {
             self.ui_focus = None;
             return;
         };
-        let _ = id;
         let buttons = ui.buttons();
         let k = &ev.key;
         if k.escape || (k.tab && k.shift) {
@@ -189,14 +185,17 @@ impl App {
             }
             return;
         }
-        // Tab with no popup open moves to the buttons of the newest generated UI.
+        // Tab with no popup open opens a waiting question card, else moves to the
+        // buttons of the newest generated UI.
         let popup = (self.slash_mode() || self.attach_mode()) && self.popup_len() > 0;
-        if k.tab
-            && !popup
-            && let Some((id, _)) = self.pressable_ui()
-        {
-            self.ui_focus = Some((id, 0));
-            return;
+        if k.tab && !popup {
+            if self.open_question() {
+                return;
+            }
+            if let Some((id, _)) = self.pressable_ui() {
+                self.ui_focus = Some((id, 0));
+                return;
+            }
         }
         // Ctrl+O toggles the tool calls of the newest agent message that has any.
         if ev.is_ctrl('o') {
@@ -351,9 +350,7 @@ impl App {
         let ctx = self.ctx.clone();
         tokio::spawn(async move {
             let result = commands::run(id, c).await;
-            if !result.is_empty() {
-                ctx.send(AppEvent::System(result));
-            }
+            ctx.send(AppEvent::CommandDone(result));
         });
     }
 }

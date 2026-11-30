@@ -11,6 +11,9 @@ use crate::term::text::{Line, Span, str_width, wrap_lines};
 use crate::term::theme::{self, theme};
 use crate::ui::tool_call::fit;
 
+/// Draws an `Image` element: its `attachment:<id>` reference and alt text at a width.
+pub type DrawImage<'a> = dyn Fn(&str, &str, usize) -> Vec<Line> + 'a;
+
 pub struct GeneratedUi {
     pub id: String,
     root: String,
@@ -123,6 +126,7 @@ impl GeneratedUi {
         id: &str,
         width: usize,
         focus: Option<usize>,
+        image: &DrawImage<'_>,
         buttons: &mut usize,
         out: &mut Vec<Line>,
     ) {
@@ -142,7 +146,7 @@ impl GeneratedUi {
                     out.push(Line::styled(fit(&title, width), Style::new().bold()));
                 }
                 for child in children(el) {
-                    self.draw(&child, width, focus, buttons, out);
+                    self.draw(&child, width, focus, image, buttons, out);
                 }
             }
             "Heading" => {
@@ -260,19 +264,11 @@ impl GeneratedUi {
             }
             "Image" => {
                 gap(out);
-                out.push(Line::styled(
-                    format!("[image: {}]", prop_str(el, "alt")),
-                    theme::dim(),
+                out.extend(image(
+                    &prop_str(el, "attachment"),
+                    &prop_str(el, "alt"),
+                    width,
                 ));
-            }
-            "LinkButton" => {
-                out.push(Line::from_spans(vec![
-                    Span::new(format!("↗ {}", prop_str(el, "label")), theme::info()),
-                    Span::new(
-                        format!("  {}", fit(&prop_str(el, "url"), width.saturating_sub(20))),
-                        theme::faint(),
-                    ),
-                ]));
             }
             "Actions" => {
                 gap(out);
@@ -289,6 +285,8 @@ impl GeneratedUi {
                     return;
                 }
                 let mut line = Line::new();
+                // A link has no key to open it, so each is its own row with its address.
+                let mut links = Vec::new();
                 for child in children(el) {
                     let Some(button) = self.elements.get(&child) else {
                         continue;
@@ -321,19 +319,17 @@ impl GeneratedUi {
                                 style,
                             ));
                         }
-                        Some("LinkButton") => {
-                            if !line.is_empty() {
-                                line.push(Span::plain("  "));
-                            }
-                            line.push(Span::new(
-                                format!("↗ {}", prop_str(button, "label")),
-                                theme::info(),
-                            ));
-                        }
+                        Some("LinkButton") => links.push(Line::from_spans(vec![
+                            Span::new(format!("↗ {}", prop_str(button, "label")), theme::info()),
+                            Span::new(format!("  {}", prop_str(button, "url")), theme::faint()),
+                        ])),
                         _ => {}
                     }
                 }
-                out.extend(wrap_lines(&[line], width));
+                if !line.is_empty() {
+                    links.insert(0, line);
+                }
+                out.extend(wrap_lines(&links, width));
             }
             _ => {}
         }
@@ -519,12 +515,18 @@ fn chart(el: &Value, width: usize) -> Vec<Line> {
     out
 }
 
-/// The block's lines at `width`, with the `focus`-th button selected.
-pub fn lines(ui: &GeneratedUi, width: usize, focus: Option<usize>) -> Vec<Line> {
+/// The block's lines at `width`, with the `focus`-th button selected and each image
+/// drawn by `image`.
+pub fn lines(
+    ui: &GeneratedUi,
+    width: usize,
+    focus: Option<usize>,
+    image: &DrawImage<'_>,
+) -> Vec<Line> {
     let inner = width.saturating_sub(2);
     let mut body = Vec::new();
     let mut buttons = 0;
-    ui.draw(&ui.root, inner, focus, &mut buttons, &mut body);
+    ui.draw(&ui.root, inner, focus, image, &mut buttons, &mut body);
     while body.last().is_some_and(Line::is_empty) {
         body.pop();
     }
@@ -576,6 +578,10 @@ mod tests {
         block
     }
 
+    fn no_image(_: &str, alt: &str, _: usize) -> Vec<Line> {
+        vec![Line::plain(format!("[image: {alt}]"))]
+    }
+
     fn texts(lines: &[Line]) -> Vec<String> {
         lines
             .iter()
@@ -586,7 +592,7 @@ mod tests {
     #[test]
     fn draws_a_card_with_a_chart_and_buttons() {
         let ui = block_of(&message(sample(None))).unwrap();
-        let text = texts(&lines(&ui, 40, Some(1)));
+        let text = texts(&lines(&ui, 40, Some(1), &no_image));
         assert_eq!(text[0], "▌ Deploys this week");
         assert!(
             text.iter()
@@ -609,9 +615,34 @@ mod tests {
         .unwrap();
         assert!(ui.buttons().is_empty());
         assert_eq!(
-            texts(&lines(&ui, 40, None)).last().unwrap(),
+            texts(&lines(&ui, 40, None, &no_image)).last().unwrap(),
             "▌ ✓ Keep it · pressed by Ada"
         );
+    }
+
+    #[test]
+    fn links_show_their_address_and_images_go_to_the_drawer() {
+        let ui = block_of(&message(json!({
+            "type": "generated_ui", "version": 1, "id": "ui2", "root": "card",
+            "elements": {
+                "card": { "type": "Card", "props": {}, "children": ["pic", "act"] },
+                "pic": { "type": "Image", "props": { "attachment": "attachment:a1", "alt": "chart" } },
+                "act": { "type": "Actions", "children": ["ok", "docs"] },
+                "ok": { "type": "Button", "props": { "label": "OK" } },
+                "docs": { "type": "LinkButton", "props": { "label": "Docs", "url": "https://example.com/docs" } }
+            }
+        })))
+        .unwrap();
+        let drawn = std::cell::RefCell::new(Vec::new());
+        let image = |href: &str, alt: &str, _: usize| {
+            drawn.borrow_mut().push(href.to_string());
+            vec![Line::plain(format!("<{alt}>"))]
+        };
+        let text = texts(&lines(&ui, 60, None, &image));
+        assert_eq!(drawn.borrow().as_slice(), ["attachment:a1"]);
+        assert!(text.contains(&"▌ <chart>".to_string()), "{text:?}");
+        assert!(text.iter().any(|l| l.contains(" 1 OK")), "{text:?}");
+        assert_eq!(text.last().unwrap(), "▌ ↗ Docs  https://example.com/docs");
     }
 
     #[test]

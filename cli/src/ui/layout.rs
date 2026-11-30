@@ -58,7 +58,9 @@ pub struct BoxEl {
 pub enum El {
     /// Lines of text, wrapped at the width of the box that holds them.
     Text(Vec<Line>),
-    /// Lines drawn as they are, never wrapped (kitty image placeholders).
+    /// Lines drawn as they are (kitty image placeholders, padded bands). A line wider
+    /// than its box still wraps, so the frame never holds a row the terminal would
+    /// wrap on its own and the renderer would count as one.
     Raw(Vec<Line>),
     Box(BoxEl),
 }
@@ -261,7 +263,13 @@ fn layout(el: &El, x: f32, width: f32) -> Vec<Line> {
             out.resize(out.len().max(measured_height(el, width)), Line::new());
             out
         }
-        El::Raw(lines) => lines.clone(),
+        El::Raw(lines) => {
+            let columns = rounded_width(x, width, true);
+            if lines.iter().all(|l| l.width() <= columns) {
+                return lines.clone();
+            }
+            wrap_lines(lines, columns)
+        }
         El::Box(b) => render_box(b, x, width),
     }
 }
@@ -565,6 +573,14 @@ mod tests {
             texts(&frame(&el, 8)),
             vec!["╭──────╮", "│ hi   │", "╰──────╯"]
         );
+    }
+
+    #[test]
+    fn a_raw_line_wider_than_the_frame_wraps() {
+        let el = col(vec![El::Raw(vec![Line::plain("one two three")])]).el();
+        assert_eq!(texts(&frame(&el, 9)), vec!["one two", "three"]);
+        let fits = col(vec![El::Raw(vec![Line::plain("one two")])]).el();
+        assert_eq!(texts(&frame(&fits, 9)), vec!["one two"]);
     }
 
     #[test]

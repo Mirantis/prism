@@ -287,7 +287,7 @@ impl Bridge {
                 {
                     let mut turns = self.turns.lock().unwrap();
                     turns.clear();
-                    turns.extend(welcome.turns.iter().cloned());
+                    turns.extend(welcome.turns.iter().map(|t| (t.thread_id.clone(), t.state)));
                 }
                 // A resumed socket sends every missed event next, and the session follows those.
                 if welcome.resumed {

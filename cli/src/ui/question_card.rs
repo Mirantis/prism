@@ -8,7 +8,7 @@ use crate::api::{opt_s, s};
 
 use crate::term::input::KeyEvent;
 use crate::term::style::Style;
-use crate::term::text::{Line, Span, wrap_lines};
+use crate::term::text::{Line, Span, js_len, js_slice_to, str_width, wrap_lines};
 use crate::term::theme::{self, theme};
 use crate::ui::text_input::{Edit, TextInput};
 use crate::ui::tool_call::fit;
@@ -37,6 +37,8 @@ pub struct Card {
     /// Per question, the chosen options and the typed answer, once answered.
     pub answers: Vec<(Vec<usize>, Option<String>)>,
     pub answered_by: Option<String>,
+    /// The longest typed answer the card takes, in UTF-16 units as the web field counts.
+    pub other_max_length: usize,
 }
 
 impl Card {
@@ -112,10 +114,15 @@ pub fn card_of(message: &crate::protocol::TuiMessage) -> Option<Card> {
             .and_then(|b| b.get("name"))
             .and_then(Value::as_str)
             .map(str::to_string),
+        other_max_length: block
+            .get("otherMaxLength")
+            .and_then(Value::as_u64)
+            .map_or(usize::MAX, |n| n as usize),
     })
 }
 
-/// The card in the conversation: its intro and a note while it waits, the answers once given.
+/// The card in the conversation: its intro and a note while it waits (answered in
+/// the panel, which Tab opens again after Escape), the answers once given.
 pub fn transcript_lines(card: &Card, width: usize) -> Vec<Line> {
     let mut out = Vec::new();
     if let Some(intro) = &card.intro {
@@ -131,7 +138,7 @@ pub fn transcript_lines(card: &Card, width: usize) -> Vec<Line> {
             };
             out.push(Line::from_spans(vec![
                 Span::new("? ", theme::accent().bold()),
-                Span::new(format!("{what} for you below"), theme::dim()),
+                Span::new(format!("{what} waiting for your answer"), theme::dim()),
             ]));
         }
         "answered_in_chat" => out.push(Line::styled("Answered in the chat", theme::dim())),
@@ -269,7 +276,14 @@ impl QuestionPanel {
                 self.typing = false;
                 return PanelKey::None;
             }
-            if let Edit::Submit = self.other[self.question].handle(ev, true, None) {
+            let field = &mut self.other[self.question];
+            let edit = field.handle(ev, true, None);
+            // The card takes a typed answer up to its length, so typing stops there.
+            if js_len(&field.value) > self.card.other_max_length {
+                let kept = js_slice_to(&field.value, self.card.other_max_length).to_string();
+                field.reset(&kept);
+            }
+            if edit == Edit::Submit {
                 self.typing = false;
                 if !self.current().multi_select {
                     self.picked[self.question].clear();
@@ -333,7 +347,8 @@ impl QuestionPanel {
         self.advance()
     }
 
-    /// The panel's lines at `width`, on the card tint, with a bar on the left.
+    /// The panel's lines at `width`, on the card tint, with a bar on the left. Every
+    /// row wraps inside the card, under its text.
     pub fn view(&self, agent_name: &str, width: usize) -> Vec<Line> {
         let q = self.current();
         let t = theme();
@@ -341,7 +356,7 @@ impl QuestionPanel {
         let inner = width.saturating_sub(4);
         let mut body: Vec<(Line, bool)> = Vec::new();
         let mut head = Line::from_spans(vec![Span::new(
-            format!("{agent_name} asks"),
+            format!("{} asks", fit(agent_name, inner.saturating_sub(16))),
             theme::accent().bold(),
         )]);
         if n > 1 {
@@ -356,6 +371,13 @@ impl QuestionPanel {
             body.push((line, false));
         }
         body.push((Line::new(), false));
+        let bold_if = |on: bool| {
+            if on {
+                Style::new().bold()
+            } else {
+                Style::new()
+            }
+        };
         for (i, option) in q.options.iter().enumerate() {
             let selected = i == self.cursor && !self.typing;
             let picked = self.picked[self.question].contains(&i);
@@ -364,53 +386,45 @@ impl QuestionPanel {
             } else {
                 ""
             };
-            let mut line = Line::from_spans(vec![
-                Span::new(if selected { "▸" } else { " " }, theme::accent().bold()),
-                Span::new(format!(" {} ", i + 1), theme::dim()),
-                Span::new(
-                    format!("{mark}{}", option.label),
-                    if selected {
-                        Style::new().bold()
-                    } else {
-                        Style::new()
-                    },
-                ),
-            ]);
+            let mut text = Line::from_spans(vec![Span::new(
+                format!("{mark}{}", option.label),
+                bold_if(selected),
+            )]);
             if let Some(detail) = &option.detail {
-                line.push(Span::new(format!("  {detail}"), theme::dim()));
+                text.push(Span::new(format!("  {detail}"), theme::dim()));
             }
+            let lead = option_lead(selected, i);
+            let room = inner.saturating_sub(str_width(&lead[0].text) + str_width(&lead[1].text));
             if q.recommended.as_deref() == Some(option.label.as_str()) {
                 let tag = "recommended";
-                let pad = inner.saturating_sub(line.width() + tag.len() + 1);
-                line.push(Span::plain(" ".repeat(pad.max(1))));
-                line.push(Span::new(tag, theme::ok()));
+                if text.width() + 1 + tag.len() <= room {
+                    let pad = room - text.width() - tag.len();
+                    text.push(Span::plain(" ".repeat(pad)));
+                } else {
+                    text.push(Span::plain(" "));
+                }
+                text.push(Span::new(tag, theme::ok()));
             }
-            body.push((line, selected));
+            for line in hung(lead, text, inner) {
+                body.push((line, selected));
+            }
         }
         if let Some(row) = self.other_row() {
             let selected = row == self.cursor;
             let typed = &self.other[self.question];
-            let mut line = Line::from_spans(vec![
-                Span::new(if selected { "▸" } else { " " }, theme::accent().bold()),
-                Span::new(format!(" {} ", row + 1), theme::dim()),
-            ]);
+            let mut text = Line::new();
             if self.typing {
-                line.push(Span::plain(typed.value.clone()));
-                line.push(Span::new(" ", Style::new().inverse()));
+                text.push(Span::plain(typed.value.clone()));
+                text.push(Span::new(" ", Style::new().inverse()));
             } else if typed.value.is_empty() {
-                line.push(Span::new(
-                    "Something else…",
-                    if selected {
-                        Style::new().bold()
-                    } else {
-                        Style::new()
-                    },
-                ));
-                line.push(Span::new("  type your own answer", theme::dim()));
+                text.push(Span::new("Something else…", bold_if(selected)));
+                text.push(Span::new("  type your own answer", theme::dim()));
             } else {
-                line.push(Span::new(typed.value.clone(), Style::new().bold()));
+                text.push(Span::new(typed.value.clone(), Style::new().bold()));
             }
-            body.push((line, selected && !self.typing));
+            for line in hung(option_lead(selected, row), text, inner) {
+                body.push((line, selected && !self.typing));
+            }
         }
         if self.sending {
             body.push((Line::new(), false));
@@ -463,6 +477,32 @@ impl QuestionPanel {
     }
 }
 
+/// The cursor mark and the number before an option.
+fn option_lead(selected: bool, row: usize) -> [Span; 2] {
+    [
+        Span::new(if selected { "▸" } else { " " }, theme::accent().bold()),
+        Span::new(format!(" {} ", row + 1), theme::dim()),
+    ]
+}
+
+/// `text` wrapped to `width` after `lead`, each later row lined up under the text.
+fn hung(lead: [Span; 2], text: Line, width: usize) -> Vec<Line> {
+    let indent = lead.iter().map(|s| str_width(&s.text)).sum::<usize>();
+    wrap_lines(&[text], width.saturating_sub(indent).max(1))
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mut line = if i == 0 {
+                Line::from_spans(lead.to_vec())
+            } else {
+                Line::plain(" ".repeat(indent))
+            };
+            line.append(row);
+            line
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,7 +513,7 @@ mod tests {
             &crate::protocol::coerce_message(&json!({
                 "id": "m", "role": "AGENT", "content": "q",
                 "blocks": [{
-                    "type": "question_card", "id": "c1", "status": "waiting",
+                    "type": "question_card", "id": "c1", "status": "waiting", "otherMaxLength": 500,
                     "questions": [
                         { "text": "Retries?", "options": [{ "label": "Three" }, { "label": "Five" }], "recommended": "Five", "allowOther": true },
                         { "text": "Page whom?", "options": [{ "label": "On-call" }, { "label": "Team" }] }
@@ -525,6 +565,45 @@ mod tests {
             sent,
             PanelKey::Submit(
                 json!({ "answers": [{ "options": [], "other": "None" }, { "options": [0] }] })
+            )
+        );
+    }
+
+    #[test]
+    fn a_long_option_wraps_inside_the_card() {
+        let mut c = card();
+        c.questions[0].options[0].detail =
+            Some("retry with a growing pause between attempts, up to three times".into());
+        let panel = QuestionPanel::new(c);
+        let lines = panel.view("Atlas", 40);
+        assert!(
+            lines.iter().all(|l| l.width() == 40),
+            "{:?}",
+            lines.iter().map(Line::text).collect::<Vec<_>>()
+        );
+        let text: Vec<String> = lines
+            .iter()
+            .map(|l| l.text().trim_end().to_string())
+            .collect();
+        let at = text
+            .iter()
+            .position(|l| l.starts_with("▌   1 Three"))
+            .unwrap();
+        assert!(text[at + 1].starts_with("▌     "), "{text:?}");
+    }
+
+    #[test]
+    fn a_typed_answer_stops_at_the_cards_length() {
+        let mut c = card();
+        c.other_max_length = 5;
+        let mut panel = QuestionPanel::new(c);
+        panel.handle_key(&key("3"));
+        panel.handle_key(&key("abcdefgh"));
+        panel.handle_key(&key("\r"));
+        assert_eq!(
+            panel.handle_key(&key("1")),
+            PanelKey::Submit(
+                json!({ "answers": [{ "options": [], "other": "abcde" }, { "options": [0] }] })
             )
         );
     }

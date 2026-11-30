@@ -10,6 +10,7 @@ use regex::Regex;
 use crate::term::style::{Color, Style};
 use crate::term::text::{Line, Span, str_width};
 use crate::term::theme::{self, theme};
+use crate::ui::tool_call::fit;
 use crate::util::js_number;
 
 /// A Claude model id as a short name: `claude-opus-4-7` reads "Opus 4.7". Any
@@ -59,50 +60,56 @@ fn sep() -> Span {
     Span::new(" · ", theme::faint())
 }
 
-/// A separator before the next item, when an item came before it.
-fn push_sep(spans: &mut Vec<Span>) {
-    if !spans.is_empty() {
-        spans.push(sep());
-    }
-}
-
-fn status(p: &StatusBarProps<'_>, cells: usize) -> Vec<Span> {
+/// The status items, each its own spans: the error alone, or the model, the gauge,
+/// the scheduled tasks, the goal and the update, in the order they drop last to first.
+fn status(p: &StatusBarProps<'_>, cells: usize) -> Vec<Vec<Span>> {
     if let Some(detail) = p.error {
         let text = match detail {
             Some(d) => format!("○ {d}"),
             None => "○ disconnected".into(),
         };
-        return vec![Span::new(text, theme::warn())];
+        return vec![vec![Span::new(text, theme::warn())]];
     }
-    let mut spans = Vec::new();
+    let mut items = Vec::new();
     if let Some(model) = &p.model {
-        spans.push(Span::new(model.clone(), theme::dim()));
+        items.push(vec![Span::new(model.clone(), theme::dim())]);
     }
     if let Some(percent) = p.context_used_percent {
         let filled = ((percent / 100.0) * cells as f64)
             .round()
             .clamp(0.0, cells as f64) as usize;
-        push_sep(&mut spans);
-        spans.push(Span::new(
-            "▰".repeat(filled),
-            Style::new().fg(context_color(percent)),
-        ));
-        spans.push(Span::new("▱".repeat(cells - filled), theme::faint()));
-        spans.push(Span::new(format!(" {}%", js_number(percent)), theme::dim()));
+        items.push(vec![
+            Span::new("▰".repeat(filled), Style::new().fg(context_color(percent))),
+            Span::new("▱".repeat(cells - filled), theme::faint()),
+            Span::new(format!(" {}%", js_number(percent)), theme::dim()),
+        ]);
     }
     if p.schedules > 0 {
-        push_sep(&mut spans);
-        spans.push(Span::new(format!("◷ {}", p.schedules), theme::dim()));
+        items.push(vec![Span::new(format!("◷ {}", p.schedules), theme::dim())]);
     }
     if let Some(goal) = &p.goal {
-        push_sep(&mut spans);
-        spans.push(Span::new("◎", theme::accent()));
-        spans.push(Span::new(format!(" {goal}"), theme::dim()));
+        items.push(vec![
+            Span::new("◎", theme::accent()),
+            Span::new(format!(" {goal}"), theme::dim()),
+        ]);
     }
     if let Some(version) = p.update_available_version {
-        push_sep(&mut spans);
-        spans.push(Span::new(format!("↑ {version}"), theme::info()));
-        spans.push(Span::new(" /update", theme::dim()));
+        items.push(vec![
+            Span::new(format!("↑ {version}"), theme::info()),
+            Span::new(" /update", theme::dim()),
+        ]);
+    }
+    items
+}
+
+/// The items joined with separators.
+fn joined(items: &[Vec<Span>]) -> Vec<Span> {
+    let mut spans = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            spans.push(sep());
+        }
+        spans.extend(item.iter().cloned());
     }
     spans
 }
@@ -124,34 +131,53 @@ fn width_of(spans: &[Span]) -> usize {
     spans.iter().map(|s| str_width(&s.text)).sum()
 }
 
-/// The footer at `width`. Hints drop from the end, and the gauge shrinks, until both sides fit.
+/// The footer at `width`. The gauge shrinks, hints drop from the end, then status
+/// items drop from the end, and a last item too wide is cut, until the line fits.
 pub fn status_bar(p: StatusBarProps<'_>, hints: &[(&str, &str)], width: usize) -> Line {
     let mut shown = hints.len();
     let mut cells = GAUGE_CELLS;
+    let mut items = status(&p, cells);
     loop {
         let left = hint_spans(&hints[..shown]);
-        let right = status(&p, cells);
+        let right = joined(&items);
         let need = 2 + width_of(&left) + 2 + width_of(&right) + 1;
-        if need <= width || (shown <= 1 && cells == 4) {
-            let mut line = Line::from_spans(vec![Span::plain("  ")]);
-            for s in left {
-                line.push(s);
-            }
-            let pad = width
-                .saturating_sub(line.width() + width_of(&right) + 1)
-                .max(2);
-            line.push(Span::plain(" ".repeat(pad)));
-            for s in right {
-                line.push(s);
-            }
-            return line;
+        if need <= width {
+            break;
         }
         if cells > 4 {
             cells = 4;
-        } else {
+            items = status(&p, cells);
+        } else if shown > 0 {
             shown -= 1;
+        } else if items.len() > 1 {
+            items.pop();
+        } else {
+            // One item left, too wide: cut its text to the room there is.
+            let room = width.saturating_sub(2 + 2 + 1);
+            let text: String = items.iter().flatten().map(|s| s.text.as_str()).collect();
+            let style = items
+                .iter()
+                .flatten()
+                .last()
+                .map(|s| s.style)
+                .unwrap_or_default();
+            items = vec![vec![Span::new(fit(&text, room), style)]];
+            break;
         }
     }
+    let mut line = Line::from_spans(vec![Span::plain("  ")]);
+    for s in hint_spans(&hints[..shown]) {
+        line.push(s);
+    }
+    let right = joined(&items);
+    let pad = width
+        .saturating_sub(line.width() + width_of(&right) + 1)
+        .max(2);
+    line.push(Span::plain(" ".repeat(pad)));
+    for s in right {
+        line.push(s);
+    }
+    line
 }
 
 #[cfg(test)]
@@ -209,6 +235,21 @@ mod tests {
             "{text:?}"
         );
         assert!(text.contains("▰▱▱▱ 25%"), "{text:?}");
+    }
+
+    #[test]
+    fn a_footer_too_narrow_for_any_hint_fits_its_status() {
+        let line = status_bar(props(), &[("esc", "stop")], 36);
+        assert!(line.width() < 36, "{:?}", line.text());
+        assert!(!line.text().contains("esc"), "{:?}", line.text());
+        let narrower = status_bar(props(), &[("esc", "stop")], 28);
+        assert!(
+            narrower.text().ends_with("  Opus 4.7 · ▰▱▱▱ 25%"),
+            "{:?}",
+            narrower.text()
+        );
+        let tiny = status_bar(props(), &[("esc", "stop")], 10);
+        assert_eq!(tiny.text(), "    Opus…");
     }
 
     #[test]

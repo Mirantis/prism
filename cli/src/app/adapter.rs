@@ -53,8 +53,9 @@ pub struct Adapter {
     /// Events that arrived while history was loading. `None` while no load runs.
     held: Option<Vec<StreamEvent>>,
     sync_generation: u64,
-    /// Every conversation that is working, from the last welcome and the events since.
-    working: HashMap<String, TurnState>,
+    /// Every conversation that is working, from the last welcome and the events since,
+    /// as its last `turn` event: the state and the step.
+    working: HashMap<String, TurnEvent>,
 }
 
 impl Adapter {
@@ -118,17 +119,18 @@ impl Adapter {
     }
 
     fn turn_state(&self, thread_id: &str) -> Out {
-        Out::Turn(TurnEvent {
-            thread_id: thread_id.to_string(),
-            state: self
-                .working
+        Out::Turn(
+            self.working
                 .get(thread_id)
-                .copied()
-                .unwrap_or(TurnState::Idle),
-            outcome: None,
-            error: None,
-            step: None,
-        })
+                .cloned()
+                .unwrap_or_else(|| TurnEvent {
+                    thread_id: thread_id.to_string(),
+                    state: TurnState::Idle,
+                    outcome: None,
+                    error: None,
+                    step: None,
+                }),
+        )
     }
 
     /// Send a message under the id the caller drew it with. A message submitted
@@ -185,8 +187,8 @@ impl Adapter {
     fn on_welcome(&mut self, welcome: Welcome) -> Vec<Out> {
         let mut out = vec![Out::Status(None), Out::Welcome(welcome.you.clone())];
         self.working.clear();
-        for (thread, state) in &welcome.turns {
-            self.working.insert(thread.clone(), *state);
+        for turn in welcome.turns {
+            self.working.insert(turn.thread_id.clone(), turn);
         }
         let Some(thread_id) = self.thread_id.clone() else {
             return out;
@@ -219,7 +221,7 @@ impl Adapter {
                 if turn.state == TurnState::Idle {
                     self.working.remove(&turn.thread_id);
                 } else {
-                    self.working.insert(turn.thread_id.clone(), turn.state);
+                    self.working.insert(turn.thread_id.clone(), turn.clone());
                 }
                 if Some(&turn.thread_id) == self.thread_id.as_ref() {
                     out.push(Out::Turn(turn));
@@ -315,4 +317,41 @@ fn sign_in_outs(msg: &TuiMessage) -> Vec<Out> {
         out.push(Out::SignInEnded(ended));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::TurnStep;
+    use serde_json::json;
+
+    #[test]
+    fn a_welcome_restates_the_step_of_a_running_turn() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut adapter = Adapter::new(Arc::new(ApiClient::new("http://localhost:1")), tx);
+        adapter.adopt("t1");
+        let welcome = Welcome::parse(&json!({
+            "streamId": "s", "seq": 3, "resumed": true, "you": {},
+            "snapshot": { "turns": [
+                { "threadId": "t1", "state": "running", "step": { "index": 14, "tool": "web_search" } }
+            ] }
+        }))
+        .unwrap();
+        let outs = adapter.on_ws(WsEvent::Welcome(welcome));
+        let turn = outs
+            .into_iter()
+            .find_map(|o| match o {
+                Out::Turn(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(turn.state, TurnState::Running);
+        assert_eq!(
+            turn.step,
+            Some(TurnStep {
+                index: 14,
+                tool: "web_search".into()
+            })
+        );
+    }
 }

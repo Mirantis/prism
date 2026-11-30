@@ -30,6 +30,11 @@ async function prompt(text: string): Promise<void> {
   session.send(KEYS.ENTER);
 }
 
+async function cardOpens(): Promise<void> {
+  await expect.poll(() => session.screen(), { timeout: TURN_TIMEOUT_MS }).toMatch(/asks/);
+  await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/esc answer in chat/);
+}
+
 describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachScenario, AfterEachScenario, Scenario }) => {
   BeforeAllScenarios(async () => {
     env = await setupRuntime();
@@ -53,10 +58,17 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
           `with exactly two options, "${a}" and "${b}", in that order. Ask nothing else and do nothing else.`,
       );
     });
-    Then('the card opens in place of the composer', async () => {
-      await expect.poll(() => session.screen(), { timeout: TURN_TIMEOUT_MS }).toMatch(/asks/);
-      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/esc answer in chat/);
+    Then('the card opens in place of the composer', cardOpens);
+    When('I press Escape', () => {
+      session.send(KEYS.ESC);
     });
+    Then('the footer offers to answer the card', async () => {
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/tab answer/);
+    });
+    When('I press Tab', () => {
+      session.send(KEYS.TAB);
+    });
+    Then('the card opens again', cardOpens);
     When('I press 2', () => {
       session.send('2');
     });
