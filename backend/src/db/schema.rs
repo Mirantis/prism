@@ -330,6 +330,8 @@ diesel::table! {
         updated_at -> PrismaDateTime,
         #[sql_name = "completedAt"]
         completed_at -> Nullable<PrismaDateTime>,
+        #[sql_name = "searchScope"]
+        search_scope -> Nullable<Text>,
     }
 }
 

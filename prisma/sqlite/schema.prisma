@@ -491,6 +491,11 @@ model Goal {
   updatedAt   DateTime  @updatedAt
   completedAt DateTime?
 
+  // The conversations the goal's turns may search, kept from the run that started
+  // it: NULL = every conversation, `current` = only the goal's own, `channel:<id>` =
+  // that channel's conversations.
+  searchScope String?
+
   agentWorkspace AgentWorkspace     @relation(fields: [agentId], references: [id], onDelete: Cascade)
   thread         ConversationThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 

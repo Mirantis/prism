@@ -71,8 +71,8 @@ your voice chat included, searches every conversation, a run a channel started
 searches that channel's conversations (every Slack thread or Teams reply chain
 of it) and its own, and a voice meeting, a webhook run or a heartbeat run that
 channel messages triggered searches only its own conversation. A scheduled task
-searches no further than the run that scheduled it, and a run that edits a task
-narrows the task to what that run may search.
+or a goal searches no further than the run that scheduled or started it, and a
+run that edits a task narrows the task to what that run may search.
 
 ## Self-management
 

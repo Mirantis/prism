@@ -36,3 +36,9 @@ CREATE UNIQUE INDEX "message_search_entries_channelMessageId_key" ON "message_se
 -- CreateIndex
 CREATE INDEX "message_search_entries_threadId_createdAtMs_idx" ON "message_search_entries"("threadId", "createdAtMs");
 
+
+-- AlterTable
+ALTER TABLE "cron_tasks" ADD COLUMN "searchScope" TEXT;
+
+-- AlterTable
+ALTER TABLE "goals" ADD COLUMN "searchScope" TEXT;

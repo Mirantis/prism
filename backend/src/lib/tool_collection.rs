@@ -175,7 +175,8 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
     // the tools block has to be byte-identical from turn to turn for the prompt
     // cache. Memoized, so only a turn that beats boot to it pays anything.
     ensure_coding_agents_detected().await;
-    // Worked out before the cron tools, so a task this run schedules keeps it.
+    // Worked out before the cron and goal tools, so a task this run schedules or a
+    // goal it starts keeps it.
     let search_scope = conversation_search_scope(
         mode,
         input.heartbeat_triggered,
@@ -216,6 +217,7 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
         thread_id,
         origin_channel,
         origin_channel_id,
+        &search_scope,
     ));
     // A person is there to sign in only in chat.
     built_in_tools.extend(get_coding_agent_sign_in_tools(
@@ -549,7 +551,8 @@ fn omit(tools: ToolSet, names: &HashSet<&str>) -> ToolSet {
 /// conversation. `limit` (`CollectToolsInput::search_scope_limit`) narrows that
 /// further: a shared voice meeting, where anyone
 /// with the link can speak, reaches only its own conversation, and a scheduled
-/// task's run reaches no further than the run that created the task.
+/// task's run or a goal's turn reaches no further than the run that created the
+/// task or started the goal.
 async fn conversation_search_scope(
     mode: &str,
     heartbeat_triggered: bool,
@@ -783,6 +786,19 @@ mod tests {
             .unwrap(),
             SearchScope::Current
         );
+    }
+
+    #[tokio::test]
+    async fn a_goal_turn_from_a_meeting_searches_only_the_meetings_conversation() {
+        // A goal turn runs in the meeting's thread with a websocket origin; the scope
+        // the goal kept from the meeting is what holds it to that conversation.
+        let goal = |limit: SearchScope| async move {
+            conversation_search_scope("goal", false, None, ChannelName::Websocket, None, limit)
+                .await
+                .unwrap()
+        };
+        assert_eq!(goal(SearchScope::Current).await, SearchScope::Current);
+        assert_eq!(goal(SearchScope::All).await, SearchScope::All);
     }
 
     #[tokio::test]
