@@ -9,28 +9,38 @@
 //! unset, a decoy key goes to the Anthropic SDK so it never falls back to
 //! `ANTHROPIC_API_KEY` from the process environment.
 
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use futures::FutureExt;
 use indexmap::IndexSet;
+use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::ai::providers::anthropic::{AnthropicProviderSettings, create_anthropic};
-use crate::ai::{LanguageModel, with_llm_cache};
+use crate::ai::{
+    LanguageModel, LanguageModelMiddleware, LanguageModelV4CallOptions,
+    LanguageModelV4GenerateResult, WrapLanguageModelOptions, with_llm_cache, wrap_language_model,
+};
 use crate::config::{CONFIG, Config};
-use crate::lib::context_window::set_discovered_context_window;
+use crate::lib::context_window::{discovered_context_window, set_discovered_context_window};
 use crate::lib::llm_providers::llm_provider::{
     ANTHROPIC_THINKING_OFF, CacheTtl, ClassificationSamplingParams, LlmProvider, NO_CACHE_POINT,
     provider_options,
 };
 use crate::lib::log_redaction::err_json;
 use crate::lib::model_catalog::MIN_PLAUSIBLE_CONTEXT;
-use crate::{log_debug, log_info, log_warn};
+use crate::{log_info, log_warn};
 
 /// How long startup probes wait for `llama-server`.
 const PROBE_TIMEOUT_MS: u64 = 10_000;
+/// How long an on-demand `/props` probe waits after a successful turn.
+const LAZY_PROBE_TIMEOUT_MS: u64 = 2_000;
+/// Minimum interval between failed on-demand `/props` attempts for one model.
+const PROPS_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
 /// How many served model ids a startup warning names.
 const LISTED_MODELS: usize = 50;
 /// Decoy credential sent to the Anthropic SDK when `LLAMA_CPP_API_KEY` is unset,
@@ -45,6 +55,11 @@ static PROBE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .build()
         .expect("the llama-server probe client builds")
 });
+
+/// Earliest instant to retry on-demand `/props` discovery after a failed attempt,
+/// keyed by `(base_url, model_id)`.
+static PROPS_RETRY_AFTER: LazyLock<Mutex<HashMap<(String, String), Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Configured `LLAMA_CPP_API_KEY`, if non-empty.
 fn configured_api_key(config: &Config) -> Option<String> {
@@ -93,6 +108,91 @@ fn translate_disabled_thinking(mut args: Value, _betas: &IndexSet<String>) -> Va
     args
 }
 
+/// Discovers the model's context window from `/props` after a successful call
+/// when startup discovery has not populated it yet (for example when
+/// `llama-server` finished loading after Prism booted, or when a per-agent
+/// override selects another model).
+struct DiscoverContextWindow {
+    base_url: String,
+    api_key: Option<String>,
+    model_id: String,
+}
+
+#[async_trait]
+impl LanguageModelMiddleware for DiscoverContextWindow {
+    async fn wrap_generate(
+        &self,
+        params: LanguageModelV4CallOptions,
+        model: &Arc<dyn LanguageModel>,
+    ) -> anyhow::Result<LanguageModelV4GenerateResult> {
+        let result = model.do_generate(params).await?;
+        if CONFIG.context_window_tokens.is_none()
+            && discovered_context_window(&self.model_id).is_none()
+        {
+            let key = (self.base_url.clone(), self.model_id.clone());
+            let should_probe = {
+                let now = Instant::now();
+                let mut map = PROPS_RETRY_AFTER.lock();
+                match map.get(&key) {
+                    Some(&until) if now < until => false,
+                    _ => {
+                        map.insert(key.clone(), now + PROPS_RETRY_COOLDOWN);
+                        true
+                    }
+                }
+            };
+            if should_probe {
+                let response_model = result
+                    .response
+                    .as_ref()
+                    .and_then(|r| r.model_id.as_deref())
+                    .filter(|m| !m.is_empty());
+                let query_model = if self.model_id == DEFAULT_MODEL_ID {
+                    response_model.or(Some(self.model_id.as_str()))
+                } else {
+                    Some(self.model_id.as_str())
+                };
+                match read_server_context_window_with_fallback(
+                    &self.base_url,
+                    self.api_key.as_deref(),
+                    query_model,
+                    self.model_id == DEFAULT_MODEL_ID,
+                    LAZY_PROBE_TIMEOUT_MS,
+                )
+                .await
+                {
+                    Ok(Some(n_ctx)) => {
+                        set_discovered_context_window(&self.model_id, Some(n_ctx));
+                        if let Some(actual) = response_model
+                            && actual != self.model_id
+                        {
+                            set_discovered_context_window(actual, Some(n_ctx));
+                        }
+                        PROPS_RETRY_AFTER.lock().remove(&key);
+                        log_info!(
+                            json!({ "model": self.model_id, "contextWindowTokens": n_ctx }),
+                            "[llama-cpp] discovered llama-server context window"
+                        );
+                    }
+                    Ok(None) => {
+                        log_warn!(
+                            json!({ "model": self.model_id }),
+                            "[llama-cpp] llama-server /props reported no usable n_ctx; set CONTEXT_WINDOW_TOKENS to enable the context indicator"
+                        );
+                    }
+                    Err(err) => {
+                        log_warn!(
+                            json!({ "err": err_json(&err), "model": self.model_id }),
+                            "[llama-cpp] could not read llama-server /props; set CONTEXT_WINDOW_TOKENS to enable the context indicator"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+}
+
 pub fn create_llama_cpp_provider(base_url: &str) -> LlmProvider {
     create_llama_cpp_provider_for(&CONFIG, base_url)
 }
@@ -110,10 +210,20 @@ fn create_llama_cpp_provider_for(config: &Config, base_url: &str) -> LlmProvider
         ..Default::default()
     }));
 
+    let dispatch_base_url = base_url.to_string();
+    let dispatch_key = configured_api_key(config);
     let mut provider = LlmProvider::new(
         Arc::new(
             move |model_id: &str| -> anyhow::Result<Arc<dyn LanguageModel>> {
-                Ok(with_llm_cache(anthropic.language_model(model_id)))
+                let model = wrap_language_model(WrapLanguageModelOptions {
+                    model: anthropic.language_model(model_id),
+                    middleware: Arc::new(DiscoverContextWindow {
+                        base_url: dispatch_base_url.clone(),
+                        api_key: dispatch_key.clone(),
+                        model_id: model_id.to_string(),
+                    }),
+                });
+                Ok(with_llm_cache(model))
             },
         ),
         // llama-server reuses the KV cache per slot automatically; Anthropic
@@ -215,49 +325,62 @@ async fn probe_server(
         Err(err) => {
             log_warn!(
                 json!({ "err": err_json(&err) }),
-                "[Startup] could not read the llama-server model list; verify LLAMA_CPP_BASE_URL and that llama-server is running"
+                "[Startup] could not reach llama-server for model validation or context-window discovery; verify LLAMA_CPP_BASE_URL (context discovery will retry on requests)"
             );
             return;
         }
     };
 
     for (query_model, aliases) in context_window_probe_targets(&served, &checks) {
-        let fetched =
-            read_server_context_window(&base_url, api_key.as_deref(), query_model.as_deref()).await;
-        let n_ctx = match fetched {
-            Ok(Some(n_ctx)) => Some(n_ctx),
-            // Fall back to bare `/props` on single-model servers that reject a
-            // `model` query parameter.
-            Ok(None) | Err(_) if served.len() == 1 && query_model.is_some() => {
-                match read_server_context_window(&base_url, api_key.as_deref(), None).await {
-                    Ok(n_ctx) => n_ctx,
-                    Err(err) => {
-                        log_debug!(
-                            json!({ "err": err_json(&err) }),
-                            "[Startup] could not read llama-server /props; set CONTEXT_WINDOW_TOKENS to enable the context indicator"
-                        );
-                        None
-                    }
+        let fetched = read_server_context_window_with_fallback(
+            &base_url,
+            api_key.as_deref(),
+            query_model.as_deref(),
+            served.len() == 1,
+            PROBE_TIMEOUT_MS,
+        )
+        .await;
+        match fetched {
+            Ok(Some(n_ctx)) => {
+                for alias in &aliases {
+                    set_discovered_context_window(alias, Some(n_ctx));
                 }
-            }
-            Ok(None) => None,
-            Err(err) => {
-                log_debug!(
-                    json!({ "err": err_json(&err), "model": query_model }),
-                    "[Startup] could not read llama-server /props; set CONTEXT_WINDOW_TOKENS to enable the context indicator"
+                log_info!(
+                    json!({ "model": query_model, "contextWindowTokens": n_ctx }),
+                    "[Startup] discovered llama-server context window"
                 );
-                None
             }
-        };
-        if let Some(n_ctx) = n_ctx {
-            for alias in &aliases {
-                set_discovered_context_window(alias, Some(n_ctx));
+            Ok(None) => {
+                log_warn!(
+                    json!({ "model": query_model }),
+                    "[Startup] llama-server /props reported no usable n_ctx; set CONTEXT_WINDOW_TOKENS or wait for request-time discovery"
+                );
             }
-            log_info!(
-                json!({ "model": query_model, "contextWindowTokens": n_ctx }),
-                "[Startup] discovered llama-server context window"
-            );
+            Err(err) => {
+                log_warn!(
+                    json!({ "err": err_json(&err), "model": query_model }),
+                    "[Startup] could not read llama-server /props; context discovery will retry on requests (or set CONTEXT_WINDOW_TOKENS)"
+                );
+            }
         }
+    }
+}
+
+/// Read `/props` for `query_model`, falling back to bare `/props` when
+/// `allow_bare_fallback` is true (single-model servers that reject `?model=`).
+async fn read_server_context_window_with_fallback(
+    base_url: &str,
+    api_key: Option<&str>,
+    query_model: Option<&str>,
+    allow_bare_fallback: bool,
+    timeout_ms: u64,
+) -> anyhow::Result<Option<i64>> {
+    match read_server_context_window(base_url, api_key, query_model, timeout_ms).await {
+        Ok(Some(n_ctx)) => Ok(Some(n_ctx)),
+        Ok(None) | Err(_) if allow_bare_fallback && query_model.is_some() => {
+            read_server_context_window(base_url, api_key, None, timeout_ms).await
+        }
+        other => other,
     }
 }
 
@@ -292,11 +415,12 @@ async fn read_server_context_window(
     base_url: &str,
     api_key: Option<&str>,
     model_id: Option<&str>,
+    timeout_ms: u64,
 ) -> anyhow::Result<Option<i64>> {
     let url = props_url(base_url, model_id)?;
     let mut req = PROBE_CLIENT
         .get(url)
-        .timeout(Duration::from_millis(PROBE_TIMEOUT_MS));
+        .timeout(Duration::from_millis(timeout_ms));
     if let Some(key) = api_key {
         req = req.header("x-api-key", key);
     }
@@ -519,9 +643,10 @@ mod tests {
             r#"{"default_generation_settings":{"n_ctx":32768},"total_slots":1}"#,
         )
         .await;
-        let n_ctx = read_server_context_window(&base_url, None, Some("org/qwen3:Q4"))
-            .await
-            .unwrap();
+        let n_ctx =
+            read_server_context_window(&base_url, None, Some("org/qwen3:Q4"), PROBE_TIMEOUT_MS)
+                .await
+                .unwrap();
         assert_eq!(n_ctx, Some(32768));
         let raw = server.await.unwrap();
         assert!(
@@ -535,11 +660,83 @@ mod tests {
         let (base_url, _server) =
             serve_once("200 OK", r#"{"default_generation_settings":{"n_ctx":256}}"#).await;
         assert_eq!(
-            read_server_context_window(&base_url, None, None)
+            read_server_context_window(&base_url, None, None, PROBE_TIMEOUT_MS)
                 .await
                 .unwrap(),
             None
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn discovers_context_window_on_first_request_after_boot_probe_failed() {
+        clear_discovered_context_windows();
+        PROPS_RETRY_AFTER.lock().clear();
+
+        // Simulate a failed boot probe before llama-server starts listening.
+        probe_server(
+            "http://127.0.0.1:1/v1".to_string(),
+            None,
+            checks("default", "default"),
+        )
+        .await;
+        assert_eq!(discovered_context_window("default"), None);
+
+        // Once llama-server starts, the first successful turn discovers n_ctx
+        // via /props?model=<response.model>, and the second turn does not probe
+        // /props again.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!(
+            "http://127.0.0.1:{}/v1",
+            listener.local_addr().unwrap().port()
+        );
+        let server = tokio::spawn(async move {
+            let mut paths = Vec::new();
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let raw = read_http_request(&mut socket).await;
+                let path = raw
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                let body = match path.as_str() {
+                    "/v1/messages" => {
+                        r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"qwen3-32b","stop_reason":"end_turn","stop_sequence":null,"usage":{"cache_read_input_tokens":0,"input_tokens":10,"output_tokens":2}}"#
+                    }
+                    "/props?model=qwen3-32b" => {
+                        r#"{"default_generation_settings":{"n_ctx":32768}}"#
+                    }
+                    _ => r#"{"default_generation_settings":{"n_ctx":0}}"#,
+                };
+                paths.push(path);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            paths
+        });
+
+        let provider = create_llama_cpp_provider_for(&test_config(&[]), &base_url);
+        for _ in 0..2 {
+            let mut options = GenerateTextOptions::new(provider.model("default").unwrap());
+            options.prompt = Some(Prompt::Text("hi".into()));
+            options.max_retries = Some(0);
+            assert_eq!(generate_text(options).await.unwrap().text(), "ok");
+        }
+
+        let paths = server.await.unwrap();
+        assert_eq!(
+            paths,
+            ["/v1/messages", "/props?model=qwen3-32b", "/v1/messages"]
+        );
+        assert_eq!(discovered_context_window("default"), Some(32_768));
+        assert_eq!(discovered_context_window("qwen3-32b"), Some(32_768));
+        clear_discovered_context_windows();
+        PROPS_RETRY_AFTER.lock().clear();
     }
 
     #[tokio::test]
