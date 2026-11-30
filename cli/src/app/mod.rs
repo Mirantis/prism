@@ -295,6 +295,8 @@ impl App {
 
     fn path_suggestions(&self) -> Arc<Vec<PathSuggestion>> {
         if !self.attach_mode() {
+            // The next attach mode reads the directory again.
+            self.path_cache.take();
             return Arc::default();
         }
         let draft = &self.composer.value;

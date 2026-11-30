@@ -149,20 +149,10 @@ impl Bridge {
     /// Forward a conversation's messages from here on. With `replay` its whole
     /// history goes first; without, the client is taken to have the history.
     pub async fn attach(self: &Arc<Self>, thread_id: &str, replay: bool) -> Result<(), RpcError> {
-        let session = {
-            let mut sessions = self.sessions.lock().unwrap();
-            let turn = self.turn_of(thread_id);
-            // Registered before the read, so a message that arrives during it waits behind it.
-            sessions
-                .entry(thread_id.to_string())
-                .or_insert_with(|| Session::new(thread_id, turn))
-                .clone()
-        };
         let (done, wait) = oneshot::channel();
         let bridge = self.clone();
-        let s = session.clone();
         let thread = thread_id.to_string();
-        session.run(async move {
+        let job = async move |s: Arc<Session>| {
             let result = async {
                 let Some(history) = bridge.history(&thread, replay).await? else {
                     bridge.sessions.lock().unwrap().remove(&thread);
@@ -187,7 +177,17 @@ impl Bridge {
             }
             .await;
             let _ = done.send(result);
-        });
+        };
+        {
+            // The session is registered and its read queued under one lock, so a
+            // message that arrives during the read waits behind it.
+            let mut sessions = self.sessions.lock().unwrap();
+            let turn = self.turn_of(thread_id);
+            let session = sessions
+                .entry(thread_id.to_string())
+                .or_insert_with(|| Session::new(thread_id, turn));
+            session.run(job(session.clone()));
+        }
         wait.await
             .unwrap_or_else(|_| Err(RpcError::internal("the session closed")))
     }
