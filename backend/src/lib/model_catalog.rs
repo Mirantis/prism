@@ -175,8 +175,7 @@ pub const REGISTRY_PROVIDERS: [(&str, &str); 5] = [
 /// the Claude-serving vendors only Claude models reach `invoke_stream()`, and
 /// azure's registry entry lists plenty of GPT models that would be noise in that
 /// bucket — while the `openai` bucket exists precisely for GPT (and
-/// o-series/codex) ids and `google` exists for Gemini ids (used by OpenRouter
-/// and the Antigravity CLI coding agent).
+/// o-series/codex) ids and `google` for Gemini ids (used by OpenRouter).
 static CLAUDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)claude|fable|mythos").unwrap());
 static OPENAI_FAMILY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^gpt|^o\d|^codex").unwrap());

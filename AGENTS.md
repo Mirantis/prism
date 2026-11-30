@@ -66,10 +66,6 @@ to clear.
   Codex runs every task with `sandbox_mode="danger-full-access"`
   and `approval_policy="never"`, since its sandbox cannot start in an unprivileged
   container; a Codex plan task is read-only by `PLAN_ONLY_INSTRUCTION` alone.
-  Antigravity CLI (`agy`) runs an edit task with `--dangerously-skip-permissions`,
-  since headless `accept-edits` denies every shell command when stdin is closed
-  and `--mode auto` is unavailable on accounts without it; an `agy` plan task
-  runs in `--mode plan` with `PLAN_ONLY_INSTRUCTION`.
   A refusal the CLI reports reaches the task result as `refusals`, and a task that
   otherwise finished reports `stopReason: "refused"`. `TOOL_RISK_GATE_MODE` checks
   the `coding_agent` call alone; an operator refuses more with deny rules in Claude
@@ -1362,13 +1358,7 @@ frontmatter with required `name` + `description`, optional `scripts/`/
   the CLI. Claude Code and Codex get a runtime-owned home inside the data dir
   (`<DATA>/.claude/skills` and `<DATA>/.codex/skills` → `<DATA>/skills`),
   leaving the user's real `~/.claude` and `~/.codex` untouched (and leaving an
-  operator-set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` untouched). Antigravity CLI
-  (`agy`) has no setting to relocate `~/.gemini` away from `$HOME`, so its
-  `prepare_home()` writes `<home>/.gemini/config/skills.json` pointing at
-  `<DATA>/skills` only when that manifest does not exist yet (and
-  `<home>/.gemini/config/skills` does not already point at `<DATA>/skills`),
-  leaving any user-owned `~/.gemini/config/skills` directory/symlink and any
-  existing `skills.json` untouched.
+  operator-set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` untouched).
 - **Progressive disclosure.** `skill_catalog_service` (mtime-cached) parses only
   `name` + `description` for the `# Skills` system-prompt section; the `skill`
   tool (`backend/src/tools/skills/mod.rs`) loads a skill's full `SKILL.md` body on
