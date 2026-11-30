@@ -8,7 +8,7 @@ use crate::api::{opt_s, s};
 
 use crate::term::input::KeyEvent;
 use crate::term::style::Style;
-use crate::term::text::{Line, Span, js_len, js_slice_to, str_width, wrap_lines};
+use crate::term::text::{Line, Span, hang, js_len, js_slice_to, str_width, wrap_lines};
 use crate::term::theme::{self, theme};
 use crate::ui::text_input::{Edit, TextInput};
 use crate::ui::tool_call::fit;
@@ -47,7 +47,9 @@ impl Card {
     }
 }
 
-/// The message's `question_card` block.
+/// The message's `question_card` block. A card with no question, or with a question
+/// that has no option and takes no typed answer, cannot be answered here, so its
+/// message shows its `content`: the messages API stores blocks as a client sent them.
 pub fn card_of(message: &crate::protocol::TuiMessage) -> Option<Card> {
     let block = message
         .blocks
@@ -82,7 +84,14 @@ pub fn card_of(message: &crate::protocol::TuiMessage) -> Option<Card> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         })
-        .collect();
+        .collect::<Vec<Question>>();
+    if questions.is_empty()
+        || questions
+            .iter()
+            .any(|q| q.options.is_empty() && !q.allow_other)
+    {
+        return None;
+    }
     let answers = block
         .get("answers")
         .and_then(Value::as_array)
@@ -405,7 +414,7 @@ impl QuestionPanel {
                 }
                 text.push(Span::new(tag, theme::ok()));
             }
-            for line in hung(lead, text, inner) {
+            for line in hang(&text, lead.to_vec(), Vec::new(), inner) {
                 body.push((line, selected));
             }
         }
@@ -414,15 +423,19 @@ impl QuestionPanel {
             let typed = &self.other[self.question];
             let mut text = Line::new();
             if self.typing {
-                text.push(Span::plain(typed.value.clone()));
-                text.push(Span::new(" ", Style::new().inverse()));
+                text = typed.line(true, true);
             } else if typed.value.is_empty() {
                 text.push(Span::new("Something else…", bold_if(selected)));
                 text.push(Span::new("  type your own answer", theme::dim()));
             } else {
                 text.push(Span::new(typed.value.clone(), Style::new().bold()));
             }
-            for line in hung(option_lead(selected, row), text, inner) {
+            for line in hang(
+                &text,
+                option_lead(selected, row).to_vec(),
+                Vec::new(),
+                inner,
+            ) {
                 body.push((line, selected && !self.typing));
             }
         }
@@ -483,24 +496,6 @@ fn option_lead(selected: bool, row: usize) -> [Span; 2] {
         Span::new(if selected { "▸" } else { " " }, theme::accent().bold()),
         Span::new(format!(" {} ", row + 1), theme::dim()),
     ]
-}
-
-/// `text` wrapped to `width` after `lead`, each later row lined up under the text.
-fn hung(lead: [Span; 2], text: Line, width: usize) -> Vec<Line> {
-    let indent = lead.iter().map(|s| str_width(&s.text)).sum::<usize>();
-    wrap_lines(&[text], width.saturating_sub(indent).max(1))
-        .into_iter()
-        .enumerate()
-        .map(|(i, row)| {
-            let mut line = if i == 0 {
-                Line::from_spans(lead.to_vec())
-            } else {
-                Line::plain(" ".repeat(indent))
-            };
-            line.append(row);
-            line
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -606,6 +601,42 @@ mod tests {
                 json!({ "answers": [{ "options": [], "other": "abcde" }, { "options": [0] }] })
             )
         );
+    }
+
+    #[test]
+    fn the_typed_answer_shows_its_cursor_where_it_is() {
+        let mut panel = QuestionPanel::new(card());
+        panel.handle_key(&key("3"));
+        panel.handle_key(&key("abc"));
+        panel.handle_key(&key("\x1b[D"));
+        let line = panel
+            .view("Atlas", 60)
+            .into_iter()
+            .find(|l| l.text().contains("abc"))
+            .unwrap();
+        let cursor: Vec<&str> = line
+            .spans
+            .iter()
+            .filter(|s| s.style.inverse)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(cursor, ["c"]);
+    }
+
+    #[test]
+    fn a_card_that_cannot_be_answered_is_left_to_the_text() {
+        let of = |questions: Value| {
+            card_of(
+                &crate::protocol::coerce_message(&json!({
+                    "id": "m", "role": "AGENT", "content": "q",
+                    "blocks": [{ "type": "question_card", "id": "c", "status": "waiting", "questions": questions }]
+                }))
+                .unwrap(),
+            )
+        };
+        assert!(of(json!([])).is_none());
+        assert!(of(json!([{ "text": "Why?", "options": [] }])).is_none());
+        assert!(of(json!([{ "text": "Why?", "options": [], "allowOther": true }])).is_some());
     }
 
     #[test]

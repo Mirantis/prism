@@ -43,7 +43,7 @@ use crate::term::renderer::Renderer;
 use crate::term::terminal::{self, Reader, TermInput};
 use crate::transcript::{ChatEntry, append_local, mark_failed, upsert_message, with_history};
 use crate::ui::logo::LogoImage;
-use crate::ui::message_list::{RowCache, TURN_END, TURN_FAILED};
+use crate::ui::message_list::{RowCache, TURN_END, TURN_FAILED, is_turn_marker};
 use crate::ui::question_card::{Card, QuestionPanel, card_of};
 use crate::ui::render_cache::{ImageStore, MarkdownCache};
 use crate::ui::spinner::{INTERVAL_MS, clock};
@@ -139,6 +139,8 @@ pub struct App {
     offered_cards: std::collections::HashSet<String>,
     /// The generated UI whose buttons have the keyboard, and the button it is on.
     ui_focus: Option<(String, usize)>,
+    /// The generated UIs pressed here, whose pressed state has not arrived yet.
+    pressed_uis: std::collections::HashSet<String>,
 
     logo: LogoImage,
     /// The working folder as the welcome card names it, read once.
@@ -187,6 +189,15 @@ fn calls_after(entries: &[ChatEntry], from: Option<&str>) -> usize {
         .filter(|e| e.message.role == Role::Agent)
         .map(|e| e.message.tool_calls.as_array().map_or(0, Vec::len))
         .sum()
+}
+
+/// What `/copy` copies: the newest message, past the lines that end a turn.
+fn last_message_content(entries: &[ChatEntry]) -> Option<String> {
+    entries
+        .iter()
+        .rev()
+        .find(|e| !is_turn_marker(&e.message))
+        .map(|e| e.message.content.clone())
 }
 
 impl App {
@@ -249,6 +260,7 @@ impl App {
             question: None,
             offered_cards: std::collections::HashSet::new(),
             ui_focus: None,
+            pressed_uis: std::collections::HashSet::new(),
             logo: LogoImage::new(),
             folder: std::env::current_dir()
                 .map(|d| {
@@ -645,6 +657,10 @@ impl App {
             AppEvent::SpinnerTick => self.spinner_frame = self.spinner_frame.wrapping_add(1),
             AppEvent::Life(report) => {
                 self.life = report;
+            }
+            AppEvent::PressFailed { ui_id, error } => {
+                self.pressed_uis.remove(&ui_id);
+                self.append_system(&format!("The button press was not sent: {error}"));
             }
             AppEvent::CardAnswered { card_id, error } => {
                 if let Some(error) = error {
@@ -1058,6 +1074,20 @@ mod tests {
             local: false,
             failed: None,
         }
+    }
+
+    #[test]
+    fn copy_takes_the_reply_not_the_line_that_ends_its_turn() {
+        let mut end = entry("end", "SYSTEM", 0);
+        end.message.content = "Worked 11s · 2 tool calls".into();
+        end.message.triggered_by = TURN_END.into();
+        let mut reply = entry("r", "AGENT", 0);
+        reply.message.content = "Here is the plan.".into();
+        let entries = vec![entry("ask", "USER", 0), reply, end];
+        assert_eq!(
+            last_message_content(&entries).as_deref(),
+            Some("Here is the plan.")
+        );
     }
 
     #[test]

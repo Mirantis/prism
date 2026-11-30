@@ -160,7 +160,8 @@ impl TextInput {
     }
 
     /// The field's text: with a block cursor when it has focus.
-    fn line(&self, focused: bool, show_cursor: bool) -> Line {
+    /// The value as one line, with the cursor where it is when focused.
+    pub fn line(&self, focused: bool, show_cursor: bool) -> Line {
         let shown = self.shown();
         if !(show_cursor && focused) {
             return Line::plain(shown.iter().collect::<String>());

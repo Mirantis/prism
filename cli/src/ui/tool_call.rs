@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use crate::term::style::Style;
-use crate::term::text::{Line, Span, js_len, js_slice_to, str_width, wrap_lines};
+use crate::term::text::{self, Line, Span, js_len, js_slice_to, str_width};
 use crate::term::theme;
 
 /// A stored tool call: `{ tool, input, output, success, truncated }`.
@@ -302,16 +302,7 @@ impl ToolCall {
 
 /// `spans` wrapped to `width` after `lead`, each later row after `rest`.
 fn hang(lead: Span, rest: Span, spans: Vec<Span>, width: usize) -> Vec<Line> {
-    let room = width.saturating_sub(str_width(&lead.text)).max(1);
-    wrap_lines(&[Line::from_spans(spans)], room)
-        .into_iter()
-        .enumerate()
-        .map(|(i, row)| {
-            let mut line = Line::from_spans(vec![if i == 0 { lead.clone() } else { rest.clone() }]);
-            line.append(row);
-            line
-        })
-        .collect()
+    text::hang(&Line::from_spans(spans), vec![lead], vec![rest], width)
 }
 
 /// `n unit`, with an s when `n` is not one.
@@ -326,10 +317,25 @@ fn cap(s: &str, max: usize) -> String {
     format!("{}…", js_slice_to(s, max))
 }
 
-/// `text` cut with an ellipsis to fit `width` columns.
+/// `text` cut with an ellipsis to fit `width` columns, its tabs expanded to the
+/// 8-column stops the terminal would move them to.
 pub fn fit(text: &str, width: usize) -> String {
+    let expanded;
+    let text = if text.contains('\t') {
+        expanded = text::expand_tabs(&Line::plain(text))
+            .spans
+            .into_iter()
+            .map(|s| s.text)
+            .collect::<String>();
+        expanded.as_str()
+    } else {
+        text
+    };
     if str_width(text) <= width {
         return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
     }
     let mut out = String::new();
     let mut used = 0;
@@ -471,5 +477,8 @@ mod tests {
     fn fits_text_with_an_ellipsis() {
         assert_eq!(fit("abcdef", 4), "abc…");
         assert_eq!(fit("abc", 4), "abc");
+        assert_eq!(fit("abc", 0), "");
+        assert_eq!(fit("a\tb", 20), "a       b");
+        assert_eq!(fit("a\tbcdef", 6), "a    …");
     }
 }

@@ -66,6 +66,11 @@ pub enum AppEvent {
     SpinnerTick,
     /// What the agent runs on its own, read from the runtime.
     Life(LifeReport),
+    /// A generated UI's button press was refused, with why.
+    PressFailed {
+        ui_id: String,
+        error: String,
+    },
     /// A question card's answers were posted; `Some` holds why they were not taken.
     CardAnswered {
         card_id: String,
