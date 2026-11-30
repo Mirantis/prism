@@ -247,3 +247,90 @@ async fn refuses_to_remove_a_directory_prism_did_not_open() {
     ));
     assert!(Path::new(&root).join(".git").exists());
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn counts_untracked_files_that_the_status_settings_hide() {
+    let (_dir, root) = repo();
+    git_in(
+        Path::new(&root),
+        &["config", "status.showUntrackedFiles", "no"],
+    );
+    let worktree = open_worktree(&root, "hidden").await.unwrap();
+    std::fs::write(Path::new(&worktree.path).join("draft.txt"), "").unwrap();
+
+    match remove_worktree(&worktree.path, false).await {
+        Err(WorktreeError::Changed(changes)) => assert_eq!(
+            changes,
+            WorktreeChanges {
+                uncommitted_files: 1,
+                new_commits: 0
+            }
+        ),
+        other => panic!("expected Changed, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_branch_from_origin_head_has_no_upstream() {
+    let (_dir, root) = repo();
+    let root_path = Path::new(&root);
+    git_in(root_path, &["remote", "add", "origin", &root]);
+    git_in(root_path, &["fetch", "-q", "origin"]);
+    git_in(root_path, &["remote", "set-head", "origin", "-a"]);
+
+    let worktree = open_worktree(&root, "untracked").await.unwrap();
+    let upstream = std::process::Command::new("git")
+        .args(["config", "--get", "branch.worktree-untracked.merge"])
+        .current_dir(&worktree.path)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&upstream.stdout), "");
+    assert_eq!(
+        git_in(Path::new(&worktree.path), &["rev-parse", "HEAD"]),
+        git_in(root_path, &["rev-parse", "origin/HEAD"])
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn opens_a_worktree_again_after_its_directory_was_deleted() {
+    let (_dir, root) = repo();
+    let first = open_worktree(&root, "deleted").await.unwrap();
+    std::fs::remove_dir_all(&first.path).unwrap();
+
+    let second = open_worktree(&root, "deleted").await.unwrap();
+    assert_eq!(second, first);
+    let path = Path::new(&second.path);
+    assert_eq!(
+        git_in(path, &["branch", "--show-current"]).trim(),
+        "worktree-deleted"
+    );
+    assert!(path.join(".env").exists());
+}
+
+#[test]
+fn lists_the_worktrees_git_can_prune() {
+    let porcelain = "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\n\
+        worktree /repo/.prism/worktrees/gone\nHEAD def\nbranch refs/heads/worktree-gone\n\
+        prunable gitdir file points to non-existent location\n\n\
+        worktree /repo/.prism/worktrees/here\nHEAD def\ndetached\n";
+    assert_eq!(
+        listed_worktrees(porcelain),
+        vec![
+            Listed {
+                path: "/repo".into(),
+                prunable: false
+            },
+            Listed {
+                path: "/repo/.prism/worktrees/gone".into(),
+                prunable: true
+            },
+            Listed {
+                path: "/repo/.prism/worktrees/here".into(),
+                prunable: false
+            },
+        ]
+    );
+}

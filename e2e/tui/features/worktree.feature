@@ -39,6 +39,17 @@ Feature: Work in a git worktree
     Then the first CLI prints that another session uses the worktree and exits with code 0
     And the worktree e2e-two still holds the new file
 
+  Scenario: A worktree another session opens while the exit question waits is kept
+    Given a git repository whose .worktreeinclude names its gitignored .env
+    When I start prism with --worktree e2e-late in the repository
+    And I add a new file to the worktree e2e-late
+    And I press Ctrl+C
+    Then the CLI names the change and asks whether to remove the worktree e2e-late
+    When I start a second prism with --worktree e2e-late in the repository
+    And I answer yes in the first session
+    Then the first CLI prints that another session uses the worktree e2e-late and exits with code 0
+    And the worktree e2e-late still holds the new file
+
   Scenario: A new worktree is removed when --continue finds no conversation
     Given a git repository whose .worktreeinclude names its gitignored .env
     When I start prism with --worktree e2e-continue --continue in the repository

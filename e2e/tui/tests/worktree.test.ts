@@ -183,6 +183,34 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, AfterEachScen
     });
   });
 
+  Scenario('A worktree another session opens while the exit question waits is kept', ({ Given, When, Then, And }) => {
+    Given('a git repository whose .worktreeinclude names its gitignored .env', givenRepository);
+    When('I start prism with --worktree e2e-late in the repository', () => startInWorktree('e2e-late'));
+    And('I add a new file to the worktree e2e-late', () => {
+      writeFileSync(join(worktreePath('e2e-late'), 'draft.txt'), 'work in progress\n');
+    });
+    And('I press Ctrl+C', () => {
+      session.send(KEYS.CTRL_C);
+    });
+    Then('the CLI names the change and asks whether to remove the worktree e2e-late', async () => {
+      await session.waitForFrame(/Remove worktree .*e2e-late and branch worktree-e2e-late\? \[y\/N\]/, 20_000);
+    });
+    When('I start a second prism with --worktree e2e-late in the repository', async () => {
+      second = startPrism({ env: env.prismEnv, runtime: env.runtime, cwd: repo, args: ['--worktree', 'e2e-late'] });
+      await second.waitForFrame(/Prism/, BOOT_FRAME_TIMEOUT_MS);
+    });
+    And('I answer yes in the first session', () => {
+      session.send(`y${KEYS.ENTER}`);
+    });
+    Then('the first CLI prints that another session uses the worktree e2e-late and exits with code 0', async () => {
+      await session.waitForFrame(/Kept worktree .*e2e-late on branch worktree-e2e-late: another prism session is using it\./, 20_000);
+      expect(await session.waitForExit(20_000)).toBe(0);
+    });
+    And('the worktree e2e-late still holds the new file', () => {
+      expect(readFileSync(join(worktreePath('e2e-late'), 'draft.txt'), 'utf8')).toBe('work in progress\n');
+    });
+  });
+
   Scenario('A new worktree is removed when --continue finds no conversation', ({ Given, When, Then, And }) => {
     Given('a git repository whose .worktreeinclude names its gitignored .env', givenRepository);
     When('I start prism with --worktree e2e-continue --continue in the repository', () => {

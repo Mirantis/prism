@@ -1,6 +1,6 @@
 //! The git worktrees `prism --worktree` opens: `<repo>/.prism/worktrees/<name>` on
 //! branch `worktree-<name>`, created from `origin/HEAD` (else the launch directory's
-//! `HEAD`) and reused when it already exists. Every git command runs in the execution environment that serves
+//! `HEAD`) with no upstream, and reused when it already exists. Every git command runs in the execution environment that serves
 //! the repository, as the thread's own shell does.
 
 use indexmap::IndexMap;
@@ -127,7 +127,7 @@ async fn remove(path: &str, discard_changes: bool) -> Result<(), WorktreeError> 
     let repo = main_worktree(path).await?;
     let name = path.rsplit('/').next().unwrap_or_default();
     let listed = registered_worktrees(&repo).await?;
-    if path != worktree_path(&repo, name) || !listed.iter().any(|p| p == path) {
+    if path != worktree_path(&repo, name) || !listed.iter().any(|w| w.path == path) {
         return Err(WorktreeError::NotAPrismWorktree(path.to_string()));
     }
     let branch = format!("{BRANCH_PREFIX}{name}");
@@ -168,7 +168,11 @@ async fn open(cwd: &str, name: &str) -> Result<Worktree, WorktreeError> {
         branch: branch.clone(),
         created,
     };
-    if registered_worktrees(&repo).await?.contains(&path) {
+    let registered = registered_worktrees(&repo)
+        .await?
+        .into_iter()
+        .find(|w| w.path == path);
+    if registered.as_ref().is_some_and(|w| !w.prunable) {
         return Ok(worktree(false));
     }
 
@@ -185,13 +189,22 @@ async fn open(cwd: &str, name: &str) -> Result<Worktree, WorktreeError> {
     .await
     .exit_code
         == Some(0);
-    let add = if has_branch {
-        git(&repo, &["worktree", "add", &path, &branch]).await
+    let mut add = vec!["worktree", "add"];
+    // A worktree whose directory was deleted is still registered, and git adds it
+    // again only with `--force`.
+    if registered.is_some() {
+        add.push("--force");
+    }
+    let base;
+    if has_branch {
+        add.extend([path.as_str(), branch.as_str()]);
     } else {
-        let base = base_commit(&repo, cwd).await?;
-        git(&repo, &["worktree", "add", "-b", &branch, &path, &base]).await
-    };
-    succeeded(add)?;
+        base = base_commit(&repo, cwd).await?;
+        // Without `--no-track`, a branch from `origin/HEAD` would push to and pull from
+        // the default branch.
+        add.extend(["--no-track", "-b", &branch, &path, &base]);
+    }
+    succeeded(git(&repo, &add).await)?;
     // A worktree without its files is not reused: the next launch creates it again.
     if let Err(err) = copy_included_files(&repo, &path).await {
         let _ = git(&repo, &["worktree", "remove", "--force", &path]).await;
@@ -243,23 +256,41 @@ async fn main_worktree(dir: &str) -> Result<String, WorktreeError> {
     if run.exit_code != Some(0) {
         return Err(WorktreeError::NotAGitRepository(dir.to_string()));
     }
-    listed_paths(&run.stdout)
+    listed_worktrees(&run.stdout)
         .into_iter()
         .next()
+        .map(|w| w.path)
         .ok_or_else(|| WorktreeError::NotAGitRepository(dir.to_string()))
 }
 
-async fn registered_worktrees(repo: &str) -> Result<Vec<String>, WorktreeError> {
-    let run = succeeded(git(repo, &["worktree", "list", "--porcelain"]).await)?;
-    Ok(listed_paths(&run))
+/// A worktree that `git worktree list` names.
+#[derive(Debug, PartialEq, Eq)]
+struct Listed {
+    path: String,
+    /// Its directory is gone, but git still has it registered.
+    prunable: bool,
 }
 
-fn listed_paths(porcelain: &str) -> Vec<String> {
-    porcelain
-        .lines()
-        .filter_map(|line| line.strip_prefix("worktree "))
-        .map(str::to_string)
-        .collect()
+async fn registered_worktrees(repo: &str) -> Result<Vec<Listed>, WorktreeError> {
+    let run = succeeded(git(repo, &["worktree", "list", "--porcelain"]).await)?;
+    Ok(listed_worktrees(&run))
+}
+
+fn listed_worktrees(porcelain: &str) -> Vec<Listed> {
+    let mut listed: Vec<Listed> = Vec::new();
+    for line in porcelain.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            listed.push(Listed {
+                path: path.to_string(),
+                prunable: false,
+            });
+        } else if line.starts_with("prunable")
+            && let Some(last) = listed.last_mut()
+        {
+            last.prunable = true;
+        }
+    }
+    listed
 }
 
 /// Keep the worktrees out of the main worktree's `git status`, in the repository's
@@ -312,7 +343,20 @@ async fn copy_included_files(repo: &str, worktree: &str) -> Result<(), WorktreeE
 }
 
 async fn worktree_changes(path: &str, branch: &str) -> Result<WorktreeChanges, WorktreeError> {
-    let status = succeeded(git(path, &["status", "--porcelain"]).await)?;
+    // Explicit, so a `status.showUntrackedFiles=no` or a submodule setting cannot hide
+    // a file the removal would delete.
+    let status = succeeded(
+        git(
+            path,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+            ],
+        )
+        .await,
+    )?;
     // From both refs: the branch keeps its commits when `HEAD` has moved off it.
     let commits = succeeded(
         git(
