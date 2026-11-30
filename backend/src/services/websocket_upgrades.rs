@@ -87,6 +87,18 @@ pub fn joined_header(headers: &http::HeaderMap, name: http::header::HeaderName) 
     (!values.is_empty()).then(|| values.join(", "))
 }
 
+/// The first subprotocol a handshake offers, for the switching-protocols response to
+/// name, as Node's `ws` chooses. A browser fails a handshake that offered a subprotocol
+/// and got none back. The sandbox ingress removes its bearer entry before the request
+/// arrives.
+pub fn first_offered_protocol(headers: &http::HeaderMap) -> Option<String> {
+    joined_header(headers, http::header::SEC_WEBSOCKET_PROTOCOL)?
+        .split(',')
+        .map(str::trim)
+        .find(|protocol| !protocol.is_empty())
+        .map(str::to_string)
+}
+
 /// Serve WebSocket upgrades on `path` with `handler`.
 ///
 /// The first call starts dispatching upgrades. Registering a path twice replaces
@@ -120,4 +132,38 @@ pub async fn upgrade_middleware(req: Request, next: Next) -> Response {
         .unwrap_or_default();
     crate::log_debug!("Refused a WebSocket upgrade to {}", url);
     refuse(http::StatusCode::BAD_REQUEST)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_the_first_non_empty_subprotocol_across_every_header_line() {
+        let cases: &[(&[&str], Option<&str>)] = &[
+            (&[], None),
+            (&["app-v1"], Some("app-v1")),
+            (&["app-v2, app-v1"], Some("app-v2")),
+            (&["app-v2,app-v1"], Some("app-v2")),
+            (&[", app-v1"], Some("app-v1")),
+            (&["app-v1,"], Some("app-v1")),
+            (&[" , ,"], None),
+            (&["app-v2", "app-v1"], Some("app-v2")),
+            (&["", "app-v1"], Some("app-v1")),
+        ];
+        for (lines, expected) in cases {
+            let mut headers = http::HeaderMap::new();
+            for line in *lines {
+                headers.append(
+                    http::header::SEC_WEBSOCKET_PROTOCOL,
+                    http::HeaderValue::from_str(line).unwrap(),
+                );
+            }
+            assert_eq!(
+                first_offered_protocol(&headers).as_deref(),
+                *expected,
+                "{lines:?}"
+            );
+        }
+    }
 }

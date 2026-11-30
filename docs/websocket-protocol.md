@@ -32,7 +32,8 @@ binary frames. A frame is at most 1 MB.
 
 ## Connecting
 
-1. Open the socket.
+1. Open the socket. If you offer subprotocols in `Sec-WebSocket-Protocol`, the
+   runtime answers with the first one you offer.
 2. Send `hello` as the first frame, within 5 seconds:
 
    ```json
