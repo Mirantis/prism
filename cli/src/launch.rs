@@ -81,7 +81,7 @@ pub async fn until_answered<T, F: Future<Output = Option<T>>>(
 }
 
 /// `f`, run on its first call only: one wait notice for a launch that asks several questions.
-fn once(mut f: impl FnMut()) -> impl FnMut() {
+pub fn once(mut f: impl FnMut()) -> impl FnMut() {
     let mut called = false;
     move || {
         if !called {

@@ -104,7 +104,7 @@ fn api_routes() -> Router {
         // Thread and message routes: /threads, /latest-thread and /messages.
         .merge(routes::threads::router())
         .merge(routes::messages::router())
-        // Git worktrees for `prism --worktree` (/worktrees).
+        // Git worktrees for `prism --worktree` (/agents/worktrees).
         .merge(routes::worktrees::router())
 }
 

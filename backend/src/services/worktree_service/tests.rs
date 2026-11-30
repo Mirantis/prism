@@ -51,7 +51,7 @@ fn repo() -> (tempfile::TempDir, String) {
 #[serial_test::serial]
 async fn opens_a_worktree_with_the_included_ignored_files() {
     let (_dir, root) = repo();
-    let worktree = open_worktree(&root, Some("feature")).await.unwrap();
+    let worktree = open_worktree(&root, "feature").await.unwrap();
 
     let path = format!("{root}/.prism/worktrees/feature");
     assert_eq!(
@@ -82,8 +82,8 @@ async fn opens_a_worktree_with_the_included_ignored_files() {
 #[serial_test::serial]
 async fn opens_the_same_worktree_again_from_inside_it() {
     let (_dir, root) = repo();
-    let first = open_worktree(&root, Some("again")).await.unwrap();
-    let second = open_worktree(&first.path, Some("again")).await.unwrap();
+    let first = open_worktree(&root, "again").await.unwrap();
+    let second = open_worktree(&first.path, "again").await.unwrap();
     assert_eq!(
         second,
         Worktree {
@@ -95,11 +95,57 @@ async fn opens_the_same_worktree_again_from_inside_it() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn generates_a_name_when_none_is_given() {
+async fn starts_from_the_launch_directorys_commit_without_origin_head() {
     let (_dir, root) = repo();
-    let worktree = open_worktree(&root, None).await.unwrap();
-    assert_eq!(worktree.name.len(), 8);
-    assert_eq!(worktree.branch, format!("worktree-{}", worktree.name));
+    let root_path = Path::new(&root);
+    let first = git_in(root_path, &["rev-parse", "HEAD"]);
+    std::fs::write(root_path.join("second.txt"), "").unwrap();
+    git_in(root_path, &["add", "second.txt"]);
+    git_in(root_path, &["commit", "-q", "-m", "second"]);
+    let linked = format!("{root}-linked");
+    git_in(
+        root_path,
+        &["worktree", "add", "-q", "--detach", &linked, "HEAD~1"],
+    );
+
+    let worktree = open_worktree(&linked, "from-linked").await.unwrap();
+    assert_eq!(
+        git_in(Path::new(&worktree.path), &["rev-parse", "HEAD"]),
+        first
+    );
+    std::fs::remove_dir_all(&linked).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[serial_test::serial]
+async fn removes_the_new_worktree_when_the_copy_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_dir, root) = repo();
+    let include = Path::new(&root).join(".worktreeinclude");
+    std::fs::set_permissions(&include, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(matches!(
+        open_worktree(&root, "unreadable").await,
+        Err(WorktreeError::Git(_))
+    ));
+    assert!(
+        !Path::new(&root)
+            .join(".prism/worktrees/unreadable")
+            .exists()
+    );
+    assert_eq!(
+        git_in(
+            Path::new(&root),
+            &["branch", "--list", "worktree-unreadable"]
+        ),
+        ""
+    );
+
+    std::fs::set_permissions(&include, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let worktree = open_worktree(&root, "unreadable").await.unwrap();
+    assert!(worktree.created);
+    assert!(Path::new(&worktree.path).join(".env").exists());
 }
 
 #[tokio::test]
@@ -108,7 +154,7 @@ async fn refuses_a_bad_name_and_a_directory_outside_git() {
     let (_dir, root) = repo();
     for name in ["../escape", "-flag", "a/b", ""] {
         assert!(matches!(
-            open_worktree(&root, Some(name)).await,
+            open_worktree(&root, name).await,
             Err(WorktreeError::InvalidName)
         ));
     }
@@ -118,7 +164,7 @@ async fn refuses_a_bad_name_and_a_directory_outside_git() {
         .unwrap();
     let plain = plain.path().to_string_lossy().into_owned();
     assert!(matches!(
-        open_worktree(&plain, Some("x")).await,
+        open_worktree(&plain, "x").await,
         Err(WorktreeError::NotAGitRepository(_))
     ));
 }
@@ -127,7 +173,7 @@ async fn refuses_a_bad_name_and_a_directory_outside_git() {
 #[serial_test::serial]
 async fn removes_an_unchanged_worktree_and_its_branch() {
     let (_dir, root) = repo();
-    let worktree = open_worktree(&root, Some("clean")).await.unwrap();
+    let worktree = open_worktree(&root, "clean").await.unwrap();
     remove_worktree(&worktree.path, false).await.unwrap();
     assert!(!Path::new(&worktree.path).exists());
     assert_eq!(
@@ -140,7 +186,7 @@ async fn removes_an_unchanged_worktree_and_its_branch() {
 #[serial_test::serial]
 async fn keeps_a_changed_worktree_unless_told_to_discard() {
     let (_dir, root) = repo();
-    let worktree = open_worktree(&root, Some("busy")).await.unwrap();
+    let worktree = open_worktree(&root, "busy").await.unwrap();
     let path = Path::new(&worktree.path);
     std::fs::write(path.join("committed.txt"), "").unwrap();
     git_in(path, &["add", "committed.txt"]);
@@ -161,6 +207,34 @@ async fn keeps_a_changed_worktree_unless_told_to_discard() {
 
     remove_worktree(&worktree.path, true).await.unwrap();
     assert!(!path.exists());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn counts_the_branch_commits_after_head_moves_off_the_branch() {
+    let (_dir, root) = repo();
+    let worktree = open_worktree(&root, "moved").await.unwrap();
+    let path = Path::new(&worktree.path);
+    std::fs::write(path.join("committed.txt"), "").unwrap();
+    git_in(path, &["add", "committed.txt"]);
+    git_in(path, &["commit", "-q", "-m", "work"]);
+    let unchanged = WorktreeChanges {
+        uncommitted_files: 0,
+        new_commits: 1,
+    };
+
+    // A new branch from the base, then a detached HEAD at the base.
+    for switch in [
+        &["switch", "-q", "-c", "fix", "HEAD~1"][..],
+        &["switch", "-q", "--detach", "HEAD"][..],
+    ] {
+        git_in(path, switch);
+        match remove_worktree(&worktree.path, false).await {
+            Err(WorktreeError::Changed(changes)) => assert_eq!(changes, unchanged),
+            other => panic!("expected Changed, got {other:?}"),
+        }
+    }
+    assert!(path.exists());
 }
 
 #[tokio::test]
