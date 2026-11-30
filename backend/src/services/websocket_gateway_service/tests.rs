@@ -566,6 +566,38 @@ async fn applies_the_origin_rules_to_the_handshake() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial]
+async fn answers_with_the_first_subprotocol_the_client_offers() {
+    let _db = crate::db::testing::test_db();
+    fresh_stream();
+    let url = serve().await;
+    let mut request = url.as_str().into_client_request().unwrap();
+    request.headers_mut().insert(
+        http::header::SEC_WEBSOCKET_PROTOCOL,
+        http::HeaderValue::from_static("example-chat-v2, example-chat-v1"),
+    );
+    let (mut ws, response) = tokio_tungstenite::connect_async(request)
+        .await
+        .expect("the handshake succeeds");
+    assert_eq!(
+        response.headers()[http::header::SEC_WEBSOCKET_PROTOCOL],
+        "example-chat-v2"
+    );
+    ws.close(None).await.ok();
+    // A client that offers none gets none.
+    let (mut ws, response) = tokio_tungstenite::connect_async(url.as_str())
+        .await
+        .expect("the handshake succeeds");
+    assert!(
+        response
+            .headers()
+            .get(http::header::SEC_WEBSOCKET_PROTOCOL)
+            .is_none()
+    );
+    ws.close(None).await.ok();
+}
+
 // ============================================================================
 // The recorded session
 // ============================================================================

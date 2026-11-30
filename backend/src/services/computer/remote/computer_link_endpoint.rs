@@ -38,7 +38,9 @@ use crate::lib::telemetry::track_event;
 use crate::services::computer::computer_help_service::COMPUTER_HELP_SERVICE;
 use crate::services::computer::computer_service::COMPUTER_SERVICE;
 use crate::services::computer::computer_session::Controller;
-use crate::services::websocket_upgrades::{joined_header, refuse, serve_upgrades};
+use crate::services::websocket_upgrades::{
+    first_offered_protocol, joined_header, refuse, serve_upgrades,
+};
 use crate::support::{js, now_ms};
 use crate::{log_info, log_warn};
 
@@ -194,7 +196,8 @@ impl ComputerLinkEndpoint {
 
     /// One upgrade to `COMPUTER_LINK_PATH`: a refused origin answers 403 (logged as
     /// `[Computer:Link] refused a handshake (origin …, host …)`), and a `?computer=` that
-    /// names no computer 404.
+    /// names no computer 404. An accepted one is upgraded with the first subprotocol it
+    /// offers.
     pub async fn handle_upgrade(&'static self, req: Request) -> Response {
         let headers = req.headers();
         let origin = joined_header(headers, header::ORIGIN);
@@ -218,11 +221,13 @@ impl ComputerLinkEndpoint {
         if !self.accepting.load(Ordering::SeqCst) {
             return refuse(StatusCode::SERVICE_UNAVAILABLE);
         }
+        let protocol = first_offered_protocol(req.headers());
         let upgrade = match WebSocketUpgrade::from_request(req, &()).await {
             Ok(upgrade) => upgrade,
             Err(rejection) => return rejection.into_response(),
         };
         upgrade
+            .protocols(protocol)
             .max_message_size(MAX_LINK_FRAME_BYTES)
             .max_frame_size(MAX_LINK_FRAME_BYTES)
             .on_upgrade(move |ws| self.serve(ws, id))

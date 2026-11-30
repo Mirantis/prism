@@ -105,6 +105,28 @@ async fn refuses_a_computer_that_is_not_registered() {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn answers_with_the_first_subprotocol_the_client_offers() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let fixture = fixture().await;
+    let mut request = format!("{}?computer={}", fixture.base, fixture.laptop)
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        http::header::SEC_WEBSOCKET_PROTOCOL,
+        http::HeaderValue::from_static("example-link-v1, example-link-v0"),
+    );
+    let (mut socket, response) = tokio_tungstenite::connect_async(request)
+        .await
+        .expect("the handshake succeeds");
+    assert_eq!(
+        response.headers()[http::header::SEC_WEBSOCKET_PROTOCOL],
+        "example-link-v1"
+    );
+    futures::SinkExt::close(&mut socket).await.ok();
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn closes_a_link_whose_first_message_is_not_initialize() {
     let fixture = fixture().await;
     let client = connect(&fixture, &fixture.laptop, FakeClient::answering(vec![]))

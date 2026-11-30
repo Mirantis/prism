@@ -674,7 +674,8 @@ impl WebSocketGatewayService {
     /// and `X-Forwarded-Host`) are applied here. A refused handshake is logged as
     /// `[OriginGuard] refused a WebSocket handshake (origin {}, host {}, x-forwarded-host {})`
     /// and answered `403 Forbidden` with `Connection: close`. An accepted one is
-    /// upgraded with a `MAX_FRAME_BYTES` message limit and handed to
+    /// upgraded with the first subprotocol it offers and a `MAX_FRAME_BYTES` message
+    /// limit, and handed to
     /// `handle_connection` with the sender its headers name.
     pub async fn handle_upgrade(req: Request) -> Response {
         let headers = req.headers();
@@ -702,12 +703,14 @@ impl WebSocketGatewayService {
         }
 
         let sender = sender_of(headers);
+        let protocol = crate::services::websocket_upgrades::first_offered_protocol(headers);
         let (mut parts, _body) = req.into_parts();
         let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
             Ok(upgrade) => upgrade,
             Err(rejection) => return rejection.into_response(),
         };
         upgrade
+            .protocols(protocol)
             .max_message_size(MAX_FRAME_BYTES)
             .max_frame_size(MAX_FRAME_BYTES)
             .on_upgrade(move |socket| WEB_SOCKET_GATEWAY_SERVICE.handle_connection(socket, sender))
