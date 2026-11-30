@@ -27,8 +27,10 @@ mod transcript;
 mod ui;
 mod update_cli;
 mod util;
+mod worktree;
 mod ws_client;
 
+use std::future::Future;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -39,7 +41,8 @@ use crate::images::graphics::{
     PROBE, TerminalGraphics, graphics_from, parse_probe_replies, typed_during_probe,
 };
 use crate::launch::{
-    Launch, LaunchArgs, parse_launch_args, resolve_continue_launch, resolve_thread_launch,
+    Launch, LaunchArgs, parse_launch_args, parse_worktree_arg, resolve_continue_launch,
+    resolve_thread_launch,
 };
 use crate::program_resume::{ResumeRecord, ResumeReporting};
 use crate::protocol::ThreadMode;
@@ -60,6 +63,10 @@ const HELP: &str = "prism — Prism Agent terminal UI (connects to prism-server 
                  An agent in single-thread mode always opens its one conversation.
   --resume <id>  Open the conversation with this id.
   --continue     Open the most recently active conversation started in this directory.
+  -w, --worktree [name]
+                 Work in the git worktree .prism/worktrees/<name> of this repository, on branch
+                 worktree-<name>, created when it does not exist. On exit, a worktree without
+                 changes is removed, and one with changes is removed only if you confirm.
 A terminal with program resume (OSC 7577) reopens the conversation after it restarts.";
 
 /// Long enough for a terminal across an SSH connection; a local one answers within milliseconds.
@@ -88,7 +95,11 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("update") => runtime.block_on(update_cli::run_update_command()),
         Some("acp") => runtime.block_on(acp::run_acp_command(&version())),
-        _ => runtime.block_on(chat(parse_launch_args(&args), resume_token)),
+        _ => runtime.block_on(chat(
+            parse_launch_args(&args),
+            parse_worktree_arg(&args),
+            resume_token,
+        )),
     };
     std::process::exit(code);
 }
@@ -121,7 +132,30 @@ fn restore_terminal() {
     terminal::write(terminal::SHOW_CURSOR);
 }
 
-async fn chat(launch: LaunchArgs, resume_token: Option<String>) -> i32 {
+/// Run a launch step that can wait for the runtime. It runs in cooked mode, where
+/// Ctrl+C stops it, and a Ctrl+C in the wait is a user exit, so it clears the record.
+async fn in_cooked_mode<T>(
+    interactive: bool,
+    resume_token: &Option<String>,
+    step: impl Future<Output = T>,
+) -> T {
+    if interactive {
+        terminal::disable_raw();
+    }
+    program_resume::clear_on_interrupt(resume_token.clone());
+    let result = step.await;
+    program_resume::clear_on_interrupt(None);
+    if interactive {
+        terminal::enable_raw();
+    }
+    result
+}
+
+async fn chat(
+    launch: LaunchArgs,
+    worktree: Option<Option<String>>,
+    resume_token: Option<String>,
+) -> i32 {
     let cfg = config::load_config();
     if let LaunchArgs::Invalid(message) = launch {
         return fail(message, resume_token.as_deref());
@@ -166,6 +200,21 @@ async fn chat(launch: LaunchArgs, resume_token: Option<String>) -> i32 {
     };
     term::theme::init(graphics.background);
 
+    let api = ApiClient::new(&cfg.http_url);
+    let on_wait = || eprintln!("Waiting for the Prism runtime at {}…", cfg.http_url);
+    // Entered first, so the conversation, `--continue` and the resume record all
+    // take the worktree as this session's directory.
+    let worktree = match worktree {
+        Some(name) => {
+            let entered = worktree::enter(name.as_deref(), &api, on_wait);
+            match in_cooked_mode(interactive, &resume_token, entered).await {
+                Ok(worktree) => Some(worktree),
+                Err(message) => return fail(&message, resume_token.as_deref()),
+            }
+        }
+        None => None,
+    };
+
     // The resume command carries no environment, so the CLI reports one only when
     // PRISM_HTTP_URL is unset or names the address of the settings file.
     let resume_reporting = resume_token
@@ -177,7 +226,6 @@ async fn chat(launch: LaunchArgs, resume_token: Option<String>) -> i32 {
             cwd: current_dir(),
         });
 
-    let api = ApiClient::new(&cfg.http_url);
     let mut sessions = None;
     let mut thread = None;
     match launch {
@@ -196,25 +244,18 @@ async fn chat(launch: LaunchArgs, resume_token: Option<String>) -> i32 {
             }
         }
         LaunchArgs::Thread(_) | LaunchArgs::Continue => {
-            // The launch can wait for the runtime, so it asks in cooked mode, where Ctrl+C
-            // stops it. A Ctrl+C in the wait is a user exit, so it clears the record.
-            if interactive {
-                terminal::disable_raw();
-            }
-            program_resume::clear_on_interrupt(resume_token.clone());
-            let on_wait = || eprintln!("Waiting for the Prism runtime at {}…", cfg.http_url);
-            let opened = match &launch {
-                LaunchArgs::Thread(id) => resolve_thread_launch(id, &api, on_wait).await,
-                _ => resolve_continue_launch(&current_dir(), &api, on_wait).await,
-            };
-            program_resume::clear_on_interrupt(None);
+            let cwd = current_dir();
+            let opened = in_cooked_mode(interactive, &resume_token, async {
+                match &launch {
+                    LaunchArgs::Thread(id) => resolve_thread_launch(id, &api, on_wait).await,
+                    _ => resolve_continue_launch(&cwd, &api, on_wait).await,
+                }
+            })
+            .await;
             match opened {
                 Launch::Exit(message) => return fail(&message, resume_token.as_deref()),
                 Launch::Thread(opened) => thread = Some(opened),
                 Launch::Session => {}
-            }
-            if interactive {
-                terminal::enable_raw();
             }
         }
         LaunchArgs::New | LaunchArgs::Invalid(_) => {}
@@ -232,6 +273,10 @@ async fn chat(launch: LaunchArgs, resume_token: Option<String>) -> i32 {
     };
     let code = app::run(opts, reader, term_rx).await;
     terminal::disable_raw();
+    // The app returns only after a user exit; a signal ends the process and keeps the worktree.
+    if let Some(worktree) = &worktree {
+        worktree::leave(worktree, &api, interactive).await;
+    }
     code
 }
 

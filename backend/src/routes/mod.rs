@@ -33,4 +33,5 @@ pub mod teams;
 pub mod threads;
 pub mod update;
 pub mod webhook;
+pub mod worktrees;
 // @generated-modules-end

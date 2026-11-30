@@ -984,6 +984,10 @@ impl App {
         }
         terminal::write(&out);
         self.adapter.disconnect();
+        // Stdin is free for a question after the session.
+        if let Some(reader) = &self.reader {
+            reader.pause();
+        }
     }
 }
 
