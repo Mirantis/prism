@@ -27,6 +27,10 @@ When your provider needs setup, `prism` lists its requirements under **Connect a
   picker, run `prism --resume <id>` with the id the picker shows.
 - **Continue.** Run `prism --continue` to open the most recently active
   conversation started in the current directory, with no picker.
+- **Worktree.** Run `prism --worktree <name>` to start in a new git worktree of
+  the current repository, so the agent's edits stay out of your checkout. On
+  exit, `prism` removes a worktree you did not change and asks before it
+  removes one you did. See the [CLI reference](cli-reference.md#flags).
 - **One conversation.** When the agent keeps
   [one conversation](web-ui.md#one-conversation), `prism` always opens it with its
   recent history: `--resume` shows no picker, and `--resume <id>` and

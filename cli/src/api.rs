@@ -105,6 +105,13 @@ impl AgentDetails {
     }
 }
 
+/// The git worktree a `--worktree` session runs in.
+#[derive(Clone, Debug)]
+pub struct OpenedWorktree {
+    pub path: String,
+    pub branch: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct HeartbeatStatus {
     pub is_active: bool,
@@ -762,6 +769,34 @@ impl ApiClient {
         body.get("threadId")
             .and_then(Value::as_str)
             .map(str::to_string)
+    }
+
+    /// The worktree `name` (a generated one when `None`) of the repository that holds
+    /// `cwd`, created when it does not exist.
+    pub async fn open_worktree(&self, cwd: &str, name: Option<&str>) -> ApiResult<OpenedWorktree> {
+        let body = self
+            .request(
+                Method::POST,
+                "/worktrees",
+                Some(json!({ "cwd": cwd, "name": name })),
+            )
+            .await?;
+        Ok(OpenedWorktree {
+            path: s(&body, "path"),
+            branch: s(&body, "branch"),
+        })
+    }
+
+    /// Remove the worktree at `path` and its branch. One with changes answers 409,
+    /// with the changes in the error, unless `discard_changes` is set.
+    pub async fn remove_worktree(&self, path: &str, discard_changes: bool) -> ApiResult<()> {
+        self.request(
+            Method::POST,
+            "/worktrees/remove",
+            Some(json!({ "path": path, "discardChanges": discard_changes })),
+        )
+        .await?;
+        Ok(())
     }
 
     /// The resumable conversations, newest first, only those started in

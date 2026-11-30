@@ -1,0 +1,23 @@
+Feature: Work in a git worktree
+  As a user I want `prism --worktree <name>` to open a git worktree of my
+  repository and root the conversation in it, and to remove the worktree on
+  exit unless it holds work I want to keep.
+
+  Scenario: An unchanged worktree is removed on exit
+    Given a git repository whose .worktreeinclude names its gitignored .env
+    When I start prism with --worktree e2e-clean in the repository
+    Then the new conversation is rooted in the worktree e2e-clean
+    And the worktree e2e-clean is on branch worktree-e2e-clean with a copy of .env
+    When I press Ctrl+C
+    Then the CLI prints that it removed the worktree and exits with code 0
+    And the worktree e2e-clean and its branch are gone
+
+  Scenario: A changed worktree is kept when I answer no
+    Given a git repository whose .worktreeinclude names its gitignored .env
+    When I start prism with --worktree e2e-kept in the repository
+    And I add a new file to the worktree e2e-kept
+    And I press Ctrl+C
+    Then the CLI names the change and asks whether to remove the worktree
+    When I answer no
+    Then the CLI prints that it kept the worktree and exits with code 0
+    And the worktree e2e-kept still holds the new file

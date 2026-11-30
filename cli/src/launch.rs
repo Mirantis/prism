@@ -27,6 +27,10 @@ pub fn parse_launch_args(args: &[String]) -> LaunchArgs {
     if resume_at.is_some() && continues {
         return LaunchArgs::Invalid("Use --resume or --continue, not both.");
     }
+    // A resumed conversation runs in the directory it started in, not in a worktree.
+    if resume_at.is_some() && parse_worktree_arg(args).is_some() {
+        return LaunchArgs::Invalid("Use --resume or --worktree, not both.");
+    }
     if continues {
         return LaunchArgs::Continue;
     }
@@ -37,6 +41,16 @@ pub fn parse_launch_args(args: &[String]) -> LaunchArgs {
         Some(id) if !id.starts_with('-') => LaunchArgs::Thread(id.clone()),
         _ => LaunchArgs::Pick,
     }
+}
+
+/// `-w`/`--worktree [name]`: `Some(None)` for the flag without a name.
+pub fn parse_worktree_arg(args: &[String]) -> Option<Option<String>> {
+    let at = args.iter().position(|a| a == "--worktree" || a == "-w")?;
+    Some(
+        args.get(at + 1)
+            .filter(|name| !name.starts_with('-'))
+            .cloned(),
+    )
 }
 
 /// What to open at start: a named thread; the session's own conversation, which is
@@ -53,7 +67,7 @@ const RUNTIME_RETRY: Duration = Duration::from_secs(2);
 /// Ask until the runtime answers. A terminal that restores its tabs can start
 /// `prism` before the runtime it connects to, so a missing answer is not an error.
 /// `on_wait` runs once, before the first wait of the launch.
-async fn until_answered<T, F: Future<Output = Option<T>>>(
+pub async fn until_answered<T, F: Future<Output = Option<T>>>(
     mut ask: impl FnMut() -> F,
     on_wait: &mut impl FnMut(),
 ) -> T {
@@ -179,6 +193,28 @@ mod tests {
             parse_launch_args(&args(&["--resume", "t1", "--continue"])),
             LaunchArgs::Invalid(_)
         ));
+        assert!(matches!(
+            parse_launch_args(&args(&["--resume", "-w", "x"])),
+            LaunchArgs::Invalid(_)
+        ));
+        assert_eq!(
+            parse_launch_args(&args(&["--continue", "--worktree", "x"])),
+            LaunchArgs::Continue
+        );
+    }
+
+    #[test]
+    fn reads_the_worktree_flag() {
+        assert_eq!(parse_worktree_arg(&args(&[])), None);
+        assert_eq!(parse_worktree_arg(&args(&["-w"])), Some(None));
+        assert_eq!(
+            parse_worktree_arg(&args(&["--worktree", "--continue"])),
+            Some(None)
+        );
+        assert_eq!(
+            parse_worktree_arg(&args(&["-w", "feature"])),
+            Some(Some("feature".into()))
+        );
     }
 
     #[test]
