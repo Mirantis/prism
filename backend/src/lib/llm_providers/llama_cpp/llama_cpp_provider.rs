@@ -31,34 +31,33 @@ use crate::lib::llm_providers::llm_provider::{
     ANTHROPIC_THINKING_OFF, CacheTtl, ClassificationSamplingParams, LlmProvider, NO_CACHE_POINT,
     provider_options,
 };
+use crate::lib::llm_providers::served_models::{
+    PROBE_TIMEOUT_MS, probe_client, read_served_models, unserved_model_warnings,
+};
 use crate::lib::log_redaction::err_json;
 use crate::lib::model_catalog::MIN_PLAUSIBLE_CONTEXT;
 use crate::{log_info, log_warn};
 
-/// How long startup probes wait for `llama-server`.
-const PROBE_TIMEOUT_MS: u64 = 10_000;
 /// How long an on-demand `/props` probe waits after a successful turn.
 const LAZY_PROBE_TIMEOUT_MS: u64 = 2_000;
 /// Minimum interval between failed on-demand `/props` attempts for one model.
 const PROPS_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
-/// How many served model ids a startup warning names.
-const LISTED_MODELS: usize = 50;
 /// Decoy credential sent to the Anthropic SDK when `LLAMA_CPP_API_KEY` is unset,
 /// preventing fallback to `ANTHROPIC_API_KEY`.
 const DECOY_API_KEY: &str = "no-key";
 /// Default model id used for single-model `llama-server` instances.
 const DEFAULT_MODEL_ID: &str = "default";
-
-static PROBE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("the llama-server probe client builds")
-});
+const VENDOR_LABEL: &str = "llama-server";
 
 /// Earliest instant to retry on-demand `/props` discovery after a failed attempt,
 /// keyed by `(base_url, model_id)`.
 static PROPS_RETRY_AFTER: LazyLock<Mutex<HashMap<(String, String), Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Endpoints whose startup `/models` probe saw exactly one served model, mapped
+/// to that model's id so request-time `/props` discovery can probe it and fall
+/// back to bare `/props` regardless of the configured `LLAMA_CPP_MODEL_ID`.
+static SINGLE_MODEL_ENDPOINTS: LazyLock<Mutex<HashMap<String, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Configured `LLAMA_CPP_API_KEY`, if non-empty.
@@ -142,31 +141,41 @@ impl LanguageModelMiddleware for DiscoverContextWindow {
                 }
             };
             if should_probe {
+                let single_model = SINGLE_MODEL_ENDPOINTS.lock().get(&self.base_url).cloned();
                 let response_model = result
                     .response
                     .as_ref()
                     .and_then(|r| r.model_id.as_deref())
                     .filter(|m| !m.is_empty());
-                let query_model = if self.model_id == DEFAULT_MODEL_ID {
-                    response_model.or(Some(self.model_id.as_str()))
-                } else {
-                    Some(self.model_id.as_str())
-                };
+                let query_model = single_model
+                    .as_deref()
+                    .or(response_model)
+                    .or(Some(self.model_id.as_str()));
+                // Allow bare `/props` fallback when the server is known to serve
+                // a single model (either from startup `/models` or because it
+                // ignored the requested model id in its response) or when using
+                // the single-model `default` placeholder before startup probed.
+                let allow_bare_fallback = single_model.is_some()
+                    || self.model_id == DEFAULT_MODEL_ID
+                    || response_model.is_some_and(|m| m != self.model_id);
                 match read_server_context_window_with_fallback(
                     &self.base_url,
                     self.api_key.as_deref(),
                     query_model,
-                    self.model_id == DEFAULT_MODEL_ID,
+                    allow_bare_fallback,
                     LAZY_PROBE_TIMEOUT_MS,
                 )
                 .await
                 {
                     Ok(Some(n_ctx)) => {
                         set_discovered_context_window(&self.model_id, Some(n_ctx));
-                        if let Some(actual) = response_model
-                            && actual != self.model_id
+                        for alias in [single_model.as_deref(), response_model]
+                            .into_iter()
+                            .flatten()
                         {
-                            set_discovered_context_window(actual, Some(n_ctx));
+                            if alias != self.model_id {
+                                set_discovered_context_window(alias, Some(n_ctx));
+                            }
                         }
                         PROPS_RETRY_AFTER.lock().remove(&key);
                         log_info!(
@@ -281,30 +290,32 @@ fn props_url(base_url: &str, model_id: Option<&str>) -> anyhow::Result<String> {
 
 /// Which `(query_model, record_under)` pairs to probe for context windows given
 /// the models `llama-server` serves and the configured model ids.
+///
+/// A single-model server (`served.len() == 1`) ignores the configured model id,
+/// so probe the one served model once and record the window under every
+/// configured id plus the served id. Router mode probes each configured model
+/// that appears in `served`.
 fn context_window_probe_targets(
     served: &[String],
     checks: &[(&'static str, String)],
 ) -> Vec<(Option<String>, Vec<String>)> {
+    if served.len() == 1 {
+        if checks.is_empty() {
+            return Vec::new();
+        }
+        let actual = &served[0];
+        let mut aliases: IndexSet<String> = checks.iter().map(|(_, m)| m.clone()).collect();
+        aliases.insert(actual.clone());
+        return vec![(Some(actual.clone()), aliases.into_iter().collect())];
+    }
+
     let mut seen: IndexSet<String> = IndexSet::new();
     let mut targets = Vec::new();
-
     for (_, model) in checks {
-        if served.len() == 1 && model == DEFAULT_MODEL_ID {
-            let actual = &served[0];
-            if seen.insert(actual.clone()) {
-                let mut aliases = vec![DEFAULT_MODEL_ID.to_string()];
-                if actual != DEFAULT_MODEL_ID {
-                    aliases.push(actual.clone());
-                }
-                targets.push((Some(actual.clone()), aliases));
-            }
-            continue;
-        }
         if served.contains(model) && seen.insert(model.clone()) {
             targets.push((Some(model.clone()), vec![model.clone()]));
         }
     }
-
     targets
 }
 
@@ -317,7 +328,14 @@ async fn probe_server(
 ) {
     let served = match read_served_models(&base_url, api_key.as_deref()).await {
         Ok(served) => {
-            for (fields, message) in unserved_model_warnings(&served, &checks) {
+            if served.len() == 1 {
+                SINGLE_MODEL_ENDPOINTS
+                    .lock()
+                    .insert(base_url.clone(), served[0].clone());
+            } else {
+                SINGLE_MODEL_ENDPOINTS.lock().remove(&base_url);
+            }
+            for (fields, message) in llama_cpp_unserved_model_warnings(&served, &checks) {
                 log_warn!(fields, "{}", message);
             }
             served
@@ -384,30 +402,6 @@ async fn read_server_context_window_with_fallback(
     }
 }
 
-/// `GET {base_url}/models`: the ids of the models `llama-server` serves.
-async fn read_served_models(base_url: &str, api_key: Option<&str>) -> anyhow::Result<Vec<String>> {
-    let mut req = PROBE_CLIENT
-        .get(format!("{base_url}/models"))
-        .timeout(Duration::from_millis(PROBE_TIMEOUT_MS));
-    if let Some(key) = api_key {
-        req = req.header("x-api-key", key);
-    }
-    let response = req.send().await?;
-    if !response.status().is_success() {
-        anyhow::bail!("GET /models answered {}", response.status().as_u16());
-    }
-    let body: Value = response.json().await?;
-    let data = body
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or_else(|| anyhow::anyhow!("GET /models response has no data array"))?;
-    Ok(data
-        .iter()
-        .filter_map(|model| model.get("id").and_then(Value::as_str))
-        .map(str::to_string)
-        .collect())
-}
-
 /// `GET {root}/props[?model=...]`: read `default_generation_settings.n_ctx`
 /// (the per-slot context window), or `None` when absent or below
 /// `MIN_PLAUSIBLE_CONTEXT`.
@@ -418,7 +412,7 @@ async fn read_server_context_window(
     timeout_ms: u64,
 ) -> anyhow::Result<Option<i64>> {
     let url = props_url(base_url, model_id)?;
-    let mut req = PROBE_CLIENT
+    let mut req = probe_client()
         .get(url)
         .timeout(Duration::from_millis(timeout_ms));
     if let Some(key) = api_key {
@@ -438,34 +432,13 @@ async fn read_server_context_window(
 }
 
 /// Warning fields and messages for configured models `llama-server` does not
-/// serve. A single-model server ignores the model field, so the `"default"`
-/// placeholder stays quiet when exactly one model is loaded.
-fn unserved_model_warnings(
+/// serve. A single-model server ignores the model field, so any configured name
+/// stays quiet when exactly one model is loaded.
+fn llama_cpp_unserved_model_warnings(
     served: &[String],
     checks: &[(&'static str, String)],
 ) -> Vec<(Value, String)> {
-    checks
-        .iter()
-        .filter(|(_, model)| {
-            if served.len() == 1 && model == DEFAULT_MODEL_ID {
-                return false;
-            }
-            !served.contains(model)
-        })
-        .map(|(variable, model)| {
-            (
-                json!({
-                    "variable": variable,
-                    "model": model,
-                    "served": &served[..served.len().min(LISTED_MODELS)],
-                    "servedCount": served.len(),
-                }),
-                format!(
-                    "[Startup] llama-server does not serve {model}; set {variable} to one of the models it serves"
-                ),
-            )
-        })
-        .collect()
+    unserved_model_warnings(served, checks, VENDOR_LABEL, |served, _| served.len() == 1)
 }
 
 /// Settings `llama-cpp` still needs. Always empty because `LLAMA_CPP_BASE_URL`
@@ -867,33 +840,128 @@ mod tests {
     }
 
     #[test]
-    fn is_quiet_for_default_model_on_a_single_model_server() {
-        let served = served(&["qwen3-32b-q4_k_m.gguf"]);
-        assert!(unserved_model_warnings(&served, &checks("default", "default")).is_empty());
+    fn single_model_server_accepts_any_configured_id_and_probes_the_served_model() {
+        let served = served(&["qwen3-32b.gguf"]);
+        assert!(
+            llama_cpp_unserved_model_warnings(&served, &checks("default", "default")).is_empty()
+        );
+        assert!(
+            llama_cpp_unserved_model_warnings(&served, &checks("qwen3", "qwen3-fast")).is_empty()
+        );
+
+        let targets = context_window_probe_targets(&served, &checks("qwen3", "qwen3"));
+        assert_eq!(
+            targets,
+            vec![(
+                Some("qwen3-32b.gguf".to_string()),
+                vec!["qwen3".to_string(), "qwen3-32b.gguf".to_string()],
+            )]
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn single_model_lazy_probe_falls_back_to_bare_props_for_custom_model_id() {
+        clear_discovered_context_windows();
+        PROPS_RETRY_AFTER.lock().clear();
+        SINGLE_MODEL_ENDPOINTS.lock().clear();
+
+        // Boot sees one served model (`qwen3-32b.gguf`), but `/props` fails at
+        // boot (e.g. still loading). Later, the first chat turn with
+        // `LLAMA_CPP_MODEL_ID=qwen3` triggers lazy discovery, which tries
+        // `/props?model=qwen3-32b.gguf`, gets 404, and falls back to bare
+        // `/props` because startup saw a single-model server.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!(
+            "http://127.0.0.1:{}/v1",
+            listener.local_addr().unwrap().port()
+        );
+        let server = tokio::spawn(async move {
+            let mut paths = Vec::new();
+            for step in 0..6 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let raw = read_http_request(&mut socket).await;
+                let path = raw
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                let (status, body) = match (step, path.as_str()) {
+                    (0, "/v1/models") => (
+                        "200 OK",
+                        r#"{"object":"list","data":[{"id":"qwen3-32b.gguf","object":"model"}]}"#,
+                    ),
+                    // Boot probe fails both `/props?model=...` and bare `/props`.
+                    (1 | 2, _) => ("503 Service Unavailable", r#"{"error":"loading"}"#),
+                    (3, "/v1/messages") => (
+                        "200 OK",
+                        r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"qwen3-32b.gguf","stop_reason":"end_turn","stop_sequence":null,"usage":{"cache_read_input_tokens":0,"input_tokens":10,"output_tokens":2}}"#,
+                    ),
+                    // Lazy probe refuses `?model=` and answers bare `/props`.
+                    (4, "/props?model=qwen3-32b.gguf") => ("404 Not Found", r#"{"error":"nope"}"#),
+                    (5, "/props") => (
+                        "200 OK",
+                        r#"{"default_generation_settings":{"n_ctx":49152}}"#,
+                    ),
+                    _ => ("500 Internal Server Error", r#"{}"#),
+                };
+                paths.push(path);
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            paths
+        });
+
+        probe_server(base_url.clone(), None, checks("qwen3", "qwen3")).await;
+        assert_eq!(discovered_context_window("qwen3"), None);
+
+        let provider = create_llama_cpp_provider_for(&test_config(&[]), &base_url);
+        let mut options = GenerateTextOptions::new(provider.model("qwen3").unwrap());
+        options.prompt = Some(Prompt::Text("hi".into()));
+        options.max_retries = Some(0);
+        assert_eq!(generate_text(options).await.unwrap().text(), "ok");
+
+        let paths = server.await.unwrap();
+        assert_eq!(
+            paths,
+            [
+                "/v1/models",
+                "/props?model=qwen3-32b.gguf",
+                "/props",
+                "/v1/messages",
+                "/props?model=qwen3-32b.gguf",
+                "/props",
+            ]
+        );
+        assert_eq!(discovered_context_window("qwen3"), Some(49_152));
+        assert_eq!(discovered_context_window("qwen3-32b.gguf"), Some(49_152));
+        clear_discovered_context_windows();
+        PROPS_RETRY_AFTER.lock().clear();
+        SINGLE_MODEL_ENDPOINTS.lock().clear();
     }
 
     #[test]
-    fn warns_when_an_explicit_model_differs_from_the_loaded_model() {
-        let served = served(&["qwen3-32b-q4_k_m.gguf"]);
-        let warnings = unserved_model_warnings(&served, &checks("other-model", "default"));
-        assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].0["variable"], "LLAMA_CPP_MODEL_ID");
-        assert_eq!(warnings[0].0["model"], "other-model");
-    }
-
-    #[test]
-    fn warns_in_router_mode_when_default_is_not_among_served_models() {
+    fn warns_in_router_mode_when_configured_models_are_not_served() {
         let served = served(&["qwen3-32b", "qwen3-4b"]);
-        let warnings = unserved_model_warnings(&served, &checks("default", "qwen3-4b"));
+        let warnings = llama_cpp_unserved_model_warnings(&served, &checks("default", "qwen3-4b"));
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].0["variable"], "LLAMA_CPP_MODEL_ID");
         assert_eq!(warnings[0].0["servedCount"], 2);
+
+        let warnings =
+            llama_cpp_unserved_model_warnings(&served, &checks("other-model", "qwen3-4b"));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].0["model"], "other-model");
     }
 
     #[test]
     fn names_at_most_50_served_models_with_the_full_count() {
         let ids: Vec<String> = (0..80).map(|i| format!("model-{i}")).collect();
-        let warnings = unserved_model_warnings(&ids, &checks("missing", "missing"));
+        let warnings = llama_cpp_unserved_model_warnings(&ids, &checks("missing", "missing"));
         assert_eq!(warnings[0].0["served"], json!(ids[..50]));
         assert_eq!(warnings[0].0["servedCount"], 80);
     }

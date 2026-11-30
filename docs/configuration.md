@@ -102,10 +102,10 @@ Memory embeddings are off until you turn them on in
 `llama-cpp` runs the agent on a local or self-hosted `llama-server`
 ([llama.cpp](https://github.com/ggml-org/llama.cpp)) through its `/v1/messages`
 endpoint. Start `llama-server` with `--jinja` for tool calling; Prism connects
-to `http://127.0.0.1:8080/v1` by default and reads the context window from
-`/props`. Set `LLAMA_CPP_BASE_URL` when the server listens elsewhere, and set
-`LLAMA_CPP_API_KEY` when the server uses `--api-key`. Memory embeddings are off
-until you turn them on in [Memory embeddings](#memory-embeddings).
+to `http://127.0.0.1:8080/v1` by default. Set `LLAMA_CPP_BASE_URL` when the
+server listens elsewhere, and set `LLAMA_CPP_API_KEY` when the server uses
+`--api-key`. Memory embeddings are off until you turn them on in
+[Memory embeddings](#memory-embeddings).
 
 Each platform except `anthropic`, `chatgpt`, and `llama-cpp` can run **direct** or **through the Mirantis
 Agent Platform LLM gateway**. Routing is automatic: set `NEXUS_API_URL` and chat and
