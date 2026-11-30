@@ -1,8 +1,8 @@
 //! Worktree routes, for `prism --worktree`.
 //!
-//! - `POST /worktrees`: body `{ cwd, name? }`, opens the worktree `name` of the
+//! - `POST /agents/worktrees`: body `{ cwd, name }`, opens the worktree `name` of the
 //!   repository that holds `cwd`; answers `{ name, path, branch, created }`.
-//! - `POST /worktrees/remove`: body `{ path, discardChanges? }`, removes the worktree
+//! - `POST /agents/worktrees/remove`: body `{ path, discardChanges? }`, removes the worktree
 //!   and its branch; answers `{ removed: true }`, or 409 `{ error }` naming the
 //!   changes when it has some and `discardChanges` is not `true`.
 
@@ -18,8 +18,8 @@ use crate::support::http::{JsonBody, error_json, json};
 
 pub fn router() -> Router {
     Router::new()
-        .route("/worktrees", post(open))
-        .route("/worktrees/remove", post(remove))
+        .route("/agents/worktrees", post(open))
+        .route("/agents/worktrees/remove", post(remove))
 }
 
 fn string_field<'a>(body: &'a JsonBody, key: &str) -> Option<&'a str> {
@@ -29,18 +29,21 @@ fn string_field<'a>(body: &'a JsonBody, key: &str) -> Option<&'a str> {
     }
 }
 
-/// POST /worktrees
+/// POST /agents/worktrees
 async fn open(body: JsonBody) -> Response {
     let Some(cwd) = string_field(&body, "cwd") else {
         return error_json(400, "missing required field 'cwd'");
     };
-    match open_worktree(cwd, string_field(&body, "name")).await {
+    let Some(name) = string_field(&body, "name") else {
+        return error_json(400, "missing required field 'name'");
+    };
+    match open_worktree(cwd, name).await {
         Ok(worktree) => json(200, worktree),
         Err(err) => error_response(err),
     }
 }
 
-/// POST /worktrees/remove
+/// POST /agents/worktrees/remove
 async fn remove(body: JsonBody) -> Response {
     let Some(path) = string_field(&body, "path") else {
         return error_json(400, "missing required field 'path'");

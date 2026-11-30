@@ -1,6 +1,6 @@
 //! The git worktrees `prism --worktree` opens: `<repo>/.prism/worktrees/<name>` on
-//! branch `worktree-<name>`, created from `origin/HEAD` (else `HEAD`) and reused when
-//! it already exists. Every git command runs in the execution environment that serves
+//! branch `worktree-<name>`, created from `origin/HEAD` (else the launch directory's
+//! `HEAD`) and reused when it already exists. Every git command runs in the execution environment that serves
 //! the repository, as the thread's own shell does.
 
 use indexmap::IndexMap;
@@ -24,9 +24,20 @@ const TIMEOUT_MS: u64 = 10 * 60 * 1000;
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 
 /// Copies every file that matches `.worktreeinclude` and is gitignored, keeping its
-/// relative path. `$1` is the new worktree.
-const COPY_INCLUDED: &str = "git ls-files -z --others --ignored --exclude-from=.worktreeinclude \
-    | git check-ignore -z --stdin | tar -cf - --null -T - | tar -xf - -C \"$1\"";
+/// relative path. `$1` is the new worktree and `$2` its git directory, which holds the
+/// file lists and the archive. Each stage exits on its own failure; `git check-ignore`
+/// exits 1 when no path matches.
+const COPY_INCLUDED: &str = r#"list="$2/worktreeinclude.list"
+matched="$2/worktreeinclude.matched"
+archive="$2/worktreeinclude.tar"
+trap 'rm -f "$list" "$matched" "$archive"' EXIT
+git ls-files -z --others --ignored --exclude-from=.worktreeinclude > "$list" || exit
+git check-ignore -z --stdin < "$list" > "$matched"
+status=$?
+[ "$status" -le 1 ] || exit "$status"
+[ -s "$matched" ] || exit 0
+tar -cf "$archive" --null -T "$matched" || exit
+tar -xf "$archive" -C "$1""#;
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorktreeError {
@@ -82,18 +93,14 @@ impl WorktreeChanges {
     }
 }
 
-/// Open the worktree `name` (a generated one when `None`) of the repository that holds
-/// `cwd`: the existing one, or a new one with its `.worktreeinclude` files copied in.
-pub async fn open_worktree(cwd: &str, name: Option<&str>) -> Result<Worktree, WorktreeError> {
+/// Open the worktree `name` of the repository that holds `cwd`: the existing one, or a
+/// new one with its `.worktreeinclude` files copied in.
+pub async fn open_worktree(cwd: &str, name: &str) -> Result<Worktree, WorktreeError> {
     let result = open(cwd, name).await;
-    let mut props = agent_props();
     match &result {
-        Ok(worktree) if worktree.created => track("worktree created", props),
+        Ok(worktree) if worktree.created => track("worktree created", agent_props()),
         Ok(_) => {}
-        Err(err) => {
-            props.insert("reason".to_string(), err.reason().to_string());
-            track("worktree create failed", props);
-        }
+        Err(err) => track_failure("worktree create failed", err),
     }
     result
 }
@@ -101,6 +108,22 @@ pub async fn open_worktree(cwd: &str, name: Option<&str>) -> Result<Worktree, Wo
 /// Remove the worktree at `path` and its branch. A worktree with changes is kept
 /// and reported as `Changed`, unless `discard_changes` is set.
 pub async fn remove_worktree(path: &str, discard_changes: bool) -> Result<(), WorktreeError> {
+    let result = remove(path, discard_changes).await;
+    match &result {
+        Ok(()) => {
+            let mut props = agent_props();
+            props.insert(
+                "worktree.discarded_changes".to_string(),
+                discard_changes.to_string(),
+            );
+            track("worktree removed", props);
+        }
+        Err(err) => track_failure("worktree remove failed", err),
+    }
+    result
+}
+
+async fn remove(path: &str, discard_changes: bool) -> Result<(), WorktreeError> {
     let repo = main_worktree(path).await?;
     let name = path.rsplit('/').next().unwrap_or_default();
     let listed = registered_worktrees(&repo).await?;
@@ -118,12 +141,6 @@ pub async fn remove_worktree(path: &str, discard_changes: bool) -> Result<(), Wo
     succeeded(git(&repo, &["worktree", "remove", "--force", path]).await)?;
     // A branch that is gone, or checked out in another worktree, stays as it is.
     let _ = git(&repo, &["branch", "-D", &branch]).await;
-    let mut props = agent_props();
-    props.insert(
-        "worktree.discarded_changes".to_string(),
-        discard_changes.to_string(),
-    );
-    track("worktree removed", props);
     Ok(())
 }
 
@@ -131,12 +148,17 @@ fn track(event: &str, props: IndexMap<String, String>) {
     track_event(event, Some(&CONFIG.owner_user_id()), Some(props));
 }
 
-async fn open(cwd: &str, name: Option<&str>) -> Result<Worktree, WorktreeError> {
-    let name = match name {
-        Some(name) if is_valid_name(name) => name.to_string(),
-        Some(_) => return Err(WorktreeError::InvalidName),
-        None => generated_name(),
-    };
+fn track_failure(event: &str, err: &WorktreeError) {
+    let mut props = agent_props();
+    props.insert("reason".to_string(), err.reason().to_string());
+    track(event, props);
+}
+
+async fn open(cwd: &str, name: &str) -> Result<Worktree, WorktreeError> {
+    if !is_valid_name(name) {
+        return Err(WorktreeError::InvalidName);
+    }
+    let name = name.to_string();
     let repo = main_worktree(cwd).await?;
     let path = worktree_path(&repo, &name);
     let branch = format!("{BRANCH_PREFIX}{name}");
@@ -166,27 +188,18 @@ async fn open(cwd: &str, name: Option<&str>) -> Result<Worktree, WorktreeError> 
     let add = if has_branch {
         git(&repo, &["worktree", "add", &path, &branch]).await
     } else {
-        let base = if git(
-            &repo,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                "refs/remotes/origin/HEAD",
-            ],
-        )
-        .await
-        .exit_code
-            == Some(0)
-        {
-            "origin/HEAD"
-        } else {
-            "HEAD"
-        };
-        git(&repo, &["worktree", "add", "-b", &branch, &path, base]).await
+        let base = base_commit(&repo, cwd).await?;
+        git(&repo, &["worktree", "add", "-b", &branch, &path, &base]).await
     };
     succeeded(add)?;
-    copy_included_files(&repo, &path).await?;
+    // A worktree without its files is not reused: the next launch creates it again.
+    if let Err(err) = copy_included_files(&repo, &path).await {
+        let _ = git(&repo, &["worktree", "remove", "--force", &path]).await;
+        if !has_branch {
+            let _ = git(&repo, &["branch", "-D", &branch]).await;
+        }
+        return Err(err);
+    }
     Ok(worktree(true))
 }
 
@@ -201,8 +214,23 @@ fn is_valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn generated_name() -> String {
-    uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+/// `origin/HEAD` when it is set, else the commit checked out in `cwd`.
+async fn base_commit(repo: &str, cwd: &str) -> Result<String, WorktreeError> {
+    let origin_head = git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/remotes/origin/HEAD",
+        ],
+    )
+    .await;
+    if origin_head.exit_code == Some(0) {
+        return Ok("origin/HEAD".to_string());
+    }
+    let head = succeeded(git(cwd, &["rev-parse", "--verify", "HEAD"]).await)?;
+    Ok(head.trim().to_string())
 }
 
 fn worktree_path(repo: &str, name: &str) -> String {
@@ -278,19 +306,23 @@ async fn copy_included_files(repo: &str, worktree: &str) -> Result<(), WorktreeE
     if files_for(&include).stat(&include).await.is_err() {
         return Ok(());
     }
-    let args = ["-c", COPY_INCLUDED, "sh", worktree].map(str::to_string);
+    let git_dir = succeeded(git(worktree, &["rev-parse", "--absolute-git-dir"]).await)?;
+    let args = ["-c", COPY_INCLUDED, "sh", worktree, git_dir.trim()].map(str::to_string);
     succeeded(run(repo, "sh", &args).await).map(|_| ())
 }
 
 async fn worktree_changes(path: &str, branch: &str) -> Result<WorktreeChanges, WorktreeError> {
     let status = succeeded(git(path, &["status", "--porcelain"]).await)?;
+    // From both refs: the branch keeps its commits when `HEAD` has moved off it.
     let commits = succeeded(
         git(
             path,
             &[
                 "rev-list",
                 "--count",
+                "--ignore-missing",
                 "HEAD",
+                &format!("refs/heads/{branch}"),
                 "--not",
                 &format!("--exclude={branch}"),
                 "--branches",

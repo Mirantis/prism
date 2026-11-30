@@ -110,6 +110,8 @@ impl AgentDetails {
 pub struct OpenedWorktree {
     pub path: String,
     pub branch: String,
+    /// False when the worktree already existed, which another session may still use.
+    pub created: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -771,19 +773,20 @@ impl ApiClient {
             .map(str::to_string)
     }
 
-    /// The worktree `name` (a generated one when `None`) of the repository that holds
-    /// `cwd`, created when it does not exist.
-    pub async fn open_worktree(&self, cwd: &str, name: Option<&str>) -> ApiResult<OpenedWorktree> {
+    /// The worktree `name` of the repository that holds `cwd`, created when it does
+    /// not exist.
+    pub async fn open_worktree(&self, cwd: &str, name: &str) -> ApiResult<OpenedWorktree> {
         let body = self
             .request(
                 Method::POST,
-                "/worktrees",
+                "/agents/worktrees",
                 Some(json!({ "cwd": cwd, "name": name })),
             )
             .await?;
         Ok(OpenedWorktree {
             path: s(&body, "path"),
             branch: s(&body, "branch"),
+            created: body.get("created").and_then(Value::as_bool) == Some(true),
         })
     }
 
@@ -792,11 +795,20 @@ impl ApiClient {
     pub async fn remove_worktree(&self, path: &str, discard_changes: bool) -> ApiResult<()> {
         self.request(
             Method::POST,
-            "/worktrees/remove",
+            "/agents/worktrees/remove",
             Some(json!({ "path": path, "discardChanges": discard_changes })),
         )
         .await?;
         Ok(())
+    }
+
+    /// Whether the agent has work in flight. `None` when the runtime did not answer.
+    pub async fn agent_is_working(&self) -> Option<bool> {
+        let body = self
+            .request(Method::GET, "/agents/state", None)
+            .await
+            .ok()?;
+        Some(body.get("state").and_then(Value::as_str) == Some("working"))
     }
 
     /// The resumable conversations, newest first, only those started in

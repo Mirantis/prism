@@ -139,4 +139,42 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, AfterEachScen
       expect(readFileSync(join(worktreePath('e2e-kept'), 'draft.txt'), 'utf8')).toBe('work in progress\n');
     });
   });
+
+  Scenario('A worktree this session did not create is kept on exit', ({ Given, When, Then, And }) => {
+    Given('a git repository whose .worktreeinclude names its gitignored .env', givenRepository);
+    And('the repository already has the worktree e2e-shared', () => {
+      git(repo, 'worktree', 'add', '-q', '-b', 'worktree-e2e-shared', worktreePath('e2e-shared'));
+    });
+    When('I start prism with --worktree e2e-shared in the repository', () => startInWorktree('e2e-shared'));
+    And('I press Ctrl+C', () => {
+      session.send(KEYS.CTRL_C);
+    });
+    Then('the CLI prints that it kept the reused worktree and exits with code 0', async () => {
+      await session.waitForFrame(/Kept worktree .*e2e-shared on branch worktree-e2e-shared, which this session reused\./, 20_000);
+      expect(await session.waitForExit(20_000)).toBe(0);
+    });
+    And('the worktree e2e-shared still exists', () => {
+      expect(git(worktreePath('e2e-shared'), 'branch', '--show-current').trim()).toBe('worktree-e2e-shared');
+    });
+  });
+
+  Scenario('A new worktree is removed when --continue finds no conversation', ({ Given, When, Then, And }) => {
+    Given('a git repository whose .worktreeinclude names its gitignored .env', givenRepository);
+    When('I start prism with --worktree e2e-continue --continue in the repository', () => {
+      session = startPrism({
+        env: env.prismEnv,
+        runtime: env.runtime,
+        cwd: repo,
+        args: ['--worktree', 'e2e-continue', '--continue'],
+      });
+    });
+    Then('the CLI prints that there is no conversation to continue and exits with code 1', async () => {
+      await session.waitForFrame(/No conversation to continue/, BOOT_FRAME_TIMEOUT_MS);
+      expect(await session.waitForExit(20_000)).toBe(1);
+    });
+    And('the worktree e2e-continue and its branch are gone', () => {
+      expect(existsSync(worktreePath('e2e-continue'))).toBe(false);
+      expect(git(repo, 'branch', '--list', 'worktree-e2e-continue')).toBe('');
+    });
+  });
 });
