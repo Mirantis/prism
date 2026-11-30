@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
-use axum::extract::ws::{WebSocket, WebSocketUpgrade};
-use axum::extract::{FromRequest, Request};
-use axum::response::{IntoResponse, Response};
+use axum::extract::Request;
+use axum::extract::ws::WebSocket;
+use axum::response::Response;
 use diesel::prelude::*;
 use http::{StatusCode, header};
 use indexmap::IndexMap;
@@ -38,9 +38,7 @@ use crate::lib::telemetry::track_event;
 use crate::services::computer::computer_help_service::COMPUTER_HELP_SERVICE;
 use crate::services::computer::computer_service::COMPUTER_SERVICE;
 use crate::services::computer::computer_session::Controller;
-use crate::services::websocket_upgrades::{
-    first_offered_protocol, joined_header, refuse, serve_upgrades,
-};
+use crate::services::websocket_upgrades::{accept_upgrade, joined_header, refuse, serve_upgrades};
 use crate::support::{js, now_ms};
 use crate::{log_info, log_warn};
 
@@ -221,13 +219,11 @@ impl ComputerLinkEndpoint {
         if !self.accepting.load(Ordering::SeqCst) {
             return refuse(StatusCode::SERVICE_UNAVAILABLE);
         }
-        let protocol = first_offered_protocol(req.headers());
-        let upgrade = match WebSocketUpgrade::from_request(req, &()).await {
+        let upgrade = match accept_upgrade(req).await {
             Ok(upgrade) => upgrade,
-            Err(rejection) => return rejection.into_response(),
+            Err(refusal) => return refusal,
         };
         upgrade
-            .protocols(protocol)
             .max_message_size(MAX_LINK_FRAME_BYTES)
             .max_frame_size(MAX_LINK_FRAME_BYTES)
             .on_upgrade(move |ws| self.serve(ws, id))

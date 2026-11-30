@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{FromRequest, Request};
-use axum::response::{IntoResponse, Response};
+use axum::extract::Request;
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use axum::response::Response;
 use bytes::{BufMut, Bytes, BytesMut};
 use futures::{SinkExt, StreamExt};
 use http::{StatusCode, header};
@@ -26,9 +26,7 @@ use crate::lib::origin_guard::is_allowed_origin;
 use crate::services::voice::voice_chat_service::{
     RecordingFrame, VOICE_CHAT_SERVICE, is_recording_frame,
 };
-use crate::services::websocket_upgrades::{
-    first_offered_protocol, joined_header, refuse, serve_upgrades,
-};
+use crate::services::websocket_upgrades::{accept_upgrade, joined_header, refuse, serve_upgrades};
 use crate::{log_info, log_warn};
 
 pub const COMPUTER_PATH: &str = "/api/computer";
@@ -294,14 +292,11 @@ impl ComputerEndpoint {
         let Some(session) = COMPUTER_SERVICE.session(&computer_id) else {
             return refuse(StatusCode::NOT_FOUND);
         };
-        let protocol = first_offered_protocol(req.headers());
-        let upgrade = match WebSocketUpgrade::from_request(req, &()).await {
+        let upgrade = match accept_upgrade(req).await {
             Ok(upgrade) => upgrade,
-            Err(rejection) => return rejection.into_response(),
+            Err(refusal) => return refusal,
         };
-        upgrade
-            .protocols(protocol)
-            .on_upgrade(move |ws| self.serve(ws, session))
+        upgrade.on_upgrade(move |ws| self.serve(ws, session))
     }
 
     /// Serve one viewer of `session`: its state on every change, its frames to the session
@@ -474,33 +469,6 @@ fn send(socket: &ViewerSocket, frame: &ComputerFrame) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn answers_with_the_first_subprotocol_the_viewer_offers() {
-        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-        let app = axum::Router::new().route(
-            COMPUTER_PATH,
-            axum::routing::any(|req: Request| COMPUTER_ENDPOINT.handle_upgrade(req)),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await });
-        let mut request = format!("ws://{address}{COMPUTER_PATH}")
-            .into_client_request()
-            .unwrap();
-        request.headers_mut().insert(
-            header::SEC_WEBSOCKET_PROTOCOL,
-            http::HeaderValue::from_static("example-computer-v1, example-computer-v0"),
-        );
-        let (mut socket, response) = tokio_tungstenite::connect_async(request)
-            .await
-            .expect("the handshake succeeds");
-        assert_eq!(
-            response.headers()[header::SEC_WEBSOCKET_PROTOCOL],
-            "example-computer-v1"
-        );
-        socket.close(None).await.ok();
-    }
 
     #[test]
     fn tags_a_binary_frame_with_its_kind_and_whether_it_stands_alone() {
