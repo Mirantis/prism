@@ -74,7 +74,7 @@ async fn detect() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Claude Code, then Codex, then Agy, falling back to Claude Code when none are available.
+/// Claude Code when it is available or Codex is not, else Codex.
 fn default_agent(available: &[CodingAgentName]) -> CodingAgentName {
     for candidate in CODING_AGENTS {
         if available.contains(&candidate) {
@@ -107,9 +107,6 @@ mod tests {
         assert_eq!(default_agent(&[]), ClaudeCode);
         assert_eq!(default_agent(&[ClaudeCode]), ClaudeCode);
         assert_eq!(default_agent(&[ClaudeCode, Codex]), ClaudeCode);
-        assert_eq!(default_agent(&[ClaudeCode, Agy]), ClaudeCode);
         assert_eq!(default_agent(&[Codex]), Codex);
-        assert_eq!(default_agent(&[Codex, Agy]), Codex);
-        assert_eq!(default_agent(&[Agy]), Agy);
     }
 }
