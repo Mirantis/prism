@@ -1,12 +1,12 @@
 # Prism Agent Dockerfile
 # Multi-stage build for smaller production image.
 #
-# Base: node:26.12.1-bookworm-slim (glibc). The runtime is the Rust `prism-server`
+# Base: node:26.12.1-trixie-slim (glibc). The runtime is the Rust `prism-server`
 # binary; Node stays for the terminal UI and the coding agents' CLIs.
 
 # Stage 1: the backend binary. Built on the same Debian release as the runner, so
 # it links against the same glibc. The database migrations are compiled in.
-FROM rust:1.94.0-bookworm AS runtime-builder
+FROM rust:1.94.0-trixie AS runtime-builder
 
 WORKDIR /build
 
@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cp target/release/prism-server /build/prism-server
 
 # Stage 2: the web UI and the terminal UI.
-FROM node:26.12.1-bookworm-slim AS builder
+FROM node:26.12.1-trixie-slim AS builder
 
 WORKDIR /app
 
@@ -47,7 +47,7 @@ COPY cli ./cli
 RUN npm run build --workspace=prism-cli
 
 # Stage 3: Production
-FROM node:26.12.1-bookworm-slim AS runner
+FROM node:26.12.1-trixie-slim AS runner
 
 WORKDIR /app
 
@@ -162,7 +162,7 @@ RUN npm install -g @anthropic-ai/claude-code @openai/codex
 #     ripgrep build, Debian's package works on both arches — plus
 #     poppler-utils/tesseract-ocr/fonts (not single-binary, apt-only).
 # python + pandoc go through mise (both first-class, both arm64): one
-# consistent mechanism, a newer pandoc 3.x (vs bookworm's 2.17), and a
+# consistent mechanism, a current pandoc rather than Debian's older one, and a
 # python-build-standalone interpreter that is node-owned and NOT PEP-668
 # externally-managed — so `pip install` works globally with no venv, both
 # for the baked requirements below and for skills installing extra libs at
@@ -184,8 +184,8 @@ USER node
 ARG MISE_VERSION=v2026.11.14
 # python is pinned to an exact patch: 3.13.15's from-source build fails in
 # `make install` while ensurepip bootstraps the bundled pip wheel (python-build
-# 2.8.3, Debian bookworm, amd64 and arm64 alike). Re-float to python@3.13 once
-# a fixed patch release or python-build definition ships.
+# 2.8.3, seen on Debian 12, amd64 and arm64 alike). Re-float to python@3.13
+# once a fixed patch release or python-build definition ships.
 # mise's aqua backend resolves each tool's release through the GitHub API.
 # Unauthenticated that's ~60 req/hr/IP — CI runners share IPs and trip a
 # 403 "rate limit exceeded" (e.g. resolving yq's release tag). Mitigated two

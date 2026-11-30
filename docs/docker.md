@@ -111,6 +111,8 @@ The image bundles the tools the agent's shell can reach (`git`, `gh`, `kubectl`,
 `tesseract`, plus Claude Code and Codex) so the agent can do real
 work out of the box. It
 runs as a non-root `node` user and drops privileges after setup.
+The image is based on Debian 13 (trixie) with glibc 2.41. A binary you install
+in the container must be built for glibc 2.41 or older.
 
 The `python`/`pandoc`/`poppler`/`tesseract` set — plus the Python libraries the
 Anthropic `pdf`/`docx`/`xlsx`/`pptx` skills import (`openpyxl`, `python-pptx`,
