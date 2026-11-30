@@ -1073,3 +1073,61 @@ async fn a_welcome_without_a_resume_is_followed_by_the_events_published_while_th
     assert_eq!(next["seq"], json!(published.lock().unwrap()));
     client.close().await;
 }
+
+/// Starts work on the conversation, ends it as `cancelled` says while a client's
+/// snapshot is read, and checks that client's `welcome` and the replay after it.
+async fn a_turn_that_ends_while_the_snapshot_is_read(cancelled: bool, outcome: &str) {
+    fresh_stream();
+    seed().await;
+    let url = serve().await;
+    let mark =
+        crate::services::conversation_thread_activity_service::CONVERSATION_THREAD_ACTIVITY_SERVICE
+            .begin_thread(THREAD, &CONFIG.owner_user_id());
+    *testing::AFTER_SNAPSHOT_READ.write() = Some(Arc::new(move || {
+        crate::services::conversation_engine_service::CONVERSATION_ENGINE_SERVICE
+            .events
+            .emit_turn_ended(&crate::services::conversation_engine_service::ChatTurnEnd {
+                thread_id: THREAD.into(),
+                cancelled,
+                error: None,
+            });
+        mark.end();
+    }));
+
+    let mut client = Client::open(&url, &[]).await;
+    client.hello(None).await;
+    let welcome = client.welcome().await;
+    let next = client.next_frame().await;
+    *testing::AFTER_SNAPSHOT_READ.write() = None;
+
+    assert_eq!(
+        welcome["payload"]["snapshot"]["turns"],
+        json!([{ "threadId": THREAD, "state": "running" }])
+    );
+    assert_eq!(next["type"], json!("turn"));
+    assert_eq!(
+        next["seq"],
+        json!(welcome["payload"]["seq"].as_i64().unwrap() + 1)
+    );
+    assert_eq!(
+        next["payload"],
+        json!({ "threadId": THREAD, "state": "idle", "outcome": outcome })
+    );
+    client.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial]
+async fn a_turn_cancelled_while_the_snapshot_is_read_is_running_in_the_welcome_and_ends_in_the_replay()
+ {
+    let _db = crate::db::testing::test_db();
+    a_turn_that_ends_while_the_snapshot_is_read(true, "cancelled").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial]
+async fn a_turn_completed_while_the_snapshot_is_read_is_running_in_the_welcome_and_ends_in_the_replay()
+ {
+    let _db = crate::db::testing::test_db();
+    a_turn_that_ends_while_the_snapshot_is_read(false, "completed").await;
+}
