@@ -97,12 +97,12 @@ A newer link for the same computer replaces the older one.
 - `elements.list` lists the controls a person can act on. The frontmost
   application's windows and the menu bar are enough. `filter` is part of a name,
   matched without case. Prism matches names again, so you may ignore it.
-- `role` is an AT-SPI role name. Map your platform's roles to these: `push button`,
-  `toggle button`, `check box`, `radio button`, `menu`, `menu item`,
-  `check menu item`, `radio menu item`, `page tab`, `list item`, `tree item`,
-  `link`, `text`, `entry`, `password text`, `combo box`, `spin button`,
-  `slider`, `icon`, `frame` (a window) and `dialog`. Prism ignores an element
-  with any other role.
+- `role` is an AT-SPI role name. Map your platform's roles to these: `button`
+  (or `push button`, the same role), `toggle button`, `check box`,
+  `radio button`, `menu`, `menu item`, `check menu item`, `radio menu item`,
+  `page tab`, `list item`, `tree item`, `link`, `text`, `entry`,
+  `password text`, `combo box`, `spin button`, `slider`, `icon`, `frame` (a
+  window) and `dialog`. Prism ignores an element with any other role.
 - The `input.*` methods also arrive as notifications, without an `id`: the steps
   of a drag, and the hand of a person who controls the computer from the web UI.
 
