@@ -109,7 +109,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       session.send(prompt);
       await sleep(200);
       session.send(KEYS.ENTER);
-      await session.waitForFrame(/▌ You/, 5_000);
+      await session.waitForFrame(/▌› /, 5_000);
       // Either sentinel ends the turn; the assertion below decides which was right.
       // Polled together rather than raced, so a turn that answers one of them does
       // not leave the other rejecting into an already-finished step.

@@ -42,117 +42,185 @@ pub enum CommandId {
     Exit,
 }
 
+/// What a command acts on. The popup lists the commands by group, in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Conversation,
+    Automation,
+    Agent,
+    Files,
+    App,
+}
+
+impl Group {
+    pub fn title(self) -> &'static str {
+        match self {
+            Group::Conversation => "Conversation",
+            Group::Automation => "Automation",
+            Group::Agent => "Agent",
+            Group::Files => "Files",
+            Group::App => "App",
+        }
+    }
+}
+
 pub struct SlashCommand {
     pub id: CommandId,
     pub name: &'static str,
     pub description: &'static str,
+    /// What follows the name, as the popup and `/help` show it.
+    pub args: &'static str,
+    pub group: Group,
 }
 
+/// Every command, grouped, in the order the popup lists them.
 pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         id: CommandId::Copy,
         name: "/copy",
         description: "Copy the last message to the clipboard",
-    },
-    SlashCommand {
-        id: CommandId::Schedules,
-        name: "/schedules",
-        description: "Manage scheduled cron tasks (list, create, delete)",
-    },
-    SlashCommand {
-        id: CommandId::Webhooks,
-        name: "/webhooks",
-        description: "Manage webhook subscriptions (list, pause, edit)",
-    },
-    SlashCommand {
-        id: CommandId::Config,
-        name: "/config",
-        description: "View agent identity and config files",
-    },
-    SlashCommand {
-        id: CommandId::AgentGuide,
-        name: "/agent-guide",
-        description: "Edit the agent guide in $EDITOR",
-    },
-    SlashCommand {
-        id: CommandId::Rename,
-        name: "/rename",
-        description: "Rename the agent (up to 64 characters: letters, digits, spaces and - ' . &)",
-    },
-    SlashCommand {
-        id: CommandId::Model,
-        name: "/model",
-        description: "Set the agent model (id or \"reset\")",
-    },
-    SlashCommand {
-        id: CommandId::HeartbeatModel,
-        name: "/heartbeat-model",
-        description: "Set the heartbeat model (id or \"reset\" to use the main model)",
-    },
-    SlashCommand {
-        id: CommandId::CronModel,
-        name: "/cron-model",
-        description: "Set the scheduled-task model (id or \"reset\" to use the main model)",
-    },
-    SlashCommand {
-        id: CommandId::ModelMode,
-        name: "/model-mode",
-        description: "Show or switch Auto and Fixed model selection (auto|fixed)",
-    },
-    SlashCommand {
-        id: CommandId::Heartbeat,
-        name: "/heartbeat",
-        description: "Control the heartbeat (status|start|stop|trigger|every Nm|Nh)",
-    },
-    SlashCommand {
-        id: CommandId::Goal,
-        name: "/goal",
-        description: "Set or manage a background goal (/goal <objective> | status | stop | pause | resume | list)",
-    },
-    SlashCommand {
-        id: CommandId::Skills,
-        name: "/skills",
-        description: "List available skills, or run one (/skills [list] | /skills run <name>)",
-    },
-    SlashCommand {
-        id: CommandId::Plugins,
-        name: "/plugins",
-        description: "List installed plugins and what each contributes",
+        args: "",
+        group: Group::Conversation,
     },
     SlashCommand {
         id: CommandId::Compact,
         name: "/compact",
         description: "Summarize older history to free up context",
+        args: "",
+        group: Group::Conversation,
+    },
+    SlashCommand {
+        id: CommandId::Schedules,
+        name: "/schedules",
+        description: "Manage scheduled cron tasks",
+        args: "list · create · delete",
+        group: Group::Automation,
+    },
+    SlashCommand {
+        id: CommandId::Heartbeat,
+        name: "/heartbeat",
+        description: "Control the heartbeat",
+        args: "status | start | stop | trigger | every Nm|Nh",
+        group: Group::Automation,
+    },
+    SlashCommand {
+        id: CommandId::Goal,
+        name: "/goal",
+        description: "Set or manage a background goal",
+        args: "<objective> | status | stop | pause | resume | list",
+        group: Group::Automation,
+    },
+    SlashCommand {
+        id: CommandId::Webhooks,
+        name: "/webhooks",
+        description: "Manage webhook subscriptions",
+        args: "list · pause · edit",
+        group: Group::Automation,
+    },
+    SlashCommand {
+        id: CommandId::Model,
+        name: "/model",
+        description: "Set the agent model",
+        args: "<id> | reset",
+        group: Group::Agent,
+    },
+    SlashCommand {
+        id: CommandId::ModelMode,
+        name: "/model-mode",
+        description: "Show or switch Auto and Fixed model selection",
+        args: "auto | fixed",
+        group: Group::Agent,
+    },
+    SlashCommand {
+        id: CommandId::HeartbeatModel,
+        name: "/heartbeat-model",
+        description: "Set the heartbeat model",
+        args: "<id> | reset",
+        group: Group::Agent,
+    },
+    SlashCommand {
+        id: CommandId::CronModel,
+        name: "/cron-model",
+        description: "Set the scheduled-task model",
+        args: "<id> | reset",
+        group: Group::Agent,
+    },
+    SlashCommand {
+        id: CommandId::AgentGuide,
+        name: "/agent-guide",
+        description: "Edit the agent guide in $EDITOR",
+        args: "",
+        group: Group::Agent,
+    },
+    SlashCommand {
+        id: CommandId::Rename,
+        name: "/rename",
+        description: "Rename the agent (up to 64 characters: letters, digits, spaces and - ' . &)",
+        args: "<name>",
+        group: Group::Agent,
+    },
+    SlashCommand {
+        id: CommandId::Config,
+        name: "/config",
+        description: "View agent identity and config files",
+        args: "",
+        group: Group::Agent,
+    },
+    SlashCommand {
+        id: CommandId::Skills,
+        name: "/skills",
+        description: "List available skills, or run one",
+        args: "list | run <name>",
+        group: Group::Agent,
+    },
+    SlashCommand {
+        id: CommandId::Plugins,
+        name: "/plugins",
+        description: "List installed plugins and what each contributes",
+        args: "",
+        group: Group::Agent,
     },
     SlashCommand {
         id: CommandId::Attach,
         name: ATTACH_COMMAND,
-        description: "Attach a file to your next message (/attach <path>)",
+        description: "Attach a file to your next message",
+        args: "<path>",
+        group: Group::Files,
     },
     SlashCommand {
         id: CommandId::Detach,
         name: "/detach",
         description: "Remove all staged attachments",
+        args: "",
+        group: Group::Files,
     },
     SlashCommand {
         id: CommandId::Save,
         name: "/save",
-        description: "Save the agent’s shared file(s) to disk (/save [dir|file])",
+        description: "Save the agent’s shared file(s) to disk",
+        args: "[dir | file]",
+        group: Group::Files,
     },
     SlashCommand {
         id: CommandId::Update,
         name: "/update",
         description: "Check for a newer Prism release and install it",
+        args: "",
+        group: Group::App,
     },
     SlashCommand {
         id: CommandId::Help,
         name: "/help",
         description: "List all commands",
+        args: "",
+        group: Group::App,
     },
     SlashCommand {
         id: CommandId::Exit,
         name: "/exit",
         description: "Shut down the TUI",
+        args: "",
+        group: Group::App,
     },
 ];
 
@@ -243,7 +311,14 @@ pub async fn run(id: CommandId, c: CommandContext) -> String {
         CommandId::Update => session::update(&c).await,
         CommandId::Help => COMMANDS
             .iter()
-            .map(|c| format!("{} — {}", c.name, c.description))
+            .map(|c| {
+                let args = if c.args.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", c.args)
+                };
+                format!("{}{args} — {}", c.name, c.description)
+            })
             .collect::<Vec<_>>()
             .join("\n"),
         CommandId::Exit => {
@@ -284,14 +359,25 @@ mod tests {
     #[test]
     fn filters_by_prefix() {
         let names: Vec<_> = filter_by_prefix("/he").iter().map(|c| c.name).collect();
-        assert_eq!(names, vec!["/heartbeat-model", "/heartbeat", "/help"]);
+        assert_eq!(names, vec!["/heartbeat", "/heartbeat-model", "/help"]);
         assert!(filter_by_prefix("x").is_empty());
         assert_eq!(filter_by_prefix("/").len(), COMMANDS.len());
     }
 
     #[test]
-    fn lists_copy_first() {
+    fn lists_the_groups_in_order_with_copy_first() {
         assert_eq!(COMMANDS[0].name, "/copy");
-        assert_eq!(COMMANDS[1].name, "/schedules");
+        let mut groups: Vec<Group> = COMMANDS.iter().map(|c| c.group).collect();
+        groups.dedup();
+        assert_eq!(
+            groups,
+            vec![
+                Group::Conversation,
+                Group::Automation,
+                Group::Agent,
+                Group::Files,
+                Group::App
+            ]
+        );
     }
 }

@@ -43,13 +43,13 @@ impl std::fmt::Display for ApiError {
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
-fn s(v: &Value, key: &str) -> String {
+pub(crate) fn s(v: &Value, key: &str) -> String {
     v.get(key)
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
 }
-fn opt_s(v: &Value, key: &str) -> Option<String> {
+pub(crate) fn opt_s(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_string)
 }
 fn num(v: &Value, key: &str) -> f64 {
@@ -323,6 +323,11 @@ impl ApiClient {
         )
         .await?;
         Ok(())
+    }
+
+    /// The agent's model in force: its own, or the runtime's default.
+    pub async fn get_model(&self) -> ApiResult<Option<String>> {
+        Ok(opt_s(&self.get("/agents/model").await?, "model"))
     }
 
     pub async fn set_model(&self, model: Option<&str>) -> ApiResult<Option<String>> {
@@ -671,6 +676,28 @@ impl ApiClient {
             Method::POST,
             &format!("/agents/threads/{}/compact", encode_component(thread_id)),
             None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Answer a question card. The card arrives again as a `message` event with the answers.
+    pub async fn answer_question_card(&self, card_id: &str, answers: Value) -> ApiResult<()> {
+        let path = format!(
+            "/agents/question-cards/{}/answer",
+            encode_component(card_id)
+        );
+        self.request(Method::POST, &path, Some(answers)).await?;
+        Ok(())
+    }
+
+    /// Press a button of a generated UI. The block arrives again as a `message` event, pressed.
+    pub async fn press_generated_ui(&self, ui_id: &str, element_id: &str) -> ApiResult<()> {
+        let path = format!("/agents/generated-ui/{}/press", encode_component(ui_id));
+        self.request(
+            Method::POST,
+            &path,
+            Some(json!({ "elementId": element_id })),
         )
         .await?;
         Ok(())

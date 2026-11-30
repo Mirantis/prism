@@ -13,12 +13,15 @@ use std::sync::LazyLock;
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use regex::Regex;
+use unicode_width::UnicodeWidthChar;
 
 use crate::term::ansi::{
-    self, BLUE, BOLD, DIM, GRAY, GREEN, ITALIC, MAGENTA, RED, RESET, STRIKE, UNDERLINE, YELLOW,
-    paint,
+    self, BLUE, BOLD, DIM, GRAY, GREEN, ITALIC, MAGENTA, RED, RESET, STRIKE, Sgr, UNDERLINE,
+    YELLOW, paint,
 };
-use crate::term::text::{Line, js_len};
+use crate::term::style::Color;
+use crate::term::text::{Line, js_len, str_width};
+use crate::term::theme::theme;
 
 const TAB: &str = "    ";
 const HARD_RETURN: char = '\r';
@@ -34,10 +37,30 @@ pub enum MessagePart {
     Image { href: String, alt: String },
 }
 
-/// The width of the chat column: the terminal less the chat's padding and a margin.
-pub fn chat_column_width(columns: usize) -> usize {
-    let columns = if columns == 0 { 100 } else { columns };
-    40.max(columns.saturating_sub(6))
+/// The rendered lines in the theme's colours: the renderer paints with the basic
+/// colours, which stand for the theme's code, success, failure and link colours.
+fn themed(mut lines: Vec<Line>) -> Vec<Line> {
+    let t = theme();
+    for line in &mut lines {
+        // A list item's `*` marker is drawn as a bullet.
+        if let Some(span) = line.spans.iter_mut().find(|s| !s.text.trim().is_empty())
+            && span.text.trim_start().starts_with("* ")
+        {
+            span.text = span.text.replacen("* ", "• ", 1);
+        }
+        for span in &mut line.spans {
+            span.style.fg = match span.style.fg {
+                Some(Color::Yellow) => Some(t.code),
+                Some(Color::Green) => Some(t.ok),
+                Some(Color::Red) => Some(t.err),
+                Some(Color::Blue) => Some(t.info),
+                Some(Color::Magenta) => Some(t.accent),
+                Some(Color::Gray) => Some(t.dim),
+                other => other,
+            };
+        }
+    }
+    lines
 }
 
 /// Markdown rendered at `width` columns. An image the text places reads as its description.
@@ -50,7 +73,7 @@ pub fn render_markdown(content: &str, width: usize) -> Vec<Line> {
             .map(|(_, alt)| format!("[image: {alt}]"))
             .unwrap_or_default()
     });
-    ansi::parse(&replaced)
+    themed(ansi::parse(&replaced))
 }
 
 /// Markdown rendered at `width` columns, split around the images it places. An
@@ -61,7 +84,7 @@ pub fn render_message_parts(content: &str, width: usize) -> Vec<MessagePart> {
     let mut lines: Vec<String> = Vec::new();
     let flush = |lines: &mut Vec<String>, parts: &mut Vec<MessagePart>| {
         if !lines.is_empty() {
-            parts.push(MessagePart::Text(ansi::parse(&lines.join("\n"))));
+            parts.push(MessagePart::Text(themed(ansi::parse(&lines.join("\n")))));
             lines.clear();
         }
     };
@@ -151,7 +174,8 @@ enum Inline {
 enum Block {
     Para(Vec<Inline>),
     Heading(usize, Vec<Inline>),
-    Code(String),
+    /// A code block: the first word of its fence's info string, and its text.
+    Code(String, String),
     Quote(Vec<Block>),
     List {
         ordered: bool,
@@ -167,13 +191,16 @@ enum Block {
 
 #[derive(Debug, Default)]
 struct Item {
-    blocks: Vec<Block>,
+    /// The item's content in order: the inline text of a tight item, and blocks.
+    parts: Vec<ItemPart>,
     loose: bool,
     task: Option<bool>,
-    /// A tight item's text as written, with a marker in place of each image it places.
-    text: Option<String>,
-    /// The `attachment:` images a tight item places, as (source range, href, alt).
-    images: Vec<(std::ops::Range<usize>, String, String)>,
+}
+
+#[derive(Debug)]
+enum ItemPart {
+    Inlines(Vec<Inline>),
+    Block(Block),
 }
 
 enum Frame {
@@ -183,10 +210,7 @@ enum Frame {
         ordered: bool,
         items: Vec<Item>,
     },
-    Item {
-        item: Item,
-        range: Option<(usize, usize)>,
-    },
+    Item(Item),
     Para(Vec<Inline>),
     Heading(usize, Vec<Inline>),
     Strong(Vec<Inline>),
@@ -228,7 +252,11 @@ fn push_inline(stack: &mut [Frame], inline: Inline) {
             | Frame::Cell(v),
         ) => v.push(inline),
         Some(Frame::Image(_, alt)) => alt.push_str(&inline_plain(&inline)),
-        Some(Frame::Item { .. }) => {}
+        // A tight item holds its text directly; consecutive inlines form one run.
+        Some(Frame::Item(item)) => match item.parts.last_mut() {
+            Some(ItemPart::Inlines(v)) => v.push(inline),
+            _ => item.parts.push(ItemPart::Inlines(vec![inline])),
+        },
         _ => {}
     }
 }
@@ -247,7 +275,7 @@ fn inline_plain(inline: &Inline) -> String {
 fn push_block(stack: &mut [Frame], block: Block) {
     match stack.last_mut() {
         Some(Frame::Blocks(v) | Frame::Quote(v)) => v.push(block),
-        Some(Frame::Item { item, .. }) => item.blocks.push(block),
+        Some(Frame::Item(item)) => item.parts.push(ItemPart::Block(block)),
         _ => {}
     }
 }
@@ -256,57 +284,35 @@ fn parse_blocks(source: &str) -> Vec<Block> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut stack: Vec<Frame> = vec![Frame::Blocks(Vec::new())];
-    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
-        // A tight item's text is the source of its inline content.
-        if let Some(Frame::Item { range: r, .. }) = stack.last_mut() {
-            let inline_event = matches!(
-                event,
-                Event::Text(_)
-                    | Event::Code(_)
-                    | Event::InlineHtml(_)
-                    | Event::SoftBreak
-                    | Event::HardBreak
-            ) || matches!(
-                &event,
-                Event::Start(
-                    Tag::Emphasis
-                        | Tag::Strong
-                        | Tag::Strikethrough
-                        | Tag::Link { .. }
-                        | Tag::Image { .. }
-                )
-            );
-            if inline_event {
-                *r = Some(match *r {
-                    None => (range.start, range.end),
-                    Some((s, e)) => (s.min(range.start), e.max(range.end)),
-                });
-                if !matches!(event, Event::Start(_)) {
-                    continue;
-                }
-            }
-        }
+    // The language of the code block being read.
+    let mut code_lang = String::new();
+    for event in Parser::new_ext(source, options) {
         match event {
             Event::Start(tag) => {
                 let frame = match tag {
                     Tag::Paragraph => {
-                        if let Some(Frame::Item { item, .. }) = stack.last_mut() {
+                        if let Some(Frame::Item(item)) = stack.last_mut() {
                             item.loose = true;
                         }
                         Frame::Para(Vec::new())
                     }
                     Tag::Heading { level, .. } => Frame::Heading(heading_level(level), Vec::new()),
                     Tag::BlockQuote(_) => Frame::Quote(Vec::new()),
-                    Tag::CodeBlock(_) => Frame::Code(String::new()),
+                    Tag::CodeBlock(kind) => {
+                        code_lang = match kind {
+                            pulldown_cmark::CodeBlockKind::Fenced(info) => {
+                                info.split_whitespace().next().unwrap_or("").to_string()
+                            }
+                            pulldown_cmark::CodeBlockKind::Indented => String::new(),
+                        };
+                        Frame::Code(String::new())
+                    }
                     Tag::HtmlBlock => Frame::Html(String::new()),
                     Tag::List(start) => Frame::List {
                         ordered: start.is_some(),
                         items: Vec::new(),
                     },
-                    Tag::Item => Frame::Item {
-                        item: Item::default(),
-                        range: None,
-                    },
+                    Tag::Item => Frame::Item(Item::default()),
                     Tag::Table(_) => Frame::Table {
                         head: Vec::new(),
                         rows: Vec::new(),
@@ -345,19 +351,13 @@ fn parse_blocks(source: &str) -> Vec<Block> {
                         if s.ends_with('\n') {
                             s.pop();
                         }
-                        push_block(&mut stack, Block::Code(s));
+                        push_block(&mut stack, Block::Code(std::mem::take(&mut code_lang), s));
                     }
                     (TagEnd::HtmlBlock, Frame::Html(s)) => push_block(&mut stack, Block::Html(s)),
                     (TagEnd::List(_), Frame::List { ordered, items }) => {
                         push_block(&mut stack, Block::List { ordered, items })
                     }
-                    (TagEnd::Item, Frame::Item { mut item, range }) => {
-                        if !item.loose
-                            && let Some((s, e)) = range
-                        {
-                            item.text =
-                                Some(item_text(&with_image_markers(source, s..e, &item.images)));
-                        }
+                    (TagEnd::Item, Frame::Item(item)) => {
                         if let Some(Frame::List { items, .. }) = stack.last_mut() {
                             items.push(item);
                         }
@@ -392,12 +392,6 @@ fn parse_blocks(source: &str) -> Vec<Block> {
                         push_inline(&mut stack, Inline::Link { href, children })
                     }
                     (TagEnd::Image, Frame::Image(href, alt)) => {
-                        // A tight item prints its source, so it keeps where each parsed image was.
-                        if href.starts_with("attachment:")
-                            && let Some(item) = tight_item(&mut stack)
-                        {
-                            item.images.push((range.clone(), href.clone(), alt.clone()));
-                        }
                         push_inline(&mut stack, Inline::Image { href, alt })
                     }
                     (_, Frame::Para(v)) => {
@@ -424,7 +418,7 @@ fn parse_blocks(source: &str) -> Vec<Block> {
             // In a loose item the marker comes inside the item's first paragraph.
             Event::TaskListMarker(checked) => {
                 if let Some(item) = stack.iter_mut().rev().find_map(|f| match f {
-                    Frame::Item { item, .. } => Some(item),
+                    Frame::Item(item) => Some(item),
                     _ => None,
                 }) {
                     item.task = Some(checked);
@@ -437,54 +431,6 @@ fn parse_blocks(source: &str) -> Vec<Block> {
         Some(Frame::Blocks(v)) => v,
         _ => Vec::new(),
     }
-}
-
-/// The item whose inline content the innermost frames belong to, when that item
-/// is tight: no paragraph, heading or cell sits between them.
-fn tight_item(stack: &mut [Frame]) -> Option<&mut Item> {
-    for frame in stack.iter_mut().rev() {
-        match frame {
-            Frame::Item { item, .. } => return (!item.loose).then_some(item),
-            Frame::Strong(_) | Frame::Em(_) | Frame::Del(_) | Frame::Link(..) => continue,
-            _ => return None,
-        }
-    }
-    None
-}
-
-/// `source[range]` with each image in `images` replaced by a marker holding its index.
-fn with_image_markers(
-    source: &str,
-    range: std::ops::Range<usize>,
-    images: &[(std::ops::Range<usize>, String, String)],
-) -> String {
-    let mut out = String::new();
-    let mut at = range.start;
-    for (i, (r, _, _)) in images.iter().enumerate() {
-        if r.start < at || r.end > range.end {
-            continue;
-        }
-        out.push_str(&source[at..r.start]);
-        out.push_str(&format!("{MARKER_OPEN}{i}{MARKER_CLOSE}"));
-        at = r.end;
-    }
-    out.push_str(&source[at..range.end]);
-    out
-}
-
-/// A tight item's source with each continuation line's indentation removed, as marked keeps it.
-fn item_text(raw: &str) -> String {
-    raw.split('\n')
-        .enumerate()
-        .map(|(i, l)| {
-            if i == 0 {
-                l.to_string()
-            } else {
-                l.trim_start().to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 // ---------------------------------------------------------------- rendering
@@ -604,7 +550,7 @@ impl Renderer {
             }
             // marked-terminal colours code with highlight.js, which leaves the words of
             // most commands in the default colour, so a block is drawn plain.
-            Block::Code(code) => section(&indentify(TAB, code)),
+            Block::Code(lang, code) => section(&code_block(lang, code, self.width)),
             Block::Quote(blocks) => {
                 let inner: String = blocks.iter().map(|b| self.block(b)).collect();
                 section(&paint(&[GRAY, ITALIC], &indentify(TAB, inner.trim())))
@@ -647,24 +593,21 @@ impl Renderer {
         if let Some(checked) = item.task {
             text.push_str(&format!("[{}]  ", if checked { 'X' } else { ' ' }));
         }
-        if let Some(raw) = &item.text {
-            // The text as written; an image the parser found in it still becomes a marker.
-            let raw = MARKER
-                .replace_all(raw, |caps: &regex::Captures| {
-                    match caps[1]
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|i| item.images.get(i))
+        for (i, part) in item.parts.iter().enumerate() {
+            match part {
+                ItemPart::Inlines(v) => text.push_str(&unescape_entities(&self.inlines(v))),
+                ItemPart::Block(block) => {
+                    // A block after a tight item's text starts on a line of its own. A
+                    // nested list is split onto its line by `fix_nested_lists`.
+                    if i > 0
+                        && matches!(item.parts[i - 1], ItemPart::Inlines(_))
+                        && !matches!(block, Block::List { .. })
                     {
-                        Some((_, href, alt)) => self.mark(href, alt),
-                        None => String::new(),
+                        text.push('\n');
                     }
-                })
-                .into_owned();
-            text.push_str(&raw);
-        }
-        for block in &item.blocks {
-            text.push_str(&self.block(block));
+                    text.push_str(&self.block(block));
+                }
+            }
         }
         // The text is trimmed before it is styled, so a styled item keeps no blank line at its end.
         let text = if text.contains('\n') {
@@ -674,6 +617,64 @@ impl Renderer {
         };
         format!("\n* {}", paint(&[RESET], &unescape_entities(&text)))
     }
+}
+
+/// A code block behind a `│` gutter, each line cut to fit `width` so a long one
+/// continues behind the gutter. A `diff` block colours its added and removed lines
+/// and its hunk headers.
+fn code_block(lang: &str, code: &str, width: usize) -> String {
+    let diff = lang == "diff" || lang == "patch";
+    let gutter = paint(&[GRAY], "│ ");
+    let mut out = Vec::new();
+    for line in code.split('\n') {
+        let codes: &[Sgr] = if !diff {
+            &[]
+        } else if line.starts_with("+++") || line.starts_with("---") {
+            &[BOLD]
+        } else if line.starts_with('+') {
+            &[GREEN]
+        } else if line.starts_with('-') {
+            &[RED]
+        } else if line.starts_with("@@") {
+            &[BLUE]
+        } else {
+            &[]
+        };
+        for piece in pieces(line, width.saturating_sub(4)) {
+            out.push(format!("  {gutter}{}", paint(codes, &piece)));
+        }
+    }
+    out.join("\n")
+}
+
+/// `line` cut into pieces of at most `room` columns, at a space where one fits.
+/// A word longer than `room` is cut.
+fn pieces(line: &str, room: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut used = 0;
+    let next_piece = |out: &mut Vec<String>, used: &mut usize| {
+        if let Some(last) = out.last_mut() {
+            last.truncate(last.trim_end().len());
+        }
+        out.push(String::new());
+        *used = 0;
+    };
+    for word in line.split_inclusive(' ') {
+        if used > 0 && used + str_width(word.trim_end()) > room {
+            next_piece(&mut out, &mut used);
+        }
+        for c in word.chars() {
+            let w = c.width().unwrap_or(0);
+            if used > 0 && used + w > room && c != ' ' {
+                next_piece(&mut out, &mut used);
+            }
+            if let Some(last) = out.last_mut() {
+                last.push(c);
+            }
+            used += w;
+        }
+    }
+    out
 }
 
 /// marked-terminal's `reflowText`: re-break escaped text at `width`, keeping hard breaks.
@@ -809,7 +810,6 @@ fn list(body: &str, ordered: bool) -> String {
 
 /// cli-table3 with its default style: grey borders, red headers, a rule between rows.
 fn table(head: &[String], rows: &[Vec<String>]) -> String {
-    use crate::term::text::str_width;
     let columns = rows
         .iter()
         .map(Vec::len)
@@ -874,7 +874,7 @@ mod tests {
     fn keeps_heading_prefixes_and_list_bullets() {
         assert_eq!(
             plain("# Title\n\n- one\n- two", 40),
-            vec!["# Title", "", "    * one", "    * two"]
+            vec!["# Title", "", "    • one", "    • two"]
         );
     }
 
@@ -887,13 +887,66 @@ mod tests {
     }
 
     #[test]
-    fn prints_a_tight_items_text_as_written() {
-        assert_eq!(plain("- **bold** item", 40), vec!["    * **bold** item"]);
+    fn renders_a_tight_items_inline_formatting() {
+        assert_eq!(plain("- **bold** item", 40), vec!["    • bold item"]);
+        let lines = render_markdown("- **bold** item", 40);
+        assert!(
+            lines[0]
+                .spans
+                .iter()
+                .any(|s| s.text == "bold" && s.style.bold)
+        );
     }
 
     #[test]
-    fn indents_code_blocks() {
-        assert_eq!(plain("```\nlet x = 1;\n```", 40), vec!["    let x = 1;"]);
+    fn prints_a_code_block_in_an_item_once() {
+        let text = plain("- runs:\n  ```\n  ls\n  ```\n  then stops", 40);
+        assert_eq!(
+            text.iter().filter(|l| l.contains("ls")).count(),
+            1,
+            "{text:?}"
+        );
+        assert!(!text.iter().any(|l| l.contains("```")), "{text:?}");
+    }
+
+    #[test]
+    fn draws_code_blocks_behind_a_gutter() {
+        assert_eq!(plain("```\nlet x = 1;\n```", 40), vec!["  │ let x = 1;"]);
+    }
+
+    #[test]
+    fn wraps_a_code_line_at_a_space_behind_the_gutter() {
+        let line = format!("+ {} {}", "a".repeat(20), "b".repeat(20));
+        assert_eq!(
+            plain(&format!("```diff\n{line}\n```"), 40),
+            vec![
+                format!("  │ + {}", "a".repeat(20)),
+                format!("  │ {}", "b".repeat(20)),
+            ]
+        );
+    }
+
+    #[test]
+    fn wraps_a_long_code_line_behind_the_gutter() {
+        let long = format!("+{}", "x".repeat(50));
+        let lines = plain(&format!("```diff\n{long}\n```"), 40);
+        assert_eq!(
+            lines,
+            vec![
+                format!("  │ +{}", "x".repeat(35)),
+                format!("  │ {}", "x".repeat(15)),
+            ]
+        );
+    }
+
+    #[test]
+    fn colours_the_lines_of_a_diff() {
+        let lines = render_markdown("```diff\n@@ -1 +1 @@\n-old\n+new\n same\n```", 40);
+        let colour = |i: usize| lines[i].spans.last().and_then(|s| s.style.fg);
+        assert_eq!(colour(0), Some(theme().info));
+        assert_eq!(colour(1), Some(theme().err));
+        assert_eq!(colour(2), Some(theme().ok));
+        assert_eq!(colour(3), None);
     }
 
     #[test]
@@ -931,15 +984,15 @@ mod tests {
     fn matches_marked_terminal_on_block_quirks() {
         assert_eq!(
             plain("- one\n\n- two\n\n  para", 40),
-            vec!["    * one", "    * two", "      ", "      para"]
+            vec!["    • one", "    • two", "      ", "      para"]
         );
         assert_eq!(
             plain("1. a\n   - nested\n   - more\n2. b", 40),
             vec![
                 "    1. a",
-                "        * nested",
+                "        • nested",
                 "       ",
-                "        * more",
+                "        • more",
                 "    2. b"
             ]
         );
@@ -955,11 +1008,11 @@ mod tests {
         assert_eq!(plain("---", 40), vec!["-".repeat(39)]);
         assert_eq!(
             plain("- [x] done\n- [ ] todo", 40),
-            vec!["    * [X]  done", "    * [ ]  todo"]
+            vec!["    • [X]  done", "    • [ ]  todo"]
         );
         assert_eq!(
             plain("- top\n  - inner\n- next", 40),
-            vec!["    * top", "        * inner", "    * next"]
+            vec!["    • top", "        • inner", "    • next"]
         );
     }
 
@@ -980,7 +1033,7 @@ mod tests {
     fn places_only_the_images_a_tight_item_parses() {
         assert_eq!(
             plain("- `![chart](attachment:a)`", 40),
-            vec!["    * `![chart](attachment:a)`"]
+            vec!["    • ![chart](attachment:a)"]
         );
         let written = render_message_parts("- `![a](attachment:a)`\n- \\![b](attachment:b)", 40);
         assert!(written.iter().all(|p| matches!(p, MessagePart::Text(_))));
@@ -995,7 +1048,7 @@ mod tests {
     fn keeps_a_loose_task_lists_checkboxes() {
         assert_eq!(
             plain("- [x] done\n\n- [ ] pending", 40),
-            vec!["    * [X]  done", "    * [ ]  pending"]
+            vec!["    • [X]  done", "    • [ ]  pending"]
         );
     }
 

@@ -18,12 +18,18 @@ pub struct TerminalGraphics {
     pub kitty: bool,
     /// The pixel size of one cell, when the terminal reported it.
     pub cell: Option<Cell>,
+    /// The terminal's background colour, when it answered OSC 11.
+    pub background: Option<(u8, u8, u8)>,
+    /// The terminal draws the sextant block glyphs (U+1FB00) itself, so they tile without gaps.
+    pub sextants: bool,
 }
 
 impl TerminalGraphics {
     pub const TEXT: TerminalGraphics = TerminalGraphics {
         kitty: false,
         cell: None,
+        background: None,
+        sextants: false,
     };
 }
 
@@ -31,12 +37,13 @@ const QUERY_ID: u32 = 31;
 const PLACEHOLDER_QUERY_ID: u32 = 32;
 
 /// A graphics query for a 1×1 picture, a feature query for Unicode placeholders,
-/// the cell size in pixels, XTVERSION, then primary device attributes. Every
-/// terminal answers the last one, so its answer ends the wait.
+/// the cell size in pixels, XTVERSION, the background colour (OSC 11), then
+/// primary device attributes. Every terminal answers the last one, so its answer
+/// ends the wait.
 pub const PROBE: &str = concat!(
     "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\",
     "\x1b_Ga=q,i=32,e=T,U=1\x1b\\",
-    "\x1b[16t\x1b[>0q\x1b[c",
+    "\x1b[16t\x1b[>0q\x1b]11;?\x1b\\\x1b[c",
 );
 
 static GRAPHICS_REPLY: LazyLock<Regex> =
@@ -44,10 +51,17 @@ static GRAPHICS_REPLY: LazyLock<Regex> =
 static CELL_REPLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[6;(\d+);(\d+)t").unwrap());
 static VERSION_REPLY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1bP>\|([^\x1b]*)\x1b\\").unwrap());
+static BACKGROUND_REPLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\x1b\]11;rgba?:([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})(?:/[0-9a-fA-F]{1,4})?(?:\x07|\x1b\\)",
+    )
+    .unwrap()
+});
 static ATTRIBUTES_REPLY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[\?[\d;]*c").unwrap());
-static PARTIAL_REPLY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\x1b(?:\[\??[\d;]*|_G[^\x1b]*|P>\|[^\x1b]*)?$").unwrap());
+static PARTIAL_REPLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\x1b(?:\[\??[\d;]*|_G[^\x1b]*|P>\|[^\x1b]*|\]11;[^\x07\x1b]*)?$").unwrap()
+});
 
 #[derive(Debug, PartialEq)]
 pub struct ProbeReplies {
@@ -56,6 +70,7 @@ pub struct ProbeReplies {
     pub placeholders: bool,
     pub cell: Option<Cell>,
     pub terminal: Option<String>,
+    pub background: Option<(u8, u8, u8)>,
     /// The device attributes arrived, so every other answer has too.
     pub complete: bool,
     /// Whatever else arrived: keys the person typed during the wait.
@@ -87,19 +102,38 @@ pub fn parse_probe_replies(input: &str) -> ProbeReplies {
         (width > 0 && height > 0).then_some(Cell { width, height })
     });
     let terminal = VERSION_REPLY.captures(input).map(|c| c[1].to_string());
+    let background = BACKGROUND_REPLY.captures(input).and_then(|c| {
+        // A channel of 1 to 4 hex digits, scaled to 8 bits.
+        let channel = |m: &str| {
+            let max = (1u32 << (4 * m.len())) - 1;
+            let value = u32::from_str_radix(m, 16).ok()?;
+            Some(((value * 255 + max / 2) / max) as u8)
+        };
+        Some((channel(&c[1])?, channel(&c[2])?, channel(&c[3])?))
+    });
     let complete = ATTRIBUTES_REPLY.is_match(input);
     let rest = GRAPHICS_REPLY.replace_all(input, "");
     let rest = CELL_REPLY.replace_all(&rest, "");
     let rest = VERSION_REPLY.replace_all(&rest, "");
+    let rest = BACKGROUND_REPLY.replace_all(&rest, "");
     let rest = ATTRIBUTES_REPLY.replace_all(&rest, "").into_owned();
     ProbeReplies {
         graphics,
         placeholders,
         cell,
         terminal,
+        background,
         complete,
         rest,
     }
+}
+
+/// The XTVERSION names of the terminals that draw the sextant glyphs themselves.
+/// Elsewhere a font draws them, if it has them, so the logo uses quadrants there.
+fn draws_sextants(terminal: Option<&str>) -> bool {
+    static TERMINALS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^(kitty|ghostty|wezterm|foot|xterm\.js)\b").unwrap());
+    terminal.is_some_and(|t| TERMINALS.is_match(t))
 }
 
 /// The XTVERSION names of the terminals that draw Unicode placeholders without
@@ -148,6 +182,8 @@ pub fn graphics_from(replies: &ProbeReplies) -> TerminalGraphics {
         kitty: replies.placeholders
             || (replies.graphics && draws_placeholders(replies.terminal.as_deref())),
         cell: replies.cell,
+        background: replies.background,
+        sextants: draws_sextants(replies.terminal.as_deref()),
     }
 }
 
@@ -163,12 +199,36 @@ pub fn typed_during_probe(replies: &ProbeReplies) -> String {
 pub fn is_late_probe_reply(input: &str) -> bool {
     static ATTRS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\x1b?\[\?[\d;]*c$").unwrap());
     static CELL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\x1b?\[6;\d+;\d+t$").unwrap());
-    ATTRS.is_match(input) || CELL.is_match(input)
+    static BACKGROUND: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\x1b?\]11;rgba?:[0-9a-fA-F/]+(?:\x07|\x1b\\)?$").unwrap());
+    ATTRS.is_match(input) || CELL.is_match(input) || BACKGROUND.is_match(input)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_background_colour() {
+        let r = parse_probe_replies("\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b[?62;c");
+        assert_eq!(r.background, Some((0x1e, 0x1e, 0x2e)));
+        assert_eq!(r.rest, "");
+        let bel = parse_probe_replies("\x1b]11;rgb:ff/fa/f0\x07\x1b[?62;c");
+        assert_eq!(bel.background, Some((0xff, 0xfa, 0xf0)));
+        assert_eq!(parse_probe_replies("\x1b[?62;c").background, None);
+        assert_eq!(
+            typed_during_probe(&parse_probe_replies("ab\x1b]11;rgb:1e")),
+            "ab"
+        );
+    }
+
+    #[test]
+    fn knows_which_terminals_draw_sextants() {
+        assert!(draws_sextants(Some("WezTerm 20240203-110809-5046fc22")));
+        assert!(draws_sextants(Some("kitty(0.36.4)")));
+        assert!(!draws_sextants(Some("Konsole 25.08.3")));
+        assert!(!draws_sextants(None));
+    }
 
     #[test]
     fn reads_a_kitty_answer() {

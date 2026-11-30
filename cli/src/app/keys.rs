@@ -7,11 +7,13 @@ use crate::commands::{self, CommandContext, find_exact, parse_command_line};
 use crate::event::AppEvent;
 use crate::panels::PanelAction;
 use crate::panels::resume::Pick;
-use crate::protocol::{MAX_MESSAGE_CHARS, Role, TurnState};
+use crate::protocol::{MAX_MESSAGE_CHARS, TurnState};
 use crate::shell_command::{format_shell_record, run_shell_command, shell_command_of};
 use crate::term::input::{KeyEvent, key_event};
 use crate::term::text::js_len;
 use crate::ui::cursor_motion::Vertical;
+use crate::ui::message_list::TURN_END;
+use crate::ui::question_card::PanelKey;
 use crate::ui::text_input::Edit;
 
 impl App {
@@ -57,7 +59,85 @@ impl App {
             }
             return;
         }
+        if self.question.is_some() {
+            self.on_question_key(&ev);
+            return;
+        }
+        if self.ui_focus.is_some() {
+            self.on_buttons_key(&ev);
+            return;
+        }
         self.on_chat_key(&ev);
+    }
+
+    /// Keys while a question card has the keyboard: choose, answer, or leave it to the chat.
+    fn on_question_key(&mut self, ev: &KeyEvent) {
+        let Some(panel) = self.question.as_mut() else {
+            return;
+        };
+        match panel.handle_key(ev) {
+            PanelKey::None => {}
+            PanelKey::Dismiss => {
+                self.dismissed_cards.insert(panel.card.id.clone());
+                self.question = None;
+            }
+            PanelKey::Submit(answers) => {
+                panel.sending = true;
+                let card_id = panel.card.id.clone();
+                let ctx = self.ctx.clone();
+                tokio::spawn(async move {
+                    let error = ctx
+                        .api
+                        .answer_question_card(&card_id, answers)
+                        .await
+                        .err()
+                        .map(|e| e.detail_or_message());
+                    ctx.send(AppEvent::CardAnswered { card_id, error });
+                });
+            }
+        }
+    }
+
+    /// Keys while the buttons of a generated UI have the keyboard.
+    fn on_buttons_key(&mut self, ev: &KeyEvent) {
+        let Some((message_id, at)) = self.ui_focus.clone() else {
+            return;
+        };
+        let Some((id, ui)) = self.pressable_ui().filter(|(id, _)| *id == message_id) else {
+            self.ui_focus = None;
+            return;
+        };
+        let _ = id;
+        let buttons = ui.buttons();
+        let k = &ev.key;
+        if k.escape || (k.tab && k.shift) {
+            self.ui_focus = None;
+        } else if k.left || k.up {
+            self.ui_focus = Some((message_id, (at + buttons.len() - 1) % buttons.len()));
+        } else if k.right || k.down || k.tab {
+            self.ui_focus = Some((message_id, (at + 1) % buttons.len()));
+        } else if k.ret
+            || ev
+                .input
+                .parse::<usize>()
+                .is_ok_and(|n| (1..=buttons.len()).contains(&n))
+        {
+            let index = ev.input.parse::<usize>().map_or(at, |n| n - 1);
+            let Some(button) = buttons.get(index) else {
+                return;
+            };
+            self.ui_focus = None;
+            let ctx = self.ctx.clone();
+            let (ui_id, element_id) = (ui.id.clone(), button.element_id.clone());
+            tokio::spawn(async move {
+                if let Err(e) = ctx.api.press_generated_ui(&ui_id, &element_id).await {
+                    ctx.send(AppEvent::System(format!(
+                        "The button press was not sent: {}",
+                        e.detail_or_message()
+                    )));
+                }
+            });
+        }
     }
 
     fn select_resumed(&mut self, thread_id: String) {
@@ -105,16 +185,22 @@ impl App {
                 return;
             }
             if self.turn_state() == TurnState::Queued {
-                self.append_system("⏹ Response stopped");
+                self.append_marked("Response stopped while queued", TURN_END);
             }
+            return;
+        }
+        // Tab with no popup open moves to the buttons of the newest generated UI.
+        let popup = (self.slash_mode() || self.attach_mode()) && self.popup_len() > 0;
+        if k.tab
+            && !popup
+            && let Some((id, _)) = self.pressable_ui()
+        {
+            self.ui_focus = Some((id, 0));
             return;
         }
         // Ctrl+O toggles the tool calls of the newest agent message that has any.
         if ev.is_ctrl('o') {
-            let latest = self.entries.iter().rev().map(|e| &e.message).find(|m| {
-                m.role == Role::Agent && m.tool_calls.as_array().is_some_and(|a| !a.is_empty())
-            });
-            if let Some(m) = latest {
+            if let Some(m) = self.latest_with_calls() {
                 let id = m.id.clone();
                 self.expanded_message_id = if self.expanded_message_id.as_deref() == Some(&id) {
                     None

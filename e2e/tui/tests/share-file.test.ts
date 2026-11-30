@@ -90,7 +90,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       session.send(prompt);
       await sleep(200);
       session.send(KEYS.ENTER);
-      await session.waitForFrame(/▌ You/, 5_000);
+      await session.waitForFrame(/▌› /, 5_000);
     });
     Then('the shared file appears with a save hint', async () => {
       // The agent reply with the shared-file chip and the /save hint
@@ -106,7 +106,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       // the turn ever replying, and the two steps below then failed as collateral.
       // The failure mode is a timeout that says nothing about the feature, so the
       // budget is deliberately generous rather than snug.
-      await session.waitForFrame(/▌\s+Prism\b/, 300_000);
+      await session.waitForFrame(/◆ /, 300_000);
       await session.waitForFrame(new RegExp(`📎\\s+${sharedName}`), 120_000);
       await session.waitForFrame(/\/save to download/, 15_000);
     });
@@ -137,7 +137,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       session.send(prompt);
       await sleep(200);
       session.send(KEYS.ENTER);
-      await session.waitForFrame(/▌ You/, 5_000);
+      await session.waitForFrame(/▌› /, 5_000);
 
       await waitForAgentRepliesWithAttachments(env.dbPath, repliesBefore + 1, 300_000);
       // /save reads the newest agent message carrying attachments, so give the

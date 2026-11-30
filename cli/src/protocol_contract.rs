@@ -184,6 +184,7 @@ async fn replays_the_phones_frames_across_its_reconnect_into_the_transcript() {
             state: TurnState::Idle,
             outcome: Some(TurnOutcome::Completed),
             error: None,
+            step: None,
         })
     );
 }

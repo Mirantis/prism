@@ -42,7 +42,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     await session.stop();
   });
 
-  Scenario('Ctrl+O expands the latest tool call and again collapses it', ({ When, Then, And }) => {
+  Scenario('Ctrl+O shows the latest tool calls in full and again hides them', ({ When, Then, And }) => {
     When('I ask the agent to run a shell command echoing {string}', async (_ctx, echoed: string) => {
       sentinel = echoed;
       const prompt =
@@ -52,32 +52,35 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       await sleep(200);
       session.send(KEYS.ENTER);
     });
-    Then('the tool-call row can be expanded', async () => {
-      await session.waitForFrame(/used shell_exec[\s\S]*ctrl\+o to expand/, 120_000);
+    Then('the tool call shows as a row with its command', async () => {
+      await session.waitForFrame(new RegExp(`✓ Ran\\s+echo ${sentinel}`), 120_000);
+      await expect.poll(() => session.screen(), { timeout: 30_000 }).toMatch(/ctrl\+o tool details/);
     });
     When('I press Ctrl+O', () => {
       session.send(KEYS.CTRL_O);
     });
-    Then('the tool call input and output are shown', async () => {
-      await session.waitForFrame(new RegExp(`input[\\s\\S]*echo ${sentinel}`), 5_000);
-      await session.waitForFrame(new RegExp(`output[\\s\\S]*${sentinel}`), 5_000);
+    Then('the command and its output are shown', async () => {
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(new RegExp(`\\$ echo ${sentinel}`));
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(new RegExp(`│ ${sentinel}`));
     });
-    And('the tool-call row can be collapsed', async () => {
-      await session.waitForFrame(/ctrl\+o to collapse/, 2_000);
+    And('the footer offers to collapse them', async () => {
+      await expect.poll(() => session.screen(), { timeout: 2_000 }).toMatch(/ctrl\+o collapse/);
     });
     When('I press Ctrl+O again', () => {
       session.send(KEYS.CTRL_O);
     });
-    Then('the tool-call row is collapsed again', async () => {
-      await session.waitForFrame(/ctrl\+o to expand/, 5_000);
+    Then('the footer offers the tool details again', async () => {
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/ctrl\+o tool details/);
+      expect(session.screen()).not.toMatch(new RegExp(`\\$ echo ${sentinel}`));
     });
     And('the composer is still empty', () => {
-      // Two Ctrl+O presses must leave no trace in the draft.
+      // Two Ctrl+O presses must leave no trace in the draft: the prompt shows its placeholder.
       const composer = session
-        .output()
+        .screen()
         .split('\n')
-        .find((line) => line.includes('›'));
-      expect(composer?.replace(/[│╭╮╰╯─›\s]/g, '')).toBe('');
+        .reverse()
+        .find((line) => line.startsWith(' › '));
+      expect(composer?.replace(/ › |Message \S+|\s/g, '')).toBe('');
     });
   });
 });

@@ -66,12 +66,12 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       });
       Then('my message appears in the chat', async () => {
         // User line renders optimistically in App.tsx.
-        await session.waitForFrame(/▌ You/, 5_000);
+        await session.waitForFrame(/▌› /, 5_000);
       });
       And('the terminal is told the session is working', () => waitForState('working', 15_000));
       And('the agent reply contains {string}', async (_ctx, sentinel: string) => {
         // The agent prefix proves the round-trip through real Bedrock completed.
-        await session.waitForFrame(/▌\s+Prism\b/, 120_000);
+        await session.waitForFrame(/◆ /, 120_000);
         await session.waitForFrame(new RegExp(sentinel), 5_000);
       });
       And('the terminal is told the reply is done', () => waitForState('done', 15_000));
@@ -105,8 +105,8 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       session.send('Use your shell to run `sleep 15`, then reply DONE.');
       await sleep(200);
       session.send(KEYS.ENTER);
-      // The turn is now in flight — the input shows the "thinking…" spinner.
-      await session.waitForFrame(/thinking/, 15_000);
+      // The turn is now in flight: the live row above the composer says "Working".
+      await session.waitForFrame(/Working/, 15_000);
     });
     And('I press Escape while the agent is responding', async () => {
       // Escape cancels: the runtime aborts the LLM generation and the CLI

@@ -127,6 +127,7 @@ impl Adapter {
                 .unwrap_or(TurnState::Idle),
             outcome: None,
             error: None,
+            step: None,
         })
     }
 

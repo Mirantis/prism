@@ -1,13 +1,13 @@
 Feature: CLI tool-call expansion
-  As a user I want to expand and collapse a tool call the agent made
-  with Ctrl+O, without the keypress leaking into the input
+  As a user I want to see each tool call the agent made, and its full
+  command and output with Ctrl+O, without the keypress leaking into the input
 
-  Scenario: Ctrl+O expands the latest tool call and again collapses it
+  Scenario: Ctrl+O shows the latest tool calls in full and again hides them
     When I ask the agent to run a shell command echoing "prism-toolcall"
-    Then the tool-call row can be expanded
+    Then the tool call shows as a row with its command
     When I press Ctrl+O
-    Then the tool call input and output are shown
-    And the tool-call row can be collapsed
+    Then the command and its output are shown
+    And the footer offers to collapse them
     When I press Ctrl+O again
-    Then the tool-call row is collapsed again
+    Then the footer offers the tool details again
     And the composer is still empty

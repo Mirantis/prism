@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { expect } from 'vitest';
 import Database from 'better-sqlite3';
 import { loadFeatureFromText, describeFeature } from '@amiceli/vitest-cucumber';
-import { BOOT_FRAME_TIMEOUT_MS, startPrism, KEYS, type TuiSession } from '../harness';
+import { BOOT_FRAME_TIMEOUT_MS, CONTEXT_PATTERN, startPrism, KEYS, type TuiSession } from '../harness';
 import { setupRuntime, resetThread, runtimeRequest, type RuntimeTestEnv } from '../setup';
 
 const feature = loadFeatureFromText(
@@ -27,9 +27,6 @@ const feature = loadFeatureFromText(
 /** Appended by the model to its final message so we can detect turn completion. */
 const DONE_SENTINEL = 'CTXDONE7Q';
 const PROMPT = `Reply with one short sentence ending in the token ${DONE_SENTINEL}.`;
-
-/** Matches "| context 58%" anywhere in the accumulated stream. */
-const CONTEXT_PATTERN = /context \d+%/;
 
 let env: RuntimeTestEnv;
 let session: TuiSession | undefined;
@@ -182,7 +179,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       // picker's first keystroke can be lost, leaving it on screen forever.
       // 30s per attempt: this wait replaced a BOOT_FRAME_TIMEOUT_MS one, so
       // it keeps a budget in the same caution class for CI stalls.
-      await session.sendUntilFrame(KEYS.ENTER, /▌\s+Prism\b/, { timeoutMs: 30_000 });
+      await session.sendUntilFrame(KEYS.ENTER, /◆ /, { timeoutMs: 30_000 });
       await sleep(1_000);
     });
 

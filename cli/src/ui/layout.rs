@@ -49,9 +49,6 @@ pub struct BoxEl {
     margin: Edges,
     border: Option<Border>,
     width: Option<usize>,
-    min_height: usize,
-    space_between: bool,
-    align_center: bool,
     grow: bool,
     /// The name the width of this box's text is recorded under (`drawn_text_width`).
     record: Option<&'static str>,
@@ -103,9 +100,6 @@ fn new_box(dir: Dir, children: Vec<El>) -> BoxEl {
         margin: Edges::default(),
         border: None,
         width: None,
-        min_height: 0,
-        space_between: false,
-        align_center: false,
         grow: false,
         record: None,
     }
@@ -171,18 +165,6 @@ impl BoxEl {
     }
     pub fn width(mut self, n: usize) -> Self {
         self.width = Some(n);
-        self
-    }
-    pub fn min_height(mut self, n: usize) -> Self {
-        self.min_height = n;
-        self
-    }
-    pub fn space_between(mut self) -> Self {
-        self.space_between = true;
-        self
-    }
-    pub fn align_center(mut self) -> Self {
-        self.align_center = true;
         self
     }
     pub fn grow(mut self) -> Self {
@@ -293,15 +275,12 @@ fn render_box(b: &BoxEl, x: f32, width: f32) -> Vec<Line> {
     let inner_x = x + (b.padding.left + border.left) as f32;
     let inner = (outer_size - frame as f32).max(0.0);
     let outer_recording = RECORDING.replace(b.record.or(RECORDING.get()));
-    let mut content = match b.dir {
+    let content = match b.dir {
         Dir::Col => render_col(&b.children, inner_x, inner),
         Dir::Row => render_row(b, inner_x, inner),
     };
     RECORDING.set(outer_recording);
     let frame_height = b.padding.top + b.padding.bottom + border.top + border.bottom;
-    while content.len() + frame_height < b.min_height {
-        content.push(Line::new());
-    }
     let mut lines = Vec::with_capacity(content.len() + frame_height);
     for _ in 0..b.padding.top {
         lines.push(Line::new());
@@ -406,7 +385,6 @@ fn render_row(b: &BoxEl, row_x: f32, inner: f32) -> Vec<Line> {
     let mut sizes: Vec<f32> = children.iter().map(|c| basis(c, inner)).collect();
     let margin_sum: f32 = margins.iter().map(|m| (m.left + m.right) as f32).sum();
     let free = inner - sizes.iter().sum::<f32>() - margin_sum;
-    let mut gap = 0.0f32;
     if free < 0.0 {
         // Every child has `flexShrink: 1`, so each gives up space in proportion to its basis.
         let total: f32 = -sizes.iter().sum::<f32>();
@@ -420,8 +398,6 @@ fn render_row(b: &BoxEl, row_x: f32, inner: f32) -> Vec<Line> {
         .position(|c| matches!(c, El::Box(bx) if bx.grow))
     {
         sizes[i] += free;
-    } else if b.space_between && children.len() > 1 {
-        gap = free / (children.len() - 1) as f32;
     }
     // Each child is laid out at its unrounded column, and drawn at its position in the
     // row rounded as Yoga rounds a position: a text's down, a box's to the nearest.
@@ -429,9 +405,6 @@ fn render_row(b: &BoxEl, row_x: f32, inner: f32) -> Vec<Line> {
     let mut lefts = Vec::with_capacity(children.len());
     let mut rendered: Vec<Vec<Line>> = Vec::with_capacity(children.len());
     for (i, (child, m)) in children.iter().zip(&margins).enumerate() {
-        if i > 0 {
-            x += gap;
-        }
         x += m.left as f32;
         lefts.push(round_to_grid(x, false, is_measured(child)) as usize);
         let mut lines = vec![Line::new(); m.top];
@@ -443,15 +416,9 @@ fn render_row(b: &BoxEl, row_x: f32, inner: f32) -> Vec<Line> {
     let height = rendered.iter().map(Vec::len).max().unwrap_or(0);
     let mut out = vec![Line::new(); height];
     for (lines, &left) in rendered.iter().zip(&lefts) {
-        let offset = if b.align_center {
-            yoga_center(height, lines.len())
-        } else {
-            0
-        };
         for (y, line) in out.iter_mut().enumerate() {
             line.pad_to(left);
-            if y >= offset
-                && let Some(src) = lines.get(y - offset)
+            if let Some(src) = lines.get(y)
                 && !src.is_empty()
             {
                 line.overlay(left, src.clone());
@@ -556,11 +523,6 @@ fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.0001
 }
 
-/// The top offset Yoga gives a child of `child` rows centred in `parent` rows: a half row rounds down.
-fn yoga_center(parent: usize, child: usize) -> usize {
-    parent.saturating_sub(child) / 2
-}
-
 thread_local! {
     /// The `record` name of the innermost box being laid out that has one.
     static RECORDING: Cell<Option<&'static str>> = const { Cell::new(None) };
@@ -654,11 +616,5 @@ mod tests {
                 "",
             ]
         );
-    }
-
-    #[test]
-    fn min_height_keeps_an_empty_row() {
-        let el = col(vec![row(vec![]).pad_x(2).min_height(1).el(), plain("x")]).el();
-        assert_eq!(texts(&frame(&el, 10)), vec!["", "x"]);
     }
 }

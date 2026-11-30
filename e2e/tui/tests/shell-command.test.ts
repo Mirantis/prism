@@ -81,7 +81,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       session.send(KEYS.ENTER);
     });
     Then('the chat shows the command with exit code 3', async () => {
-      await session.waitForFrame(/exit code 3/, 30_000);
+      await session.waitForFrame(/⎿ exit 3/, 30_000);
     });
     And(
       'the stored user message records the command, exit code 3 and the output {string}',
