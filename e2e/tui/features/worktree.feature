@@ -30,6 +30,15 @@ Feature: Work in a git worktree
     Then the CLI prints that it kept the reused worktree and exits with code 0
     And the worktree e2e-shared still exists
 
+  Scenario: A worktree another open session reuses is kept when its creator exits
+    Given a git repository whose .worktreeinclude names its gitignored .env
+    When I start prism with --worktree e2e-two in the repository
+    And I start a second prism with --worktree e2e-two in the repository
+    And the second session adds a new file to the worktree e2e-two
+    And I press Ctrl+C in the first session
+    Then the first CLI prints that another session uses the worktree and exits with code 0
+    And the worktree e2e-two still holds the new file
+
   Scenario: A new worktree is removed when --continue finds no conversation
     Given a git repository whose .worktreeinclude names its gitignored .env
     When I start prism with --worktree e2e-continue --continue in the repository

@@ -55,6 +55,7 @@ function sleep(ms: number): Promise<void> {
 
 let env: RuntimeTestEnv;
 let session: TuiSession;
+let second: TuiSession | undefined;
 let repo: string;
 
 const worktreePath = (name: string) => join(repo, '.prism', 'worktrees', name);
@@ -68,6 +69,8 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, AfterEachScen
   });
   AfterEachScenario(async () => {
     await session?.stop();
+    await second?.stop();
+    second = undefined;
     rmSync(repo, { recursive: true, force: true });
   });
 
@@ -155,6 +158,28 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, AfterEachScen
     });
     And('the worktree e2e-shared still exists', () => {
       expect(git(worktreePath('e2e-shared'), 'branch', '--show-current').trim()).toBe('worktree-e2e-shared');
+    });
+  });
+
+  Scenario('A worktree another open session reuses is kept when its creator exits', ({ Given, When, Then, And }) => {
+    Given('a git repository whose .worktreeinclude names its gitignored .env', givenRepository);
+    When('I start prism with --worktree e2e-two in the repository', () => startInWorktree('e2e-two'));
+    And('I start a second prism with --worktree e2e-two in the repository', async () => {
+      second = startPrism({ env: env.prismEnv, runtime: env.runtime, cwd: repo, args: ['--worktree', 'e2e-two'] });
+      await second.waitForFrame(/Prism/, BOOT_FRAME_TIMEOUT_MS);
+    });
+    And('the second session adds a new file to the worktree e2e-two', () => {
+      writeFileSync(join(worktreePath('e2e-two'), 'draft.txt'), 'second session work\n');
+    });
+    And('I press Ctrl+C in the first session', () => {
+      session.send(KEYS.CTRL_C);
+    });
+    Then('the first CLI prints that another session uses the worktree and exits with code 0', async () => {
+      await session.waitForFrame(/Kept worktree .*e2e-two on branch worktree-e2e-two: another prism session is using it\./, 20_000);
+      expect(await session.waitForExit(20_000)).toBe(0);
+    });
+    And('the worktree e2e-two still holds the new file', () => {
+      expect(readFileSync(join(worktreePath('e2e-two'), 'draft.txt'), 'utf8')).toBe('second session work\n');
     });
   });
 
