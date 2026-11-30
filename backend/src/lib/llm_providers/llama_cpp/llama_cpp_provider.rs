@@ -13,14 +13,17 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use futures::FutureExt;
-use serde_json::{Value, json};
+use indexmap::IndexSet;
+use serde_json::{Map, Value, json};
+use url::Url;
 
 use crate::ai::providers::anthropic::{AnthropicProviderSettings, create_anthropic};
 use crate::ai::{LanguageModel, with_llm_cache};
 use crate::config::{CONFIG, Config};
 use crate::lib::context_window::set_discovered_context_window;
 use crate::lib::llm_providers::llm_provider::{
-    CacheTtl, ClassificationSamplingParams, LlmProvider, NO_CACHE_POINT, provider_options,
+    ANTHROPIC_THINKING_OFF, CacheTtl, ClassificationSamplingParams, LlmProvider, NO_CACHE_POINT,
+    provider_options,
 };
 use crate::lib::log_redaction::err_json;
 use crate::lib::model_catalog::MIN_PLAUSIBLE_CONTEXT;
@@ -57,6 +60,39 @@ fn sdk_api_key(config: &Config) -> String {
     configured_api_key(config).unwrap_or_else(|| DECOY_API_KEY.to_string())
 }
 
+/// Translate `thinking: { type: "disabled" }` into the controls `llama-server`'s
+/// `/v1/messages` converter enforces: `output_config.effort = "none"` (mapped to
+/// `reasoning_effort = "none"`, disabling chat-template thinking) and
+/// `extra_params.reasoning_budget_tokens = 0` (capping reasoning tokens at zero).
+/// Requests that do not disable thinking pass through unchanged.
+fn translate_disabled_thinking(mut args: Value, _betas: &IndexSet<String>) -> Value {
+    let Some(obj) = args.as_object_mut() else {
+        return args;
+    };
+    let is_disabled = obj
+        .get("thinking")
+        .and_then(|t| t.get("type"))
+        .and_then(Value::as_str)
+        == Some("disabled");
+    if !is_disabled {
+        return args;
+    }
+    obj.remove("thinking");
+    let output_config = obj
+        .entry("output_config")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(config) = output_config.as_object_mut() {
+        config.insert("effort".to_string(), Value::String("none".to_string()));
+    }
+    let extra_params = obj
+        .entry("extra_params")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(extra) = extra_params.as_object_mut() {
+        extra.insert("reasoning_budget_tokens".to_string(), json!(0));
+    }
+    args
+}
+
 pub fn create_llama_cpp_provider(base_url: &str) -> LlmProvider {
     create_llama_cpp_provider_for(&CONFIG, base_url)
 }
@@ -70,6 +106,7 @@ fn create_llama_cpp_provider_for(config: &Config, base_url: &str) -> LlmProvider
     let anthropic = Arc::new(create_anthropic(AnthropicProviderSettings {
         api_key: Some(sdk_api_key(config)),
         base_url: Some(base_url.to_string()),
+        transform_request_body: Some(Arc::new(translate_disabled_thinking)),
         ..Default::default()
     }));
 
@@ -88,6 +125,10 @@ fn create_llama_cpp_provider_for(config: &Config, base_url: &str) -> LlmProvider
     provider.structured_output_options = Some(provider_options(
         json!({ "anthropic": { "structuredOutputMode": "jsonTool" } }),
     ));
+    // Classification gates allow small output budgets; disabling thinking here
+    // (translated to llama-server's controls above) keeps reasoning models from
+    // spending the budget before emitting a verdict while preserving chat thinking.
+    provider.classification_provider_options = Some(ANTHROPIC_THINKING_OFF.clone());
     // Omit gate temperature so the server's configured sampling settings apply.
     provider.classification_sampling_params = Some(ClassificationSamplingParams::default());
 
@@ -118,18 +159,58 @@ fn server_root(base_url: &str) -> &str {
     trimmed.strip_suffix("/v1").unwrap_or(trimmed)
 }
 
-/// Probe `llama-server` once at startup: check served models and discover the
-/// active per-slot context window (`n_ctx`) from `/props`.
+/// Build the `/props` URL, appending a URL-encoded `model` query parameter when
+/// probing a specific model (required by `llama-server` router mode).
+fn props_url(base_url: &str, model_id: Option<&str>) -> anyhow::Result<String> {
+    let mut url = Url::parse(&format!("{}/props", server_root(base_url)))?;
+    if let Some(model) = model_id.filter(|m| !m.is_empty()) {
+        url.query_pairs_mut().append_pair("model", model);
+    }
+    Ok(url.into())
+}
+
+/// Which `(query_model, record_under)` pairs to probe for context windows given
+/// the models `llama-server` serves and the configured model ids.
+fn context_window_probe_targets(
+    served: &[String],
+    checks: &[(&'static str, String)],
+) -> Vec<(Option<String>, Vec<String>)> {
+    let mut seen: IndexSet<String> = IndexSet::new();
+    let mut targets = Vec::new();
+
+    for (_, model) in checks {
+        if served.len() == 1 && model == DEFAULT_MODEL_ID {
+            let actual = &served[0];
+            if seen.insert(actual.clone()) {
+                let mut aliases = vec![DEFAULT_MODEL_ID.to_string()];
+                if actual != DEFAULT_MODEL_ID {
+                    aliases.push(actual.clone());
+                }
+                targets.push((Some(actual.clone()), aliases));
+            }
+            continue;
+        }
+        if served.contains(model) && seen.insert(model.clone()) {
+            targets.push((Some(model.clone()), vec![model.clone()]));
+        }
+    }
+
+    targets
+}
+
+/// Probe `llama-server` once at startup: check served models and discover each
+/// configured model's active per-slot context window (`n_ctx`) from `/props`.
 async fn probe_server(
     base_url: String,
     api_key: Option<String>,
     checks: Vec<(&'static str, String)>,
 ) {
-    match read_served_models(&base_url, api_key.as_deref()).await {
+    let served = match read_served_models(&base_url, api_key.as_deref()).await {
         Ok(served) => {
             for (fields, message) in unserved_model_warnings(&served, &checks) {
                 log_warn!(fields, "{}", message);
             }
+            served
         }
         Err(err) => {
             log_warn!(
@@ -138,21 +219,43 @@ async fn probe_server(
             );
             return;
         }
-    }
+    };
 
-    match read_server_context_window(&base_url, api_key.as_deref()).await {
-        Ok(Some(n_ctx)) => {
-            set_discovered_context_window(Some(n_ctx));
+    for (query_model, aliases) in context_window_probe_targets(&served, &checks) {
+        let fetched =
+            read_server_context_window(&base_url, api_key.as_deref(), query_model.as_deref()).await;
+        let n_ctx = match fetched {
+            Ok(Some(n_ctx)) => Some(n_ctx),
+            // Fall back to bare `/props` on single-model servers that reject a
+            // `model` query parameter.
+            Ok(None) | Err(_) if served.len() == 1 && query_model.is_some() => {
+                match read_server_context_window(&base_url, api_key.as_deref(), None).await {
+                    Ok(n_ctx) => n_ctx,
+                    Err(err) => {
+                        log_debug!(
+                            json!({ "err": err_json(&err) }),
+                            "[Startup] could not read llama-server /props; set CONTEXT_WINDOW_TOKENS to enable the context indicator"
+                        );
+                        None
+                    }
+                }
+            }
+            Ok(None) => None,
+            Err(err) => {
+                log_debug!(
+                    json!({ "err": err_json(&err), "model": query_model }),
+                    "[Startup] could not read llama-server /props; set CONTEXT_WINDOW_TOKENS to enable the context indicator"
+                );
+                None
+            }
+        };
+        if let Some(n_ctx) = n_ctx {
+            for alias in &aliases {
+                set_discovered_context_window(alias, Some(n_ctx));
+            }
             log_info!(
-                json!({ "contextWindowTokens": n_ctx }),
+                json!({ "model": query_model, "contextWindowTokens": n_ctx }),
                 "[Startup] discovered llama-server context window"
-            );
-        }
-        Ok(None) => {}
-        Err(err) => {
-            log_debug!(
-                json!({ "err": err_json(&err) }),
-                "[Startup] could not read llama-server /props; set CONTEXT_WINDOW_TOKENS to enable the context indicator"
             );
         }
     }
@@ -182,15 +285,17 @@ async fn read_served_models(base_url: &str, api_key: Option<&str>) -> anyhow::Re
         .collect())
 }
 
-/// `GET {root}/props`: read `default_generation_settings.n_ctx` (the per-slot
-/// context window), or `None` when absent or below `MIN_PLAUSIBLE_CONTEXT`.
+/// `GET {root}/props[?model=...]`: read `default_generation_settings.n_ctx`
+/// (the per-slot context window), or `None` when absent or below
+/// `MIN_PLAUSIBLE_CONTEXT`.
 async fn read_server_context_window(
     base_url: &str,
     api_key: Option<&str>,
+    model_id: Option<&str>,
 ) -> anyhow::Result<Option<i64>> {
-    let root = server_root(base_url);
+    let url = props_url(base_url, model_id)?;
     let mut req = PROBE_CLIENT
-        .get(format!("{root}/props"))
+        .get(url)
         .timeout(Duration::from_millis(PROBE_TIMEOUT_MS));
     if let Some(key) = api_key {
         req = req.header("x-api-key", key);
@@ -250,6 +355,7 @@ mod tests {
     use super::*;
     use crate::ai::{GenerateTextOptions, Prompt, generate_text};
     use crate::config::test_config;
+    use crate::lib::context_window::{clear_discovered_context_windows, discovered_context_window};
     use crate::lib::llm_providers::llm_provider::provider_options_json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -271,12 +377,16 @@ mod tests {
     }
 
     #[test]
-    fn declares_no_cache_point_json_tool_and_empty_gate_sampling() {
+    fn declares_no_cache_point_json_tool_thinking_off_and_empty_gate_sampling() {
         let provider = create_llama_cpp_provider_for(&test_config(&[]), LOCAL);
         assert!(provider.cache_point("default", None).is_empty());
         assert_eq!(
             provider_options_json(provider.structured_output_options.as_ref().unwrap()),
             json!({ "anthropic": { "structuredOutputMode": "jsonTool" } })
+        );
+        assert_eq!(
+            provider_options_json(provider.classification_provider_options.as_ref().unwrap()),
+            json!({ "anthropic": { "thinking": { "type": "disabled" } } })
         );
         assert_eq!(
             serde_json::to_value(provider.classification_sampling_params.unwrap()).unwrap(),
@@ -291,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn derives_server_root_by_stripping_trailing_v1() {
+    fn derives_server_root_and_url_encodes_model_query_for_props() {
         assert_eq!(
             server_root("http://127.0.0.1:8080/v1"),
             "http://127.0.0.1:8080"
@@ -304,6 +414,47 @@ mod tests {
             server_root("http://127.0.0.1:8080/prefix/v1"),
             "http://127.0.0.1:8080/prefix"
         );
+        assert_eq!(
+            props_url("http://127.0.0.1:8080/v1", None).unwrap(),
+            "http://127.0.0.1:8080/props"
+        );
+        assert_eq!(
+            props_url("http://127.0.0.1:8080/v1", Some("hf.co/org/qwen3:Q4_K_M")).unwrap(),
+            "http://127.0.0.1:8080/props?model=hf.co%2Forg%2Fqwen3%3AQ4_K_M"
+        );
+    }
+
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        let header_end = loop {
+            let n = socket.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break raw.len();
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+        let content_length: usize = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        while raw.len() < header_end + content_length {
+            let n = socket.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+        }
+        String::from_utf8_lossy(&raw).to_string()
     }
 
     async fn serve_once(
@@ -318,43 +469,20 @@ mod tests {
         let status = status.to_string();
         let handle = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            let header_end = loop {
-                let n = socket.read(&mut buf).await.unwrap();
-                if n == 0 {
-                    break raw.len();
-                }
-                raw.extend_from_slice(&buf[..n]);
-                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                    break pos + 4;
-                }
-            };
-            let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
-            let content_length: usize = head
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse().ok())
-                        .flatten()
-                })
-                .unwrap_or(0);
-            while raw.len() < header_end + content_length {
-                let n = socket.read(&mut buf).await.unwrap();
-                if n == 0 {
-                    break;
-                }
-                raw.extend_from_slice(&buf[..n]);
-            }
+            let raw = read_http_request(&mut socket).await;
             let response = format!(
                 "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
             socket.write_all(response.as_bytes()).await.unwrap();
-            String::from_utf8_lossy(&raw).to_string()
+            raw
         });
         (base_url, handle)
+    }
+
+    fn request_body_json(raw: &str) -> Value {
+        let (_, body) = raw.split_once("\r\n\r\n").expect("HTTP separator");
+        serde_json::from_str(body).expect("JSON request body")
     }
 
     #[tokio::test]
@@ -385,16 +513,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reads_context_window_from_props() {
+    async fn reads_context_window_from_props_with_encoded_model_query() {
         let (base_url, server) = serve_once(
             "200 OK",
             r#"{"default_generation_settings":{"n_ctx":32768},"total_slots":1}"#,
         )
         .await;
-        let n_ctx = read_server_context_window(&base_url, None).await.unwrap();
+        let n_ctx = read_server_context_window(&base_url, None, Some("org/qwen3:Q4"))
+            .await
+            .unwrap();
         assert_eq!(n_ctx, Some(32768));
         let raw = server.await.unwrap();
-        assert!(raw.starts_with("GET /props HTTP/1.1"), "{raw}");
+        assert!(
+            raw.starts_with("GET /props?model=org%2Fqwen3%3AQ4 HTTP/1.1"),
+            "{raw}"
+        );
     }
 
     #[tokio::test]
@@ -402,13 +535,71 @@ mod tests {
         let (base_url, _server) =
             serve_once("200 OK", r#"{"default_generation_settings":{"n_ctx":256}}"#).await;
         assert_eq!(
-            read_server_context_window(&base_url, None).await.unwrap(),
+            read_server_context_window(&base_url, None, None)
+                .await
+                .unwrap(),
             None
         );
     }
 
     #[tokio::test]
-    async fn parses_a_llama_server_anthropic_messages_response() {
+    #[serial_test::serial]
+    async fn router_mode_probe_queries_props_per_model_and_records_each_window() {
+        clear_discovered_context_windows();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!(
+            "http://127.0.0.1:{}/v1",
+            listener.local_addr().unwrap().port()
+        );
+        let server = tokio::spawn(async move {
+            let mut paths = Vec::new();
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let raw = read_http_request(&mut socket).await;
+                let path = raw
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                let body = match path.as_str() {
+                    "/v1/models" => {
+                        r#"{"object":"list","data":[{"id":"qwen3-32b","object":"model"},{"id":"qwen3-4b","object":"model"}]}"#
+                    }
+                    "/props?model=qwen3-32b" => {
+                        r#"{"default_generation_settings":{"n_ctx":65536}}"#
+                    }
+                    "/props?model=qwen3-4b" => r#"{"default_generation_settings":{"n_ctx":16384}}"#,
+                    _ => r#"{"default_generation_settings":{"n_ctx":0}}"#,
+                };
+                paths.push(path);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            paths
+        });
+
+        probe_server(base_url, None, checks("qwen3-32b", "qwen3-4b")).await;
+        let paths = server.await.unwrap();
+        assert_eq!(
+            paths,
+            [
+                "/v1/models",
+                "/props?model=qwen3-32b",
+                "/props?model=qwen3-4b"
+            ]
+        );
+        assert_eq!(discovered_context_window("qwen3-32b"), Some(65_536));
+        assert_eq!(discovered_context_window("qwen3-4b"), Some(16_384));
+        assert_eq!(discovered_context_window("other-model"), None);
+        clear_discovered_context_windows();
+    }
+
+    #[tokio::test]
+    async fn parses_a_llama_server_anthropic_messages_response_and_preserves_chat_reasoning() {
         // Observed llama-server `to_json_anthropic()` payload: thinking block
         // with empty signature, text block, and cache_read_input_tokens.
         let (base_url, server) = serve_once(
@@ -435,6 +626,33 @@ mod tests {
             raw.to_lowercase().contains("\r\nx-api-key: no-key\r\n"),
             "{raw}"
         );
+        let body = request_body_json(&raw);
+        assert!(body.get("output_config").is_none(), "{body}");
+        assert!(body.get("extra_params").is_none(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn disables_reasoning_on_classification_requests_and_returns_a_verdict() {
+        let (base_url, server) = serve_once(
+            "200 OK",
+            r#"{"id":"msg_gate","type":"message","role":"assistant","content":[{"type":"text","text":"ALLOW"}],"model":"qwen3-32b","stop_reason":"end_turn","stop_sequence":null,"usage":{"cache_read_input_tokens":0,"input_tokens":20,"output_tokens":1}}"#,
+        )
+        .await;
+        let provider = create_llama_cpp_provider_for(&test_config(&[]), &base_url);
+        let mut options = GenerateTextOptions::new(provider.model("default").unwrap());
+        options.prompt = Some(Prompt::Text("ALLOW or DENY".into()));
+        options.max_output_tokens = Some(16);
+        options.provider_options = provider.classification_provider_options.clone();
+        options.max_retries = Some(0);
+        let result = generate_text(options).await.unwrap();
+        assert_eq!(result.text(), "ALLOW");
+
+        let raw = server.await.unwrap();
+        let body = request_body_json(&raw);
+        assert!(body.get("thinking").is_none(), "{body}");
+        assert_eq!(body["output_config"]["effort"], json!("none"));
+        assert_eq!(body["extra_params"]["reasoning_budget_tokens"], json!(0));
+        assert_eq!(body["max_tokens"], json!(16));
     }
 
     fn served(ids: &[&str]) -> Vec<String> {

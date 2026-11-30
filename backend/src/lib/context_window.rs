@@ -17,29 +17,48 @@
 //! misreports how much room is left, which is worse than showing nothing — so
 //! callers must render nothing when this returns `None`.
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
 use crate::config::CONFIG;
 use crate::lib::model_catalog::{MIN_PLAUSIBLE_CONTEXT, find_catalog_entry};
 
-/// Input-context window discovered from a self-hosted inference server at boot,
-/// `0` when unset.
-static DISCOVERED_CONTEXT_WINDOW: AtomicI64 = AtomicI64::new(0);
+/// Input-context windows discovered from a self-hosted inference server, keyed
+/// by model id so per-model overrides and router-mode servers keep their own
+/// limits.
+static DISCOVERED_CONTEXT_WINDOWS: LazyLock<RwLock<HashMap<String, i64>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
 
-/// Record or clear the input-context window reported by a live inference server.
-/// Values below `MIN_PLAUSIBLE_CONTEXT` are ignored so a bogus limit cannot trap
-/// auto-compaction.
-pub fn set_discovered_context_window(tokens: Option<i64>) {
-    let stored = tokens.filter(|&n| n >= MIN_PLAUSIBLE_CONTEXT).unwrap_or(0);
-    DISCOVERED_CONTEXT_WINDOW.store(stored, Ordering::Relaxed);
+/// Record or clear the input-context window reported for `model_id` by a live
+/// inference server. Values below `MIN_PLAUSIBLE_CONTEXT` are ignored so a
+/// bogus limit cannot trap auto-compaction.
+pub fn set_discovered_context_window(model_id: &str, tokens: Option<i64>) {
+    if model_id.is_empty() {
+        return;
+    }
+    let mut map = DISCOVERED_CONTEXT_WINDOWS.write();
+    match tokens.filter(|&n| n >= MIN_PLAUSIBLE_CONTEXT) {
+        Some(n) => {
+            map.insert(model_id.to_string(), n);
+        }
+        None => {
+            map.remove(model_id);
+        }
+    }
 }
 
-/// The input-context window discovered from a live inference server, if any.
-pub fn discovered_context_window() -> Option<i64> {
-    let tokens = DISCOVERED_CONTEXT_WINDOW.load(Ordering::Relaxed);
-    (tokens > 0).then_some(tokens)
+/// The input-context window discovered for `model_id` from a live inference
+/// server, if any.
+pub fn discovered_context_window(model_id: &str) -> Option<i64> {
+    DISCOVERED_CONTEXT_WINDOWS.read().get(model_id).copied()
+}
+
+/// Clear all server-discovered context windows.
+pub fn clear_discovered_context_windows() {
+    DISCOVERED_CONTEXT_WINDOWS.write().clear();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,7 +131,7 @@ pub fn context_window_for(model_id: &str) -> Option<ContextWindow> {
 
     // A window reported directly by the running inference server outranks the
     // static catalog, which does not know a server's configured context size.
-    if let Some(tokens) = discovered_context_window() {
+    if let Some(tokens) = discovered_context_window(model_id) {
         return Some(ContextWindow { tokens });
     }
 
@@ -136,7 +155,7 @@ mod tests {
     /// The lookups below read the bundled floor; an operator-set window replaces it.
     fn window(model_id: &str) -> Option<i64> {
         reset_model_catalog();
-        set_discovered_context_window(None);
+        clear_discovered_context_windows();
         context_window_for(model_id).map(|window| window.tokens)
     }
 
@@ -229,20 +248,32 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn uses_the_discovered_context_window_for_unlisted_models() {
+    fn uses_the_discovered_context_window_per_model_for_unlisted_models() {
         if !without_override() {
             return;
         }
         reset_model_catalog();
-        set_discovered_context_window(Some(32_768));
+        clear_discovered_context_windows();
+        set_discovered_context_window("qwen3-32b.gguf", Some(32_768));
+        set_discovered_context_window("qwen3-4b.gguf", Some(8_192));
         assert_eq!(
             context_window_for("qwen3-32b.gguf").map(|w| w.tokens),
             Some(32_768)
         );
-        // Implausibly small values clear the discovered window rather than
-        // trapping auto-compaction.
-        set_discovered_context_window(Some(256));
+        assert_eq!(
+            context_window_for("qwen3-4b.gguf").map(|w| w.tokens),
+            Some(8_192)
+        );
+        // Unrelated models do not inherit another model's discovered window.
+        assert_eq!(context_window_for("other-local-model"), None);
+        // Implausibly small values clear that model's discovered window rather
+        // than trapping auto-compaction.
+        set_discovered_context_window("qwen3-32b.gguf", Some(256));
         assert_eq!(context_window_for("qwen3-32b.gguf"), None);
-        set_discovered_context_window(None);
+        assert_eq!(
+            context_window_for("qwen3-4b.gguf").map(|w| w.tokens),
+            Some(8_192)
+        );
+        clear_discovered_context_windows();
     }
 }
