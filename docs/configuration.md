@@ -11,7 +11,7 @@ The runtime talks to one LLM provider per container, chosen by `LLM_PROVIDER`:
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `LLM_PROVIDER` | LLM platform: `bedrock` (AWS), `azure` (Claude via Microsoft Foundry), `bedrock-mantle` (AWS's second Bedrock inference endpoint), `openai` (the official OpenAI API), `chatgpt` (your ChatGPT subscription via Sign in with ChatGPT), `openrouter`, `anthropic` (the first-party Anthropic API), or `litellm` (your own LiteLLM proxy). Any other value falls back to `bedrock`, and the startup log warns. | `bedrock` |
+| `LLM_PROVIDER` | LLM platform: `bedrock` (AWS), `azure` (Claude via Microsoft Foundry), `bedrock-mantle` (AWS's second Bedrock inference endpoint), `openai` (the official OpenAI API), `chatgpt` (your ChatGPT subscription via Sign in with ChatGPT), `openrouter`, `anthropic` (the first-party Anthropic API), `litellm` (your own LiteLLM proxy), or `llama-cpp` (a local or self-hosted `llama-server`). Any other value falls back to `bedrock`, and the startup log warns. | `bedrock` |
 
 The four Claude platforms serve **Claude** through the Anthropic Messages API
 — `azure` mode runs the agent on Claude deployed in [Microsoft Foundry](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-claude)
@@ -99,7 +99,15 @@ serves: set `LITELLM_MODEL_ID` and `LITELLM_CLASSIFICATION_MODEL_ID` to them.
 Memory embeddings are off until you turn them on in
 [Memory embeddings](#memory-embeddings).
 
-Each platform except `anthropic` and `chatgpt` can run **direct** or **through the Mirantis
+`llama-cpp` runs the agent on a local or self-hosted `llama-server`
+([llama.cpp](https://github.com/ggml-org/llama.cpp)) through its `/v1/messages`
+endpoint. Start `llama-server` with `--jinja` for tool calling; Prism connects
+to `http://127.0.0.1:8080/v1` by default and reads the context window from
+`/props`. Set `LLAMA_CPP_BASE_URL` when the server listens elsewhere, and set
+`LLAMA_CPP_API_KEY` when the server uses `--api-key`. Memory embeddings are off
+until you turn them on in [Memory embeddings](#memory-embeddings).
+
+Each platform except `anthropic`, `chatgpt`, and `llama-cpp` can run **direct** or **through the Mirantis
 Agent Platform LLM gateway**. Routing is automatic: set `NEXUS_API_URL` and chat and
 classification route through the gateway (`…/llm/bedrock/{region}` for
 Bedrock, `…/llm/azure/anthropic/v1` for Azure,
@@ -134,6 +142,8 @@ grouped per platform.
 | `ANTHROPIC_BASE_URL` | **(Anthropic)** Override the chat endpoint (must end at `/v1`). |
 | `LITELLM_API_KEY` | **(LiteLLM)** LiteLLM key, sent as the `x-api-key` header. Required for direct mode only — through the Mirantis Agent Platform gateway it holds the key. May be a `__nexus_cred:<uuid>__` sentinel the proxy rewrites on the wire. |
 | `LITELLM_BASE_URL` | **(LiteLLM)** Your proxy's address, for example `https://litellm.example.com`. Required for direct mode only. |
+| `LLAMA_CPP_BASE_URL` | **(llama.cpp)** Your `llama-server` address, for example `http://127.0.0.1:8080`. Defaults to `http://127.0.0.1:8080/v1`. |
+| `LLAMA_CPP_API_KEY` | **(llama.cpp)** Optional API key sent as the `x-api-key` header when `llama-server` runs with `--api-key`. |
 | `SLACK_BOT_TOKEN` | Slack bot token (`xoxb-…`). Enables the Slack adapter; validated via `auth.test` on boot. |
 | `SLACK_APP_TOKEN` | Slack app-level token (`xapp-…`) for Socket Mode. |
 | `SLACK_EXPECTED_APP_ID` | Optional safety check — the bot token's app ID must match this if set. |
@@ -530,7 +540,8 @@ Bedrock identifiers** — same names, no `us.`/`eu.`/`global.` prefix; **OpenAI
 model IDs are plain OpenAI API model names**; **OpenRouter model IDs are
 `vendor/model`**; **Anthropic model IDs are bare first-party names**
 (`claude-opus-5`); **LiteLLM model IDs are the model names your proxy
-defines**.
+defines**; **`llama-cpp` model IDs are the model names `llama-server` serves**
+(a single-model server accepts any name).
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
@@ -558,6 +569,8 @@ defines**.
 | `ANTHROPIC_CLASSIFICATION_MODEL_ID` | **(Anthropic)** Fast model for classification gates | `claude-haiku-5-5` |
 | `LITELLM_MODEL_ID` | **(LiteLLM)** Main model, as your proxy names it | `claude-opus-5-5` |
 | `LITELLM_CLASSIFICATION_MODEL_ID` | **(LiteLLM)** Fast model for classification gates, as your proxy names it. Name a Claude or other non-reasoning model: the gates allow a few output tokens, and a reasoning model can use them up before it answers. | `claude-haiku-5-5` |
+| `LLAMA_CPP_MODEL_ID` | **(llama.cpp)** Main model name. Ignored by a single-model `llama-server`; required to match a served model id in router mode. | `default` |
+| `LLAMA_CPP_CLASSIFICATION_MODEL_ID` | **(llama.cpp)** Fast model for classification gates. Set to a non-reasoning model when running multiple models in router mode. | `LLAMA_CPP_MODEL_ID` |
 | `CONTEXT_WINDOW_TOKENS` | Input-context window (tokens) to assume for the agent's model. Only needed when the catalog doesn't recognize it. Ignored unless a positive integer. | derived from the model ID |
 | `MODELS_DEV_URL` | Refresh the model catalog (windows and prices) from a registry at startup and once a day. Unset means no outbound call, bundled catalog only. | — (disabled) |
 | `COMPACTION_THRESHOLD_PERCENT` | Auto-[compact](compaction.md) a conversation when its context occupancy reaches this percent of the model's window. `0` disables auto-compaction; out-of-range values fall back to the default. | `90` |

@@ -65,12 +65,14 @@ pub enum LlmProviderName {
     Anthropic,
     #[serde(rename = "litellm")]
     Litellm,
+    #[serde(rename = "llama-cpp")]
+    LlamaCpp,
 }
 
 /// Sign in with ChatGPT always calls api.openai.com directly (tokens stay local).
 pub const CHATGPT_CHAT_ENDPOINT: &str = "https://api.openai.com/v1";
 
-pub const LLM_PROVIDERS: [LlmProviderName; 8] = [
+pub const LLM_PROVIDERS: [LlmProviderName; 9] = [
     LlmProviderName::Bedrock,
     LlmProviderName::Azure,
     LlmProviderName::BedrockMantle,
@@ -79,6 +81,7 @@ pub const LLM_PROVIDERS: [LlmProviderName; 8] = [
     LlmProviderName::Openrouter,
     LlmProviderName::Anthropic,
     LlmProviderName::Litellm,
+    LlmProviderName::LlamaCpp,
 ];
 
 impl LlmProviderName {
@@ -92,6 +95,7 @@ impl LlmProviderName {
             Self::Openrouter => "openrouter",
             Self::Anthropic => "anthropic",
             Self::Litellm => "litellm",
+            Self::LlamaCpp => "llama-cpp",
         }
     }
 
@@ -554,6 +558,14 @@ pub struct Config {
     pub litellm_endpoint: Option<String>,
     pub nexus_litellm_base_url: Option<String>,
 
+    /// llama.cpp's `llama-server` (used when LLM_PROVIDER=llama-cpp): local or
+    /// self-hosted inference speaking the Anthropic Messages format at
+    /// `llama_cpp_endpoint`. Direct-only; `llama_cpp_api_key` is optional.
+    pub llama_cpp_model_id: String,
+    pub llama_cpp_classification_model_id: String,
+    pub llama_cpp_api_key: Option<String>,
+    pub llama_cpp_endpoint: String,
+
     /// AGENT_ID is optional: when unset, `resolveOrBootstrapSingleAgent` either
     /// picks up the existing row or creates one, and sets it here.
     agent_id: RwLock<Option<String>>,
@@ -1008,6 +1020,7 @@ impl Config {
             LlmProviderName::Openrouter => nexus_openrouter_base_url.clone(),
             LlmProviderName::Anthropic => None,
             LlmProviderName::Litellm => nexus_litellm_base_url.clone(),
+            LlmProviderName::LlamaCpp => None,
         };
 
         // The gateway's own origin. The credential decision turns on one
@@ -1127,6 +1140,16 @@ impl Config {
         // Messages API only under `/v1`, and the startup check appends `/models`.
         let litellm_override = with_v1(e.get("LITELLM_BASE_URL"));
 
+        // llama-server serves the Anthropic Messages API at `/v1/messages`.
+        // Single-model servers accept any model id; router mode routes by id.
+        // Classification defaults to the chat model since most local setups
+        // load one model.
+        let llama_cpp_model_id = e.or_default("LLAMA_CPP_MODEL_ID", "default");
+        let llama_cpp_classification_model_id =
+            e.or_default("LLAMA_CPP_CLASSIFICATION_MODEL_ID", &llama_cpp_model_id);
+        let llama_cpp_api_key = e.get("LLAMA_CPP_API_KEY").map(str::to_string);
+        let llama_cpp_override = with_v1(e.get("LLAMA_CPP_BASE_URL"));
+
         // The endpoint each vendor's client uses, in precedence order: the
         // explicit `*_BASE_URL` override, else the gateway mount, else the
         // vendor's own host.
@@ -1148,6 +1171,9 @@ impl Config {
         let litellm_endpoint = litellm_override
             .clone()
             .or_else(|| nexus_litellm_base_url.clone());
+        let llama_cpp_endpoint = llama_cpp_override
+            .clone()
+            .unwrap_or_else(|| LLAMA_CPP_DIRECT_BASE_URL.to_string());
 
         // The selected vendor's chat endpoint and the override that supplied it,
         // for the startup log. Anthropic has no mount, so its override is its
@@ -1167,6 +1193,9 @@ impl Config {
             ),
             LlmProviderName::Anthropic => (anthropic_base_url.clone(), anthropic_base_url.clone()),
             LlmProviderName::Litellm => (litellm_endpoint.clone(), litellm_override.clone()),
+            LlmProviderName::LlamaCpp => {
+                (Some(llama_cpp_endpoint.clone()), llama_cpp_override.clone())
+            }
         };
         // `Override` next to `ChatRouting::Nexus` is an override that replaced a
         // derived mount.
@@ -1206,6 +1235,10 @@ impl Config {
             LlmProviderName::Litellm => (
                 litellm_model_id.clone(),
                 litellm_classification_model_id.clone(),
+            ),
+            LlmProviderName::LlamaCpp => (
+                llama_cpp_model_id.clone(),
+                llama_cpp_classification_model_id.clone(),
             ),
         };
 
@@ -1260,7 +1293,7 @@ impl Config {
                     EmbeddingProviderName::None
                 }
             }
-            LlmProviderName::Litellm => EmbeddingProviderName::None,
+            LlmProviderName::Litellm | LlmProviderName::LlamaCpp => EmbeddingProviderName::None,
         };
         let raw_embedding_provider = e
             .or("EMBEDDING_PROVIDER")
@@ -1677,6 +1710,10 @@ impl Config {
             litellm_api_key,
             litellm_endpoint,
             nexus_litellm_base_url,
+            llama_cpp_model_id,
+            llama_cpp_classification_model_id,
+            llama_cpp_api_key,
+            llama_cpp_endpoint,
             agent_id: RwLock::new(e.get("AGENT_ID").map(str::to_string)),
             agent_messages_token_id,
             owner_user_id: RwLock::new(e.or_default(
@@ -1785,6 +1822,9 @@ impl Config {
 /// OpenRouter's own endpoint, spelled out because the SDK's default is
 /// api.openai.com, which is not where a `vendor/model` id resolves.
 pub const OPENROUTER_DIRECT_BASE_URL: &str = "https://openrouter.ai/api/v1";
+
+/// Default local `llama-server` endpoint (its default listen port is 8080).
+pub const LLAMA_CPP_DIRECT_BASE_URL: &str = "http://127.0.0.1:8080/v1";
 
 /// Reads an environment the way the TypeScript runtime read `process.env`.
 struct Reader<'a>(&'a Env);

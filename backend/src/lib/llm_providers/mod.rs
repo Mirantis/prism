@@ -9,6 +9,7 @@ pub mod chatgpt;
 pub mod create_provider;
 pub mod deferred_tools;
 pub mod litellm;
+pub mod llama_cpp;
 pub mod llm_provider;
 pub mod openai;
 pub mod openai_compatible;
