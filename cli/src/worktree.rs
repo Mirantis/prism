@@ -12,10 +12,12 @@ use crate::api::{ApiClient, OpenedWorktree};
 use crate::launch::{once, until_answered};
 use crate::protocol::ThreadMode;
 
-/// The worktree this session works in, and the session's lease on it.
+/// The worktree this session works in, the session's lease on it, and the directory
+/// the session started in.
 pub struct Worktree {
     opened: OpenedWorktree,
     lease: Option<Lease>,
+    launch_dir: PathBuf,
 }
 
 /// Open the worktree and make it this process's working directory, so the session's
@@ -30,10 +32,9 @@ pub async fn enter(
     if until_answered(|| api.thread_mode(), &mut wait).await == ThreadMode::Single {
         return Err("An agent with one conversation cannot use --worktree.".to_string());
     }
-    let cwd = std::env::current_dir()
-        .map_err(|err| format!("Cannot read the working directory: {err}"))?
-        .display()
-        .to_string();
+    let launch_dir = std::env::current_dir()
+        .map_err(|err| format!("Cannot read the working directory: {err}"))?;
+    let cwd = launch_dir.display().to_string();
     // Named once, so a request asked again opens the same worktree.
     let name = name.map_or_else(generated_name, str::to_string);
     // A request that got no answer is asked again; any answer ends the wait.
@@ -52,7 +53,11 @@ pub async fn enter(
         .map_err(|err| format!("Cannot enter {}: {err}", opened.path))?;
     // Without a lease the session still runs; another session's exit just cannot see it.
     let lease = leases_dir(Path::new(&opened.path)).and_then(|dir| Lease::take(&dir).ok());
-    Ok(Worktree { opened, lease })
+    Ok(Worktree {
+        opened,
+        lease,
+        launch_dir,
+    })
 }
 
 fn generated_name() -> String {
@@ -64,7 +69,11 @@ fn generated_name() -> String {
 /// One with changes is removed only when the user says so, and kept when nobody can
 /// answer.
 pub async fn leave(worktree: Worktree, api: &ApiClient, interactive: bool) {
-    let Worktree { opened, lease } = worktree;
+    let Worktree {
+        opened,
+        lease,
+        launch_dir,
+    } = worktree;
     // Released first: a lock left open would stop the removal on Windows.
     let own = lease.map(Lease::release);
     let OpenedWorktree {
@@ -76,14 +85,18 @@ pub async fn leave(worktree: Worktree, api: &ApiClient, interactive: bool) {
         return println!("Kept worktree {path} on branch {branch}, which this session reused.");
     }
     // Its changes may be the other session's, so this session neither asks nor removes.
-    if leases_dir(Path::new(path)).is_some_and(|dir| held_by_another(&dir, own.as_deref())) {
-        return println!(
-            "Kept worktree {path} on branch {branch}: another prism session is using it."
-        );
+    let in_use =
+        || leases_dir(Path::new(path)).is_some_and(|dir| held_by_another(&dir, own.as_deref()));
+    let kept_in_use =
+        || println!("Kept worktree {path} on branch {branch}: another prism session is using it.");
+    if in_use() {
+        return kept_in_use();
     }
     if api.agent_is_working().await == Some(true) {
         return println!("Kept worktree {path} on branch {branch}: the agent is still working.");
     }
+    // Windows does not delete a directory that is a process's working directory.
+    let _ = std::env::set_current_dir(&launch_dir);
     let mut removed = api.remove_worktree(path, false).await;
     if let Err(err) = &removed
         && err.status == Some(409)
@@ -95,6 +108,10 @@ pub async fn leave(worktree: Worktree, api: &ApiClient, interactive: bool) {
             ))
         {
             return println!("Kept worktree {path} on branch {branch}.");
+        }
+        // A session may have started in the worktree while the question was open.
+        if in_use() {
+            return kept_in_use();
         }
         removed = api.remove_worktree(path, true).await;
     }
