@@ -639,3 +639,123 @@ async fn links_and_unlinks_a_dm_and_a_channel_as_the_router_reports() {
         .unwrap();
     assert!(channel_row().is_none());
 }
+
+/// A reply's tool calls as the `toolCalls` column stores them.
+fn shell_calls() -> serde_json::Value {
+    json!([
+        { "tool": "shell_exec", "input": "{\"command\":\"echo hi\"}", "output": "hi", "success": true, "timestamp": "t" },
+        { "tool": "shell_exec", "input": "{\"command\":\"false\"}", "output": "exit 1", "success": false, "timestamp": "t" },
+    ])
+}
+
+/// Delivers a reply with `shell_calls()` to `C1` against a Slack that answers
+/// `chat.postMessage` with `answer`, and returns the posts' blocks.
+async fn deliver_with_tool_calls(
+    answer: impl Fn(&serde_json::Value) -> serde_json::Value + Send + Sync + 'static,
+) -> Vec<serde_json::Value> {
+    let _db = test_db();
+    crate::lib::slack_config::set_slack_config_for_tests(Some(
+        crate::lib::slack_config::SlackConnectionRecord {
+            id: "T-plan".into(),
+            team_id: "T-plan".into(),
+            team_name: "Team".into(),
+            bot_token: "xoxb".into(),
+            bot_id: "B1".into(),
+            bot_user_id: "UBOT".into(),
+            installed_at: crate::support::now_iso(),
+            is_active: true,
+        },
+    ));
+    let api = fake_slack_api(Arc::new(move |method, request| match method {
+        "chat.postMessage" => (200, answer(&request.json_field("blocks").unwrap())),
+        _ => (200, json!({ "ok": true })),
+    }))
+    .await;
+    let _app = install_app("T-plan", &api.url);
+    let calls = shell_calls();
+    let _ = adapter()
+        .deliver_to_channel(
+            "C1",
+            "done",
+            "thread-1",
+            None,
+            Some(&calls),
+            None,
+            None,
+            false,
+            &[],
+            None,
+        )
+        .await;
+    crate::lib::slack_config::__reset_slack_config_for_tests();
+    api.calls("chat.postMessage")
+        .iter()
+        .map(|post| post.json_field("blocks").unwrap())
+        .collect()
+}
+
+fn has_plan(blocks: &serde_json::Value) -> bool {
+    blocks
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["type"] == "plan")
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn posts_a_replys_tool_calls_as_a_plan_with_each_calls_input_and_output() {
+    let posts = deliver_with_tool_calls(|_| json!({ "ok": true, "ts": "9.9" })).await;
+    assert_eq!(posts.len(), 1);
+    let plan = posts[0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "plan")
+        .unwrap()
+        .clone();
+    assert_eq!(plan["title"], "🔧 shell_exec");
+    assert_eq!(plan["tasks"][0]["status"], "complete");
+    assert_eq!(plan["tasks"][1]["status"], "error");
+    assert_eq!(
+        plan["tasks"][0]["details"]["elements"][0]["elements"][0]["text"],
+        "{\"command\":\"echo hi\"}"
+    );
+    assert_eq!(
+        plan["tasks"][0]["output"]["elements"][0]["elements"][0]["text"],
+        "hi"
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn posts_the_tool_names_line_when_slack_refuses_the_plan_with_each_refusal_code() {
+    for code in REFUSED_BLOCKS {
+        let posts = deliver_with_tool_calls(move |blocks| {
+            if has_plan(blocks) {
+                json!({ "ok": false, "error": code })
+            } else {
+                json!({ "ok": true, "ts": "9.9" })
+            }
+        })
+        .await;
+        assert_eq!(posts.len(), 2, "{code}");
+        assert!(has_plan(&posts[0]), "{code}");
+        assert_eq!(
+            posts[1],
+            json!([
+                { "type": "markdown", "text": "done" },
+                { "type": "context", "elements": [{ "type": "mrkdwn", "text": "🔧 shell_exec" }] },
+            ]),
+            "{code}"
+        );
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn posts_a_reply_once_when_slack_fails_it_for_another_reason() {
+    let posts =
+        deliver_with_tool_calls(|_| json!({ "ok": false, "error": "channel_not_found" })).await;
+    assert_eq!(posts.len(), 1);
+}

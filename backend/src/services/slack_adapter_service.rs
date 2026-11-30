@@ -94,7 +94,7 @@ use crate::utils::slack_formatter::{
     FeedbackRating, FormatSlackMessageOptions, FormattedSlackMessage, SlackBlock,
     build_feedback_ack_block, format_slack_message, slack_channel_label,
 };
-use crate::utils::slack_generated_ui::{generated_ui_issues, is_ui_action};
+use crate::utils::slack_generated_ui::{REFUSED_BLOCKS, generated_ui_issues, is_ui_action};
 use crate::{log_error, log_info, log_warn};
 
 // ============================================================================
@@ -1513,12 +1513,13 @@ impl SlackAdapterService {
         Ok(members)
     }
 
-    /// Post a reply with the images its text places as image blocks at their place.
-    /// Each image is uploaded to no channel first, so a block can name it. When
-    /// Slack refuses the message with them, the text is posted with each image's
-    /// description, and the images go with the files uploaded after it. Answers
-    /// the posted message and the files it does not show. A generated UI posts as
-    /// its own blocks.
+    /// Post a reply with its tool calls as a plan block a reader expands, and the
+    /// images its text places as image blocks at their place. Each image is
+    /// uploaded to no channel first, so a block can name it. When Slack refuses the
+    /// blocks, the reply posts again with the tool calls as one line that names
+    /// them, and then with each image's description, the images going with the
+    /// files uploaded after it. Answers the posted message and the files it does
+    /// not show. A generated UI posts as its own blocks.
     async fn post_showing_images(
         &self,
         client: &SlackWebClient,
@@ -1535,30 +1536,86 @@ impl SlackAdapterService {
                 .post_generated_ui(client, attachments, ui, &outbound, message)
                 .await;
         }
-        let format = |images: HashMap<String, String>| {
-            self.prepare_outbound_message(
+        let images = self.upload_inline_images(client, attachments).await;
+        let has_plan = tool_call_list(outbound.tool_calls).is_some_and(|calls| !calls.is_empty());
+        let mut attempts = vec![(has_plan, images.clone())];
+        if has_plan {
+            attempts.push((false, images.clone()));
+        }
+        if !images.is_empty() {
+            attempts.push((false, HashMap::new()));
+        }
+
+        let (last, earlier) = attempts.split_last().expect("one attempt at least");
+        for (expand_tool_calls, images) in earlier {
+            let error = match self
+                .post_reply(
+                    client,
+                    attachments,
+                    &outbound,
+                    &message,
+                    *expand_tool_calls,
+                    images,
+                )
+                .await
+            {
+                Ok(posted) => return Ok(posted),
+                Err(error) => error,
+            };
+            // Only refused blocks are worth another post. Any other failure
+            // (not_in_channel, channel_not_found, …) would fail the same way again.
+            let Some(code) = slack_platform_error_code(&error)
+                .filter(|code| REFUSED_BLOCKS.contains(&code.as_str()))
+            else {
+                return Err(error);
+            };
+            log_warn!(
+                json!({ "err": err_json(&error), "threadId": outbound.thread_id, "toolCalls": expand_tool_calls, "images": images.len() }),
+                "[Slack] reply blocks refused; posting a smaller message"
+            );
+            if *expand_tool_calls {
+                let mut props = agent_props();
+                props.insert("thread.id".to_string(), outbound.thread_id.to_string());
+                props.insert("slack.error".to_string(), code);
+                track_event("slack tool calls refused", None, Some(props));
+            }
+        }
+        let (expand_tool_calls, images) = last;
+        self.post_reply(
+            client,
+            attachments,
+            &outbound,
+            &message,
+            *expand_tool_calls,
+            images,
+        )
+        .await
+    }
+
+    /// One `chat.postMessage` of a reply. Answers the posted message and the
+    /// attachments it does not show as image blocks.
+    async fn post_reply(
+        &self,
+        client: &SlackWebClient,
+        attachments: &[AttachmentMeta],
+        outbound: &Outbound<'_>,
+        message: &serde_json::Value,
+        expand_tool_calls: bool,
+        images: &HashMap<String, String>,
+    ) -> anyhow::Result<(serde_json::Value, Vec<AttachmentMeta>)> {
+        let formatted = self
+            .prepare_outbound_message(
                 outbound.content,
                 outbound.team_id,
                 outbound.triggered_by,
                 outbound.tool_calls,
                 Some(FormatSlackMessageOptions {
                     feedback_message_id: outbound.feedback_message_id.clone(),
-                    images,
+                    images: images.clone(),
+                    expand_tool_calls,
                 }),
             )
-        };
-        let post = |formatted: FormattedSlackMessage| {
-            let mut args = message.clone();
-            args["text"] = json!(formatted.text);
-            args["blocks"] = json!(formatted.blocks);
-            client.api_call("chat.postMessage", args)
-        };
-        let images = self.upload_inline_images(client, attachments).await;
-        if images.is_empty() {
-            let response = post(format(images).await).await?;
-            return Ok((response, attachments.to_vec()));
-        }
-        let formatted = format(images.clone()).await;
+            .await;
         // The formatter can cut blocks past Slack's limit, so an image counts as
         // shown only when its block is still in the message.
         let shown: HashSet<String> = formatted
@@ -1569,29 +1626,16 @@ impl SlackAdapterService {
                 _ => None,
             })
             .collect();
-        match post(formatted).await {
-            Ok(response) => {
-                let files = attachments
-                    .iter()
-                    .filter(|a| !images.get(&a.id).is_some_and(|id| shown.contains(id)))
-                    .cloned()
-                    .collect();
-                Ok((response, files))
-            }
-            // Only a refused block is worth a second post. Any other failure
-            // (not_in_channel, channel_not_found, …) would fail the same way again.
-            Err(error)
-                if slack_platform_error_code(&error).as_deref() == Some("invalid_blocks") =>
-            {
-                log_warn!(
-                    "[Slack] message with {} image block(s) refused (invalid_blocks); posting the images after it",
-                    shown.len()
-                );
-                let response = post(format(HashMap::new()).await).await?;
-                Ok((response, attachments.to_vec()))
-            }
-            Err(error) => Err(error),
-        }
+        let mut args = message.clone();
+        args["text"] = json!(formatted.text);
+        args["blocks"] = json!(formatted.blocks);
+        let response = client.api_call("chat.postMessage", args).await?;
+        let files = attachments
+            .iter()
+            .filter(|a| !images.get(&a.id).is_some_and(|id| shown.contains(id)))
+            .cloned()
+            .collect();
+        Ok((response, files))
     }
 
     /// Attachment id → Slack file id of each inline image Slack took.
