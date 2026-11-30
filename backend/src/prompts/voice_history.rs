@@ -6,7 +6,7 @@
 
 use crate::db::models::MessageRole;
 use crate::prompts::context_builder::{ConversationMessage, break_tag};
-use crate::support::js::{cut_end, len16, slice16, trim as js_trim};
+use crate::support::js::{len16, slice16, trim as js_trim};
 use crate::tools::conversation_search::{CONVERSATION_SEARCH_TOOL_NAME, CURRENT_CONVERSATION};
 
 const TAG: &str = "conversation-so-far";
@@ -84,6 +84,14 @@ pub fn voice_history_content(input: &VoiceHistoryInput) -> Option<String> {
         "<{TAG}>\nYour text conversation with your user before this call, newest last.{lookup}\n\n{}\n</{TAG}>",
         break_tag(&body, TAG)
     ))
+}
+
+fn cut_end(text: &str, max: usize) -> String {
+    if len16(text) <= max {
+        text.to_string()
+    } else {
+        format!("{}…", slice16(text, 0, max))
+    }
 }
 
 fn cut_start(text: &str, max: usize) -> String {
