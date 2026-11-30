@@ -14,5 +14,6 @@ pub mod llm_provider;
 pub mod openai;
 pub mod openai_compatible;
 pub mod openrouter;
+pub mod served_models;
 pub mod tool_changes;
 // @generated-modules-end

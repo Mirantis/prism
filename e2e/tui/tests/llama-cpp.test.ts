@@ -332,6 +332,10 @@ describeFeature(
         runtimeEnvOverrides: {
           LLM_PROVIDER: 'llama-cpp',
           LLAMA_CPP_BASE_URL: stub.baseUrl,
+          LLAMA_CPP_MODEL_ID: 'default',
+          LLAMA_CPP_CLASSIFICATION_MODEL_ID: 'default',
+          LLAMA_CPP_API_KEY: '',
+          CONTEXT_WINDOW_TOKENS: '',
           COMPACTION_TAIL_MESSAGES: '1',
           AGENTIC_EVALS_CACHE_MODE: 'off',
         },

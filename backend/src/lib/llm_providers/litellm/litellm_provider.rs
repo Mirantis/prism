@@ -15,11 +15,10 @@
 //! given no key, the SDK sends `ANTHROPIC_API_KEY`, a first-party credential, to the
 //! proxy.
 
-use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::sync::Arc;
 
 use futures::FutureExt;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::ai::providers::anthropic::{AnthropicProviderSettings, create_anthropic};
 use crate::ai::{LanguageModel, with_llm_cache};
@@ -27,21 +26,11 @@ use crate::config::{CONFIG, Config};
 use crate::lib::llm_providers::llm_provider::{
     CacheTtl, ClassificationSamplingParams, LlmProvider, anthropic_cache_point, provider_options,
 };
+use crate::lib::llm_providers::served_models::{read_served_models, unserved_model_warnings};
 use crate::lib::log_redaction::err_json;
 use crate::{log_info, log_warn};
 
-/// How long the startup check waits for the proxy's model list.
-const MODEL_LIST_TIMEOUT_MS: u64 = 10_000;
-/// How many served model ids a startup warning names.
-const LISTED_MODELS: usize = 50;
-
-/// The startup check's client. Node's `fetch` reads no proxy variables.
-static MODEL_LIST_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("the model list client builds")
-});
+const VENDOR_LABEL: &str = "the LiteLLM proxy";
 
 /// The key the SDK sends: `LITELLM_API_KEY`, else a decoy on the gateway.
 fn lite_llm_api_key(config: &Config, base_url: Option<&str>) -> Option<String> {
@@ -127,7 +116,7 @@ async fn check_models(
     let Some(api_key) = api_key else {
         return;
     };
-    let served = match read_served_models(&base_url, &api_key).await {
+    let served = match read_served_models(&base_url, Some(&api_key)).await {
         Ok(served) => served,
         Err(err) => {
             log_warn!(
@@ -137,57 +126,9 @@ async fn check_models(
             return;
         }
     };
-    for (fields, message) in unserved_model_warnings(&served, &checks) {
+    for (fields, message) in unserved_model_warnings(&served, &checks, VENDOR_LABEL, |_, _| false) {
         log_warn!(fields, "{}", message);
     }
-}
-
-/// `GET {base_url}/models`: the ids of the models the proxy serves.
-async fn read_served_models(base_url: &str, api_key: &str) -> anyhow::Result<Vec<String>> {
-    let response = MODEL_LIST_CLIENT
-        .get(format!("{base_url}/models"))
-        .header("x-api-key", api_key)
-        .timeout(Duration::from_millis(MODEL_LIST_TIMEOUT_MS))
-        .send()
-        .await?;
-    if !response.status().is_success() {
-        anyhow::bail!("GET /models answered {}", response.status().as_u16());
-    }
-    let body: Value = response.json().await?;
-    let data = body
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or_else(|| anyhow::anyhow!("Cannot read properties of undefined (reading 'map')"))?;
-    Ok(data
-        .iter()
-        .filter_map(|model| model.get("id").and_then(Value::as_str))
-        .map(str::to_string)
-        .collect())
-}
-
-/// The warning fields and message for each configured model the proxy does not
-/// serve, in the order of `checks`.
-fn unserved_model_warnings(
-    served: &[String],
-    checks: &[(&'static str, String)],
-) -> Vec<(Value, String)> {
-    checks
-        .iter()
-        .filter(|(_, model)| !served.contains(model))
-        .map(|(variable, model)| {
-            (
-                json!({
-                    "variable": variable,
-                    "model": model,
-                    "served": &served[..served.len().min(LISTED_MODELS)],
-                    "servedCount": served.len(),
-                }),
-                format!(
-                    "[Startup] the LiteLLM proxy does not serve {model}; set {variable} to one of the models it serves"
-                ),
-            )
-        })
-        .collect()
 }
 
 /// The settings LiteLLM still needs, by variable name; empty when it can serve
@@ -331,7 +272,9 @@ mod tests {
             r#"{"object":"list","data":[{"id":"claude-opus-5-5","object":"model"},{"id":"claude-haiku-4-5","object":"model"}]}"#,
         )
         .await;
-        let served = read_served_models(&base_url, "sk-litellm").await.unwrap();
+        let served = read_served_models(&base_url, Some("sk-litellm"))
+            .await
+            .unwrap();
         assert_eq!(served, ["claude-opus-5-5", "claude-haiku-4-5"]);
         let head = server.await.unwrap();
         assert!(head.starts_with("GET /v1/models HTTP/1.1"), "{head}");
@@ -345,7 +288,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_model_list_is_an_error_naming_the_status() {
         let (base_url, _server) = serve_once("401 Unauthorized", r#"{"error":"auth"}"#).await;
-        let err = read_served_models(&base_url, "sk-litellm")
+        let err = read_served_models(&base_url, Some("sk-litellm"))
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "GET /models answered 401");
@@ -371,20 +314,23 @@ mod tests {
         ]
     }
 
+    fn warnings_for(
+        served: &[String],
+        checks: &[(&'static str, String)],
+    ) -> Vec<(serde_json::Value, String)> {
+        unserved_model_warnings(served, checks, VENDOR_LABEL, |_, _| false)
+    }
+
     #[test]
     fn is_quiet_when_both_aliases_are_served() {
         let served = served(&["claude-opus-5-5", "claude-haiku-4-5"]);
-        assert!(
-            unserved_model_warnings(&served, &checks("claude-opus-5-5", "claude-haiku-4-5"))
-                .is_empty()
-        );
+        assert!(warnings_for(&served, &checks("claude-opus-5-5", "claude-haiku-4-5")).is_empty());
     }
 
     #[test]
     fn names_the_variable_and_the_served_models_when_the_chat_model_differs() {
         let served = served(&["opus", "claude-haiku-4-5"]);
-        let warnings =
-            unserved_model_warnings(&served, &checks("claude-opus-5-5", "claude-haiku-4-5"));
+        let warnings = warnings_for(&served, &checks("claude-opus-5-5", "claude-haiku-4-5"));
         assert_eq!(
             warnings,
             [(
@@ -402,8 +348,7 @@ mod tests {
     #[test]
     fn warns_about_a_classification_alias_the_proxy_does_not_serve() {
         let served = served(&["claude-opus-5-5", "claude-haiku-4-5"]);
-        let warnings =
-            unserved_model_warnings(&served, &checks("claude-opus-5-5", "claude-haiku-4.5"));
+        let warnings = warnings_for(&served, &checks("claude-opus-5-5", "claude-haiku-4.5"));
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].0["variable"], "LITELLM_CLASSIFICATION_MODEL_ID");
         assert_eq!(
@@ -415,7 +360,7 @@ mod tests {
     #[test]
     fn names_at_most_50_served_models_with_the_full_count() {
         let ids: Vec<String> = (0..120).map(|i| format!("model-{i}")).collect();
-        let warnings = unserved_model_warnings(&ids, &checks("missing", "missing"));
+        let warnings = warnings_for(&ids, &checks("missing", "missing"));
         assert_eq!(warnings[0].0["served"], json!(ids[..50]));
         assert_eq!(warnings[0].0["servedCount"], 120);
     }
