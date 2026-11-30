@@ -214,12 +214,14 @@ pub fn glyph_lines(aspect: f64, sextants: bool) -> Vec<Line> {
         .collect()
 }
 
-/// The logo as one kitty image, stored in the terminal the first time a frame shows it.
+/// The logo as one kitty image, stored in the terminal the first time a frame shows it,
+/// or in block glyphs, sampled the first time a frame shows them.
 pub struct LogoImage {
     bitmap: Option<Bitmap>,
     id: u32,
     sent: bool,
     pending: RefCell<Option<String>>,
+    glyphs: Option<Vec<Line>>,
 }
 
 impl LogoImage {
@@ -230,6 +232,7 @@ impl LogoImage {
             id: 0x100000 + rand::random::<u32>() % 0xe00000,
             sent: false,
             pending: RefCell::new(None),
+            glyphs: None,
         }
     }
 
@@ -265,11 +268,17 @@ pub fn logo_lines(graphics: &TerminalGraphics, image: &mut LogoImage) -> Vec<Lin
     {
         return lines;
     }
-    let cell = graphics.cell.unwrap_or(Cell {
-        width: 10,
-        height: 22,
-    });
-    glyph_lines(cell.height as f64 / cell.width as f64, graphics.sextants)
+    // The terminal's cell and glyphs stay the same for the session.
+    image
+        .glyphs
+        .get_or_insert_with(|| {
+            let cell = graphics.cell.unwrap_or(Cell {
+                width: 10,
+                height: 22,
+            });
+            glyph_lines(cell.height as f64 / cell.width as f64, graphics.sextants)
+        })
+        .clone()
 }
 
 #[cfg(test)]

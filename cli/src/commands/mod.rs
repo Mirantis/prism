@@ -92,8 +92,8 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         id: CommandId::Schedules,
         name: "/schedules",
-        description: "Manage scheduled cron tasks",
-        args: "list · create · delete",
+        description: "Manage scheduled cron tasks (list, create, delete)",
+        args: "",
         group: Group::Automation,
     },
     SlashCommand {
@@ -113,8 +113,8 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         id: CommandId::Webhooks,
         name: "/webhooks",
-        description: "Manage webhook subscriptions",
-        args: "list · pause · edit",
+        description: "Manage webhook subscriptions (list, pause, edit)",
+        args: "",
         group: Group::Automation,
     },
     SlashCommand {

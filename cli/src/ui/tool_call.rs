@@ -4,12 +4,8 @@
 use serde_json::Value;
 
 use crate::term::style::Style;
-use crate::term::text::{Line, Span, js_len, js_slice_to, str_width};
+use crate::term::text::{Line, Span, js_len, js_slice_to, str_width, wrap_lines};
 use crate::term::theme;
-
-/// Long output shows its first and last lines.
-const HEAD_LINES: usize = 8;
-const TAIL_LINES: usize = 4;
 
 /// A stored tool call: `{ tool, input, output, success, truncated }`.
 pub struct ToolCall {
@@ -212,8 +208,9 @@ impl ToolCall {
         parts.join(" · ")
     }
 
-    /// The call in full: the command or the input, then the output, long output cut to its ends.
-    pub fn detail(&self) -> Vec<Line> {
+    /// The call in full at `width`: the command or the input, the whole output and
+    /// how it ended. Each row wraps under its own lead, so the terminal never wraps one.
+    pub fn detail(&self, width: usize) -> Vec<Line> {
         let gutter = || Span::new("│ ", theme::faint());
         let mut out = Vec::new();
         if self.tool == "shell_exec"
@@ -221,20 +218,24 @@ impl ToolCall {
         {
             for (i, line) in command.lines().enumerate() {
                 let lead = if i == 0 { "$ " } else { "  " };
-                out.push(Line::from_spans(vec![
+                out.extend(hang(
                     Span::new(lead, theme::accent().bold()),
-                    Span::new(line.to_string(), Style::new().bold()),
-                ]));
+                    Span::plain("  "),
+                    vec![Span::new(line.to_string(), Style::new().bold())],
+                    width,
+                ));
             }
         } else if let Value::Object(o) = &self.input {
             for (key, value) in o {
                 let text = plain_string(value);
                 let first = text.lines().next().unwrap_or("").to_string();
                 let more = if text.lines().count() > 1 { " …" } else { "" };
-                out.push(Line::from_spans(vec![
+                out.extend(hang(
                     Span::new(format!("{key}: "), theme::dim()),
-                    Span::plain(format!("{}{more}", cap(&first, 400))),
-                ]));
+                    Span::plain("  "),
+                    vec![Span::plain(format!("{}{more}", cap(&first, 400)))],
+                    width,
+                ));
             }
         }
         let body: Vec<(String, Style)> = if self.exit_code().is_some() {
@@ -267,22 +268,14 @@ impl ToolCall {
                 .map(|l| (l.to_string(), Style::new()))
                 .collect()
         };
-        let hidden = body.len().saturating_sub(HEAD_LINES + TAIL_LINES);
-        let line = |(text, style): &(String, Style)| {
-            Line::from_spans(vec![gutter(), Span::new(cap(text, 2000), *style)])
-        };
-        if hidden == 0 {
-            out.extend(body.iter().map(line));
-        } else {
-            out.extend(body[..HEAD_LINES].iter().map(line));
-            out.push(Line::from_spans(vec![
+        // The runtime stores a call's output already capped, so all of it is shown.
+        for (text, style) in &body {
+            out.extend(hang(
                 gutter(),
-                Span::new(
-                    format!("⋯ {}", count(hidden, "more line")),
-                    theme::faint().italic(),
-                ),
-            ]));
-            out.extend(body[body.len() - TAIL_LINES..].iter().map(line));
+                gutter(),
+                vec![Span::new(cap(text, 2000), *style)],
+                width,
+            ));
         }
         let result = self.result();
         if !result.is_empty() {
@@ -292,17 +285,33 @@ impl ToolCall {
                 theme::err()
             };
             let (head, tail) = result.split_once(" · ").unwrap_or((&result, ""));
-            let mut spans = vec![
-                Span::new("⎿ ", theme::faint()),
-                Span::new(head.to_string(), style),
-            ];
+            let mut spans = vec![Span::new(head.to_string(), style)];
             if !tail.is_empty() {
                 spans.push(Span::new(format!(" · {tail}"), theme::dim()));
             }
-            out.push(Line::from_spans(spans));
+            out.extend(hang(
+                Span::new("⎿ ", theme::faint()),
+                Span::plain("  "),
+                spans,
+                width,
+            ));
         }
         out
     }
+}
+
+/// `spans` wrapped to `width` after `lead`, each later row after `rest`.
+fn hang(lead: Span, rest: Span, spans: Vec<Span>, width: usize) -> Vec<Line> {
+    let room = width.saturating_sub(str_width(&lead.text)).max(1);
+    wrap_lines(&[Line::from_spans(spans)], room)
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mut line = Line::from_spans(vec![if i == 0 { lead.clone() } else { rest.clone() }]);
+            line.append(row);
+            line
+        })
+        .collect()
 }
 
 /// `n unit`, with an s when `n` is not one.
@@ -429,20 +438,33 @@ mod tests {
     }
 
     #[test]
-    fn the_detail_shows_the_command_and_both_ends_of_long_output() {
+    fn the_detail_shows_the_command_and_all_of_the_output() {
         let stdout: String = (1..=30).map(|n| format!("line {n}\n")).collect();
         let v = shell("seq 30", &stdout, 0);
         let text: Vec<String> = ToolCall::parse(&v)
             .unwrap()
-            .detail()
+            .detail(60)
             .iter()
             .map(Line::text)
             .collect();
         assert_eq!(text[0], "$ seq 30");
         assert_eq!(text[1], "│ line 1");
-        assert!(text.contains(&"│ ⋯ 18 more lines".to_string()), "{text:?}");
+        assert_eq!(text[15], "│ line 15");
+        assert_eq!(text.len(), 32, "{text:?}");
         assert_eq!(text[text.len() - 2], "│ line 30");
         assert_eq!(text[text.len() - 1], "⎿ exit 0 · 30 lines");
+    }
+
+    #[test]
+    fn a_long_output_line_wraps_under_its_gutter() {
+        let v = shell("cat log", &"word ".repeat(30), 0);
+        let rows = ToolCall::parse(&v).unwrap().detail(40);
+        assert!(rows.iter().all(|l| l.width() <= 40));
+        let text: Vec<String> = rows.iter().map(Line::text).collect();
+        assert!(
+            text[1].starts_with("│ word") && text[2].starts_with("│ word"),
+            "{text:?}"
+        );
     }
 
     #[test]

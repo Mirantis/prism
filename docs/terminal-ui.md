@@ -57,8 +57,11 @@ context is, how many [scheduled tasks](scheduled-tasks.md) are on, and an active
 **Answer the agent's questions in place.** When the agent asks a
 [question](web-ui.md#questions-from-the-agent), it opens where the input was: pick an option
 with the arrow keys or its number, or choose the last option to type your own
-answer. Press **Escape** to answer in the chat instead. When the agent shows a
-UI with buttons, press **Tab** to reach them and **Enter** to press one.
+answer, up to the length the card takes. Press **Escape** to answer in the chat
+instead, and **Tab** to open the question again. A question that arrives while
+you are typing waits for **Tab**, so a key meant for your message never answers
+it. When the agent shows a UI with buttons, press **Tab** to reach them and
+**Enter** to press one; a link in it shows its address.
 
 **You can keep typing while the agent works, and Enter sends.** A message sent
 mid-response is handed to the turn already running: the agent picks it up at its

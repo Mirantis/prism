@@ -148,8 +148,8 @@ pub struct Welcome {
     pub seq: u64,
     pub resumed: bool,
     pub you: Viewer,
-    /// The conversations working at the welcome, with their state.
-    pub turns: Vec<(String, TurnState)>,
+    /// The conversations working at the welcome, each as a `turn` event: its state and step.
+    pub turns: Vec<TurnEvent>,
 }
 
 impl Welcome {
@@ -164,16 +164,7 @@ impl Welcome {
             .get("snapshot")
             .and_then(|s| s.get("turns"))
             .and_then(Value::as_array)
-            .map(|turns| {
-                turns
-                    .iter()
-                    .filter_map(|t| {
-                        let id = t.get("threadId")?.as_str()?.to_string();
-                        let state = TurnState::parse(t.get("state")?.as_str()?)?;
-                        Some((id, state))
-                    })
-                    .collect()
-            })
+            .map(|turns| turns.iter().filter_map(TurnEvent::parse).collect())
             .unwrap_or_default();
         Some(Welcome {
             stream_id: v.get("streamId")?.as_str()?.to_string(),

@@ -6,8 +6,9 @@
 use std::time::Duration;
 
 use crate::term::style::Style;
-use crate::term::text::{Line, Span};
+use crate::term::text::{Line, Span, str_width};
 use crate::term::theme::{self, theme};
+use crate::ui::tool_call::fit;
 
 // The braille frames and the 80 ms interval are the `dots` spinner from
 // cli-spinners (MIT). See `THIRD_PARTY_NOTICES`.
@@ -67,7 +68,8 @@ fn shimmer(word: &str, frame: usize) -> Vec<Span> {
         .collect()
 }
 
-pub fn spinner_row(live: Live<'_>, frame: usize) -> Line {
+/// The live row at `width` columns; a long tool name is cut to the room left.
+pub fn spinner_row(live: Live<'_>, frame: usize, width: usize) -> Line {
     let sep = || Span::new(" · ", theme::faint());
     let spinner = Span::new(FRAMES[frame % FRAMES.len()], theme::accent());
     let mut line = Line::from_spans(vec![Span::plain(" ")]);
@@ -83,16 +85,22 @@ pub fn spinner_row(live: Live<'_>, frame: usize) -> Line {
             for s in shimmer("Working", frame) {
                 line.push(s);
             }
-            if let Some(tool) = tool {
-                line.push(sep());
-                line.push(Span::new(tool.to_string(), theme::dim()));
-            }
+            let mut tail = Vec::new();
             if let Some(step) = step {
-                line.push(sep());
-                line.push(Span::new(format!("step {step}"), theme::dim()));
+                tail.push(sep());
+                tail.push(Span::new(format!("step {step}"), theme::dim()));
             }
-            line.push(sep());
-            line.push(Span::new(clock(elapsed), theme::dim()));
+            tail.push(sep());
+            tail.push(Span::new(clock(elapsed), theme::dim()));
+            if let Some(tool) = tool {
+                let used = line.width() + tail.iter().map(|s| str_width(&s.text)).sum::<usize>();
+                let room = width.saturating_sub(used + 3 + 1);
+                line.push(sep());
+                line.push(Span::new(fit(tool, room), theme::dim()));
+            }
+            for s in tail {
+                line.push(s);
+            }
         }
         Live::Queued { elapsed } => {
             line.push(Span::new("◌ ", theme::dim()));
@@ -128,6 +136,7 @@ mod tests {
                 elapsed: Duration::from_secs(72),
             },
             0,
+            80,
         );
         assert_eq!(line.text(), " ⠋ Working · shell_exec · step 5 · 1:12");
     }
@@ -141,8 +150,29 @@ mod tests {
                 elapsed: Duration::from_secs(4),
             },
             0,
+            80,
         );
         assert_eq!(line.text(), " ⠋ Working · 4s");
+    }
+
+    #[test]
+    fn a_long_tool_name_is_cut_to_the_row() {
+        let tool = "x".repeat(64);
+        let line = spinner_row(
+            Live::Working {
+                tool: Some(&tool),
+                step: Some(12),
+                elapsed: Duration::from_secs(72),
+            },
+            0,
+            60,
+        );
+        assert!(line.width() < 60, "{:?}", line.text());
+        assert!(
+            line.text().ends_with("x… · step 12 · 1:12"),
+            "{:?}",
+            line.text()
+        );
     }
 
     #[test]

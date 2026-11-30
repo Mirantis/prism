@@ -1,5 +1,6 @@
 //! The frame: what the session draws, built fresh from its state.
 
+use std::path::Path;
 use std::time::Duration;
 
 use super::{App, Panel};
@@ -14,20 +15,19 @@ use crate::ui::header::{HeaderProps, header};
 use crate::ui::layout::{El, col, drawn_text_width, frame, row, styled};
 use crate::ui::llm_warning::llm_provider_warning;
 use crate::ui::logo::logo_lines;
-use crate::ui::message_list::{MessageListProps, Screen, message_list};
+use crate::ui::message_list::{MessageListProps, SHOWN_ENTRIES, Screen, message_list};
 use crate::ui::spinner::{Live, spinner_row};
-use crate::ui::status_bar::{StatusBarProps, status_bar};
+use crate::ui::status_bar::{StatusBarProps, prettify_model_id, status_bar};
 
 /// The name the composer's drawn width is recorded under.
 const COMPOSER: &str = "composer";
 
-/// `~/dev/project` for a folder under the home directory.
-fn tilde(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && path.starts_with(&home) => {
-            format!("~{}", &path[home.len()..])
-        }
-        _ => path.to_string(),
+/// `~/dev/project` for a folder under `home`, compared by whole path components.
+pub(super) fn tilde(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
 }
 
@@ -102,18 +102,23 @@ impl App {
         col(children).el()
     }
 
+    /// The welcome card. It is the top of every frame, so it shows values that change
+    /// only when the person changes them (the agent's model or name), not the model
+    /// each turn ran: a change there after it scrolled away repaints the whole screen.
     fn welcome(&mut self) -> Vec<Line> {
-        let folder = std::env::current_dir()
-            .map(|d| tilde(&d.display().to_string()))
-            .unwrap_or_default();
-        let model = self.model_name();
+        let model = self
+            .life
+            .model
+            .as_deref()
+            .or(self.cfg.model_id.as_deref())
+            .map(prettify_model_id);
         let logo = logo_lines(&self.graphics, &mut self.logo);
         header(
             HeaderProps {
                 agent_name: self.agent_name(),
                 version: &self.version,
                 model: model.as_deref(),
-                folder: &folder,
+                folder: &self.folder,
             },
             logo,
             self.columns,
@@ -137,9 +142,9 @@ impl App {
         }
     }
 
-    /// The newest generated UI with buttons that can still be pressed, and its buttons.
+    /// The newest generated UI on screen with buttons that can still be pressed, and its buttons.
     pub(super) fn pressable_ui(&self) -> Option<(String, generated_ui::GeneratedUi)> {
-        self.entries.iter().rev().find_map(|e| {
+        self.entries.iter().rev().take(SHOWN_ENTRIES).find_map(|e| {
             let ui = generated_ui::block_of(&e.message)?;
             (!ui.buttons().is_empty()).then(|| (e.message.id.clone(), ui))
         })
@@ -166,7 +171,9 @@ impl App {
             TurnState::Queued => hints.push(("esc", "cancel")),
             TurnState::Idle => {}
         }
-        if self.pressable_ui().is_some() {
+        if self.waiting_card().is_some() {
+            hints.push(("tab", "answer"));
+        } else if self.pressable_ui().is_some() {
             hints.push(("tab", "buttons"));
         }
         if let Some(m) = self.latest_with_calls() {
@@ -229,7 +236,11 @@ impl App {
         }
         let live = self.live();
         let working = !matches!(live, Live::Idle);
-        out.push(El::Raw(vec![spinner_row(live, self.spinner_frame)]));
+        out.push(El::Raw(vec![spinner_row(
+            live,
+            self.spinner_frame,
+            self.columns,
+        )]));
         if let Some(q) = &self.question {
             let mut lines = q.view(self.agent_name(), self.columns.saturating_sub(1));
             lines.push(rule(self.columns, None));
@@ -307,6 +318,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_home_folder_reads_as_a_tilde_by_whole_components() {
+        let home = Some(Path::new("/home/al"));
+        assert_eq!(tilde(Path::new("/home/al/dev/x"), home), "~/dev/x");
+        assert_eq!(tilde(Path::new("/home/al"), home), "~");
+        assert_eq!(tilde(Path::new("/home/alice/x"), home), "/home/alice/x");
+        assert_eq!(tilde(Path::new("/srv/x"), None), "/srv/x");
+    }
 
     #[test]
     fn the_working_rule_runs_the_spectrum() {

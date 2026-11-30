@@ -32,6 +32,8 @@ pub const DEFAULT_CELL: Cell = Cell {
 pub const TURN_END: &str = "TURN_END";
 pub const TURN_FAILED: &str = "TURN_FAILED";
 
+/// The newest entries the conversation draws.
+pub const SHOWN_ENTRIES: usize = 50;
 /// The tool rows a message shows before `+ N more`.
 const MAX_CALL_ROWS: usize = 6;
 /// The columns left of every message body: a margin, the glyph and a space.
@@ -209,7 +211,6 @@ fn agent_body(message: &TuiMessage, screen: &Screen<'_>, width: usize) -> Vec<Li
             .lines(&message.id, &message.content, width)
             .to_vec();
     }
-    let max_rows = MAX_IMAGE_ROWS.min(4.max((screen.rows / 2) as u32));
     let mut out = Vec::new();
     for part in screen
         .markdown
@@ -223,20 +224,23 @@ fn agent_body(message: &TuiMessage, screen: &Screen<'_>, width: usize) -> Vec<Li
                 alt,
                 message.attachments.as_deref(),
                 screen,
-                max_rows,
+                image_columns(screen.columns),
             )),
         }
     }
     out
 }
 
+/// An `attachment:<id>` image of the message, at most `max_cols` wide, on a terminal
+/// with kitty graphics.
 fn inline_image(
     href: &str,
     alt: &str,
     attachments: Option<&[AttachmentMeta]>,
     screen: &Screen<'_>,
-    max_rows: u32,
+    max_cols: u32,
 ) -> Vec<Line> {
+    let max_rows = MAX_IMAGE_ROWS.min(4.max((screen.rows / 2) as u32));
     let id = href.strip_prefix("attachment:");
     let attachment = id.and_then(|id| attachments?.iter().find(|a| a.id == id && a.inline));
     if attachment.is_some_and(|a| a.expired) {
@@ -247,11 +251,7 @@ fn inline_image(
     }
     if let Some(a) = attachment {
         let cell = screen.graphics.cell.unwrap_or(DEFAULT_CELL);
-        if let Some(lines) =
-            screen
-                .images
-                .placeholder(a, cell, image_columns(screen.columns), max_rows)
-        {
+        if let Some(lines) = screen.images.placeholder(a, cell, max_cols, max_rows) {
             return lines;
         }
     }
@@ -398,7 +398,14 @@ fn agent_row(
     let body = if let Some(card) = question_card::card_of(message) {
         question_card::transcript_lines(&card, body_width)
     } else if let Some(ui) = generated_ui::block_of(message) {
-        generated_ui::lines(&ui, body_width, focus)
+        let image = |href: &str, alt: &str, width: usize| {
+            if !screen.graphics.kitty {
+                return vec![Line::styled(format!("[image: {alt}]"), theme::dim())];
+            }
+            let columns = width.min(image_columns(screen.columns) as usize) as u32;
+            inline_image(href, alt, message.attachments.as_deref(), screen, columns)
+        };
+        generated_ui::lines(&ui, body_width, focus, &image)
     } else {
         trim_blank(agent_body(message, screen, body_width))
     };
@@ -426,7 +433,7 @@ fn agent_row(
         let mut rows = call_rows(call, body_width);
         if expanded {
             rows.truncate(1);
-            rows.extend(indent(call.detail(), 2));
+            rows.extend(indent(call.detail(body_width.saturating_sub(2)), 2));
             if i > 0 {
                 out.push(Line::new());
             }
@@ -513,7 +520,7 @@ pub struct MessageListProps<'a> {
 
 /// The conversation laid out at `width` columns.
 pub fn message_list(p: MessageListProps<'_>, screen: &Screen<'_>, width: usize) -> El {
-    let start = p.entries.len().saturating_sub(50);
+    let start = p.entries.len().saturating_sub(SHOWN_ENTRIES);
     let mut lines: Vec<Line> = Vec::new();
     for e in &p.entries[start..] {
         let expanded = Some(e.message.id.as_str()) == p.expanded_message_id;

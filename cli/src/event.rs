@@ -43,6 +43,8 @@ pub enum AppEvent {
     },
     /// A line for the conversation, from this client.
     System(String),
+    /// A slash command finished, with its line for the conversation (empty for none).
+    CommandDone(String),
     /// Send a message to the agent, as the user.
     SendMessage(String),
     OpenPanel(PanelId),
