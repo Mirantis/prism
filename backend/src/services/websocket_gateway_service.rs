@@ -1009,9 +1009,10 @@ impl WebSocketGatewayService {
     /// between the replay and the first live one. An event published while the
     /// snapshot was read is in the replay: the events after the client's cursor when
     /// it resumes, else the events after the stream's position before the read, with
-    /// the `welcome` at that position. Either way the client applies it after the
-    /// snapshot, and every event is an upsert or a full state. Only when those events
-    /// are no longer kept does a `welcome` that did not resume start at the newest.
+    /// the `welcome` and its turns at that position. Either way the client applies it
+    /// after the snapshot, and every event is an upsert or a full state. Only when
+    /// those events are no longer kept does a `welcome` that did not resume start at
+    /// the newest.
     ///
     /// A `hello` that does not parse or names another protocol is answered
     /// `protocol_unsupported`
@@ -1042,7 +1043,14 @@ impl WebSocketGatewayService {
 
         let ws = Arc::clone(ws);
         tokio::spawn(async move {
-            let read_from = (EVENT_STREAM_SERVICE.stream_id(), EVENT_STREAM_SERVICE.seq());
+            // Read the position and the turns at it together, so the replay after that
+            // position starts from those turns.
+            let (read_from, turns_at_read) = EVENT_STREAM_SERVICE.exclusive(|| {
+                (
+                    (EVENT_STREAM_SERVICE.stream_id(), EVENT_STREAM_SERVICE.seq()),
+                    INBOUND_MESSAGE_SERVICE.turns(),
+                )
+            });
             let computer = self.computer_state().await;
             let question_cards = self.waiting_question_cards().await;
             #[cfg(test)]
@@ -1065,8 +1073,11 @@ impl WebSocketGatewayService {
                         .replay_after(&read_from.0, read_from.1)
                         .map(|missed| (read_from.1, missed)),
                 };
-                let turns = INBOUND_MESSAGE_SERVICE
-                    .turns()
+                let turns = match &missed {
+                    Some(_) => turns_at_read,
+                    None => INBOUND_MESSAGE_SERVICE.turns(),
+                };
+                let turns = turns
                     .into_iter()
                     .map(|turn| SnapshotTurn {
                         thread_id: turn.thread_id,
