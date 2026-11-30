@@ -118,6 +118,7 @@ use crate::services::computer::supported::has_computer;
 use crate::services::conversation_engine_service::{
     CONVERSATION_ENGINE_SERVICE, ChannelLabelFor, ChatInput, ChatMetadata,
 };
+use crate::services::conversation_search_service::SearchScope;
 use crate::services::conversation_service::{
     CONVERSATION_SERVICE, ListThreadsOptions, MessageInput, MessagePage,
 };
@@ -2143,6 +2144,8 @@ async fn start_goal(body: JsonBody) -> Response {
                 token_budget,
                 origin_channel,
                 origin_channel_id: string_field(&body, "originChannelId"),
+                // The owner's own request.
+                search_scope: SearchScope::All,
             })
             .await?;
         Ok(json(201, goal))

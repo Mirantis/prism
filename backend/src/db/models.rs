@@ -1112,6 +1112,9 @@ pub struct Goal {
     pub updated_at: DateTime<Utc>,
     #[serde(with = "crate::support::serde_iso::option")]
     pub completed_at: Option<DateTime<Utc>>,
+    /// The conversations the goal's turns may search, kept from the run that
+    /// started it (see `SearchScope::stored`); NULL = every conversation.
+    pub search_scope: Option<String>,
 }
 
 /// One `Goal` row to insert. [`Self::new`] takes the fields the schema requires
@@ -1136,6 +1139,7 @@ pub struct NewGoal {
     pub created_at: DbDateTime,
     pub updated_at: DbDateTime,
     pub completed_at: Option<DateTime<Utc>>,
+    pub search_scope: Option<String>,
 }
 
 impl NewGoal {
@@ -1166,6 +1170,7 @@ impl NewGoal {
             created_at: now.into(),
             updated_at: now.into(),
             completed_at: None,
+            search_scope: None,
         }
     }
 }
@@ -1192,6 +1197,7 @@ pub struct GoalChangeset {
     pub created_at: Option<DbDateTime>,
     pub updated_at: Option<DbDateTime>,
     pub completed_at: Option<Option<DateTime<Utc>>>,
+    pub search_scope: Option<Option<String>>,
 }
 
 impl Default for GoalChangeset {
@@ -1213,6 +1219,7 @@ impl Default for GoalChangeset {
             created_at: None,
             updated_at: Some(DbDateTime::now()),
             completed_at: None,
+            search_scope: None,
         }
     }
 }

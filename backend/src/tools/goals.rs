@@ -16,6 +16,7 @@ use crate::constants::GOAL_MAX_OBJECTIVE_CHARS;
 use crate::lib::log_redaction::err_json;
 use crate::log_error;
 use crate::services::channel_adapter_interface::ChannelName;
+use crate::services::conversation_search_service::SearchScope;
 use crate::services::goal_service::{GOAL_SERVICE, StartGoalInput};
 
 pub const CREATE_GOAL_DESCRIPTION: &str = "Start a durable goal: an objective you will pursue autonomously across many turns, unattended, until it is achieved or stopped. Create a goal only when the user explicitly asks for ongoing, multi-turn, self-driven work toward an objective (e.g. \"keep working until the tests pass\", \"make this a goal\", \"keep going until X\"). Do not create a goal for an ordinary one-off task you can just do now. Only one active goal per conversation — creating a new one replaces the existing one.";
@@ -70,6 +71,7 @@ async fn run_create_goal(
     thread_id: Option<String>,
     origin_channel: ChannelName,
     origin_channel_id: Option<String>,
+    search_scope: SearchScope,
 ) -> anyhow::Result<Value> {
     let input: CreateGoalInput = serde_json::from_value(input)?;
     let Some(thread_id) = thread_id else {
@@ -87,6 +89,7 @@ async fn run_create_goal(
             token_budget: input.token_budget,
             origin_channel: origin_channel.as_str().to_string(),
             origin_channel_id,
+            search_scope,
         })
         .await;
     match started {
@@ -131,17 +134,21 @@ async fn run_get_goal(thread_id: Option<String>) -> anyhow::Result<Value> {
 }
 
 /// create_goal and get_goal.
+/// `search_scope` is the conversations the run may search: a goal it starts keeps
+/// no wider one.
 pub fn get_goal_tools(
     user_id: &str,
     agent_id: &str,
     thread_id: Option<&str>,
     origin_channel: ChannelName,
     origin_channel_id: Option<&str>,
+    search_scope: &SearchScope,
 ) -> ToolSet {
     let mut tools = ToolSet::new();
     let (user, agent) = (user_id.to_string(), agent_id.to_string());
     let thread = thread_id.map(str::to_string);
     let channel_id = origin_channel_id.map(str::to_string);
+    let scope = search_scope.clone();
     tools.insert(
         "create_goal".to_string(),
         tool(Tool {
@@ -155,6 +162,7 @@ pub fn get_goal_tools(
                     thread.clone(),
                     origin_channel,
                     channel_id.clone(),
+                    scope.clone(),
                 )
             })),
             ..Default::default()
@@ -186,13 +194,21 @@ mod tests {
             Some("thread-1"),
             ChannelName::Websocket,
             None,
+            &SearchScope::All,
         );
         crate::tools::schema_fixture::assert_matches_fixture("goals", &tools);
     }
 
     #[tokio::test]
     async fn create_goal_needs_a_thread() {
-        let tools = get_goal_tools("user-1", "agent-1", None, ChannelName::Websocket, None);
+        let tools = get_goal_tools(
+            "user-1",
+            "agent-1",
+            None,
+            ChannelName::Websocket,
+            None,
+            &SearchScope::All,
+        );
         let execute = tools["create_goal"].execute.clone().unwrap();
         let result = execute(
             json!({ "objective": "keep going" }),
@@ -208,7 +224,14 @@ mod tests {
 
     #[tokio::test]
     async fn get_goal_without_a_thread_reports_nothing_active() {
-        let tools = get_goal_tools("user-1", "agent-1", None, ChannelName::Websocket, None);
+        let tools = get_goal_tools(
+            "user-1",
+            "agent-1",
+            None,
+            ChannelName::Websocket,
+            None,
+            &SearchScope::All,
+        );
         let execute = tools["get_goal"].execute.clone().unwrap();
         let result = execute(json!({}), ToolExecutionOptions::default())
             .await

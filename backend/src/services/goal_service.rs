@@ -50,6 +50,7 @@ use crate::prompts::goal_prompt::{
 use crate::services::channel_adapter_interface::{ChannelContext, ChannelName, ChatPlatform};
 use crate::services::computer::computer_help_service::{COMPUTER_HELP_SERVICE, HelpStatus};
 use crate::services::computer::supported::has_computer_for_mode;
+use crate::services::conversation_search_service::SearchScope;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::conversation_thread_activity_service::{
     CONVERSATION_THREAD_ACTIVITY_SERVICE, ThreadMark,
@@ -73,6 +74,12 @@ const GOAL_SEND_ROWS: i64 = 20;
 
 /// Statuses a goal can be in while still "live" (loop should run / can resume).
 const LIVE_STATUSES: [&str; 2] = ["active", "paused"];
+
+/// The conversations a goal's turns may search: no further than the run that
+/// started the goal.
+fn goal_search_scope(goal: &Goal) -> SearchScope {
+    SearchScope::from_stored(goal.search_scope.as_deref())
+}
 
 /// The channel the goal was started in, where its turns deliver and ask for help.
 fn goal_channel(goal: &Goal) -> ChannelName {
@@ -108,6 +115,10 @@ pub struct StartGoalInput {
     /// Originating channel for scoped delivery of goal-turn output.
     pub origin_channel: String,
     pub origin_channel_id: Option<String>,
+    /// The conversations the starting run may search. The goal's turns search no
+    /// further: a meeting's goal runs in the meeting's thread with a websocket
+    /// origin, which alone would read as the owner's own surface.
+    pub search_scope: SearchScope,
 }
 
 /// What one goal turn did.
@@ -197,6 +208,7 @@ impl GoalService {
         );
         row.token_budget = input.token_budget.or(CONFIG.goal_default_token_budget);
         row.origin_channel_id = input.origin_channel_id.clone();
+        row.search_scope = input.search_scope.stored();
         let goal_id = row.id.clone();
         let goal = crate::db::run(move |conn| {
             diesel::insert_into(g::goals).values(&row).execute(conn)?;
@@ -789,6 +801,7 @@ impl GoalService {
             source_id: Some(goal.id.clone()),
             origin_channel: Some(goal_channel(goal)),
             origin_channel_id: goal.origin_channel_id.clone(),
+            search_scope_limit: goal_search_scope(goal),
             prompt: build_goal_continuation_prompt(&GoalPromptInput {
                 objective: goal.objective.clone(),
                 turn_count: goal.turn_count,
@@ -1131,6 +1144,7 @@ mod tests {
             token_budget: None,
             origin_channel: "websocket".into(),
             origin_channel_id: None,
+            search_scope: SearchScope::All,
         };
         let err = service().start_goal(input("   ".into())).await.unwrap_err();
         assert_eq!(err.to_string(), "Goal objective is required");
@@ -1171,7 +1185,25 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
             completed_at: None,
+            search_scope: None,
         }
+    }
+
+    #[test]
+    fn a_goal_searches_no_further_than_the_run_that_started_it() {
+        // Started by the owner, through the REST route or their own chat.
+        assert_eq!(goal_search_scope(&goal_on("websocket")), SearchScope::All);
+        // Started in a voice meeting: the turns run in the meeting's thread with a
+        // websocket origin, and still reach only that conversation.
+        let mut in_meeting = goal_on("websocket");
+        in_meeting.search_scope = SearchScope::Current.stored();
+        assert_eq!(goal_search_scope(&in_meeting), SearchScope::Current);
+        let mut in_channel = goal_on("slack");
+        in_channel.search_scope = SearchScope::Channel("C1".into()).stored();
+        assert_eq!(
+            goal_search_scope(&in_channel),
+            SearchScope::Channel("C1".into())
+        );
     }
 
     #[tokio::test]
