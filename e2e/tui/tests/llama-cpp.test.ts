@@ -14,7 +14,7 @@ import Database from 'better-sqlite3';
 import { expect } from 'vitest';
 import { loadFeatureFromText, describeFeature } from '@amiceli/vitest-cucumber';
 import stripAnsi from 'strip-ansi';
-import { BOOT_FRAME_TIMEOUT_MS, startPrism, KEYS, type TuiSession } from '../harness';
+import { BOOT_FRAME_TIMEOUT_MS, CONTEXT_PATTERN, startPrism, KEYS, type TuiSession } from '../harness';
 import {
   setupRuntime,
   resetThread,
@@ -29,7 +29,6 @@ const feature = loadFeatureFromText(
 
 const SERVED_MODEL = 'local-qwen3.gguf';
 const DISCOVERED_N_CTX = 32768;
-const CONTEXT_PATTERN = /context \d+%/;
 
 interface MessageRequest {
   model?: string;

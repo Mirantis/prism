@@ -23,6 +23,7 @@ use crate::api::{ApiClient, LlmProviderStatus};
 use crate::attachments::{PathSuggestion, list_path_suggestions};
 use crate::commands::{ATTACH_COMMAND, SlashCommand, filter_by_prefix};
 use crate::config::{PrismConfig, ws_url_from_http_url};
+use crate::event::LifeReport;
 use crate::event::{AppEvent, AppTx, Ctx, Opened, PanelId};
 use crate::images::graphics::TerminalGraphics;
 use crate::panels::config::ConfigPanel;
@@ -41,10 +42,17 @@ use crate::term::input::InputParser;
 use crate::term::renderer::Renderer;
 use crate::term::terminal::{self, Reader, TermInput};
 use crate::transcript::{ChatEntry, append_local, mark_failed, upsert_message, with_history};
-use crate::ui::message_list::RowCache;
+use crate::ui::logo::LogoImage;
+use crate::ui::message_list::{RowCache, TURN_END, TURN_FAILED};
+use crate::ui::question_card::{QuestionPanel, card_of};
 use crate::ui::render_cache::{ImageStore, MarkdownCache};
-use crate::ui::spinner::INTERVAL_MS;
+use crate::ui::spinner::{INTERVAL_MS, clock};
+use crate::ui::status_bar::prettify_model_id;
 use crate::ui::text_input::TextInput;
+use crate::ui::tool_call::count;
+
+/// What the welcome card names as the model while Auto mode picks one per turn.
+const AUTO_MODELS: &str = "Auto models";
 
 /// How long to wait before asking the runtime again for this session's conversation.
 const THREAD_RETRY: Duration = Duration::from_millis(2_000);
@@ -118,7 +126,19 @@ pub struct App {
     llm_provider: Option<LlmProviderStatus>,
     suspended: bool,
     spinner_frame: usize,
+    version: String,
+    life: LifeReport,
+    /// When the running or queued turn, or the compaction, began.
+    turn_started: Option<Instant>,
+    compact_started: Option<Instant>,
+    /// The panel answering the newest waiting question card.
+    question: Option<QuestionPanel>,
+    /// The cards the person chose to answer in the chat.
+    dismissed_cards: std::collections::HashSet<String>,
+    /// The generated UI whose buttons have the keyboard, and the button it is on.
+    ui_focus: Option<(String, usize)>,
 
+    logo: LogoImage,
     images: ImageStore,
     markdown: MarkdownCache,
     rows_cache: RowCache,
@@ -197,6 +217,14 @@ impl App {
             llm_provider: None,
             suspended: false,
             spinner_frame: 0,
+            version: opts.version,
+            life: LifeReport::default(),
+            turn_started: None,
+            compact_started: None,
+            question: None,
+            dismissed_cards: std::collections::HashSet::new(),
+            ui_focus: None,
+            logo: LogoImage::new(),
             images: ImageStore::new(),
             markdown: MarkdownCache::default(),
             rows_cache: RowCache::default(),
@@ -232,8 +260,90 @@ impl App {
                 ctx.send(AppEvent::LlmProvider(status));
             }
         });
+        self.refresh_life();
         if !typed_early.is_empty() {
             self.on_text(typed_early);
+        }
+    }
+
+    /// Read what the agent runs on its own: at start, after each turn and when a panel closes.
+    /// A request that fails leaves its part of the report empty.
+    fn refresh_life(&self) {
+        let ctx = self.ctx.clone();
+        let thread_id = self.active_thread_id.clone();
+        tokio::spawn(async move {
+            let api = &ctx.api;
+            let (details, selection, model, crons) = tokio::join!(
+                api.get_details(),
+                api.get_model_selection(),
+                api.get_model(),
+                api.list_cron_tasks(),
+            );
+            let goal = match &thread_id {
+                Some(id) => api.get_thread_goal(id).await.ok().flatten(),
+                None => None,
+            };
+            ctx.send(AppEvent::Life(LifeReport {
+                name: details.ok().map(|d| d.name).filter(|n| !n.is_empty()),
+                // In Auto mode each turn picks its model, so no one model is named.
+                model: match selection {
+                    Ok(s) if s.effective_mode == "auto" => Some(AUTO_MODELS.to_string()),
+                    _ => model.ok().flatten(),
+                },
+                schedules: crons
+                    .map(|c| c.iter().filter(|t| t.is_active).count())
+                    .unwrap_or(0),
+                goal: goal.filter(|g| g.status == "active"),
+            }));
+        });
+    }
+
+    /// The newest agent message with tool calls: the one Ctrl+O shows in full.
+    fn latest_with_calls(&self) -> Option<&TuiMessage> {
+        self.entries.iter().rev().map(|e| &e.message).find(|m| {
+            m.role == Role::Agent && m.tool_calls.as_array().is_some_and(|a| !a.is_empty())
+        })
+    }
+
+    /// The tool calls the agent made since your last message.
+    fn calls_this_turn(&self) -> usize {
+        self.entries
+            .iter()
+            .rev()
+            .take_while(|e| e.message.role != Role::User)
+            .filter(|e| e.message.role == Role::Agent)
+            .map(|e| e.message.tool_calls.as_array().map_or(0, Vec::len))
+            .sum()
+    }
+
+    /// The model the runtime last ran, or the one the settings name.
+    /// The model the last turn ran, else the agent's, else the `modelId` setting.
+    fn model_name(&self) -> Option<String> {
+        self.context_usage
+            .as_ref()
+            .map(|u| u.model_id.as_str())
+            .or(self.life.model.as_deref())
+            .or(self.cfg.model_id.as_deref())
+            .map(prettify_model_id)
+    }
+
+    /// The agent's name as the runtime has it, or the one the settings name.
+    fn agent_name(&self) -> &str {
+        self.life.name.as_deref().unwrap_or(&self.cfg.agent_name)
+    }
+
+    /// Open the panel for the newest card still waiting for an answer, and close a panel whose card closed.
+    fn sync_question(&mut self) {
+        let waiting = self.entries.iter().rev().find_map(|e| {
+            card_of(&e.message).filter(|c| c.waiting() && !self.dismissed_cards.contains(&c.id))
+        });
+        match waiting {
+            Some(card) => {
+                if self.question.as_ref().is_none_or(|q| q.card.id != card.id) {
+                    self.question = Some(QuestionPanel::new(card));
+                }
+            }
+            None => self.question = None,
         }
     }
 
@@ -283,6 +393,7 @@ impl App {
             self.adapter.adopt(&opened.thread_id);
         }
         self.active_thread_id = Some(opened.thread_id);
+        self.refresh_life();
     }
 
     /// Report to the terminal how to resume this session's conversation
@@ -481,6 +592,17 @@ impl App {
             AppEvent::LlmProvider(status) => self.llm_provider = Some(status),
             AppEvent::ImageLoaded { id, bitmap } => self.images.loaded(id, bitmap),
             AppEvent::SpinnerTick => self.spinner_frame = self.spinner_frame.wrapping_add(1),
+            AppEvent::Life(report) => {
+                self.life = report;
+            }
+            AppEvent::CardAnswered { card_id, error } => {
+                if let Some(error) = error {
+                    if let Some(q) = self.question.as_mut().filter(|q| q.card.id == card_id) {
+                        q.sending = false;
+                    }
+                    self.append_system(&format!("The answers were not sent: {error}"));
+                }
+            }
         }
     }
 
@@ -534,6 +656,8 @@ impl App {
 
     fn close_panel(&mut self) {
         self.panel = None;
+        // A panel can change the schedules.
+        self.refresh_life();
         let value = self.composer.value.clone();
         self.composer.reset(&value);
     }
@@ -553,6 +677,7 @@ impl App {
                 Out::ContextUsage(usage) => self.context_usage = Some(usage),
                 Out::Compaction(event) => {
                     self.compacting = event.status == "started";
+                    self.compact_started = self.compacting.then(Instant::now);
                     match event.status.as_str() {
                         "completed" => {
                             let n = event.messages_compacted.unwrap_or(0.0);
@@ -610,6 +735,7 @@ impl App {
                 }
             }
         }
+        self.sync_question();
     }
 
     fn on_turn(&mut self, turn: TurnEvent) {
@@ -623,17 +749,51 @@ impl App {
                 .is_some_and(|t| t.state == TurnState::Idle);
         let outcome = turn.outcome;
         let error = turn.error.clone();
+        let working = turn.state != TurnState::Idle;
+        if working && self.turn_started.is_none() {
+            self.turn_started = Some(Instant::now());
+        }
+        let took = (!working)
+            .then(|| self.turn_started.take())
+            .flatten()
+            .map(|at| clock(at.elapsed()));
         if !keep {
             self.last_turn = Some(turn);
         }
+        let calls = match self.calls_this_turn() {
+            0 => None,
+            n => Some(count(n, "tool call")),
+        };
         match outcome {
-            Some(TurnOutcome::Cancelled) => self.append_system("⏹ Response stopped"),
-            Some(TurnOutcome::Failed) => {
-                let text = format!("⚠ {}", error.unwrap_or_else(|| TURN_FAILED_TEXT.into()));
-                self.append_system(&text);
+            Some(TurnOutcome::Completed) => {
+                let mut parts: Vec<String> =
+                    took.map(|t| format!("Worked {t}")).into_iter().collect();
+                parts.extend(calls);
+                parts.extend(self.model_name());
+                self.append_marked(&parts.join(" · "), TURN_END);
             }
-            _ => {}
+            Some(TurnOutcome::Cancelled) => {
+                let took = took.map(|t| format!(" after {t}")).unwrap_or_default();
+                let mut parts = vec![format!("Response stopped{took}")];
+                parts.extend(calls);
+                self.append_marked(&parts.join(" · "), TURN_END);
+            }
+            Some(TurnOutcome::Failed) => {
+                let text = error.unwrap_or_else(|| TURN_FAILED_TEXT.into());
+                self.append_marked(&text, TURN_FAILED);
+            }
+            None => {}
         }
+        if !working {
+            self.refresh_life();
+        }
+    }
+
+    /// A line of this client's, drawn as `kind` (`TURN_END`, `TURN_FAILED`).
+    fn append_marked(&mut self, text: &str, kind: &str) {
+        let mut message = system_message(text);
+        message.triggered_by = kind.into();
+        append_local(&mut self.entries, message);
     }
 
     /// Drawn at once under the id it is sent with. The runtime's copy arrives with
@@ -739,6 +899,7 @@ impl App {
             });
         }
         if !self.suspended {
+            out.push_str(&self.logo.take_transmission());
             out.push_str(&self.images.take_transmissions());
             self.renderer.render(&lines, self.rows, &mut out);
         }

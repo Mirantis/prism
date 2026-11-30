@@ -15,7 +15,7 @@ Feature: CLI slash-command UI
   Scenario: The arrow keys move the highlight and Tab completes the command
     When I type "/he" and press the down arrow
     Then the second matching command is highlighted
-    When I press Tab and then Enter
+    When I press the up arrow, Tab and then Enter
     Then I see the "/heartbeat" usage notice
 
   Scenario: The up arrow recalls the last line I submitted

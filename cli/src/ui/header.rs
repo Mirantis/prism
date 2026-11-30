@@ -1,75 +1,98 @@
-//! The chat header: the Prism mark in a rounded box beside the agent's name.
+//! The welcome card at the top of a session: the Prism mark beside the agent's
+//! name, the version, the model and the folder.
 
-use super::layout::{BorderKind, El, col, row, styled, text};
-use crate::term::style::{Color, Style};
-use crate::term::text::Span;
+use crate::term::style::Style;
+use crate::term::text::{Line, Span, str_width};
+use crate::term::theme;
+use crate::ui::logo::{LOGO_COLS, LOGO_ROWS};
+use crate::ui::tool_call::fit;
 
-// Block-element rendition of the Prism mark with the "Prism" wordmark baked in.
-const LOGO_ROWS: [&str; 8] = [
-    "       ▗▙",
-    "       ▄▄▖",
-    "      ▟▛▀▀      ▄▖  ▘",
-    "     ▟▛  ▝█▖    ▙▌▛▘▌▛▘▛▛▌",
-    "    ▝▛    ▝█▖   ▌ ▌ ▌▄▌▌▌▌",
-    "   ▟▖      ▝█▖",
-    "  ▄▝█▄▄▄▄▄ ▟▛▗▖",
-    " ▝▀▘▝▀▀▀▀▘▝▀ ▀▀",
-];
-
-const GRADIENT_START: u32 = 0xe97500;
-const GRADIENT_END: u32 = 0xbf00ba;
-
-fn lerp(a: u32, b: u32, t: f64) -> u8 {
-    (a as f64 + (b as f64 - a as f64) * t).round() as u8
+pub struct HeaderProps<'a> {
+    pub agent_name: &'a str,
+    pub version: &'a str,
+    /// The model, when the runtime names one.
+    pub model: Option<&'a str>,
+    pub folder: &'a str,
 }
 
-fn lerp_color(t: f64) -> Color {
-    let channel = |shift: u32| {
-        lerp(
-            (GRADIENT_START >> shift) & 0xff,
-            (GRADIENT_END >> shift) & 0xff,
-            t,
-        )
-    };
-    Color::Rgb(channel(16), channel(8), channel(0))
+/// The card's lines at `width`, with `logo` (`LOGO_ROWS` lines) at the left and the
+/// two lines of text centred beside it.
+pub fn header(p: HeaderProps<'_>, logo: Vec<Line>, width: usize) -> Vec<Line> {
+    let text_at = 1 + LOGO_COLS + 2;
+    let room = width.saturating_sub(text_at + 1);
+    let version = format!("prism {}", p.version);
+    let name_room = room.saturating_sub(str_width(&version) + 2);
+    let mut name = Line::from_spans(vec![Span::new(
+        fit(p.agent_name, name_room),
+        Style::new().bold(),
+    )]);
+    let pad = room.saturating_sub(name.width() + str_width(&version));
+    name.push(Span::plain(" ".repeat(pad.max(2))));
+    name.push(Span::new(version, theme::faint()));
+
+    let mut where_ = Line::new();
+    if let Some(model) = p.model {
+        where_.push(Span::new(model.to_string(), theme::dim()));
+        where_.push(Span::new(" · ", theme::faint()));
+    }
+    let used = where_.width();
+    where_.push(Span::new(
+        fit(p.folder, room.saturating_sub(used)),
+        theme::dim(),
+    ));
+
+    let first_text_row = (LOGO_ROWS - 2) / 2;
+    let mut out = vec![Line::new()];
+    for (i, logo_line) in logo.into_iter().enumerate() {
+        let mut line = Line::from_spans(vec![Span::plain(" ")]);
+        line.append(logo_line);
+        line.pad_to(text_at);
+        if i == first_text_row {
+            line.append(name.clone());
+        } else if i == first_text_row + 1 {
+            line.append(where_.clone());
+        }
+        out.push(line);
+    }
+    out.push(Line::new());
+    out
 }
 
-/// One logo row, its gradient running diagonally across the glyph.
-fn color_row(row: &str, row_index: usize) -> El {
-    let chars: Vec<char> = row.chars().collect();
-    let total = chars.len() + LOGO_ROWS.len() - 1;
-    let spans = chars
-        .iter()
-        .enumerate()
-        .map(|(col_index, ch)| {
-            if *ch == ' ' {
-                return Span::plain(" ");
-            }
-            let t = (col_index + row_index) as f64 / (total - 1) as f64;
-            Span::new(ch.to_string(), Style::new().fg(lerp_color(t)))
-        })
-        .collect();
-    text(spans)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::logo::glyph_lines;
 
-pub fn header(agent_name: &str) -> El {
-    let logo = col(LOGO_ROWS
-        .iter()
-        .enumerate()
-        .map(|(i, r)| color_row(r, i))
-        .collect())
-    .el();
-    row(vec![
-        logo,
-        styled(
-            format!("chat with {agent_name}  ·  ctrl+c to exit"),
-            Style::new().dim(),
-        ),
-    ])
-    .border(BorderKind::Round, Color::Magenta)
-    .pad_x(2)
-    .margin_bottom(1)
-    .align_center()
-    .space_between()
-    .el()
+    #[test]
+    fn puts_the_agent_beside_the_mark() {
+        let lines = header(
+            HeaderProps {
+                agent_name: "Atlas",
+                version: "2026.12.1",
+                model: Some("Opus 5.5"),
+                folder: "~/dev/payments-api",
+            },
+            glyph_lines(2.2, true),
+            96,
+        );
+        assert_eq!(lines.len(), LOGO_ROWS + 2);
+        let text: Vec<String> = lines
+            .iter()
+            .map(|l| {
+                l.text()
+                    .chars()
+                    .skip(1 + LOGO_COLS + 2)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .filter(|t| !t.is_empty())
+            .collect();
+        assert_eq!(text.len(), 2, "{text:?}");
+        assert!(
+            text[0].starts_with("Atlas") && text[0].ends_with("prism 2026.12.1"),
+            "{text:?}"
+        );
+        assert_eq!(text[1], "Opus 5.5 · ~/dev/payments-api");
+    }
 }

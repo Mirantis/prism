@@ -1,11 +1,19 @@
-//! The popup under the composer: slash commands, or `/attach` path suggestions.
+//! The popup under the composer: slash commands by group, or `/attach` path
+//! suggestions. The typed part of each name is in the accent colour, and the
+//! selected row is a tinted band marked `▸`.
 
-use super::layout::{El, col, row, styled};
-use crate::term::style::{Color, Style};
+use crate::term::style::Style;
+use crate::term::text::{Line, Span, str_width};
+use crate::term::theme::{self, theme};
+use crate::ui::tool_call::fit;
 
 pub struct PopupItem {
     pub name: String,
     pub description: String,
+    /// What follows the name, shown at the right.
+    pub args: String,
+    /// The group heading the item sits under, for slash commands.
+    pub group: Option<&'static str>,
 }
 
 const MAX_VISIBLE: usize = 8;
@@ -17,39 +25,95 @@ pub fn window_start(selected: usize, len: usize, visible: usize) -> usize {
         .min(len.saturating_sub(visible))
 }
 
-pub fn command_popup(items: &[PopupItem], selected: usize) -> Option<El> {
+/// The popup's lines at `width`, with `typed` the part of each name already typed.
+pub fn command_popup(items: &[PopupItem], selected: usize, typed: &str, width: usize) -> Vec<Line> {
     if items.is_empty() {
-        return None;
+        return Vec::new();
     }
+    let t = theme();
     let start = window_start(selected, items.len(), MAX_VISIBLE);
-    let rows = items
+    let name_w = items
         .iter()
-        .enumerate()
-        .skip(start)
-        .take(MAX_VISIBLE)
-        .map(|(i, item)| {
-            let is_selected = i == selected;
-            let style = if is_selected {
-                Style::new().fg(Color::Cyan).bold()
-            } else {
-                Style::default()
-            };
-            let marker = if is_selected { "▸ " } else { "  " };
-            row(vec![
-                styled(format!("{marker}{}", item.name), style),
-                styled(format!("  {}", item.description), Style::new().dim()),
-            ])
-            .el()
-        })
-        .collect();
-    Some(col(rows).pad_x(2).el())
+        .map(|i| str_width(&i.name))
+        .max()
+        .unwrap_or(0)
+        .min(24);
+    let mut out = Vec::new();
+    let mut last_group = None;
+    for (i, item) in items.iter().enumerate().skip(start).take(MAX_VISIBLE) {
+        if item.group.is_some() && item.group != last_group {
+            out.push(Line::from_spans(vec![
+                Span::plain("  "),
+                Span::new(item.group.unwrap_or("").to_uppercase(), theme::faint()),
+            ]));
+            last_group = item.group;
+        }
+        let is_selected = i == selected;
+        let mut line = Line::from_spans(vec![Span::new(
+            if is_selected { " ▸ " } else { "   " },
+            theme::accent().bold(),
+        )]);
+        let matched = item.name.starts_with(typed) && !typed.is_empty();
+        let (head, tail) = if matched {
+            item.name.split_at(typed.len())
+        } else {
+            ("", item.name.as_str())
+        };
+        let name_style = if is_selected {
+            Style::new().bold()
+        } else {
+            Style::new()
+        };
+        line.push(Span::new(head.to_string(), theme::accent().bold()));
+        line.push(Span::new(tail.to_string(), name_style));
+        line.push(Span::plain(
+            " ".repeat(name_w.saturating_sub(str_width(&item.name)) + 2),
+        ));
+        let room = width.saturating_sub(line.width() + 2);
+        // The description keeps at least 24 columns; the arguments take what is left.
+        let args = if item.args.is_empty() || room < 40 {
+            String::new()
+        } else {
+            fit(&item.args, room - 24)
+        };
+        let description_room = room.saturating_sub(str_width(&args) + 2);
+        let description_style = if is_selected {
+            Style::new()
+        } else {
+            theme::dim()
+        };
+        line.push(Span::new(
+            fit(&item.description, description_room),
+            description_style,
+        ));
+        if !args.is_empty() {
+            let pad = width.saturating_sub(line.width() + str_width(&args) + 2);
+            line.push(Span::plain(" ".repeat(pad)));
+            line.push(Span::new(args, theme::faint()));
+        }
+        if is_selected && let Some(bg) = t.selected {
+            let pad = width.saturating_sub(line.width() + 1);
+            line.push(Span::plain(" ".repeat(pad)));
+            for span in &mut line.spans {
+                span.style.bg = Some(bg);
+            }
+        }
+        out.push(line);
+    }
+    let hidden = items.len().saturating_sub(start + MAX_VISIBLE);
+    if hidden > 0 {
+        out.push(Line::from_spans(vec![
+            Span::plain("   "),
+            Span::new(format!("↓ {hidden} more · type to narrow"), theme::faint()),
+        ]));
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::commands::COMMANDS;
-    use crate::ui::layout::render;
 
     fn commands() -> Vec<PopupItem> {
         COMMANDS
@@ -57,37 +121,55 @@ mod tests {
             .map(|c| PopupItem {
                 name: c.name.into(),
                 description: c.description.into(),
+                args: c.args.into(),
+                group: Some(c.group.title()),
             })
             .collect()
+    }
+
+    fn texts(lines: &[Line]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| l.text().trim_end().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn heads_each_group_and_marks_the_selection() {
+        let lines = texts(&command_popup(&commands(), 0, "/", 100));
+        assert_eq!(lines[0], "  CONVERSATION");
+        assert!(lines[1].starts_with(" ▸ /copy"), "{lines:?}");
+        assert!(lines[3].starts_with("  AUTOMATION"), "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.starts_with("   /schedules")),
+            "{lines:?}"
+        );
+        assert!(lines.last().unwrap().contains("more · type to narrow"));
     }
 
     #[test]
     fn windows_eight_items_around_a_selection_near_the_end() {
         let items = commands();
-        assert!(items.len() > MAX_VISIBLE + 2);
         let last = items.len() - 1;
-        for (selected, first) in [
-            (0, 0),
-            (last - 1, last + 1 - MAX_VISIBLE),
-            (last, last + 1 - MAX_VISIBLE),
-        ] {
-            let lines: Vec<String> = render(&command_popup(&items, selected).unwrap(), 120)
-                .iter()
-                .map(|l| l.text())
-                .collect();
-            assert_eq!(lines.len(), MAX_VISIBLE);
-            for (row, line) in lines.iter().enumerate() {
-                let item = &items[first + row];
-                let marker = if first + row == selected {
-                    "▸ "
-                } else {
-                    "  "
-                };
-                assert_eq!(
-                    *line,
-                    format!("  {marker}{}  {}", item.name, item.description)
-                );
-            }
-        }
+        let lines = texts(&command_popup(&items, last, "/", 100));
+        let rows: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.starts_with("   /") || l.starts_with(" ▸ /"))
+            .collect();
+        assert_eq!(rows.len(), MAX_VISIBLE);
+        assert!(rows.last().unwrap().starts_with(" ▸ /exit"), "{rows:?}");
+    }
+
+    #[test]
+    fn shows_the_arguments_at_the_right() {
+        let items: Vec<PopupItem> = commands()
+            .into_iter()
+            .filter(|c| c.name.starts_with("/he"))
+            .collect();
+        let lines = texts(&command_popup(&items, 0, "/he", 100));
+        assert!(
+            lines[1].starts_with(" ▸ /heartbeat") && lines[1].ends_with("every Nm|Nh"),
+            "{lines:?}"
+        );
     }
 }

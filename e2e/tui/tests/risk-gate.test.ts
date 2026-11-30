@@ -94,8 +94,8 @@ async function ask(prompt: string): Promise<void> {
   session.send(prompt);
   await sleep(200);
   session.send(KEYS.ENTER);
-  await session.waitForFrame(/▌ You/, 5_000);
-  await session.waitForFrame(/▌\s+Prism\b/, TURN_TIMEOUT_MS);
+  await session.waitForFrame(/▌› /, 5_000);
+  await session.waitForFrame(/◆ /, TURN_TIMEOUT_MS);
 }
 
 describeFeature(

@@ -8,7 +8,7 @@
  * TUI renders.
  *
  * We can't reliably *count* rendered bubbles: `session.output()` is the whole
- * accumulated PTY stream, so a single delivered bubble's `▌ Prism` prefix can
+ * accumulated PTY stream, so a single delivered reply's `◆` glyph can
  * repeat across repaints. Instead we
  * key off the *intermediate narration*: read the first (intermediate) AGENT row
  * the model actually produced from the DB, then assert its text is ABSENT from
@@ -110,7 +110,7 @@ async function runMultiStepTurn(): Promise<{ rows: string[]; phrase: string }> {
 
   const rows = await waitForTurnComplete(env.dbPath);
   // Let the CLI flush the delivered bubble(s) it received over the WS channel.
-  await session.waitForFrame(/▌\s+Prism\b/, 30_000);
+  await session.waitForFrame(/◆ /, 30_000);
   await sleep(1_500);
 
   expect(rows.length, 'multi-step prompt should persist an intermediate + a final AGENT row').toBeGreaterThan(1);
@@ -180,7 +180,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       // Newest thread (the turn we just ran) is row 1; history has replayed
       // once the agent reply prefix appears. Retried because the picker's
       // first keystroke can be lost, leaving it on screen forever.
-      await session.sendUntilFrame(KEYS.ENTER, /▌\s+Prism\b/);
+      await session.sendUntilFrame(KEYS.ENTER, /◆ /);
       await sleep(1_000);
     });
 

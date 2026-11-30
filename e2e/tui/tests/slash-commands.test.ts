@@ -68,14 +68,16 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
   Scenario('The arrow keys move the highlight and Tab completes the command', ({ When, Then }) => {
     When('I type "/he" and press the down arrow', async () => {
       session.send('/he');
-      await session.waitForFrame(/▸\s*\/heartbeat-model/, 5_000);
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/▸\s*\/heartbeat\s+Control the heartbeat/);
       session.send(KEYS.DOWN);
     });
     Then('the second matching command is highlighted', async () => {
-      // "/heartbeat-model", "/heartbeat" and "/help" match "/he", in that order.
-      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/▸\s*\/heartbeat\s+Control the heartbeat/);
+      // "/heartbeat", "/heartbeat-model" and "/help" match "/he", in that order: one per group.
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/▸\s*\/heartbeat-model\s+Set the heartbeat model/);
     });
-    When('I press Tab and then Enter', async () => {
+    When('I press the up arrow, Tab and then Enter', async () => {
+      session.send(KEYS.UP);
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/▸\s*\/heartbeat\s+Control the heartbeat/);
       session.send(KEYS.TAB);
       // Tab leaves "/heartbeat " in the composer, whose trailing space closes the popup.
       await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/› \/heartbeat\s/);
@@ -92,13 +94,14 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       await session.waitForFrame(/›\s*\/help/, 5_000);
       session.send(KEYS.ENTER);
       await session.waitForFrame('/exit — Shut down the TUI', 5_000);
-      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/│ ›\s+│/);
+      // An empty composer shows its placeholder.
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/^ › .?Message \S+\s*$/m);
     });
     When('I press the up arrow in the empty composer', () => {
       session.send(KEYS.UP);
     });
     Then('the composer holds "/help" again', async () => {
-      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/│ › \/help/);
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/^ › \/help/m);
     });
   });
 });

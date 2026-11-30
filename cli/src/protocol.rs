@@ -91,6 +91,15 @@ pub struct TurnEvent {
     pub state: TurnState,
     pub outcome: Option<TurnOutcome>,
     pub error: Option<String>,
+    /// The step a running turn is on, once it has called a tool.
+    pub step: Option<TurnStep>,
+}
+
+/// A step of a running turn: its number from 1, and the tool it called first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnStep {
+    pub index: u32,
+    pub tool: String,
 }
 
 impl TurnEvent {
@@ -104,11 +113,18 @@ impl TurnEvent {
             _ => None,
         };
         let error = v.get("error").and_then(Value::as_str).map(str::to_string);
+        let step = v.get("step").filter(|s| s.is_object()).and_then(|s| {
+            Some(TurnStep {
+                index: s.get("index")?.as_u64()? as u32,
+                tool: s.get("tool")?.as_str()?.to_string(),
+            })
+        });
         Some(TurnEvent {
             thread_id,
             state,
             outcome,
             error,
+            step,
         })
     }
 }

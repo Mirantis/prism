@@ -11,7 +11,8 @@ use serde_json::Value;
 #[derive(Clone, Debug)]
 pub struct PrismConfig {
     pub agent_name: String,
-    pub model_id: String,
+    /// The model label from `modelId`, shown until the runtime names the model.
+    pub model_id: Option<String>,
     pub hide_cursor: bool,
     pub hide_status_bar: bool,
     /// Base URL of the agent-runtime. The WebSocket URL is derived from it.
@@ -24,7 +25,7 @@ impl Default for PrismConfig {
     fn default() -> Self {
         PrismConfig {
             agent_name: "Prism".into(),
-            model_id: "global.anthropic.claude-opus-5".into(),
+            model_id: None,
             hide_cursor: false,
             hide_status_bar: false,
             http_url: "http://localhost:3003".into(),
@@ -101,7 +102,7 @@ fn parse_config(raw: &str, path: &str) -> PrismConfig {
     };
     PrismConfig {
         agent_name: pick_string("agentName", &defaults.agent_name),
-        model_id: pick_string("modelId", &defaults.model_id),
+        model_id: Some(pick_string("modelId", "")).filter(|m| !m.is_empty()),
         hide_cursor: pick_bool("hideCursor", defaults.hide_cursor),
         hide_status_bar: pick_bool("hideStatusBar", defaults.hide_status_bar),
         http_url: pick_string("httpUrl", &defaults.http_url),
@@ -155,7 +156,7 @@ mod tests {
         let cfg = parse_config(r#"{"agentName":"Ada","hideCursor":true,"modelId":5}"#, "f");
         assert_eq!(cfg.agent_name, "Ada");
         assert!(cfg.hide_cursor);
-        assert_eq!(cfg.model_id, "global.anthropic.claude-opus-5");
+        assert_eq!(cfg.model_id, None);
     }
 
     #[test]

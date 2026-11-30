@@ -67,7 +67,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     );
     await sleep(200);
     session!.send(KEYS.ENTER);
-    await session!.waitForFrame(/▌ You/, 5_000);
+    await session!.waitForFrame(/▌› /, 5_000);
   };
 
   Scenario("A terminal without kitty graphics shows the image's description", ({ Given, When, Then }) => {
@@ -107,7 +107,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
         await ask(before, after);
       });
       Then('the CLI stores the image in the terminal', async () => {
-        await session!.waitForFrame(/▌\s+Prism\b/, REPLY_TIMEOUT_MS);
+        await session!.waitForFrame(/◆ /, REPLY_TIMEOUT_MS);
         const deadline = Date.now() + 60_000;
         while (!/\x1b_Ga=T,U=1,i=\d+,/.test(session!.rawOutput()) && Date.now() < deadline) await sleep(100);
         expect(session!.rawOutput()).toMatch(/\x1b_Ga=T,U=1,i=\d+,c=\d+,r=\d+,f=32,s=\d+,v=\d+,o=z,q=2,m=[01];/);

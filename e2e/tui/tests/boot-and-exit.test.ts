@@ -35,10 +35,10 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
 
   Scenario('Boots and renders the header', ({ Then }) => {
     Then('the chat header and input box are visible', async () => {
-      // The block-element prism logo always renders on mount; the rounded
-      // input border (╭…╮) is part of the input box.
+      // The welcome card names the agent; the composer is a `›` prompt between two rules.
       await session.waitForFrame(/Prism/, 5_000);
-      await session.waitForFrame(/╭/, 5_000);
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/^ › .*Message \S+/m);
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/^─{20,}/m);
     });
   });
 

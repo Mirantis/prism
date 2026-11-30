@@ -164,6 +164,7 @@ async fn chat(launch: LaunchArgs, resume_token: Option<String>) -> i32 {
     } else {
         (TerminalGraphics::TEXT, String::new())
     };
+    term::theme::init(graphics.background);
 
     // The resume command carries no environment, so the CLI reports one only when
     // PRISM_HTTP_URL is unset or names the address of the settings file.

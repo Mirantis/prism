@@ -69,7 +69,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     });
     Then('the agent reply contains {string}', async (_ctx, sentinel: string) => {
       await waitForStoredMessage(env.dbPath, 'AGENT', sentinel, 120_000);
-      await session.waitForFrame(/▌\s+Prism\b/, 30_000);
+      await session.waitForFrame(/◆ /, 30_000);
     });
     And('the second client received my message', async () => {
       // The runtime did deliver the message to other sockets, so the next step
@@ -83,7 +83,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       await sleep(2_000);
       const frame = session.screen();
       expect(frame).toContain('SHOWNONCE7');
-      expect(occurrences(frame, '▌ You')).toBe(1);
+      expect(occurrences(frame, '▌› ')).toBe(1);
     });
   });
 

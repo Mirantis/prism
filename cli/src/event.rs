@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicU64;
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::api::{ApiClient, LlmProviderStatus};
+use crate::api::{ApiClient, Goal, LlmProviderStatus};
 use crate::images::bitmap::Bitmap;
 use crate::panels::PanelMsg;
 use crate::protocol::{AttachmentMeta, ContextUsage, TuiMessage};
@@ -62,6 +62,24 @@ pub enum AppEvent {
         bitmap: Option<Arc<Bitmap>>,
     },
     SpinnerTick,
+    /// What the agent runs on its own, read from the runtime.
+    Life(LifeReport),
+    /// A question card's answers were posted; `Some` holds why they were not taken.
+    CardAnswered {
+        card_id: String,
+        error: Option<String>,
+    },
+}
+
+/// What the agent runs on its own, as the runtime reported it.
+#[derive(Clone, Debug, Default)]
+pub struct LifeReport {
+    /// The agent's name and model as the runtime has them.
+    pub name: Option<String>,
+    pub model: Option<String>,
+    pub schedules: usize,
+    /// The conversation's goal, while it works toward it.
+    pub goal: Option<Goal>,
 }
 
 pub type AppTx = mpsc::UnboundedSender<AppEvent>;

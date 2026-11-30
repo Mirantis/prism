@@ -34,6 +34,9 @@ export const PRISM_CLI_DIR = path.resolve(import.meta.dirname, '../../cli');
  */
 export const BOOT_FRAME_TIMEOUT_MS = 120_000;
 
+/** The footer's context reading, a gauge and a percentage: `▰▰▱▱▱▱▱▱ 25%`. */
+export const CONTEXT_PATTERN = /[▰▱]+ \d+%/;
+
 function sanitizeEnv(env: NodeJS.ProcessEnv): { [key: string]: string } {
   const out: { [key: string]: string } = {};
   for (const [k, v] of Object.entries(env)) {

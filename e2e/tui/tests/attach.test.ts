@@ -71,7 +71,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       session.send(KEYS.ENTER);
     });
     Then('my message appears in the chat', async () => {
-      await session.waitForFrame(/▌ You/, 5_000);
+      await session.waitForFrame(/▌› /, 5_000);
     });
     And('the agent reply contains {string}', async (_ctx, sentinel: string) => {
       // The reply must contain the sentinel from the file body — proof the
@@ -80,7 +80,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       // The sentinel renders as the reply streams; under Opus 4.8 the reply is
       // slower to stream, so the post-reply wait is generous (was 5s — too
       // tight, timed out in CI once the reply header had appeared).
-      await session.waitForFrame(/▌\s+Prism\b/, 120_000);
+      await session.waitForFrame(/◆ /, 120_000);
       await session.waitForFrame(new RegExp(sentinel), 60_000);
     });
   });
