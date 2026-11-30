@@ -189,12 +189,13 @@ async fn open(cwd: &str, name: &str) -> Result<Worktree, WorktreeError> {
     .await
     .exit_code
         == Some(0);
-    let mut add = vec!["worktree", "add"];
-    // A worktree whose directory was deleted is still registered, and git adds it
-    // again only with `--force`.
+    // A worktree whose directory was deleted is still registered. Removing that
+    // registration lets the plain `worktree add` below keep git's check that the
+    // branch is not checked out in another worktree.
     if registered.is_some() {
-        add.push("--force");
+        succeeded(git(&repo, &["worktree", "remove", "--force", &path]).await)?;
     }
+    let mut add = vec!["worktree", "add"];
     let base;
     if has_branch {
         add.extend([path.as_str(), branch.as_str()]);
