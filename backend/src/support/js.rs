@@ -19,6 +19,15 @@ pub fn slice16(text: &str, start: usize, end: usize) -> String {
     text[byte_start..byte_end].to_string()
 }
 
+/// The first `max` UTF-16 code units of `text`, with `…` after them when it is longer.
+pub fn cut_end(text: &str, max: usize) -> String {
+    if len16(text) <= max {
+        text.to_string()
+    } else {
+        format!("{}…", slice16(text, 0, max))
+    }
+}
+
 /// The byte offset of UTF-16 position `pos`, clamped to the text.
 pub fn byte_index16(text: &str, pos: usize) -> usize {
     let mut units = 0usize;

@@ -14,10 +14,10 @@ use std::sync::LazyLock;
 use indexmap::IndexSet;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::lib::inline_images::{attachment_ref_id, find_image_refs, replace_image_refs};
-use crate::support::js::{len16, trim as js_trim};
+use crate::support::js::{cut_end, len16, trim as js_trim};
 use crate::utils::text_chunker::split_content;
 
 /// A `mrkdwn` text object.
@@ -68,6 +68,30 @@ pub enum SlackBlock {
         slack_file: SlackFile,
         alt_text: String,
     },
+    /// A collapsed list of tasks that a reader expands.
+    Plan {
+        title: String,
+        tasks: Vec<PlanTask>,
+    },
+}
+
+/// One task of a plan block: a tool call with its input as `details`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanTask {
+    pub task_id: String,
+    pub title: String,
+    pub status: PlanTaskStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlanTaskStatus {
+    Complete,
+    Error,
 }
 
 /// A Slack file an image block names.
@@ -92,6 +116,14 @@ impl SlackBlock {
 /// Individual block text limit
 const BLOCK_TEXT_LIMIT: usize = 3000;
 const ALT_TEXT_LIMIT: usize = 2000;
+
+/// The most tasks Slack accepts in one plan block.
+const PLAN_TASK_LIMIT: usize = 50;
+/// The inputs and outputs of a plan share Slack's 12,000-character limit for a
+/// message's markdown text.
+const PLAN_TEXT_BUDGET: usize = 12_000;
+const PLAN_FIELD_LIMIT: usize = 2_000;
+const PLAN_TITLE_LIMIT: usize = 150;
 
 // ============================================================================
 // Feedback buttons (👍 / 👎 on agent responses)
@@ -229,6 +261,9 @@ pub struct FormatSlackMessageOptions {
     /// an image block at its place. Any other `attachment:` image reads as its
     /// description.
     pub images: HashMap<String, String>,
+    /// Show the tool calls as a plan block a reader expands to each call's input
+    /// and output, in place of one line that names the tools.
+    pub expand_tool_calls: bool,
 }
 
 enum TextOrImage {
@@ -289,6 +324,56 @@ pub(crate) fn unique_tool_names(tool_calls: &[Value]) -> String {
     names.into_iter().collect::<Vec<_>>().join(", ")
 }
 
+/// A string field of a stored tool call as preformatted rich text, cut to `limit`.
+fn preformatted(tool_call: &Value, key: &str, limit: usize) -> Option<Value> {
+    let text = tool_call
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())?;
+    Some(json!({
+        "type": "rich_text",
+        "elements": [{
+            "type": "rich_text_preformatted",
+            "elements": [{ "type": "text", "text": cut_end(text, limit) }],
+        }],
+    }))
+}
+
+/// A message's tool calls as one plan block. Slack shows it collapsed, and a reader
+/// expands it to see each call's input and output.
+fn tool_calls_plan(tool_calls: &[Value]) -> SlackBlock {
+    let shown = &tool_calls[..tool_calls.len().min(PLAN_TASK_LIMIT)];
+    let field_limit = PLAN_FIELD_LIMIT.min(PLAN_TEXT_BUDGET / (2 * shown.len()));
+    let omitted = if tool_calls.len() > shown.len() {
+        format!(" (first {} of {} calls)", shown.len(), tool_calls.len())
+    } else {
+        String::new()
+    };
+    let names = format!("\u{1f527} {}", unique_tool_names(tool_calls));
+    SlackBlock::Plan {
+        title: cut_end(&names, PLAN_TITLE_LIMIT - 1 - len16(&omitted)) + &omitted,
+        tasks: shown
+            .iter()
+            .enumerate()
+            .map(|(i, tool_call)| PlanTask {
+                task_id: format!("tool_{i}"),
+                title: tool_call
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                status: if tool_call.get("success").and_then(Value::as_bool) == Some(true) {
+                    PlanTaskStatus::Complete
+                } else {
+                    PlanTaskStatus::Error
+                },
+                details: preformatted(tool_call, "input", field_limit),
+                output: preformatted(tool_call, "output", field_limit),
+            })
+            .collect(),
+    }
+}
+
 /// Format a message for Slack using native markdown blocks.
 pub fn format_slack_message(
     content: &str,
@@ -337,16 +422,23 @@ pub fn format_slack_message(
         }
     }
 
-    // Append tool call context block
     if let Some(tool_calls) = tool_calls.filter(|calls| !calls.is_empty()) {
-        blocks.push(SlackBlock::context(format!(
-            "\u{1f527} {}",
-            unique_tool_names(tool_calls)
-        )));
+        if options.is_some_and(|o| o.expand_tool_calls) {
+            blocks.push(tool_calls_plan(tool_calls));
+        } else {
+            blocks.push(SlackBlock::context(format!(
+                "\u{1f527} {}",
+                unique_tool_names(tool_calls)
+            )));
+        }
     }
 
     // Ensure we have at least one block
-    let only_context = blocks.len() == 1 && matches!(blocks[0], SlackBlock::Context { .. });
+    let only_context = blocks.len() == 1
+        && matches!(
+            blocks[0],
+            SlackBlock::Context { .. } | SlackBlock::Plan { .. }
+        );
     if blocks.is_empty() || only_context {
         let described = describe_images(content);
         let text = if described.is_empty() {
@@ -555,6 +647,43 @@ mod tests {
             block_json(result.blocks.last().unwrap()),
             json!({ "type": "context", "elements": [{ "type": "mrkdwn", "text": "🔧 kubectl, github" }] })
         );
+    }
+
+    fn plan_of(calls: &[Value]) -> Value {
+        let options = FormatSlackMessageOptions {
+            expand_tool_calls: true,
+            ..Default::default()
+        };
+        let result = format_slack_message("done", None, Some(calls), Some(&options));
+        block_json(&result.blocks[1])
+    }
+
+    #[test]
+    fn cuts_each_input_and_output_to_a_share_of_the_plan_budget() {
+        let call = json!({ "tool": "shell_exec", "input": "i".repeat(5_000), "output": "o".repeat(5_000), "success": true });
+        let one = plan_of(std::slice::from_ref(&call));
+        let text = |plan: &Value, task: usize| {
+            plan["tasks"][task]["output"]["elements"][0]["elements"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(text(&one, 0), format!("{}…", "o".repeat(2_000)));
+
+        let many = plan_of(&vec![call; 10]);
+        assert_eq!(text(&many, 9), format!("{}…", "o".repeat(600)));
+    }
+
+    #[test]
+    fn lists_the_first_50_calls_and_names_how_many_it_left_out() {
+        let calls: Vec<Value> = (0..60)
+            .map(|i| json!({ "tool": format!("tool_{i}"), "success": true }))
+            .collect();
+        let plan = plan_of(&calls);
+        assert_eq!(plan["tasks"].as_array().unwrap().len(), 50);
+        let title = plan["title"].as_str().unwrap();
+        assert!(title.ends_with("… (first 50 of 60 calls)"));
+        assert!(len16(title) <= PLAN_TITLE_LIMIT);
     }
 
     #[test]
