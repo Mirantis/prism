@@ -565,12 +565,14 @@ vendor. These rules hold across vendors:
 - openrouter and litellm each have a distinct gateway mount, because the
   managed-inference gate answers 403 for a path whose backend is not the one
   the project's policy selected.
-- `anthropic` is the one direct-only vendor, and its key is always required.
+- `anthropic`, `chatgpt`, and `llama-cpp` are direct-only vendors. `anthropic`
+  always requires a key; `llama-cpp` defaults to `http://127.0.0.1:8080/v1`
+  with an optional key and discovers `n_ctx` from `/props` at boot.
   Mantle requires `AWS_BEARER_TOKEN_BEDROCK` direct, since that surface has no
   SigV4 path, and it strips a `us.` / `eu.` / `global.` prefix off a per-agent
   model rather than return a 400.
-- LiteLLM structured output uses `jsonTool`, since an alias can route to a
-  non-Anthropic upstream. OpenRouter model ids are `vendor/model`.
+- LiteLLM and `llama-cpp` structured output use `jsonTool`, since they can serve
+  non-Anthropic models. OpenRouter model ids are `vendor/model`.
 - Mirantis Agent Platform' Prism template passes the project's backend id through as
   `LLM_PROVIDER`, so a provider name matches the gateway's.
 - Memory embeddings are their own seam (`EMBEDDING_PROVIDER`,

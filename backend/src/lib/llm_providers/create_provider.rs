@@ -2,7 +2,7 @@
 //!
 //! Two orthogonal choices:
 //!  - Vendor: `CONFIG.llm_provider` (`bedrock` default, `azure`, `bedrock-mantle`,
-//!    `openai`, `openrouter`, `anthropic`, or `litellm`).
+//!    `openai`, `chatgpt`, `openrouter`, `anthropic`, `litellm`, or `llama-cpp`).
 //!  - Endpoint: each vendor's factory takes the endpoint config resolved for it —
 //!    the explicit `*_BASE_URL` override, else the Mirantis Agent Platform gateway mount, else
 //!    the vendor's own host. The factory receives one endpoint and chooses nothing,
@@ -37,6 +37,10 @@
 //! **litellm** is an operator's own LiteLLM proxy, spoken to in the Anthropic
 //! Messages format at `LITELLM_BASE_URL` or the `…/llm/litellm/anthropic/v1` mount.
 //! Model IDs are the operator's aliases.
+//!
+//! **llama-cpp** is a local or self-hosted `llama-server` speaking the Anthropic
+//! Messages format at `LLAMA_CPP_BASE_URL` (default `http://127.0.0.1:8080/v1`).
+//! Direct-only, with an optional API key.
 
 use crate::config::{CHATGPT_CHAT_ENDPOINT, CONFIG, Config, LlmProviderName};
 use crate::lib::llm_providers::anthropic::anthropic_provider::{
@@ -57,6 +61,9 @@ use crate::lib::llm_providers::chatgpt::chatgpt_provider::{
 use crate::lib::llm_providers::litellm::litellm_provider::{
     create_lite_llm_provider, missing_lite_llm_settings,
 };
+use crate::lib::llm_providers::llama_cpp::llama_cpp_provider::{
+    create_llama_cpp_provider, missing_llama_cpp_settings,
+};
 use crate::lib::llm_providers::llm_provider::LlmProvider;
 use crate::lib::llm_providers::openai::openai_provider::{
     create_open_ai_provider, missing_open_ai_settings,
@@ -76,6 +83,7 @@ enum ProviderRoute<'a> {
     Openrouter(&'a str),
     Anthropic,
     Litellm(Option<&'a str>),
+    LlamaCpp(&'a str),
 }
 
 fn route(config: &Config) -> ProviderRoute<'_> {
@@ -89,6 +97,7 @@ fn route(config: &Config) -> ProviderRoute<'_> {
         LlmProviderName::Openrouter => ProviderRoute::Openrouter(&config.openrouter_endpoint),
         LlmProviderName::Anthropic => ProviderRoute::Anthropic,
         LlmProviderName::Litellm => ProviderRoute::Litellm(config.litellm_endpoint.as_deref()),
+        LlmProviderName::LlamaCpp => ProviderRoute::LlamaCpp(&config.llama_cpp_endpoint),
         LlmProviderName::Bedrock => ProviderRoute::Bedrock(config.nexus_llm_base_url.as_deref()),
     }
 }
@@ -102,6 +111,7 @@ pub fn create_provider() -> LlmProvider {
         ProviderRoute::Openrouter(endpoint) => create_open_router_provider(endpoint),
         ProviderRoute::Anthropic => create_anthropic_provider(),
         ProviderRoute::Litellm(endpoint) => create_lite_llm_provider(endpoint),
+        ProviderRoute::LlamaCpp(endpoint) => create_llama_cpp_provider(endpoint),
         ProviderRoute::Bedrock(endpoint) => create_bedrock_provider(endpoint),
     }
 }
@@ -119,6 +129,7 @@ pub async fn missing_provider_settings() -> Vec<String> {
         LlmProviderName::Openrouter => missing_open_router_settings(),
         LlmProviderName::Anthropic => missing_anthropic_settings(),
         LlmProviderName::Litellm => missing_lite_llm_settings(),
+        LlmProviderName::LlamaCpp => missing_llama_cpp_settings(),
         LlmProviderName::Bedrock => missing_bedrock_settings().await,
     }
 }
@@ -266,5 +277,23 @@ mod tests {
         // The gateway meters LiteLLM by the cost LiteLLM reports, on its own mount.
         let config = test_config(&[("LLM_PROVIDER", "litellm"), GATEWAY]);
         assert_eq!(route(&config), ProviderRoute::Litellm(Some(LITELLM_MOUNT)));
+    }
+
+    #[test]
+    fn llama_cpp_defaults_to_localhost_and_ignores_gateway_mounts() {
+        let default_cfg = test_config(&[("LLM_PROVIDER", "llama-cpp"), GATEWAY]);
+        assert_eq!(
+            route(&default_cfg),
+            ProviderRoute::LlamaCpp("http://127.0.0.1:8080/v1")
+        );
+        let custom_cfg = test_config(&[
+            ("LLM_PROVIDER", "llama-cpp"),
+            GATEWAY,
+            ("LLAMA_CPP_BASE_URL", "http://127.0.0.1:9000"),
+        ]);
+        assert_eq!(
+            route(&custom_cfg),
+            ProviderRoute::LlamaCpp("http://127.0.0.1:9000/v1")
+        );
     }
 }

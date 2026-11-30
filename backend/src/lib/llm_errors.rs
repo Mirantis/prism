@@ -162,15 +162,17 @@ fn detail_of(error: &Value) -> Option<String> {
 /// Message patterns the providers use for "the request does not fit the model's
 /// context window". Anthropic direct says "prompt is too long: 213456 tokens >
 /// 200000 maximum"; Bedrock's ValidationException says "Input is too long for
-/// requested model"; OpenAI-compatible gateways use the `context_length_exceeded`
-/// code. Deliberately narrow — a generic "too long"/"context" match would misfire
-/// on unrelated validation text.
+/// requested model"; OpenAI-compatible gateways use `context_length_exceeded`;
+/// llama-server uses `exceed_context_size_error` and "exceeds the available
+/// context size". Deliberately narrow — a generic "too long"/"context" match
+/// would misfire on unrelated validation text.
 static CONTEXT_OVERFLOW_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"(?i)prompt is too long",
         r"(?i)input is too long",
         r"(?i)context[_ ]length[_ ]exceeded",
-        r"(?i)exceeds? (the )?(maximum )?context",
+        r"(?i)exceed_context_size_error",
+        r"(?i)exceeds? (the )?(maximum |available )?context",
         r"(?i)too many (input )?tokens",
     ]
     .iter()
@@ -227,6 +229,9 @@ pub fn is_context_overflow_value(error: &Value) -> bool {
                 }
                 if let Some(Value::String(code)) = err_obj.get("code") {
                     texts.push(code.clone());
+                }
+                if let Some(Value::String(kind)) = err_obj.get("type") {
+                    texts.push(kind.clone());
                 }
             }
         }
@@ -529,6 +534,20 @@ mod tests {
         assert!(is_context_overflow_error(&api_error(
             Some(400),
             Some("{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too big\"}}"),
+            "Bad Request",
+        )));
+        assert!(is_context_overflow_error(&api_error(
+            Some(400),
+            Some(
+                "{\"error\":{\"code\":400,\"message\":\"request (9000 tokens) exceeds the available context size (8192 tokens)\",\"type\":\"exceed_context_size_error\"}}"
+            ),
+            "Bad Request",
+        )));
+        assert!(is_context_overflow_error(&api_error(
+            Some(400),
+            Some(
+                "{\"type\":\"error\",\"error\":{\"type\":\"exceed_context_size_error\",\"message\":\"context full\"}}"
+            ),
             "Bad Request",
         )));
         assert!(is_context_overflow_error(&api_error(

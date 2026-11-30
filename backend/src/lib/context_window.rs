@@ -17,10 +17,30 @@
 //! misreports how much room is left, which is worse than showing nothing — so
 //! callers must render nothing when this returns `None`.
 
+use std::sync::atomic::{AtomicI64, Ordering};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::CONFIG;
-use crate::lib::model_catalog::find_catalog_entry;
+use crate::lib::model_catalog::{MIN_PLAUSIBLE_CONTEXT, find_catalog_entry};
+
+/// Input-context window discovered from a self-hosted inference server at boot,
+/// `0` when unset.
+static DISCOVERED_CONTEXT_WINDOW: AtomicI64 = AtomicI64::new(0);
+
+/// Record or clear the input-context window reported by a live inference server.
+/// Values below `MIN_PLAUSIBLE_CONTEXT` are ignored so a bogus limit cannot trap
+/// auto-compaction.
+pub fn set_discovered_context_window(tokens: Option<i64>) {
+    let stored = tokens.filter(|&n| n >= MIN_PLAUSIBLE_CONTEXT).unwrap_or(0);
+    DISCOVERED_CONTEXT_WINDOW.store(stored, Ordering::Relaxed);
+}
+
+/// The input-context window discovered from a live inference server, if any.
+pub fn discovered_context_window() -> Option<i64> {
+    let tokens = DISCOVERED_CONTEXT_WINDOW.load(Ordering::Relaxed);
+    (tokens > 0).then_some(tokens)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextWindow {
@@ -83,10 +103,16 @@ pub fn context_window_for(model_id: &str) -> Option<ContextWindow> {
         return None;
     }
 
-    // An operator-set window wins over the registry.
+    // An operator-set window wins over everything.
     if let Some(tokens) = CONFIG.context_window_tokens
         && tokens > 0
     {
+        return Some(ContextWindow { tokens });
+    }
+
+    // A window reported directly by the running inference server outranks the
+    // static catalog, which does not know a server's configured context size.
+    if let Some(tokens) = discovered_context_window() {
         return Some(ContextWindow { tokens });
     }
 
@@ -110,6 +136,7 @@ mod tests {
     /// The lookups below read the bundled floor; an operator-set window replaces it.
     fn window(model_id: &str) -> Option<i64> {
         reset_model_catalog();
+        set_discovered_context_window(None);
         context_window_for(model_id).map(|window| window.tokens)
     }
 
@@ -198,5 +225,24 @@ mod tests {
         assert!(build_context_snapshot("thread-1", Some("my-opus-deploy"), Some(1)).is_none());
         assert!(build_context_snapshot("thread-1", None, Some(1)).is_none());
         assert!(build_context_snapshot("thread-1", Some(BEDROCK_CHAT_DEFAULT), None).is_none());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn uses_the_discovered_context_window_for_unlisted_models() {
+        if !without_override() {
+            return;
+        }
+        reset_model_catalog();
+        set_discovered_context_window(Some(32_768));
+        assert_eq!(
+            context_window_for("qwen3-32b.gguf").map(|w| w.tokens),
+            Some(32_768)
+        );
+        // Implausibly small values clear the discovered window rather than
+        // trapping auto-compaction.
+        set_discovered_context_window(Some(256));
+        assert_eq!(context_window_for("qwen3-32b.gguf"), None);
+        set_discovered_context_window(None);
     }
 }

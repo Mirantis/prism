@@ -1006,6 +1006,60 @@ fn litellm_has_no_endpoint_without_a_base_url_or_the_gateway() {
     assert_eq!(load(&[("LLM_PROVIDER", "litellm")]).litellm_endpoint, None);
 }
 
+#[test]
+fn selects_llama_cpp_with_local_defaults() {
+    let cfg = load(&[("LLM_PROVIDER", "Llama-Cpp")]);
+    assert_eq!(cfg.llm_provider, LlmProviderName::LlamaCpp);
+    assert_eq!(cfg.llama_cpp_endpoint, "http://127.0.0.1:8080/v1");
+    assert_eq!(cfg.chat_model_id, "default");
+    assert_eq!(cfg.classification_model_id, "default");
+    assert_eq!(cfg.llama_cpp_api_key, None);
+    assert_eq!(cfg.chat_routing, ChatRouting::Direct);
+    assert_eq!(cfg.chat_endpoint_source, ChatEndpointSource::Direct);
+    assert_eq!(cfg.embedding_provider, EmbeddingProviderName::None);
+    assert_eq!(cfg.embedding_model_id, "");
+}
+
+#[test]
+fn llama_cpp_classification_inherits_chat_model_until_overridden() {
+    let cfg = load(&[
+        ("LLM_PROVIDER", "llama-cpp"),
+        ("LLAMA_CPP_MODEL_ID", "qwen3-32b"),
+    ]);
+    assert_eq!(cfg.chat_model_id, "qwen3-32b");
+    assert_eq!(cfg.classification_model_id, "qwen3-32b");
+
+    let cfg = load(&[
+        ("LLM_PROVIDER", "llama-cpp"),
+        ("LLAMA_CPP_MODEL_ID", "qwen3-32b"),
+        ("LLAMA_CPP_CLASSIFICATION_MODEL_ID", "qwen3-4b"),
+    ]);
+    assert_eq!(cfg.chat_model_id, "qwen3-32b");
+    assert_eq!(cfg.classification_model_id, "qwen3-4b");
+}
+
+#[test]
+fn normalises_the_llama_cpp_base_url_and_stays_direct_beside_the_gateway() {
+    for value in [
+        "http://192.168.1.10:8080",
+        "http://192.168.1.10:8080/v1/",
+        "http://192.168.1.10:8080//",
+        "http://192.168.1.10:8080/v1",
+    ] {
+        let cfg = load(&[
+            ("LLM_PROVIDER", "llama-cpp"),
+            ("LLAMA_CPP_BASE_URL", value),
+            ("NEXUS_API_URL", "https://gateway.example.com"),
+        ]);
+        assert_eq!(
+            cfg.llama_cpp_endpoint, "http://192.168.1.10:8080/v1",
+            "{value}"
+        );
+        assert_eq!(cfg.chat_routing, ChatRouting::Direct);
+        assert_eq!(cfg.chat_endpoint_source, ChatEndpointSource::Override);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // EMBEDDING_PROVIDER selection
 // ---------------------------------------------------------------------------
