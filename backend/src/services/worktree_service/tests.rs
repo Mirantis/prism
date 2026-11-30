@@ -310,6 +310,34 @@ async fn opens_a_worktree_again_after_its_directory_was_deleted() {
     assert!(path.join(".env").exists());
 }
 
+#[tokio::test]
+#[serial_test::serial]
+async fn refuses_a_deleted_worktree_whose_branch_is_checked_out_elsewhere() {
+    let (_dir, root) = repo();
+    let first = open_worktree(&root, "moved").await.unwrap();
+    git_in(Path::new(&first.path), &["switch", "-q", "--detach"]);
+    let other = tempfile::tempdir().unwrap();
+    let elsewhere = other.path().join("elsewhere");
+    git_in(
+        Path::new(&root),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            &elsewhere.to_string_lossy(),
+            "worktree-moved",
+        ],
+    );
+    std::fs::remove_dir_all(&first.path).unwrap();
+
+    assert!(matches!(
+        open_worktree(&root, "moved").await,
+        Err(WorktreeError::Git(_))
+    ));
+    let list = git_in(Path::new(&root), &["worktree", "list", "--porcelain"]);
+    assert_eq!(list.matches("branch refs/heads/worktree-moved").count(), 1);
+}
+
 #[test]
 fn lists_the_worktrees_git_can_prune() {
     let porcelain = "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\n\
