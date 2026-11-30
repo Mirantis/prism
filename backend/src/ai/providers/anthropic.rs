@@ -52,6 +52,7 @@ pub struct AnthropicProviderSettings {
     pub base_url: Option<String>,
     pub headers: Option<IndexMap<String, String>>,
     pub fetch: Option<FetchFunction>,
+    pub transform_request_body: Option<TransformRequestBodyFunction>,
     pub generate_id: Option<GenerateIdFunction>,
     /// The provider id; `anthropic.messages` when unset.
     pub name: Option<String>,
@@ -177,6 +178,7 @@ pub fn create_anthropic(settings: AnthropicProviderSettings) -> AnthropicProvide
     );
     config.headers = Some(headers);
     config.fetch = settings.fetch.clone();
+    config.transform_request_body = settings.transform_request_body.clone();
     config.generate_id = settings.generate_id.clone();
     config.supported_urls = Some(Arc::new(anthropic_supported_urls));
     config.creation_error = creation_error;
