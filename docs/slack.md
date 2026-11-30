@@ -138,9 +138,15 @@ switching to a DM link, and vice-versa.
   agent still sees that the file existed but must ask you to share it again to
   read it.
 - **Tool calls.** A reply that used tools lists them in a collapsed list under
-  the reply. Expand it to read each call's input and output. In a channel every
-  member can expand it, so link a channel only when its members may use the
-  agent and see what it reads.
+  the reply. Expand it to read each call's input and output, cut short when the
+  reply is long. In a channel every member can expand it, so link a channel only
+  when its members may use the agent and see what it reads. A reply shows only
+  a 🔧 line that names the tools when:
+  - the agent uses the shared app (`SLACK_API_URL`), whose router does not
+    accept the list yet;
+  - the reply's text leaves too little room for the list;
+  - Slack refuses the message with the list. The reply then posts again without
+    it, and without its inline images, which follow as files.
 - **Feedback.** Final messages carry 👍 / 👎 buttons; tapping one records
   feedback.
 - **Tables, charts and buttons.** The agent can post them as a message of their

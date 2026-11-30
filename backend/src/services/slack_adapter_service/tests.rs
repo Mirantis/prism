@@ -759,3 +759,10 @@ async fn posts_a_reply_once_when_slack_fails_it_for_another_reason() {
         deliver_with_tool_calls(|_| json!({ "ok": false, "error": "channel_not_found" })).await;
     assert_eq!(posts.len(), 1);
 }
+
+#[test]
+fn shows_the_tool_call_plan_in_every_mode_but_routed() {
+    assert!(super::shows_tool_call_plan(SlackMode::Socket));
+    assert!(super::shows_tool_call_plan(SlackMode::PostOnly));
+    assert!(!super::shows_tool_call_plan(SlackMode::Routed));
+}

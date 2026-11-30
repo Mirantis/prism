@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::lib::inline_images::{attachment_ref_id, find_image_refs, replace_image_refs};
-use crate::support::js::{cut_end, len16, trim as js_trim};
+use crate::support::js::{len16, slice16, trim as js_trim};
 use crate::utils::text_chunker::split_content;
 
 /// A `mrkdwn` text object.
@@ -119,10 +119,14 @@ const ALT_TEXT_LIMIT: usize = 2000;
 
 /// The most tasks Slack accepts in one plan block.
 const PLAN_TASK_LIMIT: usize = 50;
-/// The inputs and outputs of a plan share Slack's 12,000-character limit for a
-/// message's markdown text.
-const PLAN_TEXT_BUDGET: usize = 12_000;
+/// The text a message's markdown blocks and its plan share. Slack refused a
+/// message whose markdown and plan text together passed about 12,800 characters
+/// (measured on #317), so this keeps a margin under that.
+const MESSAGE_TEXT_LIMIT: usize = 12_000;
 const PLAN_FIELD_LIMIT: usize = 2_000;
+/// A plan whose inputs and outputs would get less than this each shows as the
+/// names line instead.
+const PLAN_FIELD_MIN: usize = 100;
 const PLAN_TITLE_LIMIT: usize = 150;
 
 // ============================================================================
@@ -324,54 +328,120 @@ pub(crate) fn unique_tool_names(tool_calls: &[Value]) -> String {
     names.into_iter().collect::<Vec<_>>().join(", ")
 }
 
-/// A string field of a stored tool call as preformatted rich text, cut to `limit`.
-fn preformatted(tool_call: &Value, key: &str, limit: usize) -> Option<Value> {
-    let text = tool_call
+/// `text` in at most `max` UTF-16 code units, the `…` that marks a cut included.
+/// A surrogate pair is never split.
+fn cut_to(text: &str, max: usize) -> String {
+    if len16(text) <= max {
+        return text.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut kept = slice16(text, 0, max - 1);
+    if len16(&kept) > max - 1 {
+        kept.pop();
+    }
+    kept + "…"
+}
+
+/// A non-empty string field of a stored tool call.
+fn tool_call_text<'a>(tool_call: &'a Value, key: &str) -> Option<&'a str> {
+    tool_call
         .get(key)
         .and_then(Value::as_str)
-        .filter(|text| !text.is_empty())?;
+        .filter(|text| !text.is_empty())
+}
+
+/// A string field of a stored tool call as preformatted rich text, cut to `limit`.
+fn preformatted(tool_call: &Value, key: &str, limit: usize) -> Option<Value> {
+    let text = tool_call_text(tool_call, key)?;
     Some(json!({
         "type": "rich_text",
         "elements": [{
             "type": "rich_text_preformatted",
-            "elements": [{ "type": "text", "text": cut_end(text, limit) }],
+            "elements": [{ "type": "text", "text": cut_to(text, limit) }],
         }],
     }))
 }
 
+/// The longest length each field may keep so that all of them fit in `budget`:
+/// a field shorter than its share keeps all of it and leaves the rest to the
+/// longer ones. At most `PLAN_FIELD_LIMIT`.
+fn field_limit(mut lengths: Vec<usize>, budget: usize) -> usize {
+    lengths.sort_unstable();
+    let mut left = budget;
+    for (i, length) in lengths.iter().enumerate() {
+        let share = left / (lengths.len() - i);
+        if *length > share {
+            return share.min(PLAN_FIELD_LIMIT);
+        }
+        left -= length;
+    }
+    PLAN_FIELD_LIMIT
+}
+
 /// A message's tool calls as one plan block. Slack shows it collapsed, and a reader
-/// expands it to see each call's input and output.
-fn tool_calls_plan(tool_calls: &[Value]) -> SlackBlock {
+/// expands it to see each call's input and output. Its text stays within `budget`
+/// UTF-16 code units; `None` when the inputs and outputs would get too little of it.
+fn tool_calls_plan(tool_calls: &[Value], budget: usize) -> Option<SlackBlock> {
     let shown = &tool_calls[..tool_calls.len().min(PLAN_TASK_LIMIT)];
-    let field_limit = PLAN_FIELD_LIMIT.min(PLAN_TEXT_BUDGET / (2 * shown.len()));
     let omitted = if tool_calls.len() > shown.len() {
         format!(" (first {} of {} calls)", shown.len(), tool_calls.len())
     } else {
         String::new()
     };
     let names = format!("\u{1f527} {}", unique_tool_names(tool_calls));
-    SlackBlock::Plan {
-        title: cut_end(&names, PLAN_TITLE_LIMIT - 1 - len16(&omitted)) + &omitted,
+    let title = cut_to(&names, PLAN_TITLE_LIMIT - len16(&omitted)) + &omitted;
+    let task_title = |tool_call: &Value| {
+        tool_call
+            .get("tool")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let fixed = len16(&title) + shown.iter().map(|c| len16(&task_title(c))).sum::<usize>();
+    let fields: Vec<usize> = shown
+        .iter()
+        .flat_map(|c| ["input", "output"].map(|key| tool_call_text(c, key)))
+        .flatten()
+        .map(len16)
+        .collect();
+    let limit = field_limit(fields.clone(), budget.checked_sub(fixed)?);
+    if limit < PLAN_FIELD_MIN && fields.iter().any(|length| *length > limit) {
+        return None;
+    }
+    Some(SlackBlock::Plan {
+        title,
         tasks: shown
             .iter()
             .enumerate()
             .map(|(i, tool_call)| PlanTask {
                 task_id: format!("tool_{i}"),
-                title: tool_call
-                    .get("tool")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
+                title: task_title(tool_call),
                 status: if tool_call.get("success").and_then(Value::as_bool) == Some(true) {
                     PlanTaskStatus::Complete
                 } else {
                     PlanTaskStatus::Error
                 },
-                details: preformatted(tool_call, "input", field_limit),
-                output: preformatted(tool_call, "output", field_limit),
+                details: preformatted(tool_call, "input", limit),
+                output: preformatted(tool_call, "output", limit),
             })
             .collect(),
-    }
+    })
+}
+
+/// The UTF-16 length of the text a message's blocks show, which Slack limits for
+/// the whole message.
+fn shown_text_length(blocks: &[SlackBlock]) -> usize {
+    blocks
+        .iter()
+        .map(|block| match block {
+            SlackBlock::Markdown { text } => len16(text),
+            SlackBlock::Section { text } => len16(&text.text),
+            SlackBlock::Context { elements, .. } => elements.iter().map(|e| len16(&e.text)).sum(),
+            _ => 0,
+        })
+        .sum()
 }
 
 /// Format a message for Slack using native markdown blocks.
@@ -422,15 +492,18 @@ pub fn format_slack_message(
         }
     }
 
+    // The plan gets the text the reply's blocks leave of Slack's limit for the
+    // message. With too little left, the tools show as one line that names them.
     if let Some(tool_calls) = tool_calls.filter(|calls| !calls.is_empty()) {
-        if options.is_some_and(|o| o.expand_tool_calls) {
-            blocks.push(tool_calls_plan(tool_calls));
-        } else {
-            blocks.push(SlackBlock::context(format!(
-                "\u{1f527} {}",
-                unique_tool_names(tool_calls)
-            )));
-        }
+        let plan = options.filter(|o| o.expand_tool_calls).and_then(|_| {
+            tool_calls_plan(
+                tool_calls,
+                MESSAGE_TEXT_LIMIT.saturating_sub(shown_text_length(&blocks)),
+            )
+        });
+        blocks.push(plan.unwrap_or_else(|| {
+            SlackBlock::context(format!("\u{1f527} {}", unique_tool_names(tool_calls)))
+        }));
     }
 
     // Ensure we have at least one block
@@ -649,29 +722,99 @@ mod tests {
         );
     }
 
-    fn plan_of(calls: &[Value]) -> Value {
+    fn with_plan(content: &str, calls: &[Value]) -> Vec<SlackBlock> {
         let options = FormatSlackMessageOptions {
             expand_tool_calls: true,
             ..Default::default()
         };
-        let result = format_slack_message("done", None, Some(calls), Some(&options));
-        block_json(&result.blocks[1])
+        format_slack_message(content, None, Some(calls), Some(&options)).blocks
+    }
+
+    fn plan_of(calls: &[Value]) -> Value {
+        block_json(&with_plan("done", calls)[1])
+    }
+
+    fn long_call() -> Value {
+        json!({ "tool": "shell_exec", "input": "i".repeat(5_000), "output": "o".repeat(5_000), "success": true })
+    }
+
+    fn output_text(plan: &Value, task: usize) -> String {
+        plan["tasks"][task]["output"]["elements"][0]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// The text of a plan block: its title, each task's title and each input and output.
+    fn plan_text_length(plan: &Value) -> usize {
+        let field = |task: &Value, key: &str| {
+            task[key]["elements"][0]["elements"][0]["text"]
+                .as_str()
+                .map_or(0, len16)
+        };
+        len16(plan["title"].as_str().unwrap())
+            + plan["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|task| {
+                    len16(task["title"].as_str().unwrap())
+                        + field(task, "details")
+                        + field(task, "output")
+                })
+                .sum::<usize>()
     }
 
     #[test]
-    fn cuts_each_input_and_output_to_a_share_of_the_plan_budget() {
-        let call = json!({ "tool": "shell_exec", "input": "i".repeat(5_000), "output": "o".repeat(5_000), "success": true });
-        let one = plan_of(std::slice::from_ref(&call));
-        let text = |plan: &Value, task: usize| {
-            plan["tasks"][task]["output"]["elements"][0]["elements"][0]["text"]
-                .as_str()
-                .unwrap()
-                .to_string()
-        };
-        assert_eq!(text(&one, 0), format!("{}…", "o".repeat(2_000)));
+    fn cuts_each_input_and_output_to_its_limit_with_the_ellipsis_inside_it() {
+        let one = plan_of(&[long_call()]);
+        assert_eq!(output_text(&one, 0), format!("{}…", "o".repeat(1_999)));
+        assert_eq!(len16(&output_text(&one, 0)), PLAN_FIELD_LIMIT);
+    }
 
-        let many = plan_of(&vec![call; 10]);
-        assert_eq!(text(&many, 9), format!("{}…", "o".repeat(600)));
+    #[test]
+    fn gives_the_plan_what_the_replys_text_leaves_of_the_messages_limit() {
+        // "done" (4) + title "🔧 shell_exec" (13) + 10 task titles (100) leave 11,883
+        // for 20 fields: 594 each.
+        let many = plan_of(&vec![long_call(); 10]);
+        assert_eq!(output_text(&many, 9), format!("{}…", "o".repeat(593)));
+        assert!(4 + plan_text_length(&many) <= MESSAGE_TEXT_LIMIT);
+
+        let reply = "word ".repeat(1_800);
+        let blocks = with_plan(&reply, &[long_call()]);
+        let plan = block_json(blocks.last().unwrap());
+        assert_eq!(plan["type"], "plan");
+        assert!(len16(&output_text(&plan, 0)) > 1_000);
+        assert!(shown_text_length(&blocks) + plan_text_length(&plan) <= MESSAGE_TEXT_LIMIT);
+    }
+
+    #[test]
+    fn leaves_short_fields_whole_and_gives_the_rest_to_the_long_ones() {
+        let calls = vec![
+            json!({ "tool": "read", "input": "a.txt", "output": "short", "success": true }),
+            long_call(),
+        ];
+        let plan = plan_of(&calls);
+        assert_eq!(output_text(&plan, 0), "short");
+        assert_eq!(len16(&output_text(&plan, 1)), PLAN_FIELD_LIMIT);
+    }
+
+    #[test]
+    fn names_the_tools_in_one_line_when_the_reply_leaves_too_little_for_a_plan() {
+        let reply = "word ".repeat(2_380);
+        let blocks = with_plan(&reply, &[long_call()]);
+        assert_eq!(
+            block_json(blocks.last().unwrap()),
+            json!({ "type": "context", "elements": [{ "type": "mrkdwn", "text": "🔧 shell_exec" }] })
+        );
+    }
+
+    #[test]
+    fn cut_to_counts_the_ellipsis_and_never_splits_a_surrogate_pair() {
+        assert_eq!(cut_to("abcdef", 4), "abc…");
+        assert_eq!(cut_to("abc", 3), "abc");
+        assert_eq!(cut_to("a\u{1f600}b", 3), "a…");
+        assert_eq!(cut_to("abc", 0), "");
     }
 
     #[test]
