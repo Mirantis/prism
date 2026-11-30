@@ -764,30 +764,35 @@ impl ApiClient {
             .map(str::to_string)
     }
 
-    /// The resumable conversations, newest first. Empty on any error.
-    pub async fn list_threads(&self) -> Vec<crate::protocol::ThreadSummary> {
-        let Ok(res) = self
+    /// The resumable conversations, newest first, only those started in
+    /// `workspace_root` when it is given. `None` when the runtime did not answer.
+    pub async fn list_threads(
+        &self,
+        workspace_root: Option<&str>,
+    ) -> Option<Vec<crate::protocol::ThreadSummary>> {
+        let mut req = self.http.get(format!("{}/threads", self.base));
+        if let Some(root) = workspace_root {
+            req = req.query(&[("workspaceRoot", root)]);
+        }
+        answered_list(req, crate::protocol::coerce_thread_summary).await
+    }
+
+    /// Whether the runtime has a conversation with this id (`GET /messages`). `None`
+    /// when it did not answer.
+    pub async fn thread_exists(&self, thread_id: &str) -> Option<bool> {
+        let res = self
             .http
-            .get(format!("{}/threads", self.base))
+            .get(format!("{}/messages", self.base))
+            .query(&[("threadId", thread_id), ("limit", "1")])
             .timeout(Duration::from_secs(15))
             .send()
             .await
-        else {
-            return Vec::new();
-        };
-        if !res.status().is_success() {
-            return Vec::new();
+            .ok()?;
+        match res.status().as_u16() {
+            404 => Some(false),
+            _ if res.status().is_success() => Some(true),
+            _ => None,
         }
-        let Ok(body) = res.json::<Value>().await else {
-            return Vec::new();
-        };
-        body.as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(crate::protocol::coerce_thread_summary)
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     /// A thread's newest `limit` messages, oldest first. `None` when the runtime did not answer.
@@ -796,28 +801,26 @@ impl ApiClient {
         thread_id: &str,
         limit: usize,
     ) -> Option<Vec<crate::protocol::TuiMessage>> {
-        let res = self
-            .http
-            .get(format!("{}/messages", self.base))
-            .query(&[
-                ("limit", limit.to_string()),
-                ("threadId", thread_id.to_string()),
-            ])
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .ok()?;
-        if !res.status().is_success() {
-            return None;
-        }
-        let body: Value = res.json().await.ok()?;
-        Some(
-            body.as_array()?
-                .iter()
-                .filter_map(crate::protocol::coerce_message)
-                .collect(),
-        )
+        let req = self.http.get(format!("{}/messages", self.base)).query(&[
+            ("limit", limit.to_string()),
+            ("threadId", thread_id.to_string()),
+        ]);
+        answered_list(req, crate::protocol::coerce_message).await
     }
+}
+
+/// The array a time-boxed GET answers, each element read with `parse`. `None` when
+/// the runtime did not answer with one.
+async fn answered_list<T>(
+    req: reqwest::RequestBuilder,
+    parse: impl Fn(&Value) -> Option<T>,
+) -> Option<Vec<T>> {
+    let res = req.timeout(Duration::from_secs(15)).send().await.ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let body: Value = res.json().await.ok()?;
+    Some(body.as_array()?.iter().filter_map(parse).collect())
 }
 
 /// Each element of a JSON array, read with `parse`. Anything but an array is empty.

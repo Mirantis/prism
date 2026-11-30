@@ -4,6 +4,9 @@
 //! child shrinks in proportion to its basis, edges round to whole columns as
 //! Yoga rounds them, and every line is trimmed.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
 use crate::term::ansi::sanitize;
 use crate::term::style::{Color, Style};
 use crate::term::text::{Line, Span, split_lines, wrap_lines, wrap_lines_at};
@@ -50,6 +53,8 @@ pub struct BoxEl {
     space_between: bool,
     align_center: bool,
     grow: bool,
+    /// The name the width of this box's text is recorded under (`drawn_text_width`).
+    record: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -102,6 +107,7 @@ fn new_box(dir: Dir, children: Vec<El>) -> BoxEl {
         space_between: false,
         align_center: false,
         grow: false,
+        record: None,
     }
 }
 
@@ -183,6 +189,11 @@ impl BoxEl {
         self.grow = true;
         self
     }
+    /// Record the width this box's text is drawn at under `name`.
+    pub fn record(mut self, name: &'static str) -> Self {
+        self.record = Some(name);
+        self
+    }
     pub fn el(self) -> El {
         El::Box(self)
     }
@@ -254,6 +265,11 @@ fn layout(el: &El, x: f32, width: f32) -> Vec<Line> {
     match el {
         El::Text(lines) => {
             let columns = rounded_width(x, width, true);
+            if let Some(name) = RECORDING.get() {
+                DRAWN_TEXT_WIDTHS.with_borrow_mut(|widths| {
+                    widths.entry(name).or_insert(columns);
+                });
+            }
             let mut out = if lines.iter().all(|l| l.width() <= columns) {
                 lines.clone()
             } else {
@@ -276,10 +292,12 @@ fn render_box(b: &BoxEl, x: f32, width: f32) -> Vec<Line> {
     let frame = b.padding.left + b.padding.right + border.left + border.right;
     let inner_x = x + (b.padding.left + border.left) as f32;
     let inner = (outer_size - frame as f32).max(0.0);
+    let outer_recording = RECORDING.replace(b.record.or(RECORDING.get()));
     let mut content = match b.dir {
         Dir::Col => render_col(&b.children, inner_x, inner),
         Dir::Row => render_row(b, inner_x, inner),
     };
+    RECORDING.set(outer_recording);
     let frame_height = b.padding.top + b.padding.bottom + border.top + border.bottom;
     while content.len() + frame_height < b.min_height {
         content.push(Line::new());
@@ -543,8 +561,23 @@ fn yoga_center(parent: usize, child: usize) -> usize {
     parent.saturating_sub(child) / 2
 }
 
+thread_local! {
+    /// The `record` name of the innermost box being laid out that has one.
+    static RECORDING: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// The width each recorded box's first text was drawn at in the last frame.
+    static DRAWN_TEXT_WIDTHS: RefCell<HashMap<&'static str, usize>> = RefCell::new(HashMap::new());
+}
+
+/// The width the first text of the box recorded as `name` was drawn at in the last
+/// frame this thread laid out. It can be one column wider than the box, as Yoga
+/// rounds a text's edges outward.
+pub fn drawn_text_width(name: &'static str) -> Option<usize> {
+    DRAWN_TEXT_WIDTHS.with_borrow(|widths| widths.get(name).copied())
+}
+
 /// Lay out a frame at the terminal's width, every line trimmed.
 pub fn frame(el: &El, columns: usize) -> Vec<Line> {
+    DRAWN_TEXT_WIDTHS.with_borrow_mut(HashMap::clear);
     let mut lines = render(el, columns);
     for l in &mut lines {
         l.trim_end();

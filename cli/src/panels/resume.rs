@@ -74,11 +74,14 @@ impl ResumeList {
             .map(|(i, session)| {
                 let selected = i == self.selected;
                 let workspace = describe_workspace(session);
-                let title = session
-                    .title
-                    .clone()
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or_else(|| session.id.clone());
+                let titled = session.title.clone().filter(|t| !t.is_empty());
+                // An untitled row already shows its id as the title.
+                let id = if titled.is_some() {
+                    format!(" · {}", session.id)
+                } else {
+                    String::new()
+                };
+                let title = titled.unwrap_or_else(|| session.id.clone());
                 let style = if selected {
                     Style::new().fg(Color::Cyan).bold()
                 } else {
@@ -95,7 +98,7 @@ impl ResumeList {
                         format!("{}{title}", if selected { "❯ " } else { "  " }),
                         style,
                     ),
-                    styled(format!("  {when}{place}"), Style::new().dim()),
+                    styled(format!("  {when}{place}{id}"), Style::new().dim()),
                 ])
                 .margin_bottom(1)
                 .el()

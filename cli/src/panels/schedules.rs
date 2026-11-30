@@ -11,7 +11,7 @@ use crate::event::Ctx;
 use crate::term::input::KeyEvent;
 use crate::term::style::{Color, Style};
 use crate::term::text::Span;
-use crate::ui::layout::{BorderKind, El, col, row, styled, text, text_line};
+use crate::ui::layout::{BorderKind, El, col, row, styled, text};
 use crate::ui::spinner::spinner;
 use crate::ui::text_input::TextInput;
 
@@ -219,7 +219,7 @@ impl SchedulesPanel {
     pub fn handle_key(&mut self, ev: &KeyEvent, ctx: &Ctx) -> PanelAction {
         let k = &ev.key;
         if self.mode == Mode::Form && self.load == Load::Ready {
-            self.fields[self.focused].handle(ev, true);
+            self.fields[self.focused].handle(ev, true, None);
         }
         if self.load == Load::Error {
             if ev.input == "r" {
@@ -326,7 +326,7 @@ impl SchedulesPanel {
             };
             let mut r = row(vec![
                 row(vec![styled(*label, style)]).width(14).el(),
-                text_line(self.fields[i].line(input_active && focused, true, None)),
+                self.fields[i].view(input_active && focused, true).el(),
             ]);
             if i == 0 {
                 r = r.margin_top(1);

@@ -13,7 +13,7 @@ use crate::editor::{EditResult, edit_text, resolve_editor};
 use crate::event::Ctx;
 use crate::term::input::KeyEvent;
 use crate::term::style::{Color, Style};
-use crate::ui::layout::{BorderKind, El, col, row, styled, text_line};
+use crate::ui::layout::{BorderKind, El, col, row, styled};
 use crate::ui::spinner::spinner;
 use crate::ui::text_input::TextInput;
 
@@ -398,10 +398,10 @@ impl WebhooksPanel {
         {
             match self.focused {
                 Field::Description => {
-                    form.description.handle(ev, true);
+                    form.description.handle(ev, true, None);
                 }
                 Field::Events => {
-                    form.events.handle(ev, true);
+                    form.events.handle(ev, true, None);
                 }
                 _ => {}
             }
@@ -558,20 +558,17 @@ impl WebhooksPanel {
             ),
             row(vec![
                 label(Field::Description, "Description"),
-                text_line(form.description.line(
-                    listening && self.focused == Field::Description,
-                    true,
-                    None,
-                )),
+                form.description
+                    .view(listening && self.focused == Field::Description, true)
+                    .el(),
             ])
             .margin_top(1)
             .el(),
             row(vec![
                 label(Field::Events, "Events"),
-                text_line(
-                    form.events
-                        .line(listening && self.focused == Field::Events, true, None),
-                ),
+                form.events
+                    .view(listening && self.focused == Field::Events, true)
+                    .el(),
             ])
             .el(),
             row(vec![

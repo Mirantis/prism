@@ -16,6 +16,8 @@ pub struct PrismConfig {
     pub hide_status_bar: bool,
     /// Base URL of the agent-runtime. The WebSocket URL is derived from it.
     pub http_url: String,
+    /// `PRISM_HTTP_URL` sets `http_url` to an address the settings file does not name.
+    pub http_url_from_env: bool,
 }
 
 impl Default for PrismConfig {
@@ -26,6 +28,7 @@ impl Default for PrismConfig {
             hide_cursor: false,
             hide_status_bar: false,
             http_url: "http://localhost:3003".into(),
+            http_url_from_env: false,
         }
     }
 }
@@ -44,6 +47,7 @@ pub fn config_file_path() -> PathBuf {
 pub fn load_config() -> PrismConfig {
     let mut cfg = read_from_file();
     if let Ok(url) = std::env::var("PRISM_HTTP_URL") {
+        cfg.http_url_from_env = url != cfg.http_url;
         cfg.http_url = url;
     }
     cfg
@@ -101,6 +105,7 @@ fn parse_config(raw: &str, path: &str) -> PrismConfig {
         hide_cursor: pick_bool("hideCursor", defaults.hide_cursor),
         hide_status_bar: pick_bool("hideStatusBar", defaults.hide_status_bar),
         http_url: pick_string("httpUrl", &defaults.http_url),
+        http_url_from_env: false,
     }
 }
 

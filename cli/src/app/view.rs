@@ -7,11 +7,14 @@ use crate::term::style::{Color, Style};
 use crate::term::text::Line;
 use crate::ui::command_popup::{PopupItem, command_popup};
 use crate::ui::header::header;
-use crate::ui::layout::{BorderKind, El, col, frame, row, styled, text_line};
+use crate::ui::layout::{BorderKind, El, col, drawn_text_width, frame, row, styled};
 use crate::ui::llm_warning::llm_provider_warning;
 use crate::ui::message_list::{MessageListProps, Screen, message_list};
 use crate::ui::spinner::spinner_row;
 use crate::ui::status_bar::{StatusBarProps, status_bar};
+
+/// The name the composer's drawn width is recorded under.
+const COMPOSER: &str = "composer";
 
 fn spinner_label(turn: TurnState) -> &'static str {
     match turn {
@@ -24,7 +27,10 @@ fn spinner_label(turn: TurnState) -> &'static str {
 impl App {
     pub(super) fn frame(&mut self) -> Vec<Line> {
         let el = self.view();
-        frame(&el, self.columns)
+        let lines = frame(&el, self.columns);
+        // Without a composer on screen there is no row to move between.
+        self.composer_width = drawn_text_width(COMPOSER).unwrap_or(0);
+        lines
     }
 
     fn view(&self) -> El {
@@ -126,7 +132,10 @@ impl App {
                 col(vec![styled("›", Style::new().fg(Color::Cyan).bold())])
                     .margin_right(1)
                     .el(),
-                text_line(self.composer.line(true, !self.cfg.hide_cursor, None)),
+                self.composer
+                    .view(true, !self.cfg.hide_cursor)
+                    .record(COMPOSER)
+                    .el(),
             ])
             .border(BorderKind::Round, Color::Cyan)
             .pad_x(1)

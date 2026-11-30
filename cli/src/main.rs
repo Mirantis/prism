@@ -12,8 +12,10 @@ mod config;
 mod editor;
 mod event;
 mod images;
+mod launch;
 mod markdown;
 mod panels;
+mod program_resume;
 mod protocol;
 #[cfg(test)]
 mod protocol_contract;
@@ -36,6 +38,10 @@ use crate::api::ApiClient;
 use crate::images::graphics::{
     PROBE, TerminalGraphics, graphics_from, parse_probe_replies, typed_during_probe,
 };
+use crate::launch::{
+    Launch, LaunchArgs, parse_launch_args, resolve_continue_launch, resolve_thread_launch,
+};
+use crate::program_resume::{ResumeRecord, ResumeReporting};
 use crate::protocol::ThreadMode;
 use crate::term::terminal::{self, Reader, TermInput};
 
@@ -48,10 +54,13 @@ fn version() -> String {
 }
 
 const HELP: &str = "prism — Prism Agent terminal UI (connects to prism-server at $PRISM_HTTP_URL, default http://127.0.0.1:3003).
-  update     Check for a newer Prism release and install it.
-  acp        Serve the Agent Client Protocol on stdio, for an editor to start.
-  --resume   Pick a previous conversation to resume instead of starting fresh.
-             An agent in single-thread mode always opens its one conversation.";
+  update         Check for a newer Prism release and install it.
+  acp            Serve the Agent Client Protocol on stdio, for an editor to start.
+  --resume       Pick a previous conversation to resume instead of starting fresh.
+                 An agent in single-thread mode always opens its one conversation.
+  --resume <id>  Open the conversation with this id.
+  --continue     Open the most recently active conversation started in this directory.
+A terminal with program resume (OSC 7577) reopens the conversation after it restarts.";
 
 /// Long enough for a terminal across an SSH connection; a local one answers within milliseconds.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -59,6 +68,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const LATE_REPLY: Duration = Duration::from_millis(3000);
 
 fn main() {
+    // Taken before any thread or command starts, so that no process the CLI starts inherits it.
+    let resume_token = program_resume::take_resume_token();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `--version` and `--help` answer before anything else, so the binary can be smoke-tested without a TTY.
     if args.iter().any(|a| a == "--version" || a == "-v") {
@@ -77,9 +88,31 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("update") => runtime.block_on(update_cli::run_update_command()),
         Some("acp") => runtime.block_on(acp::run_acp_command(&version())),
-        _ => runtime.block_on(chat(args.iter().any(|a| a == "--resume"))),
+        _ => runtime.block_on(chat(parse_launch_args(&args), resume_token)),
     };
     std::process::exit(code);
+}
+
+/// Remove this pane's resume record, for a launch that ends before the app runs.
+fn clear_resume_record(token: Option<&str>) {
+    if let Some(token) = token {
+        program_resume::report(&ResumeRecord::Clear, token);
+    }
+}
+
+/// Print why the launch cannot open a conversation, and exit with an error. A
+/// terminal that resumed this command would run it again, so the record is cleared.
+fn fail(message: &str, token: Option<&str>) -> i32 {
+    restore_terminal();
+    clear_resume_record(token);
+    eprintln!("{message}");
+    1
+}
+
+fn current_dir() -> String {
+    std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default()
 }
 
 /// Put the terminal back the way the shell had it.
@@ -88,8 +121,11 @@ fn restore_terminal() {
     terminal::write(terminal::SHOW_CURSOR);
 }
 
-async fn chat(resume: bool) -> i32 {
+async fn chat(launch: LaunchArgs, resume_token: Option<String>) -> i32 {
     let cfg = config::load_config();
+    if let LaunchArgs::Invalid(message) = launch {
+        return fail(message, resume_token.as_deref());
+    }
     let interactive = terminal::stdin_is_tty();
     // Raw mode from the start keeps a Ctrl+C typed during boot a key press rather than a SIGINT.
     if interactive {
@@ -111,6 +147,9 @@ async fn chat(resume: bool) -> i32 {
         if let Ok(mut signal) = tokio::signal::unix::signal(kind) {
             tokio::spawn(async move {
                 signal.recv().await;
+                if kind == tokio::signal::unix::SignalKind::interrupt() {
+                    program_resume::on_interrupt();
+                }
                 restore_terminal();
                 std::process::exit(128 + kind.as_raw_value());
             });
@@ -126,23 +165,58 @@ async fn chat(resume: bool) -> i32 {
         (TerminalGraphics::TEXT, String::new())
     };
 
+    // The resume command carries no environment, so the CLI reports one only when
+    // PRISM_HTTP_URL is unset or names the address of the settings file.
+    let resume_reporting = resume_token
+        .clone()
+        .filter(|_| !cfg.http_url_from_env)
+        .map(|token| ResumeReporting {
+            token,
+            command: program_resume::own_command(),
+            cwd: current_dir(),
+        });
+
+    let api = ApiClient::new(&cfg.http_url);
     let mut sessions = None;
-    if resume {
-        // Fetched before the first frame, so a CLI with nothing to resume exits cleanly. An agent
-        // in single-thread mode has nothing to pick: the CLI opens its one conversation.
-        let api = ApiClient::new(&cfg.http_url);
-        if api.thread_mode().await != Some(ThreadMode::Single) {
-            let list = api.list_threads().await;
-            if list.is_empty() {
-                restore_terminal();
-                println!("No sessions to resume.");
-                return 0;
+    let mut thread = None;
+    match launch {
+        LaunchArgs::Pick => {
+            // Fetched before the first frame, so a CLI with nothing to resume exits cleanly. An agent
+            // in single-thread mode has nothing to pick: the CLI opens its one conversation.
+            if api.thread_mode().await != Some(ThreadMode::Single) {
+                // A runtime that does not answer has nothing to resume either.
+                let list = api.list_threads(None).await.unwrap_or_default();
+                if list.is_empty() {
+                    restore_terminal();
+                    println!("No sessions to resume.");
+                    return 0;
+                }
+                sessions = Some((list, current_dir()));
             }
-            let cwd = std::env::current_dir()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
-            sessions = Some((list, cwd));
         }
+        LaunchArgs::Thread(_) | LaunchArgs::Continue => {
+            // The launch can wait for the runtime, so it asks in cooked mode, where Ctrl+C
+            // stops it. A Ctrl+C in the wait is a user exit, so it clears the record.
+            if interactive {
+                terminal::disable_raw();
+            }
+            program_resume::clear_on_interrupt(resume_token.clone());
+            let on_wait = || eprintln!("Waiting for the Prism runtime at {}…", cfg.http_url);
+            let opened = match &launch {
+                LaunchArgs::Thread(id) => resolve_thread_launch(id, &api, on_wait).await,
+                _ => resolve_continue_launch(&current_dir(), &api, on_wait).await,
+            };
+            program_resume::clear_on_interrupt(None);
+            match opened {
+                Launch::Exit(message) => return fail(&message, resume_token.as_deref()),
+                Launch::Thread(opened) => thread = Some(opened),
+                Launch::Session => {}
+            }
+            if interactive {
+                terminal::enable_raw();
+            }
+        }
+        LaunchArgs::New | LaunchArgs::Invalid(_) => {}
     }
 
     let opts = app::Options {
@@ -150,6 +224,8 @@ async fn chat(resume: bool) -> i32 {
         version: version(),
         graphics,
         resume: sessions,
+        thread,
+        resume_reporting,
         typed_early,
         interactive,
     };
