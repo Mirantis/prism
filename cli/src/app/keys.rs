@@ -1,7 +1,7 @@
 //! What each key does: Ctrl+C everywhere, the screen that has the keyboard, and
 //! the composer with its popup and history.
 
-use super::{App, Panel};
+use super::{App, Panel, last_message_content};
 use crate::attachments::latest_turn_attachments;
 use crate::commands::{self, CommandContext, find_exact, parse_command_line};
 use crate::event::AppEvent;
@@ -123,14 +123,13 @@ impl App {
                 return;
             };
             self.ui_focus = None;
+            self.pressed_uis.insert(ui.id.clone());
             let ctx = self.ctx.clone();
             let (ui_id, element_id) = (ui.id.clone(), button.element_id.clone());
             tokio::spawn(async move {
                 if let Err(e) = ctx.api.press_generated_ui(&ui_id, &element_id).await {
-                    ctx.send(AppEvent::System(format!(
-                        "The button press was not sent: {}",
-                        e.detail_or_message()
-                    )));
+                    let error = e.detail_or_message();
+                    ctx.send(AppEvent::PressFailed { ui_id, error });
                 }
             });
         }
@@ -340,7 +339,7 @@ impl App {
         let messages: Vec<_> = self.entries.iter().map(|e| &e.message).collect();
         let c = CommandContext {
             ctx: self.ctx.clone(),
-            last_message_content: self.entries.last().map(|e| e.message.content.clone()),
+            last_message_content: last_message_content(&self.entries),
             args,
             raw_args,
             thread_id: self.active_thread_id.clone(),

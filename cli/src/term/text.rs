@@ -208,7 +208,8 @@ fn tokens(line: &Line) -> Vec<Token<'_>> {
 
 const TAB_SIZE: usize = 8;
 
-fn expand_tabs(line: &Line) -> Line {
+/// The line with each tab replaced by the spaces to the next 8-column stop.
+pub fn expand_tabs(line: &Line) -> Line {
     if !line.spans.iter().any(|s| s.text.contains('\t')) {
         return line.clone();
     }
@@ -320,6 +321,32 @@ fn wrap_word<'a>(
         rows.last_mut().unwrap().extend(last);
     }
     rows.last().unwrap().iter().map(|t| t.width).sum()
+}
+
+/// `line` wrapped to `width` after `lead`. Each row the wrap adds starts with `rest`,
+/// padded to the lead's width so the text lines up, and without the spaces the
+/// break left at its start. The line's own indentation stays.
+pub fn hang(line: &Line, lead: Vec<Span>, rest: Vec<Span>, width: usize) -> Vec<Line> {
+    let indent: usize = lead.iter().map(|s| str_width(&s.text)).sum();
+    let mut rest = Line::from_spans(rest);
+    rest.pad_to(indent);
+    wrap_line_at(line, width.saturating_sub(indent).max(1) as f64)
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut row)| {
+            if i == 0 {
+                let mut out = Line::from_spans(lead.clone());
+                out.append(row);
+                return out;
+            }
+            if let Some(first) = row.spans.first_mut() {
+                first.text = first.text.trim_start().to_string();
+            }
+            let mut out = rest.clone();
+            out.append(row);
+            out
+        })
+        .collect()
 }
 
 /// Wrap every line, keeping the line breaks already in the text.

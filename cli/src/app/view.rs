@@ -7,7 +7,7 @@ use super::{App, Panel};
 use crate::attachments::format_file_size;
 use crate::protocol::TurnState;
 use crate::term::style::{Color, Style};
-use crate::term::text::{Line, Span};
+use crate::term::text::{Line, Span, wrap_lines};
 use crate::term::theme::{self, spectrum_at};
 use crate::ui::command_popup::{PopupItem, command_popup};
 use crate::ui::generated_ui;
@@ -142,11 +142,13 @@ impl App {
         }
     }
 
-    /// The newest generated UI on screen with buttons that can still be pressed, and its buttons.
+    /// The newest generated UI on screen with buttons that can still be pressed, and its
+    /// buttons. A UI pressed here waits for its pressed state, so it is pressed once.
     pub(super) fn pressable_ui(&self) -> Option<(String, generated_ui::GeneratedUi)> {
         self.entries.iter().rev().take(SHOWN_ENTRIES).find_map(|e| {
             let ui = generated_ui::block_of(&e.message)?;
-            (!ui.buttons().is_empty()).then(|| (e.message.id.clone(), ui))
+            (!ui.buttons().is_empty() && !self.pressed_uis.contains(&ui.id))
+                .then(|| (e.message.id.clone(), ui))
         })
     }
 
@@ -232,7 +234,7 @@ impl App {
                 ));
             }
             line.push(Span::new("  /detach to remove", theme::dim()));
-            out.push(El::Raw(vec![line]));
+            out.push(El::Raw(wrap_lines(&[line], self.columns.saturating_sub(1))));
         }
         let live = self.live();
         let working = !matches!(live, Live::Idle);

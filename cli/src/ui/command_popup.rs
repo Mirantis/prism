@@ -53,11 +53,13 @@ pub fn command_popup(items: &[PopupItem], selected: usize, typed: &str, width: u
             if is_selected { " ▸ " } else { "   " },
             theme::accent().bold(),
         )]);
-        let matched = item.name.starts_with(typed) && !typed.is_empty();
+        // A name wider than the row (a deep path) is cut to it.
+        let name = fit(&item.name, width.saturating_sub(line.width() + 2 + 1));
+        let matched = name.starts_with(typed) && !typed.is_empty();
         let (head, tail) = if matched {
-            item.name.split_at(typed.len())
+            name.split_at(typed.len())
         } else {
-            ("", item.name.as_str())
+            ("", name.as_str())
         };
         let name_style = if is_selected {
             Style::new().bold()
@@ -67,7 +69,7 @@ pub fn command_popup(items: &[PopupItem], selected: usize, typed: &str, width: u
         line.push(Span::new(head.to_string(), theme::accent().bold()));
         line.push(Span::new(tail.to_string(), name_style));
         line.push(Span::plain(
-            " ".repeat(name_w.saturating_sub(str_width(&item.name)) + 2),
+            " ".repeat(name_w.saturating_sub(str_width(&name)) + 2),
         ));
         let room = width.saturating_sub(line.width() + 2);
         // The description keeps at least 24 columns; the arguments take what is left.
@@ -158,6 +160,19 @@ mod tests {
             .collect();
         assert_eq!(rows.len(), MAX_VISIBLE);
         assert!(rows.last().unwrap().starts_with(" ▸ /exit"), "{rows:?}");
+    }
+
+    #[test]
+    fn a_path_wider_than_the_row_is_cut_to_it() {
+        let item = PopupItem {
+            name: format!("{}/report.pdf", "deep/".repeat(20)),
+            description: String::new(),
+            args: String::new(),
+            group: None,
+        };
+        let lines = command_popup(&[item], 0, "", 40);
+        assert!(lines.iter().all(|l| l.width() <= 40), "{:?}", texts(&lines));
+        assert!(lines[0].text().contains('…'), "{:?}", texts(&lines));
     }
 
     #[test]

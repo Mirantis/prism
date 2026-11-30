@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::markdown::render_markdown;
 use crate::term::style::Style;
-use crate::term::text::{Line, Span, str_width, wrap_lines};
+use crate::term::text::{Line, Span, hang, str_width, wrap_lines};
 use crate::term::theme::{self, theme};
 use crate::ui::tool_call::fit;
 
@@ -188,13 +188,19 @@ impl GeneratedUi {
                     .max()
                     .unwrap_or(0)
                     .min(width / 3);
+                // A value wraps under itself, so all of it can be read.
                 for (label, value) in pairs {
                     let label = fit(&label, label_w);
                     let pad = label_w.saturating_sub(str_width(&label));
-                    out.push(Line::from_spans(vec![
-                        Span::new(format!("{label}{}  ", " ".repeat(pad)), theme::dim()),
-                        Span::plain(fit(&value, width.saturating_sub(label_w + 2))),
-                    ]));
+                    out.extend(hang(
+                        &Line::plain(value),
+                        vec![Span::new(
+                            format!("{label}{}  ", " ".repeat(pad)),
+                            theme::dim(),
+                        )],
+                        Vec::new(),
+                        width,
+                    ));
                 }
             }
             "Table" => {
@@ -252,10 +258,12 @@ impl GeneratedUi {
                     } else {
                         ("○ ", theme::faint())
                     };
-                    out.push(Line::from_spans(vec![
-                        Span::new(mark, style),
-                        Span::plain(fit(text, width.saturating_sub(2))),
-                    ]));
+                    out.extend(hang(
+                        &Line::plain(text),
+                        vec![Span::new(mark, style)],
+                        Vec::new(),
+                        width,
+                    ));
                 }
             }
             "Chart" => {
@@ -359,21 +367,38 @@ fn table(columns: &[String], rows: &[Vec<String>], width: usize) -> Vec<Line> {
         }
         widths[at] -= 1;
     }
-    let row_line = |cells: &[String], style: Style| {
-        let mut line = Line::new();
-        for (i, w) in widths.iter().enumerate() {
-            let cell = fit(cells.get(i).map(String::as_str).unwrap_or(""), *w);
-            let pad = w.saturating_sub(str_width(&cell));
-            let sep = if i + 1 < n { "  " } else { "" };
-            line.push(Span::new(format!("{cell}{}{sep}", " ".repeat(pad)), style));
-        }
-        line
+    // A cell wraps inside its column, and the row takes as many lines as its tallest cell.
+    let row_lines = |cells: &[String], style: Style| {
+        let wrapped: Vec<Vec<Line>> = widths
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let cell = cells.get(i).map(String::as_str).unwrap_or("");
+                wrap_lines(&[Line::plain(cell)], *w)
+            })
+            .collect();
+        let height = wrapped.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        (0..height)
+            .map(|r| {
+                let mut line = Line::new();
+                for (i, w) in widths.iter().enumerate() {
+                    let cell = wrapped[i]
+                        .get(r)
+                        .map(|l| l.spans.iter().map(|s| s.text.as_str()).collect::<String>());
+                    let cell = cell.unwrap_or_default();
+                    let pad = w.saturating_sub(str_width(&cell));
+                    let sep = if i + 1 < n { "  " } else { "" };
+                    line.push(Span::new(format!("{cell}{}{sep}", " ".repeat(pad)), style));
+                }
+                line
+            })
+            .collect::<Vec<Line>>()
     };
-    let mut out = vec![row_line(columns, Style::new().bold())];
+    let mut out = row_lines(columns, Style::new().bold());
     let rule: Vec<String> = widths.iter().map(|w| "─".repeat(*w)).collect();
     out.push(Line::styled(rule.join("  "), theme::faint()));
     for row in rows {
-        out.push(row_line(row, Style::new()));
+        out.extend(row_lines(row, Style::new()));
     }
     out
 }
@@ -643,6 +668,27 @@ mod tests {
         assert!(text.contains(&"▌ <chart>".to_string()), "{text:?}");
         assert!(text.iter().any(|l| l.contains(" 1 OK")), "{text:?}");
         assert_eq!(text.last().unwrap(), "▌ ↗ Docs  https://example.com/docs");
+    }
+
+    #[test]
+    fn long_values_wrap_instead_of_being_cut() {
+        let ui = block_of(&message(json!({
+            "type": "generated_ui", "version": 1, "id": "ui3", "root": "card",
+            "elements": {
+                "card": { "type": "Card", "props": {}, "children": ["f", "t", "c"] },
+                "f": { "type": "Fields", "props": { "fields": [{ "label": "Error", "value": "connection reset by peer while reading the response body" }] } },
+                "t": { "type": "Table", "props": { "columns": ["Host", "Status"], "rows": [["db-1", "degraded since the failover at nine"]] } },
+                "c": { "type": "Checklist", "props": { "items": [{ "text": "rotate the credentials of every replica", "done": false }] } }
+            }
+        })))
+        .unwrap();
+        let lines = lines(&ui, 30, None, &no_image);
+        assert!(lines.iter().all(|l| l.width() <= 30));
+        let text = texts(&lines).join("\n");
+        for word in ["body", "nine", "replica"] {
+            assert!(text.contains(word), "{text}");
+        }
+        assert!(!text.contains('…'), "{text}");
     }
 
     #[test]

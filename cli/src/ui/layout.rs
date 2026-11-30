@@ -236,6 +236,14 @@ pub fn natural_width(el: &El) -> usize {
     }
 }
 
+/// Every line fits `columns` as drawn. A tab is drawn to the next 8-column stop, so a
+/// line holding one goes through the wrap, which expands it.
+fn fits(lines: &[Line], columns: usize) -> bool {
+    lines
+        .iter()
+        .all(|l| l.width() <= columns && !l.spans.iter().any(|s| s.text.contains('\t')))
+}
+
 /// Lay out `el` in `avail` columns. Lines may be narrower than `avail`.
 pub fn render(el: &El, avail: usize) -> Vec<Line> {
     layout(el, 0.0, avail as f32)
@@ -254,7 +262,7 @@ fn layout(el: &El, x: f32, width: f32) -> Vec<Line> {
                     widths.entry(name).or_insert(columns);
                 });
             }
-            let mut out = if lines.iter().all(|l| l.width() <= columns) {
+            let mut out = if fits(lines, columns) {
                 lines.clone()
             } else {
                 wrap_lines(lines, columns)
@@ -265,7 +273,7 @@ fn layout(el: &El, x: f32, width: f32) -> Vec<Line> {
         }
         El::Raw(lines) => {
             let columns = rounded_width(x, width, true);
-            if lines.iter().all(|l| l.width() <= columns) {
+            if fits(lines, columns) {
                 return lines.clone();
             }
             wrap_lines(lines, columns)
@@ -581,6 +589,8 @@ mod tests {
         assert_eq!(texts(&frame(&el, 9)), vec!["one two", "three"]);
         let fits = col(vec![El::Raw(vec![Line::plain("one two")])]).el();
         assert_eq!(texts(&frame(&fits, 9)), vec!["one two"]);
+        let tab = col(vec![El::Raw(vec![Line::plain("a\tb")])]).el();
+        assert_eq!(texts(&frame(&tab, 20)), vec!["a       b"]);
     }
 
     #[test]

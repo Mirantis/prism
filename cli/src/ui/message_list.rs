@@ -16,7 +16,7 @@ use crate::markdown::MessagePart;
 use crate::protocol::{AttachmentMeta, Role, TuiMessage, Viewer};
 use crate::shell_command::parse_shell_record;
 use crate::term::style::Style;
-use crate::term::text::{Line, Span, str_width, wrap_lines};
+use crate::term::text::{self, Line, Span, str_width, wrap_lines};
 use crate::term::theme::{self, theme};
 use crate::transcript::ChatEntry;
 use crate::ui::generated_ui;
@@ -31,6 +31,11 @@ pub const DEFAULT_CELL: Cell = Cell {
 /// What a system line is, by the `triggeredBy` this client gives it.
 pub const TURN_END: &str = "TURN_END";
 pub const TURN_FAILED: &str = "TURN_FAILED";
+
+/// A line this client adds when a turn ends: how it went, not a message of the conversation.
+pub fn is_turn_marker(message: &TuiMessage) -> bool {
+    message.role == Role::System && matches!(message.triggered_by.as_str(), TURN_END | TURN_FAILED)
+}
 
 /// The newest entries the conversation draws.
 pub const SHOWN_ENTRIES: usize = 50;
@@ -119,35 +124,20 @@ fn on_band(mut line: Line, width: usize, bg: Option<crate::term::style::Color>) 
     line
 }
 
-/// Lines with `first` before the first and `rest` before each other, wrapped to `width`.
-/// Lines wrapped after `first`; each later line starts with `bar`, when given, and lines up under the first.
+/// Lines wrapped after `first`; each later row, a line of the text or a wrapped part
+/// of one, starts with `bar`, when given, and lines up under the first. A line keeps
+/// its own indentation.
 fn hang(lines: Vec<Line>, first: Vec<Span>, bar: Option<Span>, width: usize) -> Vec<Line> {
-    let lead = first.iter().map(|s| str_width(&s.text)).sum::<usize>();
-    let wrapped = wrap_lines(&lines, width.saturating_sub(lead).max(1));
-    wrapped
-        .into_iter()
+    let rest: Vec<Span> = bar.into_iter().collect();
+    lines
+        .iter()
         .enumerate()
-        .map(|(i, l)| {
-            let mut out = if i == 0 {
-                Line::from_spans(first.clone())
-            } else {
-                let mut rest = Line::new();
-                if let Some(bar) = &bar {
-                    rest.push(bar.clone());
-                }
-                let pad = lead.saturating_sub(rest.width());
-                rest.push(Span::plain(" ".repeat(pad)));
-                rest
-            };
-            // A wrapped line starts at its first word, under the first line's text.
-            let mut l = l;
-            if i > 0
-                && let Some(first) = l.spans.first_mut()
-            {
-                first.text = first.text.trim_start().to_string();
-            }
-            out.append(l);
-            out
+        .flat_map(|(i, line)| {
+            let lead = if i == 0 { first.clone() } else { rest.clone() };
+            let indent: usize = first.iter().map(|s| str_width(&s.text)).sum();
+            let mut lead = Line::from_spans(lead);
+            lead.pad_to(indent);
+            text::hang(line, lead.spans, rest.clone(), width)
         })
         .collect()
 }
@@ -179,29 +169,50 @@ fn clock(created_at: &str) -> String {
     }
 }
 
-fn attachment_lines(attachments: &[AttachmentMeta], is_agent: bool) -> Vec<Line> {
-    let files: Vec<String> = attachments
+/// The message's files at `width`, after a margin of `by`: one row each, wrapped, then
+/// the `/save` hint under an agent's.
+fn attachment_lines(
+    attachments: &[AttachmentMeta],
+    is_agent: bool,
+    by: usize,
+    width: usize,
+) -> Vec<Line> {
+    let margin = || vec![Span::plain(" ".repeat(by))];
+    let mut out: Vec<Line> = attachments
         .iter()
         .filter(|a| !a.inline)
-        .map(|a| {
+        .flat_map(|a| {
             let size = if a.expired {
                 "expired".to_string()
             } else {
                 format_file_size(a.size_bytes)
             };
-            format!("📎 {} ({size})", a.filename)
+            let file = Line::styled(format!("{} ({size})", a.filename), theme::info());
+            let mut lead = margin();
+            lead.push(Span::new("📎 ", theme::info()));
+            text::hang(&file, lead, margin(), width)
         })
         .collect();
-    if files.is_empty() {
-        return Vec::new();
+    if is_agent && !out.is_empty() {
+        let mut hint = Line::from_spans(margin());
+        hint.push(Span::new("/save", theme::accent()));
+        hint.push(Span::new(" to download", theme::dim()));
+        out.push(hint);
     }
-    let mut line = Line::from_spans(vec![Span::new(files.join("  "), theme::info())]);
-    if is_agent {
-        line.push(Span::new(" · ", theme::faint()));
-        line.push(Span::new("/save", theme::accent()));
-        line.push(Span::new(" to download", theme::dim()));
-    }
-    vec![line]
+    out
+}
+
+/// Why the runtime refused the message, after a margin of `by`, wrapped to `width`.
+fn failed_lines(failed: &str, by: usize, width: usize) -> Vec<Line> {
+    text::hang(
+        &Line::styled(failed.to_string(), theme::err()),
+        vec![
+            Span::plain(" ".repeat(by)),
+            Span::new("✗ not sent: ", theme::err()),
+        ],
+        Vec::new(),
+        width,
+    )
 }
 
 fn agent_body(message: &TuiMessage, screen: &Screen<'_>, width: usize) -> Vec<Line> {
@@ -349,13 +360,10 @@ fn user_row(entry: &ChatEntry, label: &str, width: usize) -> Vec<Line> {
         );
     }
     if let Some(failed) = &entry.failed {
-        out.push(Line::from_spans(vec![
-            Span::plain("  "),
-            Span::new(format!("✗ not sent: {failed}"), theme::err()),
-        ]));
+        out.extend(failed_lines(failed, 2, width));
     }
     if let Some(attachments) = message.attachments.as_ref() {
-        out.extend(indent(attachment_lines(attachments, false), 2));
+        out.extend(attachment_lines(attachments, false, 2, width));
     }
     out
 }
@@ -421,7 +429,7 @@ fn agent_row(
         out.push(l);
     }
     if let Some(attachments) = message.attachments.as_ref() {
-        out.extend(indent(attachment_lines(attachments, true), GUTTER));
+        out.extend(attachment_lines(attachments, true, GUTTER, width));
     }
     let calls = parse_calls(&message.tool_calls);
     let shown = if expanded {
@@ -466,10 +474,7 @@ fn agent_row(
         ]));
     }
     if let Some(failed) = &entry.failed {
-        out.push(Line::from_spans(vec![
-            Span::plain(" ".repeat(GUTTER)),
-            Span::new(format!("✗ not sent: {failed}"), theme::err()),
-        ]));
+        out.extend(failed_lines(failed, GUTTER, width));
     }
     out
 }
@@ -663,6 +668,49 @@ mod tests {
         let lines = texts(&entry_lines(&e, "Atlas", &screen(&parts), 60));
         assert!(lines[0].starts_with(" ◆ Atlas · ♥ heartbeat"), "{lines:?}");
         assert_eq!(lines[1], "   All clear.");
+    }
+
+    #[test]
+    fn your_lines_keep_their_indentation_and_wrapped_parts_line_up() {
+        let parts = screen_parts();
+        let e = entry(
+            json!({"id":"1","role":"USER","content":"def f():\n    return 1\nalpha beta gamma delta"}),
+        );
+        assert_eq!(
+            texts(&entry_lines(&e, "Atlas", &screen(&parts), 16)),
+            vec![
+                "▌› def f():",
+                "▌      return 1",
+                "▌  alpha beta",
+                "▌  gamma delta"
+            ]
+        );
+    }
+
+    #[test]
+    fn long_file_names_and_refusals_wrap_inside_the_row() {
+        let parts = screen_parts();
+        let mut e = entry(json!({
+            "id":"2","role":"AGENT","content":"Done.",
+            "attachments":[
+                {"id":"a","filename":"quarterly-revenue-report-final-v2.pdf","mediaType":"application/pdf","sizeBytes":2048},
+                {"id":"b","filename":"notes.txt","mediaType":"text/plain","sizeBytes":10}
+            ]
+        }));
+        e.failed =
+            Some("the runtime refused this message because it was far too long to keep".into());
+        let lines = entry_lines(&e, "Atlas", &screen(&parts), 30);
+        assert!(lines.iter().all(|l| l.width() <= 30), "{:?}", texts(&lines));
+        let text = texts(&lines);
+        assert!(
+            text.iter().any(|l| l.starts_with("   📎 notes.txt")),
+            "{text:?}"
+        );
+        assert!(text.iter().any(|l| l == "   /save to download"), "{text:?}");
+        assert!(
+            text.iter().any(|l| l.starts_with("   ✗ not sent: ")),
+            "{text:?}"
+        );
     }
 
     #[test]
