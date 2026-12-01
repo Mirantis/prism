@@ -38,23 +38,34 @@ export DATABASE_URL
 
 # A volume that was mounted at /data and is now mounted at HOME has the data dir's
 # files at the root of HOME. Each one is renamed into the data dir on the same
-# filesystem, the database last, so a boot stopped part way finishes the move on the
-# next boot: the move runs while $HOME/agent.db is there. An entry the data dir
-# already has stays where it is, and the database files move only as a set.
+# filesystem, the database last. HOME is also the agent's workspace, so a file the
+# agent names agent.db is no sign of an old volume: the move runs only while the
+# data dir has no database of its own, and only when the database is the data dir's
+# default one. A boot stopped part way finishes the move on the next boot, since
+# agent.db lands last. A staged import counts as the database too, so a volume whose
+# import stopped before promoting agent.db.next still moves. An entry the data dir
+# already has stays where it is; the database files move as a set and replace any
+# stray sidecar the data dir has.
 move_from_home_root() {
-  [ "$PRISM_DATA_DIR" = "$HOME/.prism" ] && [ -e "$HOME/agent.db" ] || return 0
+  [ "$PRISM_DATA_DIR" = "$HOME/.prism" ] || return 0
+  [ "$DATABASE_URL" = "file:$PRISM_DATA_DIR/agent.db" ] || return 0
+  [ ! -e "$PRISM_DATA_DIR/agent.db" ] || return 0
+  [ -e "$HOME/agent.db" ] || [ -e "$HOME/agent.db.next" ] || return 0
   echo "data dir: moving the files of a volume first mounted at /data from $HOME into $PRISM_DATA_DIR"
   for entry in skills plugins plugin-data media tool-outputs .claude .codex coding-agent-bin \
       meeting-browser-profile voice-chat-browser-profile meeting-join-failure.png \
       agent.db.next agent.db-wal agent.db-shm agent.db; do
     [ -e "$HOME/$entry" ] || [ -L "$HOME/$entry" ] || continue
-    taken="$PRISM_DATA_DIR/$entry"
-    case "$entry" in agent.db*) taken="$PRISM_DATA_DIR/agent.db" ;; esac
-    if [ -e "$taken" ] || [ -e "$PRISM_DATA_DIR/$entry" ] || [ -L "$PRISM_DATA_DIR/$entry" ]; then
-      echo "data dir: kept $HOME/$entry, $PRISM_DATA_DIR has its own copy" >&2
-      continue
-    fi
-    mv "$HOME/$entry" "$PRISM_DATA_DIR/$entry"
+    case "$entry" in
+      agent.db*) ;;
+      *)
+        if [ -e "$PRISM_DATA_DIR/$entry" ] || [ -L "$PRISM_DATA_DIR/$entry" ]; then
+          echo "data dir: kept $HOME/$entry, $PRISM_DATA_DIR has its own copy" >&2
+          continue
+        fi
+        ;;
+    esac
+    mv -f "$HOME/$entry" "$PRISM_DATA_DIR/$entry"
   done
 }
 move_from_home_root
