@@ -44,6 +44,15 @@ tempfile = "3"
 type_complexity = "allow"
 large_enum_variant = "allow"
 
+# The same lean dev and test profiles as the runtime crate.
+[profile.dev]
+debug = false
+incremental = false
+
+[profile.test]
+debug = false
+incremental = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
