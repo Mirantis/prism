@@ -5,6 +5,7 @@ import { LLM_CACHE_VARIABLES, llmCacheEnv, webSuiteRuntimeEnv } from './runtime-
 it('points managed voice discovery at the mock and leaves the inherited OpenAI key alone', () => {
   const env = webSuiteRuntimeEnv();
   expect(env).toMatchObject({
+    REALTIME_PROVIDER: 'openai-realtime',
     OPENAI_REALTIME_URL: '',
     LENS_INFERENCE_AZURE_OPENAI_API_KEY: MANAGED_VOICE_KEY,
     LENS_INFERENCE_AZURE_OPENAI_BASE_URL: `http://127.0.0.1:${process.env.MOCK_REALTIME_PORT || 3103}${MANAGED_VOICE_PATH}`,

@@ -164,6 +164,10 @@ pub struct VoiceConversation {
     downsampler: Mutex<Downsampler>,
     upsampler: Mutex<Upsampler>,
     /// Identity in both directions when the transport already speaks the model's rate.
+    ///
+    /// Only `MEETING_SAMPLE_RATE` and `REALTIME_SAMPLE_RATE` are accepted: the resampler
+    /// is a fixed 2:1 decimation, so any other rate would need a converter that is not
+    /// here, and silently accepting it would change pitch rather than fail.
     passthrough: bool,
     state: Mutex<ConversationState>,
     this: Weak<VoiceConversation>,
@@ -197,7 +201,6 @@ impl VoiceConversation {
         let session = RealtimeSession::new(RealtimeSessionOptions {
             instructions,
             tools: declared_tools.as_ref().clone(),
-            model: None,
             voice: options.voice.clone(),
             agent_name: Some(options.agent_name.clone()),
             endpoint_override,
@@ -891,6 +894,9 @@ impl VoiceSession for VoiceConversation {
     }
 
     /// Tear down the session, playback timer and pending barge-in timer.
+    ///
+    /// `silence()` sets `stopped` before the socket closes, so the `Closed` event that
+    /// follows does not fire `on_session_lost`.
     fn stop(&self) {
         if self.state.lock().stopped {
             return;

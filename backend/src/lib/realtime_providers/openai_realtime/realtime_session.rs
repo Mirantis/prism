@@ -288,8 +288,6 @@ pub struct RealtimeSessionOptions {
     /// The agent's system prompt — Soul, User, Agent Guide, memory, and the rest.
     pub instructions: String,
     pub tools: Vec<RealtimeFunctionTool>,
-    /// Overrides `OPENAI_REALTIME_MODEL`.
-    pub model: Option<String>,
     pub voice: Option<String>,
     /// What the room calls the agent, handed to the transcriber as a keyword.
     ///
@@ -543,7 +541,7 @@ impl RealtimeSession {
     pub async fn connect(self: &Arc<Self>) -> anyhow::Result<()> {
         let endpoint = match &self.options.endpoint_override {
             Some(endpoint) => endpoint.clone(),
-            None => resolve_realtime_endpoint(self.options.model.as_deref())?,
+            None => resolve_realtime_endpoint()?,
         };
         let socket_options = build_realtime_socket_options(&endpoint);
 
@@ -1044,15 +1042,9 @@ impl RealtimeSession {
             "response.done" => {
                 let done = event.get("response");
                 // Every response bills, a probe and a stale one included.
-                let model = self
-                    .options
-                    .model
-                    .clone()
-                    .filter(|model| !model.is_empty())
-                    .unwrap_or_else(|| CONFIG.openai_realtime_model.clone());
                 record_realtime_usage(
                     &self.options.spend,
-                    &model,
+                    &CONFIG.openai_realtime_model,
                     done.and_then(|d| d.get("usage")),
                 );
                 let mut state = self.state.lock();
