@@ -21,7 +21,7 @@ use crate::lib::mcp_client::{MCPConnectionConfig, get_mcp_tools};
 use crate::lib::pending_file_writes::PendingFileWrites;
 use crate::lib::task_tool::Invoker;
 use crate::lib::task_tool::create_task_tool;
-use crate::lib::telemetry::is_telemetry_enabled;
+use crate::lib::telemetry::reaches_prism_team;
 use crate::lib::tool_names::{cap_tool_names, to_model_tool_name};
 use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::agent_workspace_service::SubagentInfo;
@@ -247,7 +247,7 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
         ));
         built_in_tools.extend(get_feedback_tools(
             &input.user_id,
-            CONFIG.feedback_tool && is_telemetry_enabled(),
+            CONFIG.feedback_tool && reaches_prism_team(),
         ));
     }
     built_in_tools.extend(get_agent_config_tools()?);

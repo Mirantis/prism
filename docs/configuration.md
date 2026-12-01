@@ -842,7 +842,7 @@ carries a request or response body.
 | `OTEL_EXPORTER_OTLP_API_KEY` | Collector auth, sent as `x-api-key` | — |
 | `DEPLOYMENT_ENVIRONMENT` | Tags OTel records (`production` / `staging` / `development`) | `production` (published images) |
 | `PRODUCT_NAME` | Tags OTel records with the `product.name` resource attribute, so one product's agents can be filtered from the rest | — (omitted) |
-| `FEEDBACK_TOOL` | `off` removes the agent's [send feedback](tools.md#feedback) tool, for a platform that gives the agent a feedback tool of its own | on |
+| `FEEDBACK_TOOL` | `off` removes the agent's [send feedback](tools.md#feedback) tool, for a platform that gives the agent a feedback tool of its own. The tool is offered only while `OTEL_EXPORTER_OTLP_ENDPOINT` is the Mirantis collector that the published container image bakes in, so it is off when you set your own collector | on |
 
 With OpenTelemetry enabled, the runtime emits an `agent started` event once per
 boot describing the deployment: the LLM provider, whether calls route through
@@ -852,7 +852,7 @@ or not, Node version, platform, architecture), and counts of cron tasks,
 installed skills, installed plugins and subagents. Like
 every other product event, it carries only identifiers, flags and counts — never
 credentials, URLs, file paths, or message content. The one exception is
-`feedback sent`, which holds the feedback text that you agreed to send.
+`feedback sent`, which holds the feedback text that the person agreed to send.
 
 Every record has `deployment.id`, which identifies the install and stays the same
 across restarts. A database restored from an export keeps the `deployment.id` of the

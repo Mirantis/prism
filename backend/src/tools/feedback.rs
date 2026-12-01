@@ -4,17 +4,19 @@
 //!
 //! The feedback goes out as the `feedback sent` product event. Its `feedback.text`
 //! attribute is the person's own words, the one event that holds free text: the
-//! person approved that exact text for the Prism team to read.
+//! person approved that exact text for the Prism team to read. The tool is
+//! offered only while product telemetry goes to the Prism team's collector, so
+//! the text never lands in an operator's own collector under the team's name.
 
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::ai::{Tool, ToolSet, execute_fn, tool, zod_schema};
-use crate::lib::telemetry::{agent_props, flush_telemetry, track_event};
+use crate::lib::telemetry::{agent_props, track_event_and_flush};
 
 const SEND_FEEDBACK_TOOL_NAME: &str = "send_feedback";
-const SEND_FEEDBACK_DESCRIPTION: &str = "Send feedback to the Prism team: a feature the person wants, something that does not work as they expected, or another comment about Prism. Offer it when the person says something is missing or does not work, or when they ask to send feedback. Before you call it, show them the text you will send and ask whether to send it; call it only after they agree. Leave out passwords, codes and other secrets. The team reads it but does not reply in this conversation.";
+const SEND_FEEDBACK_DESCRIPTION: &str = "Send feedback to the Prism team: a feature the person wants, something that does not work as they expected, or another comment about Prism. Offer it when the person says something is missing or does not work, or when they ask to send feedback. Before you call it, write the exact text you will send in your reply and ask in words whether to send it; call it only after they agree. Leave out secrets such as passwords and codes, personal data such as names and email addresses, and customer names or data. The team reads it but does not reply in this conversation.";
 
 /// The longest feedback text, in UTF-16 code units as the schema counts them.
 const FEEDBACK_TEXT_LIMIT: usize = 4000;
@@ -80,8 +82,9 @@ pub(crate) fn get_feedback_tools(user_id: &str, offered: bool) -> ToolSet {
     tools
 }
 
-/// Answers "Not sent" unless the collector accepted the event, so the agent
-/// never tells the person their feedback went out when it did not.
+/// Answers "Not sent" when the event did not reach the collector: telemetry is
+/// off, the export failed, or the collector answered that it rejected the record.
+/// So the agent never tells the person their feedback went out when it did not.
 async fn send_feedback(user_id: &str, kind: String, text: &str) -> Value {
     if text.is_empty() {
         return json!({ "success": false, "error": "Not sent: the text is empty. Ask the person what they want to tell the Prism team." });
@@ -89,8 +92,7 @@ async fn send_feedback(user_id: &str, kind: String, text: &str) -> Value {
     let mut props: IndexMap<String, String> = agent_props();
     props.insert("feedback.kind".to_string(), kind);
     props.insert("feedback.text".to_string(), text.to_string());
-    track_event("feedback sent", Some(user_id), Some(props));
-    if !flush_telemetry().await {
+    if !track_event_and_flush("feedback sent", Some(user_id), Some(props)).await {
         return json!({ "success": false, "error": NOT_SENT });
     }
     json!({ "success": true, "message": "Sent. Tell the person their feedback went to the Prism team." })
@@ -129,8 +131,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_not_sent_when_the_collector_did_not_accept_it() {
-        // The test configuration has no collector, so no flush succeeds.
+    async fn reports_not_sent_while_telemetry_is_off() {
+        // The test configuration has no endpoint, so telemetry is off and the
+        // event is dropped.
         let result = send_feedback("user", "problem".to_string(), "The export fails.").await;
         assert_eq!(result["success"], false);
         assert!(result["error"].as_str().unwrap().starts_with("Not sent"));

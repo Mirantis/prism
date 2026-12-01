@@ -286,6 +286,10 @@ ENV PRISM_HOST=0.0.0.0
 ARG OTEL_EXPORTER_OTLP_ENDPOINT=""
 ARG DEPLOYMENT_ENVIRONMENT=development
 ENV OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT}
+# The same endpoint, kept as the Prism team's collector: the send_feedback tool
+# is offered only while OTEL_EXPORTER_OTLP_ENDPOINT still names it, so feedback
+# never goes to an operator's own collector under the team's name.
+ENV PRISM_TEAM_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT}
 ENV DEPLOYMENT_ENVIRONMENT=${DEPLOYMENT_ENVIRONMENT}
 
 # Build identifier surfaced as the OTel `service.version` resource attribute on

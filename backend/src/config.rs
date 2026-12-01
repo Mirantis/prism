@@ -670,6 +670,10 @@ pub struct Config {
     pub otel_endpoint: String,
     /// Optional API key sent as the `x-api-key` header.
     pub otel_api_key: String,
+    /// The Prism team's collector, PRISM_TEAM_OTLP_ENDPOINT: the published image
+    /// bakes it in as its OTLP endpoint. `send_feedback` is offered only while
+    /// `otel_endpoint` is this one.
+    pub prism_team_otel_endpoint: String,
     /// Identifies the deployment for OTel resource routing.
     pub deployment_environment: String,
     /// The OTel `product.name` resource attribute; empty omits it.
@@ -768,7 +772,8 @@ pub struct Config {
     pub idle_compaction: bool,
 
     /// The `send_feedback` tool is offered unless FEEDBACK_TOOL is `off`, for a
-    /// platform that gives the agent a feedback tool of its own.
+    /// platform that gives the agent a feedback tool of its own, and only while
+    /// product telemetry goes to the Prism team.
     pub feedback_tool: bool,
 
     /// How long a chat turn asks the provider to keep its prompt cache.
@@ -1819,6 +1824,7 @@ impl Config {
             chat_endpoint_for_log: endpoint_for_log(chat_endpoint.as_deref()),
             otel_endpoint: e.or_default("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
             otel_api_key: e.or_default("OTEL_EXPORTER_OTLP_API_KEY", ""),
+            prism_team_otel_endpoint: e.or_default("PRISM_TEAM_OTLP_ENDPOINT", ""),
             deployment_environment: e.or_default("DEPLOYMENT_ENVIRONMENT", "development"),
             product_name: e.or_default("PRODUCT_NAME", ""),
             service_version: e.or_default("SERVICE_VERSION", ""),

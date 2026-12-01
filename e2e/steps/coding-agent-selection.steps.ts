@@ -6,9 +6,8 @@ import { createBdd } from 'playwright-bdd';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { HomePage } from '../pages/home.page';
 import { DEFAULT_AGENT_ID, E2E_WORKSPACE } from '../fixtures/test-data';
-import { getPrisma } from '../support/db-helper';
+import { getPrisma, storedToolCalls } from '../support/db-helper';
 import { isAnthropicModelId, isOpenAiBedrockModelId } from '../support/model-ids';
-import type { ToolCallRecord } from '../support/tool-call-record';
 
 const { Given, When, Then } = createBdd();
 const filename = 'coding-agent-example.txt';
@@ -97,18 +96,8 @@ When('I ask {string} to implement its plan', async ({ page }, agent: string) => 
   await askAgentToImplement(page, agent);
 });
 
-async function codingCalls(): Promise<ToolCallRecord[]> {
-  const rows = await getPrisma().conversationMessage.findMany({
-    where: { thread: { agentId: DEFAULT_AGENT_ID }, role: 'AGENT' },
-    select: { toolCalls: true },
-    orderBy: { createdAt: 'asc' },
-  });
-  return rows.flatMap(row => Array.isArray(row.toolCalls)
-    ? row.toolCalls as unknown as ToolCallRecord[] : []);
-}
-
 async function assertDelegatedPlanAndEdit(page: Page, expectedAgent?: string) {
-  const calls = await codingCalls();
+  const calls = await storedToolCalls();
   const starts = calls.filter(call => call.tool === 'coding_agent');
   expect(starts).toHaveLength(2);
   expect(JSON.parse(starts[0].input)).toMatchObject({ mode: 'plan', model: 'small', effort: 'low' });
@@ -215,7 +204,7 @@ When('I ask a Claude Code task on the {string} model how it is signed in', async
 });
 
 Then('the coding task is signed in with {string}', async ({}, method: string) => {
-  const statuses = (await codingCalls())
+  const statuses = (await storedToolCalls())
     .filter(call => call.tool === 'coding_agent_status' && call.success)
     .map(call => JSON.parse(call.output));
   expect(statuses).toContainEqual(expect.objectContaining({
@@ -254,13 +243,13 @@ When('I ask for a coding task using {string} on the {string} model', async ({ pa
 });
 
 Then('the coding task asked for the {string} model', async ({}, model: string) => {
-  const starts = (await codingCalls()).filter(call => call.tool === 'coding_agent');
+  const starts = (await storedToolCalls()).filter(call => call.tool === 'coding_agent');
   expect(starts).toHaveLength(1);
   expect(JSON.parse(starts[0].input).model).toBe(model);
 });
 
 Then('the coding task used {string}', async ({ page }, agent: string) => {
-  const calls = await codingCalls();
+  const calls = await storedToolCalls();
   const starts = calls.filter(call => call.tool === 'coding_agent');
   expect(starts).toHaveLength(1);
   expect(JSON.parse(starts[0].input).agent).toBe(agent);
