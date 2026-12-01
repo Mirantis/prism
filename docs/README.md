@@ -82,6 +82,9 @@ What the agent can do.
 - **[Skills](skills.md)** — installable `SKILL.md` capability bundles (the
   agentskills.io standard) the agent uses automatically, from a global directory
   or a repository's own `.claude/skills`.
+- **[Extensions](extensions.md)** — Rust extensions that add slash commands,
+  LLM providers and embedding providers; the **[Extension API](extension-api.md)**
+  describes the interface an extension implements.
 - **[Plugins](plugins.md)** — installable folders (the agent-plugins.org
   standard) that bundle skills together with the MCP tool servers they need.
 - **[Tools](tools.md)** — everything the agent can call: memory, self-management,

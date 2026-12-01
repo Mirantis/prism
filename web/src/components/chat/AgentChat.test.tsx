@@ -80,9 +80,11 @@ vi.mock('@/api/computer', () => ({
   }),
 }));
 
-const { mockGetThread, mockLatestThread } = vi.hoisted(() => ({
+const { mockGetThread, mockLatestThread, mockListExtensionCommands, mockRunExtensionCommand } = vi.hoisted(() => ({
   mockGetThread: vi.fn(),
   mockLatestThread: vi.fn(),
+  mockListExtensionCommands: vi.fn(),
+  mockRunExtensionCommand: vi.fn(),
 }));
 vi.mock('@/api/runtime-client', () => ({
   runtimeApi: {
@@ -90,6 +92,8 @@ vi.mock('@/api/runtime-client', () => ({
     getOrCreateLatestThread: mockLatestThread,
     uploadAttachment: vi.fn(),
     deleteAttachment: vi.fn(),
+    listExtensionCommands: mockListExtensionCommands,
+    runExtensionCommand: mockRunExtensionCommand,
   },
   webSocketUrl: () => 'ws://test/api/ws',
 }));
@@ -208,6 +212,7 @@ describe('AgentChat', () => {
     FakeWebSocket.instances = [];
     vi.stubGlobal('WebSocket', FakeWebSocket);
     mockGetThread.mockResolvedValue({ id: 't1', messages: [] });
+    mockListExtensionCommands.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -284,6 +289,85 @@ describe('AgentChat', () => {
     // The stored copy has the runtime's clock, and takes its place by it.
     event('message', { ...msg(sent.id, 't1', '2026-09-27T10:01:30.000Z'), role: 'USER', content: 'hello' });
     await waitFor(() => expect(rows()).toEqual(['a:t1', 'b:t1', `${sent.id}:t1`, 'c:t1']));
+  });
+
+  describe('a slash command the registry does not know yet', () => {
+    const hello = { name: 'hello', description: 'Greets someone', argumentHint: '<name>', extensionId: 'hello-command' };
+    const composer = () => screen.getByTestId('composer') as HTMLInputElement;
+    const submit = (line: string) => {
+      fireEvent.change(composer(), { target: { value: line } });
+      fireEvent.click(screen.getByTestId('send'));
+    };
+
+    it('waits for the extension commands and runs the one that has its name', async () => {
+      await renderChat();
+      await waitFor(() => expect(mockListExtensionCommands).toHaveBeenCalledTimes(1));
+      mockListExtensionCommands.mockResolvedValue([hello]);
+      mockRunExtensionCommand.mockResolvedValue({ kind: 'reply', text: 'Hello, Ada!' });
+
+      submit('/hello Ada');
+
+      await waitFor(() => expect(screen.getByTestId('texts').textContent).toContain('Hello, Ada!'));
+      expect(mockRunExtensionCommand).toHaveBeenCalledWith('hello', 'Ada', 't1');
+      expect(sentFrames('send')).toEqual([]);
+      expect(composer().value).toBe('');
+    });
+
+    it('sends the line as chat when no command has its name', async () => {
+      await renderChat();
+      submit('/etc/hosts is broken');
+
+      await waitFor(() => expect(sentFrames('send')).toHaveLength(1));
+      expect(sentFrames('send')[0]!.payload.message).toMatchObject({ content: '/etc/hosts is broken' });
+      expect(mockListExtensionCommands).toHaveBeenCalledTimes(2);
+    });
+
+    it('runs a line once when it is submitted again during the lookup', async () => {
+      await renderChat();
+      await waitFor(() => expect(mockListExtensionCommands).toHaveBeenCalledTimes(1));
+      let answer: (commands: (typeof hello)[]) => void = () => {};
+      mockListExtensionCommands.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      mockRunExtensionCommand.mockResolvedValue({ kind: 'reply', text: 'Hello, Ada!' });
+
+      submit('/hello Ada');
+      fireEvent.click(screen.getByTestId('send'));
+      await act(async () => answer([hello]));
+
+      await waitFor(() => expect(screen.getByTestId('texts').textContent).toContain('Hello, Ada!'));
+      expect(mockRunExtensionCommand).toHaveBeenCalledTimes(1);
+      expect(sentFrames('send')).toEqual([]);
+    });
+
+    it('sends a line once when it is submitted again during the lookup', async () => {
+      await renderChat();
+      await waitFor(() => expect(mockListExtensionCommands).toHaveBeenCalledTimes(1));
+      let answer: (commands: (typeof hello)[]) => void = () => {};
+      mockListExtensionCommands.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+
+      submit('/etc/hosts is broken');
+      fireEvent.click(screen.getByTestId('send'));
+      await act(async () => answer([]));
+
+      await waitFor(() => expect(sentFrames('send')).toHaveLength(1));
+      expect(composer().value).toBe('');
+    });
+
+    it('keeps the draft and says why when the commands cannot be loaded', async () => {
+      await renderChat();
+      await waitFor(() => expect(mockListExtensionCommands).toHaveBeenCalledTimes(1));
+      mockListExtensionCommands.mockRejectedValue(new Error('runtime unreachable'));
+
+      submit('/hello Ada');
+
+      await waitFor(() =>
+        expect(screen.getByTestId('texts').textContent).toContain(
+          'Could not load the extension commands: runtime unreachable',
+        ),
+      );
+      expect(composer().value).toBe('/hello Ada');
+      expect(sentFrames('send')).toEqual([]);
+      expect(mockRunExtensionCommand).not.toHaveBeenCalled();
+    });
   });
 
   it('shows STOP while the thread on screen is queued or running, and stops it', async () => {

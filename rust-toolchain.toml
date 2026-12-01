@@ -1,5 +1,7 @@
 # The one Rust toolchain for CI, the release archives and local builds. The image's
 # builder stage (`Dockerfile`, `FROM rust:…`) names the same version.
+# `wasm32-wasip2` builds the extensions under `extensions/`.
 [toolchain]
 channel = "1.94.0"
 components = ["rustfmt", "clippy"]
+targets = ["wasm32-wasip2"]

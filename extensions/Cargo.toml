@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["sdk", "examples/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+authors = ["Prism Authors"]
+license = "Apache-2.0"
+repository = "https://github.com/Mirantis/prism"
+
+[workspace.dependencies]
+prism-extension = { path = "sdk" }
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wit-bindgen = "0.63"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

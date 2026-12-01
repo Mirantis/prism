@@ -90,16 +90,18 @@ pub fn docker_base_env(base: Option<&ProcessEnv>) -> ProcessEnv {
         Some(base) => base.clone(),
         None => process_env(),
     };
-    for key in HOST_PROCESS_VARS.iter().chain(RUNTIME_SERVER_VARS) {
-        env.shift_remove(*key);
-    }
-    let prefixes = runtime_secret_prefixes();
-    env.retain(|key, _| {
-        !prefixes
+    env.retain(|key, _| !is_kept_out(key));
+    env
+}
+
+/// Whether the container never receives the variable `key`: the host's, the
+/// server's or one of the runtime's secret families.
+pub fn is_kept_out(key: &str) -> bool {
+    HOST_PROCESS_VARS.contains(&key)
+        || RUNTIME_SERVER_VARS.contains(&key)
+        || runtime_secret_prefixes()
             .iter()
             .any(|prefix| key.starts_with(prefix.as_str()))
-    });
-    env
 }
 
 #[cfg(test)]

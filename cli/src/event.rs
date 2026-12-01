@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicU64;
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::api::{ApiClient, Goal, LlmProviderStatus};
+use crate::api::{ApiClient, ExtensionCommand, Goal, LlmProviderStatus};
 use crate::images::bitmap::Bitmap;
 use crate::panels::PanelMsg;
 use crate::protocol::{AttachmentMeta, ContextUsage, TuiMessage};
@@ -19,6 +19,7 @@ pub enum PanelId {
     Schedules,
     Config,
     Webhooks,
+    Extensions,
 }
 
 /// The conversation the session opened at launch.
@@ -48,6 +49,13 @@ pub enum AppEvent {
     /// Send a message to the agent, as the user.
     SendMessage(String),
     OpenPanel(PanelId),
+    /// The commands of the loaded, enabled extensions, read when the command popup opens.
+    ExtensionCommands(Vec<ExtensionCommand>),
+    /// The extension commands read for a submitted slash draft no command matched, or why they could not be read.
+    SlashDiscovered {
+        draft: String,
+        commands: Result<Vec<ExtensionCommand>, String>,
+    },
     Stage(AttachmentMeta),
     ClearStaged,
     Shutdown,

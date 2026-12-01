@@ -13,6 +13,7 @@ WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
 
 COPY prisma/sqlite/migrations ./prisma/sqlite/migrations
+COPY extensions/wit ./extensions/wit
 COPY backend ./backend
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
@@ -196,6 +197,8 @@ RUN --mount=type=secret,id=github_token,required=false \
     --mount=type=cache,target=/root/.cache/mise \
     export MISE_INSTALL_PATH=/usr/local/bin/mise MISE_DATA_DIR=/usr/local/share/mise \
       MISE_CACHE_DIR=/root/.cache/mise; \
+    # A tool's release attestation comes from the GitHub API, which now and then
+    # answers with something that is not a bundle; the install is retried for it.
     GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)"; \
     export GITHUB_TOKEN MISE_GITHUB_TOKEN="$GITHUB_TOKEN" AQUA_GITHUB_TOKEN="$GITHUB_TOKEN"; \
     # Never compile Python from source: when a CPython patch release has no
@@ -207,7 +210,8 @@ RUN --mount=type=secret,id=github_token,required=false \
     # re-floating to `python@3.13` safe.
     export MISE_PYTHON_COMPILE=false; \
     curl -fsSL https://mise.jdx.dev/install.sh | MISE_VERSION=${MISE_VERSION} sh \
- && mise use --pin --path /etc/mise/config.toml \
+ && for attempt in 1 2 3; do \
+      mise use --pin --path /etc/mise/config.toml \
         awscli@latest \
         # kubectl is pinned to an exact patch, not @latest and not a minor:
         # kubernetes publishes no GitHub releases, so aqua resolves @latest by
@@ -225,7 +229,11 @@ RUN --mount=type=secret,id=github_token,required=false \
         # Re-float to python@3.13 once a fixed patch release or python-build
         # definition ships.
         python@3.13.14 \
-        pandoc@latest
+        pandoc@latest \
+      && exit 0; \
+      [ "$attempt" -eq 3 ] && exit 1; \
+      sleep 10; \
+    done
 ENV PATH="/home/node/.local/share/mise/shims:/home/node/.local/bin:/usr/local/share/mise/shims:${PATH}"
 
 # Baked document-skills pip set — a separate layer AFTER the mise tool install

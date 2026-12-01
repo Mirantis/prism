@@ -56,7 +56,7 @@ The main conversation surface.
   run. The web supports
   `/help`, **`/skills`** (list installed [skills](skills.md), or `/skills run
   <name>`), **`/plugins`** (list installed [plugins](plugins.md) and what each
-  contributes), **`/goal`** (set or manage a background goal — `/goal
+  contributes), the commands of enabled [extensions](extensions.md), **`/goal`** (set or manage a background goal — `/goal
   <objective>`, `status`, `list`, `pause`, `resume`, `stop`), **`/compact`**
   (summarize older history to free up context — see
   **[Compaction](compaction.md)**), and **`/update`** (install a newer Prism
@@ -329,6 +329,11 @@ through something. Work continues when you leave the page. The page also lists
 the computers of yours that Prism can use, and whether each one is connected.
 
 See **[The agent's computer](computer.md)**.
+
+## Extensions
+
+Install, turn on or off and remove [extensions](extensions.md), and see what each
+one provides and why one did not load.
 
 ## Activity
 

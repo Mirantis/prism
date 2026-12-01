@@ -296,6 +296,9 @@ pub struct AgentPaths {
     /// A plugin's MCP server keeps its own data under `<plugin_data_dir>/<plugin id>`.
     pub plugin_data_dir: String,
     pub tool_output_dir: String,
+    /// Prism Extensions under development: the runtime loads each `.wasm` here and
+    /// reloads it when it changes.
+    pub extensions_dev_dir: String,
     /// `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, which the coding agents are told.
     pub claude_home: String,
     pub codex_home: String,

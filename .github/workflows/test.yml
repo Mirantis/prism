@@ -87,9 +87,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             backend/target
-          key: test-backend-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'backend/Cargo.lock') }}-${{ github.sha }}
+            extensions/target
+          key: test-backend-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'backend/Cargo.lock', 'extensions/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            test-backend-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'backend/Cargo.lock') }}-
+            test-backend-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'backend/Cargo.lock', 'extensions/Cargo.lock') }}-
 
       # The Prisma CLI interop tests run `prisma migrate deploy` against what the
       # runtime's migrator wrote, so Node and the workspace's packages are here too.
@@ -101,6 +102,18 @@ jobs:
 
       - if: runner.os != 'Windows'
         run: npm install -g npm@11.12.1 && npm ci
+
+      # The backend tests load the example extensions that this builds.
+      - name: Build the example extensions
+        if: runner.os != 'Windows'
+        working-directory: extensions
+        run: cargo build --release --locked
+
+      - name: Test the extension SDK
+        if: runner.os == 'Linux'
+        working-directory: extensions
+        run: |
+          cargo test --locked --workspace --target "$(rustc -vV | sed -n 's/^host: //p')"
 
       - name: Run tests
         if: runner.os != 'Windows'
@@ -123,4 +136,5 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             backend/target
+            extensions/target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}

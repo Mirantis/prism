@@ -1,7 +1,8 @@
 //! Task Notification Service
 //!
-//! Owns the runtime's report that a coding task the agent started in a
-//! conversation has ended. The report is stored in that conversation as a hidden
+//! Owns the runtime's report about work started in a conversation: a coding task or
+//! a monitor the agent started, or the request an extension returned for a command
+//! the person ran. The report is stored in that conversation as a hidden
 //! message under the task's id, and is then answered like any message there: a
 //! turn running on the thread reads it at its next step, and otherwise a turn of
 //! its own starts. The agent therefore ends its turn after it starts a task, and

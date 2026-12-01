@@ -11,12 +11,13 @@
 use std::sync::Arc;
 
 use crate::ai::LanguageModel;
-use crate::config::CONFIG;
+
 use crate::lib::llm_providers::create_provider::create_provider;
 use crate::lib::llm_providers::llm_provider::{
     ClassificationSamplingParams, LlmProvider, ProviderOptionsFragment, merge_provider_options,
     provider_options,
 };
+use crate::lib::provider_selection::classification_model_id;
 
 /// The sampling params a gate sends when the vendor declares none:
 /// `{ temperature: 0 }`.
@@ -75,7 +76,7 @@ pub fn get_gate_request() -> anyhow::Result<GateRequest> {
 /// `get_gate_request` for one provider.
 fn gate_request_of(provider: &LlmProvider) -> anyhow::Result<GateRequest> {
     Ok(GateRequest {
-        model: provider.model(&CONFIG.classification_model_id)?,
+        model: provider.model(&classification_model_id())?,
         provider_options: provider
             .classification_provider_options
             .clone()
@@ -99,7 +100,7 @@ pub fn get_classification_request() -> anyhow::Result<ClassificationRequest> {
 /// `get_classification_request` for one provider.
 fn classification_request_of(provider: &LlmProvider) -> anyhow::Result<ClassificationRequest> {
     Ok(ClassificationRequest {
-        model: provider.model(&CONFIG.classification_model_id)?,
+        model: provider.model(&classification_model_id())?,
         provider_options: merge_provider_options([
             provider.classification_provider_options.as_ref(),
             provider.structured_output_options.as_ref(),
@@ -152,7 +153,7 @@ mod tests {
     #[test]
     fn resolves_the_classification_model_through_the_provider() {
         let request = gate_request_of(&stub()).unwrap();
-        assert_eq!(request.model.model_id(), CONFIG.classification_model_id);
+        assert_eq!(request.model.model_id(), classification_model_id());
     }
 
     #[test]

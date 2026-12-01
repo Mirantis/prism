@@ -4,6 +4,7 @@ import { render, screen, fireEvent, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { useState, type FormEvent } from 'react';
 import ChatInput from './ChatInput';
+import { COMMANDS, withExtensionCommands } from './commands';
 import type { Dictation } from '@/hooks/use-dictation';
 
 const baseProps = {
@@ -17,6 +18,8 @@ const baseProps = {
   onFilesSelected: () => {},
   onRemoveAttachment: () => {},
   contextUsage: null,
+  commands: COMMANDS,
+  onCommandListOpen: () => {},
 };
 
 const usage = {
@@ -223,9 +226,26 @@ describe('ChatInput', () => {
  * Controlled wrapper mirroring AgentChat: it owns `value` so typing/Tab actually
  * update the input, which is what the slash-command popup reacts to.
  */
-function Harness({ onSend = vi.fn() }: { onSend?: (e: FormEvent) => void }) {
+function Harness({
+  onSend = vi.fn(),
+  commands = COMMANDS,
+  onCommandListOpen = () => {},
+}: {
+  onSend?: (e: FormEvent) => void;
+  commands?: typeof COMMANDS;
+  onCommandListOpen?: () => void;
+}) {
   const [value, setValue] = useState('');
-  return <ChatInput {...baseProps} value={value} onChange={setValue} onSend={onSend} />;
+  return (
+    <ChatInput
+      {...baseProps}
+      value={value}
+      onChange={setValue}
+      onSend={onSend}
+      commands={commands}
+      onCommandListOpen={onCommandListOpen}
+    />
+  );
 }
 
 function getTextarea() {
@@ -314,5 +334,35 @@ describe('ChatInput slash-command popup', () => {
     fireEvent.keyDown(ta, { key: 'Enter', shiftKey: true });
     expect(ta.value).toBe('/sk');
     expect(onSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChatInput extension commands', () => {
+  const commands = withExtensionCommands([
+    { name: 'hello', description: 'Greets someone', argumentHint: '<name>', extensionId: 'hello-command' },
+  ]);
+
+  it('lists an extension command next to the built-ins and filters it by prefix', () => {
+    render(<Harness commands={commands} />);
+    fireEvent.change(getTextarea(), { target: { value: '/' } });
+    const popup = screen.getByTestId('command-popup');
+    expect(within(popup).getByText('/help')).toBeInTheDocument();
+    expect(within(popup).getByText('/hello')).toBeInTheDocument();
+
+    fireEvent.change(getTextarea(), { target: { value: '/hel' } });
+    const items = screen.getAllByTestId('command-popup-item');
+    expect(items.map((item) => item.querySelector('span')?.textContent)).toEqual(['/help', '/hello']);
+  });
+
+  it('asks for a fresh command list once each time the popup opens', () => {
+    const onCommandListOpen = vi.fn();
+    render(<Harness onCommandListOpen={onCommandListOpen} />);
+    fireEvent.change(getTextarea(), { target: { value: '/' } });
+    fireEvent.change(getTextarea(), { target: { value: '/he' } });
+    expect(onCommandListOpen).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(getTextarea(), { target: { value: '/help ' } });
+    fireEvent.change(getTextarea(), { target: { value: '/' } });
+    expect(onCommandListOpen).toHaveBeenCalledTimes(2);
   });
 });

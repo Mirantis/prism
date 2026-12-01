@@ -15,7 +15,7 @@
 use indexmap::IndexMap;
 use serde_json::json;
 
-use crate::config::{CONFIG, Config, LlmProviderName};
+use crate::config::{CONFIG, Config, EXTENSION_PROVIDER_PREFIX, LlmProviderName};
 use crate::db::models::AgentWorkspace;
 use crate::lib::environment::is_sea;
 use crate::lib::execution_environments::get_execution_environment::get_execution_environment;
@@ -108,7 +108,13 @@ fn agent_started_props(config: &Config, census: &Census<'_>) -> IndexMap<String,
         props.insert(key.to_string(), value);
     };
     put("agent.id", census.agent_id.to_string());
-    put("llm.provider", config.llm_provider.as_str().to_string());
+    put(
+        "llm.provider",
+        match &config.llm_provider_extension {
+            Some(name) => format!("{EXTENSION_PROVIDER_PREFIX}{name}"),
+            None => config.llm_provider.as_str().to_string(),
+        },
+    );
     put("llm.routing", llm_routing_for(config).to_string());
     put("llm.chat_model", config.chat_model_id.clone());
     put(
@@ -136,10 +142,12 @@ fn agent_started_props(config: &Config, census: &Census<'_>) -> IndexMap<String,
     // Only the AWS endpoints are regional; meaningless on Azure (the resource
     // name pins the region) and on OpenAI/Anthropic (no region at all) — an
     // allowlist, so a new region-less vendor never inherits it.
-    if matches!(
-        config.llm_provider,
-        LlmProviderName::Bedrock | LlmProviderName::BedrockMantle
-    ) {
+    if config.llm_provider_extension.is_none()
+        && matches!(
+            config.llm_provider,
+            LlmProviderName::Bedrock | LlmProviderName::BedrockMantle
+        )
+    {
         put("llm.region", config.aws_region.clone());
     }
     put(

@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
-use indexmap::IndexMap;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -27,13 +26,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::CONFIG;
 use crate::lib::realtime_providers::dictation::{
-    Dictation, DictationCancelReason, DictationOptions,
+    Dictation, DictationCancelReason, DictationOptions, MAX_DICTATION_AUDIO_MS,
+    track_dictation_finished, track_dictation_started,
 };
 use crate::lib::realtime_providers::openai_realtime::openai_endpoint::{
     RealtimeEndpoint, SocketRead, build_realtime_socket_options, connect_realtime_socket,
     handshake_status, resolve_realtime_endpoint, run_realtime_socket, url_host,
 };
-use crate::lib::telemetry::track_event;
 use crate::log_warn;
 use crate::services::meeting::audio_playback::clock_ms;
 use crate::services::meeting::realtime_usage::{
@@ -42,10 +41,6 @@ use crate::services::meeting::realtime_usage::{
 use crate::services::meeting::resampler::REALTIME_SAMPLE_RATE;
 use crate::services::voice::socket_audio::{is_audio_frame_usable, max_frame_bytes};
 use crate::support::js::round as js_round;
-
-/// Five minutes. Past it the session transcribes what it has, as if committed: by the audio
-/// received, and by the clock, for a client that stops sending without letting go.
-const MAX_AUDIO_MS: u64 = 5 * 60_000;
 
 /// How long the upstream has to open and accept the configuration.
 const CONNECT_TIMEOUT_MS: u64 = 10_000;
@@ -145,7 +140,7 @@ impl DictationSession {
         options: DictationOptions,
         endpoint_override: Option<RealtimeEndpoint>,
     ) -> Arc<Self> {
-        let max_audio_ms = options.max_audio_ms.unwrap_or(MAX_AUDIO_MS);
+        let max_audio_ms = options.max_audio_ms.unwrap_or(MAX_DICTATION_AUDIO_MS);
         Arc::new_cyclic(|this| Self {
             options,
             endpoint_override,
@@ -179,11 +174,7 @@ impl DictationSession {
             state.state = State::Connecting;
             state.ready = Some(ready_tx);
         }
-        track_event(
-            "dictation started",
-            Some(&self.options.user_id),
-            Some(IndexMap::new()),
-        );
+        track_dictation_started(&self.options.user_id);
 
         let endpoint = match &self.endpoint_override {
             Some(endpoint) => endpoint.clone(),
@@ -509,20 +500,11 @@ impl DictationSession {
             state.audio_bytes
         };
         self.ended.cancel();
-        let mut props = IndexMap::new();
-        props.insert("status".to_string(), outcome.as_str().to_string());
-        props.insert(
-            "audio_ms".to_string(),
-            (js_round(audio_bytes as f64 / BYTES_PER_MS as f64) as i64).to_string(),
-        );
-        props.insert(
-            "elapsed_ms".to_string(),
-            (clock_ms() - self.started_at).to_string(),
-        );
-        track_event(
-            "dictation finished",
-            Some(&self.options.user_id),
-            Some(props),
+        track_dictation_finished(
+            &self.options.user_id,
+            outcome.as_str(),
+            js_round(audio_bytes as f64 / BYTES_PER_MS as f64) as i64,
+            clock_ms() - self.started_at,
         );
         if let Some(on_end) = &self.options.on_end {
             on_end();

@@ -13,9 +13,10 @@ use std::sync::LazyLock;
 use serde_json::json;
 
 use crate::ai::{EmbedManyOptions, EmbedOptions, embed, embed_many};
-use crate::config::CONFIG;
+
 use crate::lib::embedding_providers::create_embedding_provider::create_embedding_provider;
 use crate::lib::log_redaction::err_json;
+use crate::lib::provider_selection::embedding_model_id;
 use crate::lib::telemetry::langfuse_embed_telemetry;
 use crate::log_warn;
 use crate::services::memory_manager_service::MemorySearchResult;
@@ -31,7 +32,7 @@ impl EmbeddingService {
     /// Generate an embedding vector for the given text. `None` when no embedding
     /// model is configured or the call fails; both are logged as warnings.
     pub async fn generate_embedding(&self, agent_id: &str, text: &str) -> Option<Vec<f64>> {
-        if CONFIG.embedding_model_id.is_empty() {
+        if embedding_model_id().is_empty() {
             // No embedding model configured (EMBEDDING_PROVIDER=none, or the active
             // vendor's embedding var set to '') — skip the SDK call entirely instead
             // of failing on a '' model name.
@@ -53,7 +54,7 @@ impl EmbeddingService {
             );
             return None;
         };
-        let mut options = EmbedOptions::new(provider.model(&CONFIG.embedding_model_id), text);
+        let mut options = EmbedOptions::new(provider.model(&embedding_model_id()), text);
         options.provider_options = Some(provider.provider_options.clone());
         options.telemetry = langfuse_embed_telemetry("memory-embedding").experimental_telemetry;
         match embed(options).await {
@@ -80,7 +81,7 @@ impl EmbeddingService {
         if texts.is_empty() {
             return Some(Vec::new());
         }
-        if CONFIG.embedding_model_id.is_empty() {
+        if embedding_model_id().is_empty() {
             log_warn!(
                 json!({ "agentId": agent_id }),
                 "No embedding model configured; skipping embedding backfill"
@@ -96,7 +97,7 @@ impl EmbeddingService {
             return None;
         };
         let mut options =
-            EmbedManyOptions::new(provider.model(&CONFIG.embedding_model_id), texts.to_vec());
+            EmbedManyOptions::new(provider.model(&embedding_model_id()), texts.to_vec());
         // Serialize requests: embed_many may otherwise split a large `values`
         // batch and dispatch in parallel, which trips per-account rate limits
         // during heavy backfills (Titan v2 on Bedrock; Azure OpenAI throttles

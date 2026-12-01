@@ -108,6 +108,7 @@ impl ExecutionEnvironment for DockerEnvironment {
             plugins_dir: CONTAINER_PATHS.plugins_dir.to_string(),
             plugin_data_dir: CONTAINER_PATHS.plugin_data_dir.to_string(),
             tool_output_dir: CONTAINER_PATHS.tool_output_dir.to_string(),
+            extensions_dev_dir: CONTAINER_PATHS.extensions_dev_dir.to_string(),
             claude_home: CONTAINER_PATHS.claude_home.to_string(),
             codex_home: CONTAINER_PATHS.codex_home.to_string(),
         }
@@ -306,6 +307,7 @@ mod tests {
                 plugins_dir: CONTAINER_PATHS.plugins_dir.to_string(),
                 plugin_data_dir: CONTAINER_PATHS.plugin_data_dir.to_string(),
                 tool_output_dir: CONTAINER_PATHS.tool_output_dir.to_string(),
+                extensions_dev_dir: CONTAINER_PATHS.extensions_dev_dir.to_string(),
                 claude_home: CONTAINER_PATHS.claude_home.to_string(),
                 codex_home: CONTAINER_PATHS.codex_home.to_string(),
             }

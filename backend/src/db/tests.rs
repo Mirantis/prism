@@ -142,6 +142,8 @@ fn loads_every_model_from_the_migrated_schema_and_models_every_column() {
         update_attempts => UpdateAttempt,
         runtime_state => RuntimeState,
         pending_work => PendingWork,
+        extensions => Extension,
+        extension_store_entries => ExtensionStoreEntry,
     );
     modeled.sort();
     let stored = texts(

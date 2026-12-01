@@ -63,7 +63,7 @@
 //! - `POST   /agents`: bootstrap agent
 
 use std::convert::Infallible;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use axum::Router;
 use axum::body::Body;
@@ -112,11 +112,11 @@ use crate::services::attachment_service::{
     ATTACHMENT_SERVICE, AttachmentCategory, AttachmentSource, CreateAttachmentInput,
     classify_media_type, detect_media_type,
 };
-use crate::services::channel_adapter_interface::{ChannelName, is_chat_platform};
+use crate::services::channel_adapter_interface::is_chat_platform;
 use crate::services::compaction_service::{COMPACTION_SERVICE, IdleInput};
 use crate::services::computer::supported::has_computer;
 use crate::services::conversation_engine_service::{
-    CONVERSATION_ENGINE_SERVICE, ChannelLabelFor, ChatInput, ChatMetadata,
+    CONVERSATION_ENGINE_SERVICE, ChatInput, ChatMetadata,
 };
 use crate::services::conversation_search_service::SearchScope;
 use crate::services::conversation_service::{
@@ -134,7 +134,7 @@ use crate::services::plugin_catalog_service::PLUGIN_CATALOG_SERVICE;
 use crate::services::plugin_mcp_config::{McpParseContext, parse_mcp_json};
 use crate::services::plugin_mcp_service::{PLUGIN_MCP_SERVICE, ServerStatusKind};
 use crate::services::skill_catalog_service::{SKILL_CATALOG_SERVICE, SkillSource};
-use crate::services::web_chat_label::web_chat_label;
+use crate::services::web_turn::{resolve_web_thread, start_runtime_turn};
 use crate::services::webhook_receiver_service::WEBHOOK_RECEIVER_SERVICE;
 use crate::services::webhook_service::{
     WEBHOOK_NAME_RE, normalize_webhook_name, to_public_subscription,
@@ -2766,26 +2766,9 @@ async fn run_skill(Path(skill_name): Path<String>, body: JsonBody) -> Response {
         // is viewing when given (ownership-checked), else the latest active thread —
         // same resolution as GET /messages. The workspace root is needed so a repo
         // skill can be found, not just the global ones.
-        let thread_id = match body
-            .field("threadId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-        {
-            Some(requested) => {
-                let owned = CONVERSATION_SERVICE
-                    .get_owned_thread_id(&CONFIG.owner_user_id(), &agent_id, requested)
-                    .await?;
-                match owned {
-                    Some(owned) => owned,
-                    None => return Ok(error_json(404, "Thread not found")),
-                }
-            }
-            None => {
-                CONVERSATION_SERVICE
-                    .get_or_create_latest_thread(&agent_id, &CONFIG.owner_user_id())
-                    .await?
-                    .id
-            }
+        let requested = body.field("threadId").and_then(Value::as_str);
+        let Some(thread_id) = resolve_web_thread(&agent_id, requested).await? else {
+            return Ok(error_json(404, "Thread not found"));
         };
         let workspace_root = CONVERSATION_SERVICE
             .get_thread_workspace_root(&thread_id)
@@ -2802,29 +2785,7 @@ async fn run_skill(Path(skill_name): Path<String>, body: JsonBody) -> Response {
         };
 
         let directive = format!("Use the \"{}\" skill.", entry.name);
-        let channel_label_for: ChannelLabelFor =
-            Arc::new(|thread_id: String| Box::pin(async move { web_chat_label(&thread_id).await }));
-        let input = ChatInput {
-            user_id: CONFIG.owner_user_id(),
-            agent_id: agent_id.clone(),
-            message: directive,
-            runtime_written: true,
-            thread_id: Some(thread_id.clone()),
-            metadata: Some(ChatMetadata {
-                channel: Some(ChannelName::Websocket),
-                ..ChatMetadata::default()
-            }),
-            channel_label_for: Some(channel_label_for),
-            ..ChatInput::default()
-        };
-        tokio::spawn(async move {
-            if let Err(err) = CONVERSATION_ENGINE_SERVICE.chat(input).await {
-                log_error!(
-                    json!({ "err": err_json(&err) }),
-                    "[Management] skill run failed"
-                );
-            }
-        });
+        start_runtime_turn(agent_id, thread_id.clone(), directive, "skill run");
 
         Ok(json(
             202,

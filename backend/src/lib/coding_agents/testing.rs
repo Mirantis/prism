@@ -419,6 +419,7 @@ pub fn fake_paths(root: &str) -> AgentPaths {
         skills_dir: format!("{root}/skills"),
         plugins_dir: format!("{root}/plugins"),
         plugin_data_dir: format!("{root}/plugin-data"),
+        extensions_dev_dir: format!("{root}/extensions-dev"),
         tool_output_dir: format!("{root}/tool-outputs"),
         claude_home: format!("{root}/.claude"),
         codex_home: format!("{root}/.codex"),

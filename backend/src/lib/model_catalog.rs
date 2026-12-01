@@ -334,7 +334,8 @@ pub fn find_catalog_entry(model_id: &str) -> Option<CatalogEntry> {
         return None;
     }
     let catalog = model_catalog();
-    let active = CONFIG.llm_provider.as_str();
+    let active = crate::lib::provider_selection::llm_provider_name();
+    let active = active.as_str();
     let ordered: Vec<_> = catalog
         .get(active)
         .into_iter()

@@ -20,3 +20,6 @@ bench/target
 .claude
 e2e/test-results
 e2e/playwright-report
+
+# Built by cargo in extensions/; the image needs only the WIT file.
+extensions/target

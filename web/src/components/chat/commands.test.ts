@@ -11,6 +11,7 @@ const {
   mockPauseGoal,
   mockResumeGoal,
   mockCompactThread,
+  mockRunExtensionCommand,
 } = vi.hoisted(() => ({
   mockListSkills: vi.fn(),
   mockListPlugins: vi.fn(),
@@ -22,6 +23,7 @@ const {
   mockPauseGoal: vi.fn(),
   mockResumeGoal: vi.fn(),
   mockCompactThread: vi.fn(),
+  mockRunExtensionCommand: vi.fn(),
 }));
 
 vi.mock('@/api/runtime-client', () => ({
@@ -36,6 +38,7 @@ vi.mock('@/api/runtime-client', () => ({
     pauseGoal: mockPauseGoal,
     resumeGoal: mockResumeGoal,
     compactThread: mockCompactThread,
+    runExtensionCommand: mockRunExtensionCommand,
   },
 }));
 
@@ -46,7 +49,9 @@ import {
   filterByPrefix,
   isSlashMode,
   parseCommandLine,
+  withExtensionCommands,
 } from './commands';
+import type { ExtensionCommand } from '@/types';
 
 function cmd(name: string) {
   const found = findExact(name);
@@ -299,5 +304,60 @@ describe('/plugins command', () => {
     mockListPlugins.mockResolvedValue([]);
     const out = await cmd('/plugins').run({ args: [], rawArgs: '' });
     expect(out).toMatch(/no plugins installed/i);
+  });
+});
+
+describe('extension commands', () => {
+  const hello: ExtensionCommand = {
+    name: 'hello',
+    description: 'Greets someone',
+    argumentHint: '<name>',
+    extensionId: 'hello-command',
+  };
+  const commands = withExtensionCommands([hello]);
+
+  function extensionCmd(name: string) {
+    const found = findExact(name, commands);
+    if (!found) throw new Error(`command ${name} not offered`);
+    return found;
+  }
+
+  it('follows the built-ins, with its argument hint in the description', () => {
+    expect(commands.map((c) => c.name)).toEqual([...COMMANDS.map((c) => c.name), '/hello']);
+    expect(extensionCmd('/hello').description).toBe('Greets someone (/hello <name>)');
+    expect(filterByPrefix('/hel', commands).map((c) => c.name)).toEqual(['/help', '/hello']);
+  });
+
+  it('is listed by /help', async () => {
+    const out = await extensionCmd('/help').run({ args: [], rawArgs: '' });
+    expect(out.split('\n')).toEqual(commands.map((c) => `${c.name} — ${c.description}`));
+    expect(out).toContain('/hello — Greets someone (/hello <name>)');
+  });
+
+  it('leaves out one that takes a built-in name', async () => {
+    const clashing = withExtensionCommands([{ ...hello, name: 'help', description: 'Not the built-in' }]);
+    expect(clashing.map((c) => c.name)).toEqual(COMMANDS.map((c) => c.name));
+    const help = findExact('/help', clashing)!;
+    expect(help.description).toBe('List all commands');
+    expect(await help.run({ args: [], rawArgs: '' })).not.toContain('Not the built-in');
+  });
+
+  it('shows the reply the extension answers with, passing the arguments and the thread', async () => {
+    mockRunExtensionCommand.mockResolvedValueOnce({ kind: 'reply', text: 'Hello, Ada!' });
+    const out = await extensionCmd('/hello').run({ args: ['Ada'], rawArgs: 'Ada', threadId: 't1' });
+    expect(mockRunExtensionCommand).toHaveBeenCalledWith('hello', 'Ada', 't1');
+    expect(out).toBe('Hello, Ada!');
+  });
+
+  it('shows nothing for a prompt, whose turn streams over the socket', async () => {
+    mockRunExtensionCommand.mockResolvedValueOnce({ kind: 'prompt', threadId: 't1' });
+    const out = await extensionCmd('/hello').run({ args: [], rawArgs: '', threadId: 't1' });
+    expect(out).toBe('');
+  });
+
+  it('shows the error the runtime answers with', async () => {
+    mockRunExtensionCommand.mockRejectedValueOnce(new ApiError('The extension failed: boom', {}, 422));
+    const out = await extensionCmd('/hello').run({ args: [], rawArgs: '' });
+    expect(out).toBe('The extension failed: boom');
   });
 });

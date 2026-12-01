@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'backend/**'
+      - 'extensions/**'
       - 'rust-toolchain.toml'
       - 'prisma/**'
       - 'prisma.config.ts'
@@ -19,6 +20,7 @@ on:
   pull_request:
     paths:
       - 'backend/**'
+      - 'extensions/**'
       - 'rust-toolchain.toml'
       - 'prisma/**'
       - 'prisma.config.ts'
@@ -65,15 +67,21 @@ jobs:
             ~/.cargo/git
             backend/target
             cli/target
-          key: e2e-backend-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'backend/Cargo.lock', 'cli/Cargo.lock') }}-${{ github.sha }}
+            extensions/target
+          key: e2e-backend-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'backend/Cargo.lock', 'cli/Cargo.lock', 'extensions/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            e2e-backend-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'backend/Cargo.lock', 'cli/Cargo.lock') }}-
+            e2e-backend-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'backend/Cargo.lock', 'cli/Cargo.lock', 'extensions/Cargo.lock') }}-
 
       - name: Build the runtime
         run: cargo build --release --locked --manifest-path backend/Cargo.toml --bin prism-server --features e2e-llm-cache
 
       - name: Build the terminal UI
         run: cargo build --release --locked --manifest-path cli/Cargo.toml --bin prism
+
+      # The extensions scenarios install the example extensions.
+      - name: Build the example extensions
+        run: cargo build --release --locked
+        working-directory: extensions
 
       - if: github.event_name == 'push'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -83,6 +91,7 @@ jobs:
             ~/.cargo/git
             backend/target
             cli/target
+            extensions/target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -96,6 +105,13 @@ jobs:
         with:
           name: prism
           path: cli/target/release/prism
+          if-no-files-found: error
+          retention-days: 3
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: example-extensions
+          path: extensions/target/wasm32-wasip2/release/*.wasm
           if-no-files-found: error
           retention-days: 3
 

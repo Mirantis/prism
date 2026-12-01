@@ -1,9 +1,9 @@
 import type { SlashCommand } from './types';
 
 /**
- * `/help` lists the registry. It reads COMMANDS lazily (via the getter, at
- * run() time — after the array is built) so help can live in its own file
- * without a circular import on the barrel.
+ * `/help` lists the registry it belongs to. It reads the registry through the
+ * getter at run() time, after the array is built, so help can live in its own
+ * file without a circular import on the barrel.
  */
 export function makeHelpCommand(getCommands: () => SlashCommand[]): SlashCommand {
   return {

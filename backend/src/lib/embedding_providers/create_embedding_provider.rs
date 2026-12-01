@@ -21,8 +21,12 @@ use crate::lib::embedding_providers::bedrock_embedding_provider::create_bedrock_
 use crate::lib::embedding_providers::embedding_provider::EmbeddingProvider;
 use crate::lib::embedding_providers::openai_embedding_provider::create_open_ai_embedding_provider;
 use crate::lib::embedding_providers::openrouter_embedding_provider::create_open_router_embedding_provider;
+use crate::services::extensions::embedding_adapter::create_extension_embedding_provider;
 
 pub fn create_embedding_provider() -> Option<EmbeddingProvider> {
+    if let Some(name) = CONFIG.embedding_provider_extension.as_deref() {
+        return Some(create_extension_embedding_provider(name));
+    }
     let (vendor, base_url) = route(&CONFIG)?;
     Some(match vendor {
         EmbeddingProviderName::AzureOpenai => {

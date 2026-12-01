@@ -1,0 +1,14 @@
+[package]
+name = "prism-extension"
+description = "Build Prism Extensions: slash commands, LLM providers and embedding providers as WebAssembly components."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+wit-bindgen.workspace = true

@@ -1,0 +1,175 @@
+//! The slash commands that extensions provide: listed after the built-ins and
+//! run on the runtime.
+
+use super::{Group, SlashCommand, filter_by_prefix, find_exact};
+use crate::api::{ApiClient, CommandRun, ExtensionCommand};
+use crate::ui::command_popup::PopupItem;
+
+impl From<&SlashCommand> for PopupItem {
+    fn from(c: &SlashCommand) -> Self {
+        PopupItem {
+            name: c.name.into(),
+            description: c.description.into(),
+            args: c.args.into(),
+            group: Some(c.group.title()),
+        }
+    }
+}
+
+/// The built-ins that start with `prefix`, then the extension commands that do.
+/// An extension command with a built-in's name is left out.
+pub fn list_commands(prefix: &str, extensions: &[ExtensionCommand]) -> Vec<PopupItem> {
+    let mut listed: Vec<PopupItem> = filter_by_prefix(prefix)
+        .into_iter()
+        .map(PopupItem::from)
+        .collect();
+    if !prefix.starts_with('/') {
+        return listed;
+    }
+    listed.extend(
+        extensions
+            .iter()
+            .map(|e| (format!("/{}", e.name), e))
+            .filter(|(name, _)| name.starts_with(prefix) && find_exact(name).is_none())
+            .map(|(name, e)| PopupItem {
+                name,
+                description: e.description.clone(),
+                args: e.argument_hint.clone().unwrap_or_default(),
+                group: Some(Group::Extensions.title()),
+            }),
+    );
+    listed
+}
+
+/// The extension command `head` names, unless a built-in has that name.
+pub fn find_extension<'a>(
+    head: &str,
+    extensions: &'a [ExtensionCommand],
+) -> Option<&'a ExtensionCommand> {
+    if find_exact(head).is_some() {
+        return None;
+    }
+    let name = head.strip_prefix('/')?;
+    extensions.iter().find(|e| e.name == name)
+}
+
+/// Where a submitted `/name …` draft that names no built-in goes.
+#[derive(Debug, PartialEq)]
+pub enum SlashTarget<'a> {
+    Extension(&'a ExtensionCommand),
+    /// Read the extension commands again before deciding.
+    Discover,
+    Chat,
+}
+
+/// Resolve `head` against the extension commands. Only a list read after the
+/// draft was submitted (`discovered`) can send an unknown name to the chat.
+pub fn resolve_slash<'a>(
+    head: &str,
+    extensions: &'a [ExtensionCommand],
+    discovered: bool,
+) -> SlashTarget<'a> {
+    if let Some(command) = find_extension(head, extensions) {
+        return SlashTarget::Extension(command);
+    }
+    if discovered {
+        SlashTarget::Chat
+    } else {
+        SlashTarget::Discover
+    }
+}
+
+/// Run an extension command and return the line the chat shows: the reply, an
+/// error, or nothing for a turn, which streams over the chat socket.
+pub async fn run_extension(
+    api: &ApiClient,
+    name: &str,
+    arguments: &str,
+    thread_id: Option<&str>,
+) -> String {
+    match api.run_extension_command(name, arguments, thread_id).await {
+        Ok(CommandRun::Reply(text)) => text,
+        Ok(CommandRun::Prompt) => String::new(),
+        Err(e) => e.detail_or_message(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::COMMANDS;
+
+    fn command(name: &str) -> ExtensionCommand {
+        ExtensionCommand {
+            name: name.into(),
+            description: format!("{name} from an extension"),
+            argument_hint: Some("<name>".into()),
+        }
+    }
+
+    #[test]
+    fn lists_extension_commands_after_the_built_ins() {
+        let extensions = [command("hello"), command("hello-agent")];
+        let names: Vec<String> = list_commands("/he", &extensions)
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "/heartbeat",
+                "/heartbeat-model",
+                "/help",
+                "/hello",
+                "/hello-agent"
+            ]
+        );
+        let all = list_commands("/", &extensions);
+        assert_eq!(all.len(), COMMANDS.len() + 2);
+        let hello = all.iter().find(|c| c.name == "/hello").unwrap();
+        assert_eq!(hello.group, Some("Extensions"));
+        assert_eq!(hello.args, "<name>");
+    }
+
+    #[test]
+    fn an_unknown_name_waits_for_discovery_before_it_goes_to_the_chat() {
+        let stale: [ExtensionCommand; 0] = [];
+        assert_eq!(
+            resolve_slash("/hello", &stale, false),
+            SlashTarget::Discover
+        );
+        let discovered = [command("hello")];
+        assert_eq!(
+            resolve_slash("/hello", &discovered, true),
+            SlashTarget::Extension(&discovered[0])
+        );
+        assert_eq!(
+            resolve_slash("/hello", &discovered, false),
+            SlashTarget::Extension(&discovered[0])
+        );
+        assert_eq!(
+            resolve_slash("/tmp/notes", &discovered, false),
+            SlashTarget::Discover
+        );
+        assert_eq!(
+            resolve_slash("/tmp/notes", &discovered, true),
+            SlashTarget::Chat
+        );
+    }
+
+    #[test]
+    fn leaves_out_an_extension_command_named_like_a_built_in() {
+        let extensions = [command("help"), command("hello")];
+        let listed = list_commands("/hel", &extensions);
+        let names: Vec<&str> = listed.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["/help", "/hello"]);
+        assert_eq!(listed[0].group, Some("App"));
+        assert!(find_extension("/help", &extensions).is_none());
+        assert_eq!(
+            find_extension("/hello", &extensions).map(|e| e.name.as_str()),
+            Some("hello")
+        );
+        assert!(find_extension("/nope", &extensions).is_none());
+        assert!(list_commands("hel", &extensions).is_empty());
+    }
+}

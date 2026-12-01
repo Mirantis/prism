@@ -1,0 +1,495 @@
+/// The interface between Prism and a Prism Extension.
+///
+/// An extension is one WebAssembly component (WASI 0.2) that targets the
+/// `extension` world. `docs/extension-api.md` describes each call, its limits
+/// and its errors.
+package prism:extension@1.0.0;
+
+/// Types that more than one interface uses.
+interface types {
+    /// What kind of failure an extension reports.
+    enum error-code {
+        /// The request is not valid for this extension.
+        invalid-input,
+        /// The remote service refused the credentials.
+        unauthorized,
+        /// The remote service asks the caller to slow down.
+        rate-limited,
+        /// The remote service or a resource is not available.
+        unavailable,
+        /// Any other failure.
+        internal,
+    }
+
+    /// A failure. Prism shows `message` to the user or writes it to the log.
+    record error {
+        code: error-code,
+        message: string,
+    }
+}
+
+/// Writes to the Prism log under the extension's id.
+interface log {
+    enum level {
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    write: func(level: level, message: string);
+}
+
+/// A key-value store that belongs to one extension. It is kept in the
+/// Prism database, survives a restart and is removed with the extension.
+interface store {
+    /// The value of `key`, or none.
+    get: func(key: string) -> option<list<u8>>;
+
+    /// Sets `key` to `value`. Fails when the store is over its size limit.
+    set: func(key: string, value: list<u8>) -> result<_, string>;
+
+    /// Removes `key`. Removing a missing key is not an error.
+    delete: func(key: string);
+
+    /// The keys that start with `prefix`, in byte order.
+    keys: func(prefix: string) -> list<string>;
+}
+
+/// Outbound HTTP. A request may go only to a host that the extension's
+/// details list.
+interface http {
+    record header {
+        name: string,
+        value: string,
+    }
+
+    record request {
+        /// `GET`, `POST`, `PUT`, `PATCH` or `DELETE`.
+        method: string,
+        /// An absolute `http` or `https` URL.
+        url: string,
+        headers: list<header>,
+        body: option<list<u8>>,
+        /// Time limit for the whole request, in milliseconds. Prism applies
+        /// its own limit when this is none.
+        timeout-ms: option<u32>,
+    }
+
+    /// A response whose body arrives in chunks.
+    resource response {
+        status: func() -> u16;
+        headers: func() -> list<header>;
+        /// The next chunk of the body, or none at its end.
+        read: func() -> result<option<list<u8>>, string>;
+    }
+
+    /// Sends `request` and returns when the response headers arrive.
+    send: func(request: request) -> result<response, string>;
+}
+
+/// Outbound WebSocket connections. A connection may go only to a host that
+/// the extension's details list.
+interface websocket {
+    use http.{header};
+
+    variant message {
+        text(string),
+        binary(list<u8>),
+    }
+
+    /// An open connection.
+    resource connection {
+        send: func(message: message) -> result<_, string>;
+        /// The next message, waiting at most `timeout-ms`. None when no
+        /// message arrived in that time. An error when the connection closed.
+        receive: func(timeout-ms: u32) -> result<option<message>, string>;
+        close: func();
+    }
+
+    /// Opens a `ws` or `wss` connection, with `headers` on the handshake.
+    connect: func(url: string, headers: list<header>) -> result<connection, string>;
+}
+
+/// Slash commands in the web UI and the terminal UI.
+interface commands {
+    use types.{error};
+
+    record command {
+        /// The name without the slash: lowercase letters, digits and
+        /// hyphens, starting with a letter, at most 32 characters.
+        name: string,
+        /// One line that the command list shows.
+        description: string,
+        /// A hint for the arguments, such as `<city>`.
+        argument-hint: option<string>,
+    }
+
+    record invocation {
+        /// The command's name, without the slash.
+        name: string,
+        /// Everything after the command name, trimmed.
+        arguments: string,
+        /// The conversation the user ran the command in.
+        conversation-id: string,
+    }
+
+    variant outcome {
+        /// Text that the user sees. The model does not see it.
+        reply(string),
+        /// A message that Prism sends to the agent in the conversation.
+        prompt(string),
+    }
+
+    /// The commands this extension provides. Prism calls it once per load.
+    %list: func() -> list<command>;
+
+    /// Runs one command.
+    run: func(invocation: invocation) -> result<outcome, error>;
+}
+
+/// LLM providers that `LLM_PROVIDER` can select.
+interface llm {
+    use types.{error};
+
+    record provider {
+        /// The name that `LLM_PROVIDER` uses: lowercase letters, digits and
+        /// hyphens.
+        name: string,
+        /// The model ids this provider serves.
+        models: list<string>,
+        /// The model for chat turns.
+        default-model: string,
+        /// The model for short classification calls.
+        classification-model: string,
+    }
+
+    enum role {
+        system,
+        user,
+        assistant,
+        tool,
+    }
+
+    record file {
+        /// A media type such as `image/png` or `application/pdf`.
+        media-type: string,
+        data: list<u8>,
+    }
+
+    record tool-call {
+        id: string,
+        name: string,
+        /// The arguments as a JSON object.
+        arguments: string,
+    }
+
+    record tool-result {
+        /// The id of the tool call this result answers.
+        call-id: string,
+        name: string,
+        /// The result as text, or as JSON when `is-json` is true.
+        output: string,
+        is-json: bool,
+        is-error: bool,
+    }
+
+    variant part {
+        text(string),
+        file(file),
+        reasoning(string),
+        tool-call(tool-call),
+        tool-result(tool-result),
+    }
+
+    record message {
+        role: role,
+        parts: list<part>,
+    }
+
+    record tool {
+        name: string,
+        description: string,
+        /// The parameters as a JSON Schema object.
+        parameters: string,
+    }
+
+    variant tool-choice {
+        auto,
+        none,
+        required,
+        /// The model must call the tool with this name.
+        named(string),
+    }
+
+    record json-format {
+        /// A JSON Schema that the reply must match.
+        schema: option<string>,
+        name: option<string>,
+        description: option<string>,
+    }
+
+    variant response-format {
+        text,
+        json(json-format),
+    }
+
+    enum reasoning-effort {
+        none,
+        minimal,
+        low,
+        medium,
+        high,
+    }
+
+    record chat-request {
+        /// The provider's name, from `providers`.
+        provider: string,
+        model: string,
+        messages: list<message>,
+        tools: list<tool>,
+        tool-choice: tool-choice,
+        response-format: response-format,
+        max-output-tokens: option<u32>,
+        temperature: option<f64>,
+        top-p: option<f64>,
+        stop-sequences: list<string>,
+        reasoning: option<reasoning-effort>,
+    }
+
+    record usage {
+        input-tokens: u32,
+        output-tokens: u32,
+        /// Input tokens read from the provider's prompt cache.
+        cache-read-tokens: u32,
+        /// Input tokens written to the provider's prompt cache.
+        cache-write-tokens: u32,
+        reasoning-tokens: u32,
+    }
+
+    enum finish-reason {
+        stop,
+        length,
+        tool-calls,
+        content-filter,
+        error,
+        other,
+    }
+
+    record finish {
+        reason: finish-reason,
+        usage: usage,
+    }
+
+    variant chat-event {
+        text-delta(string),
+        reasoning-delta(string),
+        /// A complete tool call.
+        tool-call(tool-call),
+        /// The last event of a stream.
+        finish(finish),
+    }
+
+    /// One model call, streamed.
+    resource chat-stream {
+        /// The next event, or none after `finish`.
+        next: func() -> result<option<chat-event>, error>;
+    }
+
+    /// The providers this extension provides. Prism calls it once per load.
+    providers: func() -> list<provider>;
+
+    /// Starts one model call.
+    chat: func(request: chat-request) -> result<chat-stream, error>;
+}
+
+/// Embedding providers that `EMBEDDING_PROVIDER` can select.
+interface embeddings {
+    use types.{error};
+
+    record provider {
+        /// The name that `EMBEDDING_PROVIDER` uses: lowercase letters, digits
+        /// and hyphens.
+        name: string,
+        models: list<string>,
+        default-model: string,
+    }
+
+    record embed-request {
+        provider: string,
+        model: string,
+        inputs: list<string>,
+    }
+
+    record embed-response {
+        /// One vector per input, in input order. Each vector has 1024
+        /// values.
+        vectors: list<list<f32>>,
+        input-tokens: u32,
+    }
+
+    /// The providers this extension provides. Prism calls it once per load.
+    providers: func() -> list<provider>;
+
+    embed: func(request: embed-request) -> result<embed-response, error>;
+}
+
+/// Realtime providers that `REALTIME_PROVIDER` can select: the agent's voice
+/// in voice chat and meetings, and dictation.
+interface realtime {
+    use types.{error};
+
+    record provider {
+        /// The name that `REALTIME_PROVIDER` uses: lowercase letters, digits
+        /// and hyphens.
+        name: string,
+        models: list<string>,
+        default-model: string,
+        /// The voice of a name read as a woman's, or as neither a woman's nor
+        /// a man's.
+        voice: string,
+        /// The voice of a name read as a man's.
+        man-voice: string,
+    }
+
+    /// A function the model may call.
+    record function {
+        name: string,
+        description: string,
+        /// The parameters as a JSON Schema object.
+        parameters: string,
+    }
+
+    record function-call {
+        call-id: string,
+        name: string,
+        /// The arguments as a JSON object.
+        arguments: string,
+    }
+
+    record function-result {
+        /// The id of the call this result answers.
+        call-id: string,
+        output: string,
+    }
+
+    record voice-config {
+        /// The provider's name, from `providers`.
+        provider: string,
+        model: string,
+        voice: string,
+        /// The name the agent answers to.
+        agent-name: string,
+        instructions: string,
+        /// What the session opens knowing: give it to the model once, as a
+        /// user message.
+        opening-context: option<string>,
+        functions: list<function>,
+        /// The rate of the audio in both directions: pcm16 mono samples per
+        /// second.
+        sample-rate: u32,
+    }
+
+    variant voice-input {
+        /// Audio the room hears, pcm16 mono at the config's sample rate.
+        audio(list<u8>),
+        /// The answer to a `function-call` event.
+        function-result(function-result),
+        /// Text for the model to know, without answering it.
+        note(string),
+        /// Answer now, as when the agent greets the room.
+        respond,
+        /// Stop the answer in progress: someone else took the floor.
+        interrupt,
+        /// The functions the model may call now.
+        functions(list<function>),
+    }
+
+    record usage {
+        input-text-tokens: u32,
+        input-audio-tokens: u32,
+        /// Input tokens read from the provider's cache.
+        cached-text-tokens: u32,
+        cached-audio-tokens: u32,
+        output-text-tokens: u32,
+        output-audio-tokens: u32,
+    }
+
+    variant voice-event {
+        /// Speech to play, pcm16 mono at the config's sample rate.
+        audio(list<u8>),
+        /// Prism runs the function and sends a `function-result` input.
+        function-call(function-call),
+        /// A person started speaking. Prism stops the speech it has queued.
+        speech-started,
+        /// The model finished one answer.
+        response-done(usage),
+    }
+
+    /// One call's voice. Prism sends input and polls for events; it closes
+    /// the session by dropping it.
+    resource voice-session {
+        send: func(input: voice-input) -> result<_, error>;
+        /// The next event, waiting at most `timeout-ms`. None when no event
+        /// arrived in that time.
+        next: func(timeout-ms: u32) -> result<option<voice-event>, error>;
+    }
+
+    record dictation-config {
+        provider: string,
+        model: string,
+        /// The rate of the audio: pcm16 mono samples per second.
+        sample-rate: u32,
+    }
+
+    variant dictation-input {
+        /// Audio from the user's microphone, pcm16 mono.
+        audio(list<u8>),
+        /// The user let go: transcribe what was sent.
+        commit,
+    }
+
+    record dictation-result {
+        /// The whole transcript. Empty when the recording had no speech in it.
+        text: string,
+        /// What the transcription used, when the provider reports it.
+        usage: option<usage>,
+    }
+
+    variant dictation-event {
+        /// More of the transcript.
+        delta(string),
+        /// The transcript, and the last event.
+        %result(dictation-result),
+    }
+
+    /// One dictation. Prism closes it by dropping it.
+    resource dictation-session {
+        send: func(input: dictation-input) -> result<_, error>;
+        /// The next event, waiting at most `timeout-ms`. None when no event
+        /// arrived in that time.
+        next: func(timeout-ms: u32) -> result<option<dictation-event>, error>;
+    }
+
+    /// The providers this extension provides. Prism calls it once per load.
+    providers: func() -> list<provider>;
+
+    open-voice: func(config: voice-config) -> result<voice-session, error>;
+
+    open-dictation: func(config: dictation-config) -> result<dictation-session, error>;
+}
+
+/// What an extension imports and exports. An extension that provides no
+/// commands, LLM, embedding or realtime providers returns an empty list from
+/// that interface's `list` or `providers`.
+world extension {
+    import log;
+    import store;
+    import http;
+    import websocket;
+
+    export commands;
+    export llm;
+    export embeddings;
+    export realtime;
+}

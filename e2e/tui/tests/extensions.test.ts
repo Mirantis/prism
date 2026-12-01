@@ -1,0 +1,118 @@
+/**
+ * Extensions through the `prism` binary: `prism extension install`, `list` and
+ * `uninstall`, the `/extensions` panel, and an extension's slash command run
+ * from the composer.
+ *
+ * The runtime boots with PRISM_DATA_DIR pointed at a temp dir, so the installed
+ * extension stays out of the developer's own data dir. The example extension is
+ * the release build of `extensions/examples/hello-command`.
+ *
+ * Written with @amiceli/vitest-cucumber (features/extensions.feature).
+ */
+
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect } from 'vitest';
+import { loadFeatureFromText, describeFeature } from '@amiceli/vitest-cucumber';
+import { BOOT_FRAME_TIMEOUT_MS, startPrism, KEYS, type TuiSession } from '../harness';
+import { setupRuntime, type RuntimeTestEnv } from '../setup';
+
+const feature = loadFeatureFromText(
+  readFileSync(join(import.meta.dirname, '../features/extensions.feature'), 'utf8'),
+);
+
+const HELLO_WASM = join(
+  import.meta.dirname,
+  '../../../extensions/target/wasm32-wasip2/release/hello_command.wasm',
+);
+
+let env: RuntimeTestEnv;
+let dataDir: string;
+/** The TUI, once a step opens it. */
+let session: TuiSession | null = null;
+/** The last `prism extension …` run. */
+let command: TuiSession | null = null;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function runCli(args: string[]): void {
+  command = startPrism({ env: env.prismEnv, runtime: env.runtime, args });
+}
+
+async function openTui(): Promise<TuiSession> {
+  if (session) return session;
+  session = startPrism({ env: env.prismEnv, runtime: env.runtime });
+  await session.waitForFrame(/Prism/, BOOT_FRAME_TIMEOUT_MS);
+  return session;
+}
+
+/**
+ * Type a command line and submit it. The trailing space closes the slash popup,
+ * so one Enter runs the command; the Enter-completes path is covered by
+ * slash-commands.test.ts.
+ */
+async function dispatch(line: string): Promise<void> {
+  const tui = await openTui();
+  tui.send(line + ' ');
+  await sleep(300);
+  tui.send(KEYS.ENTER);
+}
+
+describeFeature(
+  feature,
+  ({ BeforeAllScenarios, AfterAllScenarios, AfterEachScenario, Scenario, defineSteps }) => {
+    BeforeAllScenarios(async () => {
+      if (!existsSync(HELLO_WASM)) {
+        throw new Error(
+          `${HELLO_WASM} is missing. Build it with \`cargo build --release --target wasm32-wasip2\` in extensions/.`,
+        );
+      }
+      dataDir = mkdtempSync(join(tmpdir(), 'tui-e2e-extensions-'));
+      env = await setupRuntime({ runtimeEnvOverrides: { PRISM_DATA_DIR: dataDir } });
+    });
+    AfterAllScenarios(async () => {
+      await env.cleanup();
+      rmSync(dataDir, { recursive: true, force: true });
+    });
+    AfterEachScenario(async () => {
+      if (session) await session.stop();
+      if (command) await command.stop();
+      session = null;
+      command = null;
+    });
+
+    defineSteps(({ Step }) => {
+      Step('I run {string} with the hello-command example', (_ctx, line: string) => {
+        runCli([...line.split(' ').slice(1), HELLO_WASM]);
+      });
+      Step('I run {string}', async (_ctx, line: string) => {
+        if (line.startsWith('prism ')) {
+          runCli(line.split(' ').slice(1));
+          return;
+        }
+        await dispatch(line);
+      });
+      Step('the command prints {string} and exits {int}', async (_ctx, text: string, code: number) => {
+        await command!.waitForFrame(text, 30_000);
+        expect(await command!.waitForExit(10_000)).toBe(code);
+      });
+      Step('I open the extensions panel', async () => {
+        await dispatch('/extensions');
+      });
+      Step('I close the panel', async () => {
+        session!.send(KEYS.ESC);
+        await sleep(500);
+      });
+      Step('I see {string}', async (_ctx, text: string) => {
+        await session!.waitForFrame(text, 15_000);
+      });
+    });
+
+    Scenario('an extension installed from the command line runs its command in the TUI', () => {
+      // Covered by the shared steps.
+    });
+  },
+);

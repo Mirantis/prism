@@ -43,6 +43,12 @@ to clear.
   (`lib/realtime_providers/`, chosen by `get_realtime_provider.rs` from
   `REALTIME_PROVIDER`). A provider owns its wire protocol and how its model takes
   turns, so a new one is one folder plus one entry in the selector.
+- **Extensions use the same seams.** A Prism Extension (`services/extensions/`,
+  interface `extensions/wit/extension.wit`) adds an LLM, embedding or realtime
+  provider behind the seams above, and slash commands to both clients. A provider
+  setting of `extension:<name>` selects an extension's provider
+  (`lib/provider_selection.rs`). An extension runs only in `prism-server`, one
+  sandboxed instance per call.
 - **Channels stay generic.** A delivery surface is a `ChannelAdapter`
   (`services/channel_adapter_interface.rs`) registered with
   `message_delivery_service`. Behavior that every channel needs belongs in a
@@ -965,6 +971,9 @@ restart resumes it there as a task notification too.
   stored row is not stored again, so a restart in between reports it once.
 - **Read once.** A task stopped with `coding_agent_stop`, or whose result a poll
   handed out or is waiting to, reports nothing. Other runs still poll.
+- **Extension commands.** The request an extension command returns goes through
+  the same service, rendered by `render_extension_command`, so it authorizes
+  nothing the person did not.
 - **Monitors.** In a chat turn the `monitor` tool runs a command
   (`tools/shell/monitor_manager.rs`) whose stdout lines become notifications
   through the same service: lines within 200 ms of the first are one, at most

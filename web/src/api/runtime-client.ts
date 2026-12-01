@@ -32,6 +32,9 @@ import type {
   ModelSelectionPatch,
   SkillSummary,
   PluginSummary,
+  ExtensionCommand,
+  ExtensionCommandResult,
+  ExtensionSummary,
   QuestionCardAnswer,
   QuestionCardBlock,
   GeneratedUiBlock,
@@ -452,6 +455,33 @@ export const runtimeApi = {
   // Plugins (Agent Plugins — agent-plugins.org). Installed once for the
   // container rather than per workspace, so this takes no thread id.
   listPlugins: () => request<PluginSummary[]>('/agents/plugins'),
+
+  // Extensions (WebAssembly components the runtime loads).
+  listExtensions: () => request<ExtensionSummary[]>('/agents/extensions'),
+  /** Installs the file, or updates the installed extension with the same id. */
+  installExtension: (file: File) =>
+    request<ExtensionSummary>('/agents/extensions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/wasm' },
+      body: file,
+    }),
+  /** `access` is the summary's, so the runtime refuses with 409 when the hosts or env changed since. */
+  enableExtension: (id: string, access: string) =>
+    request<ExtensionSummary>(`/agents/extensions/${encodeURIComponent(id)}/enable`, {
+      method: 'POST',
+      body: JSON.stringify({ access }),
+    }),
+  disableExtension: (id: string) =>
+    request<ExtensionSummary>(`/agents/extensions/${encodeURIComponent(id)}/disable`, { method: 'POST' }),
+  uninstallExtension: (id: string) =>
+    request<void>(`/agents/extensions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listExtensionCommands: () => request<ExtensionCommand[]>('/agents/extensions/commands'),
+  /** Without a thread id the runtime uses the latest thread. */
+  runExtensionCommand: (name: string, args: string, threadId?: string) =>
+    request<ExtensionCommandResult>(`/agents/extensions/commands/${encodeURIComponent(name)}/run`, {
+      method: 'POST',
+      body: JSON.stringify(threadId ? { arguments: args, threadId } : { arguments: args }),
+    }),
 
   // Compaction (fold older history into the thread's summary). 202 + WS
   // `compaction` frames carry the progress; 409 when there's nothing to compact.

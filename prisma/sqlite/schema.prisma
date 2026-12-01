@@ -998,3 +998,29 @@ model PendingWork {
   @@id([kind, key])
   @@map("pending_work")
 }
+
+/// An installed Prism Extension's state. The component itself is a file in the
+/// data dir. A row with no `installedAt` holds only the enabled state of a
+/// development extension, whose file is in the development directory.
+model Extension {
+  id             String    @id
+  enabled        Boolean   @default(false)
+  /// The hosts and environment variables the owner allowed when enabling it.
+  approvedAccess String?
+  installedAt    DateTime?
+  updatedAt      DateTime  @updatedAt
+
+  @@map("extensions")
+}
+
+/// One key of an extension's key-value store. Uninstalling the extension
+/// removes its keys.
+model ExtensionStoreEntry {
+  extensionId String
+  key         String
+  value       Bytes
+  updatedAt   DateTime @updatedAt
+
+  @@id([extensionId, key])
+  @@map("extension_store_entries")
+}

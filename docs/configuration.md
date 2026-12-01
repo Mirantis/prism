@@ -11,7 +11,7 @@ The runtime talks to one LLM provider per container, chosen by `LLM_PROVIDER`:
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `LLM_PROVIDER` | LLM platform: `bedrock` (AWS), `azure` (Claude via Microsoft Foundry), `bedrock-mantle` (AWS's second Bedrock inference endpoint), `openai` (the official OpenAI API), `chatgpt` (your ChatGPT subscription via Sign in with ChatGPT), `openrouter`, `anthropic` (the first-party Anthropic API), `litellm` (your own LiteLLM proxy), or `llama-cpp` (a local or self-hosted `llama-server`). Any other value falls back to `bedrock`, and the startup log warns. | `bedrock` |
+| `LLM_PROVIDER` | LLM platform: `bedrock` (AWS), `azure` (Claude via Microsoft Foundry), `bedrock-mantle` (AWS's second Bedrock inference endpoint), `openai` (the official OpenAI API), `chatgpt` (your ChatGPT subscription via Sign in with ChatGPT), `openrouter`, `anthropic` (the first-party Anthropic API), `litellm` (your own LiteLLM proxy), or `llama-cpp` (a local or self-hosted `llama-server`). `extension:<name>` names an [extension](extensions.md)'s LLM provider. | `bedrock` |
 
 The four Claude platforms serve **Claude** through the Anthropic Messages API
 — `azure` mode runs the agent on Claude deployed in [Microsoft Foundry](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-claude)
@@ -644,7 +644,7 @@ separate from `LLM_PROVIDER`:
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `EMBEDDING_PROVIDER` | Embedding platform: `bedrock` (Titan on `bedrock-runtime`), `azure-openai` (a `text-embedding-3` deployment on the Foundry resource), `openai` (the OpenAI API), `openrouter` (openrouter.ai's OpenAI-compatible `/embeddings`), or `none` (embeddings off — memory still works, vector search returns nothing). Unset — or any other value — derives the default from `LLM_PROVIDER`: `bedrock` and `bedrock-mantle` → `bedrock`, `azure` → `azure-openai`, `openai` → `openai`, `openrouter` → `openrouter` (whose embedding model defaults to off), `anthropic` and `chatgpt` → `openai` when `OPENAI_API_KEY` or `NEXUS_API_URL` is set (the gateway holds the key) and `none` otherwise, `litellm` → `none`. | derived |
+| `EMBEDDING_PROVIDER` | Embedding platform: `bedrock` (Titan on `bedrock-runtime`), `azure-openai` (a `text-embedding-3` deployment on the Foundry resource), `openai` (the OpenAI API), `openrouter` (openrouter.ai's OpenAI-compatible `/embeddings`), or `none` (embeddings off — memory still works, vector search returns nothing). Unset derives the default from `LLM_PROVIDER`: `bedrock` and `bedrock-mantle` → `bedrock`, `azure` → `azure-openai`, `openai` → `openai`, `openrouter` → `openrouter` (whose embedding model defaults to off), `anthropic` and `chatgpt` → `openai` when `OPENAI_API_KEY` or `NEXUS_API_URL` is set (the gateway holds the key) and `none` otherwise, `litellm` and an extension's LLM provider → `none`. `extension:<name>` names an [extension](extensions.md)'s embedding provider. | derived |
 
 The embedding model itself still comes from the selected platform's
 `*_EMBEDDING_MODEL_ID` variable above, with the same credentials. With
@@ -787,7 +787,7 @@ once rather than per meeting.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `REALTIME_PROVIDER` | The service that gives the agent its voice in meetings and voice chats, and transcribes dictation: `openai-realtime`, or `openai-live` for GPT-Live, which decides for itself when to speak and runs the agent's tools on `OPENAI_LIVE_BACKEND_MODEL`. Both use the same endpoint and key. Any other value uses the default and logs a warning at startup. | `openai-realtime` |
+| `REALTIME_PROVIDER` | The service that gives the agent its voice in meetings and voice chats, and transcribes dictation: `openai-realtime`, or `openai-live` for GPT-Live, which decides for itself when to speak and runs the agent's tools on `OPENAI_LIVE_BACKEND_MODEL`. Both use the same endpoint and key. `extension:<name>` names an [extension](extensions.md)'s realtime provider. Any other value uses the default and logs a warning at startup. | `openai-realtime` |
 | `OPENAI_API_KEY` | Legacy direct-voice credential fallback. The same key drives chat when `LLM_PROVIDER=openai`, and memory embeddings by default when `LLM_PROVIDER=anthropic` — see [Provider selection](#provider-selection). | — (disabled) |
 | `OPENAI_REALTIME_MODEL` | Realtime model for the agent's voice, in a meeting and in a [voice chat](voice-chat.md). Pinned to a snapshot so a new one cannot change behaviour under you; `gpt-realtime-mini` is materially cheaper. | `gpt-realtime-2.1` |
 | `OPENAI_LIVE_MODEL` | With `REALTIME_PROVIDER=openai-live`, the GPT-Live model for the agent's voice. | `gpt-live-1.1` |

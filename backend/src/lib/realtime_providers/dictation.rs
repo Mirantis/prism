@@ -4,6 +4,28 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use indexmap::IndexMap;
+
+use crate::lib::telemetry::track_event;
+
+/// Five minutes. Past it a dictation transcribes what it has, as if committed: by the
+/// audio received, and by the clock, for a client that stops sending without letting go.
+pub const MAX_DICTATION_AUDIO_MS: u64 = 5 * 60_000;
+
+/// The one emitter of `dictation started`, whichever provider transcribes.
+pub fn track_dictation_started(user_id: &str) {
+    track_event("dictation started", Some(user_id), Some(IndexMap::new()));
+}
+
+/// The one emitter of `dictation finished`: the outcome, the recording's length and the
+/// time since the start.
+pub fn track_dictation_finished(user_id: &str, status: &str, audio_ms: i64, elapsed_ms: i64) {
+    let mut props = IndexMap::new();
+    props.insert("status".to_string(), status.to_string());
+    props.insert("audio_ms".to_string(), audio_ms.to_string());
+    props.insert("elapsed_ms".to_string(), elapsed_ms.to_string());
+    track_event("dictation finished", Some(user_id), Some(props));
+}
 
 /// One dictation. Every method is safe in every state: the client streams from the moment
 /// the user presses, before the upstream has answered, and a cancel ends it wherever it is.
