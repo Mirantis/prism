@@ -379,7 +379,9 @@ the feature is observable in production. Rules:
   covers that activity.
 - **No PII in props** — never include free-text user content (e.g. a goal
   objective, message body, file contents). Emit ids, statuses, counts, and
-  durations (e.g. `goal.turns`, `goal.elapsed_ms`) instead.
+  durations (e.g. `goal.turns`, `goal.elapsed_ms`) instead. `feedback sent` is
+  the one exception: `feedback.text` holds text the person read and agreed to
+  send to the Prism team (`tools/feedback.rs`).
 - Mirror the lifecycle shape of existing features: e.g. goals emit
   `goal started` (creation) and `goal finished` (with `status`, `turns`,
   `elapsed_ms`); cron emits `cron task scheduled` / `cron task executed`.

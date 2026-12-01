@@ -283,6 +283,8 @@ export default defineConfig({
           ? { AWS_SESSION_TOKEN: process.env.AWS_SESSION_TOKEN }
           : {}),
         OTEL_EXPORTER_OTLP_ENDPOINT: process.env.OTEL_EXPORTER_OTLP_ENDPOINT || '',
+        // The e2e collector stands in for the Prism team's, so send_feedback is offered.
+        PRISM_TEAM_OTLP_ENDPOINT: process.env.OTEL_EXPORTER_OTLP_ENDPOINT || '',
         SLACK_BOT_TOKEN: process.env.SLACK_E2E_BOT_TOKEN || '',
         SLACK_APP_TOKEN: process.env.SLACK_APP_TOKEN || '',
         SLACK_EXPECTED_APP_ID: process.env.SLACK_E2E_EXPECTED_APP_ID || '',

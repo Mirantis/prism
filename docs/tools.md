@@ -48,8 +48,9 @@ pressed. The terminal UI and Teams show the same content as text.
 
 **Send feedback** — tell the agent that something is missing or does not work, or
 ask it to send feedback. It shows you the text first and sends it to the Prism team
-only after you agree. The team does not reply in the conversation. The tool needs
-OpenTelemetry export, and `FEEDBACK_TOOL=off` removes it (see
+only after you agree. The team does not reply in the conversation. The tool is
+offered only while OpenTelemetry export goes to the Mirantis collector that the
+published container image uses, and `FEEDBACK_TOOL=off` removes it (see
 [Configuration](configuration.md#observability)).
 
 ## Memory

@@ -49,6 +49,7 @@ const EXPORT_TIMEOUT: Duration = Duration::from_secs(10);
 struct Pipeline {
     provider: SdkLoggerProvider,
     logger: SdkLogger,
+    exports: Arc<ExportCounts>,
 }
 
 /// Set by [`init_telemetry`]; `None` while telemetry is off and after shutdown.
@@ -56,31 +57,37 @@ static PIPELINE: LazyLock<parking_lot::RwLock<Option<Arc<Pipeline>>>> =
     LazyLock::new(|| parking_lot::RwLock::new(None));
 
 /// The batch processor reports no export result to its caller, so the exporter
-/// counts them for [`flush_telemetry`].
-static EXPORTS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
-static FAILED_EXPORTS: AtomicUsize = AtomicUsize::new(0);
+/// counts the exports running and the exports that failed.
+#[derive(Debug, Default)]
+struct ExportCounts {
+    in_flight: AtomicUsize,
+    failed: AtomicUsize,
+}
 
-/// The OTLP exporter, counting the exports running and the exports that failed.
+/// The OTLP exporter, counting its exports in the pipeline's [`ExportCounts`].
 #[derive(Debug)]
-struct CountingExporter<E>(E);
+struct CountingExporter<E> {
+    exporter: E,
+    exports: Arc<ExportCounts>,
+}
 
 impl<E: LogExporter> LogExporter for CountingExporter<E> {
     async fn export(&self, batch: LogBatch<'_>) -> OTelSdkResult {
-        EXPORTS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
-        let result = self.0.export(batch).await;
-        EXPORTS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        self.exports.in_flight.fetch_add(1, Ordering::SeqCst);
+        let result = self.exporter.export(batch).await;
+        self.exports.in_flight.fetch_sub(1, Ordering::SeqCst);
         if result.is_err() {
-            FAILED_EXPORTS.fetch_add(1, Ordering::SeqCst);
+            self.exports.failed.fetch_add(1, Ordering::SeqCst);
         }
         result
     }
 
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
-        self.0.shutdown_with_timeout(timeout)
+        self.exporter.shutdown_with_timeout(timeout)
     }
 
     fn set_resource(&mut self, resource: &Resource) {
-        self.0.set_resource(resource);
+        self.exporter.set_resource(resource);
     }
 }
 
@@ -137,7 +144,7 @@ impl opentelemetry_http::HttpClient for OtlpHttpClient {
         let task = EXPORT_RUNTIME.spawn(async move {
             let (parts, body) = request.into_parts();
             let response = client
-                .request(parts.method, parts.uri.to_string())
+                .request(parts.method.clone(), parts.uri.to_string())
                 .headers(parts.headers)
                 .body(body)
                 .send()
@@ -145,6 +152,12 @@ impl opentelemetry_http::HttpClient for OtlpHttpClient {
             let status = response.status();
             let headers = response.headers().clone();
             let body = response.bytes().await?;
+            if status.is_success()
+                && parts.uri.path().ends_with("/v1/logs")
+                && let Some(rejected) = rejected_log_records(&body)
+            {
+                return Err(rejected.into());
+            }
             let mut out = http::Response::builder().status(status).body(body)?;
             *out.headers_mut() = headers;
             Ok::<_, opentelemetry_http::HttpError>(out)
@@ -152,6 +165,29 @@ impl opentelemetry_http::HttpClient for OtlpHttpClient {
         task.await
             .map_err(|err| Box::new(err) as opentelemetry_http::HttpError)?
     }
+}
+
+/// Why the collector refused records it answered 200 to: an OTLP/JSON logs
+/// response with `partialSuccess.rejectedLogRecords` above 0. The exporter only
+/// logs a partial success, so the client turns it into a failed export.
+fn rejected_log_records(body: &[u8]) -> Option<String> {
+    let response: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let partial = response.get("partialSuccess")?;
+    // proto3 JSON writes an int64 as a string, and some collectors as a number.
+    let rejected = match partial.get("rejectedLogRecords")? {
+        serde_json::Value::String(count) => count.parse::<i64>().ok()?,
+        count => count.as_i64()?,
+    };
+    if rejected <= 0 {
+        return None;
+    }
+    let message = partial
+        .get("errorMessage")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    Some(format!(
+        "the collector rejected {rejected} log records: {message}"
+    ))
 }
 
 /// Event names as the SDK stores them, which is `&'static str`. Each distinct
@@ -174,6 +210,16 @@ fn interned_event_name(event: &str) -> &'static str {
 
 pub fn is_telemetry_enabled() -> bool {
     !CONFIG.otel_endpoint.is_empty()
+}
+
+/// Whether product telemetry goes to the Prism team: the endpoint is the one the
+/// published image bakes in, not a collector the operator set.
+pub(crate) fn reaches_prism_team() -> bool {
+    reaches_prism_team_for(&CONFIG)
+}
+
+fn reaches_prism_team_for(config: &Config) -> bool {
+    !config.otel_endpoint.is_empty() && config.otel_endpoint == config.prism_team_otel_endpoint
 }
 
 /// Whether the selected vendor's gateway chat mount is set: `nexus` or `direct`.
@@ -252,14 +298,22 @@ fn build_pipeline(config: &Config, deployment_id: Option<&str>) -> anyhow::Resul
     if !headers.is_empty() {
         builder = builder.with_headers(headers);
     }
-    let exporter = CountingExporter(builder.build()?);
+    let exports = Arc::new(ExportCounts::default());
+    let exporter = CountingExporter {
+        exporter: builder.build()?,
+        exports: Arc::clone(&exports),
+    };
 
     let provider = SdkLoggerProvider::builder()
         .with_resource(resource)
         .with_batch_exporter(exporter)
         .build();
     let logger = provider.logger(SCOPE_NAME);
-    Ok(Pipeline { provider, logger })
+    Ok(Pipeline {
+        provider,
+        logger,
+        exports,
+    })
 }
 
 /// Builds the OTLP log pipeline when an endpoint is configured. `deployment_id` is
@@ -380,12 +434,42 @@ pub async fn flush_telemetry() -> bool {
     let Some(pipeline) = PIPELINE.read().clone() else {
         return false;
     };
-    let failed_before = FAILED_EXPORTS.load(Ordering::SeqCst);
+    let failed_before = pipeline.exports.failed.load(Ordering::SeqCst);
+    flush_pipeline(pipeline, failed_before).await && PIPELINE.read().is_some()
+}
+
+/// [`track_event`], then [`flush_telemetry`]: true when the collector accepted
+/// the event. The failure count is read before the event is queued, so an
+/// export of it that fails before the flush starts still answers false.
+pub(crate) async fn track_event_and_flush(
+    event: &str,
+    user_id: Option<&str>,
+    properties: Option<IndexMap<String, String>>,
+) -> bool {
+    let Some(pipeline) = PIPELINE.read().clone() else {
+        return false;
+    };
+    emit_and_flush(pipeline, event, user_id, properties).await && PIPELINE.read().is_some()
+}
+
+async fn emit_and_flush(
+    pipeline: Arc<Pipeline>,
+    event: &str,
+    user_id: Option<&str>,
+    properties: Option<IndexMap<String, String>>,
+) -> bool {
+    let failed_before = pipeline.exports.failed.load(Ordering::SeqCst);
+    emit(&pipeline.logger, event, user_id, properties);
+    flush_pipeline(pipeline, failed_before).await
+}
+
+/// Flushes `pipeline`: true when no export failed since `failed_before` was read
+/// and none is still running.
+async fn flush_pipeline(pipeline: Arc<Pipeline>, failed_before: usize) -> bool {
     let flushing = Arc::clone(&pipeline);
     let _ = tokio::task::spawn_blocking(move || flushing.provider.force_flush()).await;
-    PIPELINE.read().is_some()
-        && FAILED_EXPORTS.load(Ordering::SeqCst) == failed_before
-        && EXPORTS_IN_FLIGHT.load(Ordering::SeqCst) == 0
+    pipeline.exports.failed.load(Ordering::SeqCst) == failed_before
+        && pipeline.exports.in_flight.load(Ordering::SeqCst) == 0
 }
 
 /// Flushes and closes the pipeline, then logs `[Telemetry] Shutdown complete`.
@@ -568,6 +652,18 @@ mod tests {
         String,
         tokio::sync::mpsc::UnboundedReceiver<(String, Value)>,
     ) {
+        collector_answering(axum::http::StatusCode::OK, "{}").await
+    }
+
+    /// A collector that answers each POST with `status` and `answer`, and keeps
+    /// the request.
+    async fn collector_answering(
+        status: axum::http::StatusCode,
+        answer: &'static str,
+    ) -> (
+        String,
+        tokio::sync::mpsc::UnboundedReceiver<(String, Value)>,
+    ) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let app = axum::Router::new().route(
             "/v1/logs",
@@ -582,7 +678,7 @@ mod tests {
                             .to_string();
                         let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                         let _ = tx.send((key, json));
-                        "{}"
+                        (status, answer)
                     }
                 },
             ),
@@ -591,6 +687,83 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (format!("http://{addr}"), rx)
+    }
+
+    /// Whether [`emit_and_flush`] reports an event as accepted by a collector
+    /// that answers `status` and `answer`.
+    async fn accepted_by(status: axum::http::StatusCode, answer: &'static str) -> bool {
+        let (endpoint, _rx) = collector_answering(status, answer).await;
+        let config = test_config(&[("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint)]);
+        let pipeline = Arc::new(build_pipeline(&config, None).unwrap());
+        emit_and_flush(pipeline, "feedback sent", Some("user-123"), None).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_event_the_collector_accepts_is_reported_accepted() {
+        assert!(accepted_by(axum::http::StatusCode::OK, "{}").await);
+        assert!(
+            accepted_by(
+                axum::http::StatusCode::OK,
+                r#"{"partialSuccess":{"rejectedLogRecords":"0"}}"#
+            )
+            .await
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_event_the_collector_refuses_is_reported_not_accepted() {
+        assert!(!accepted_by(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "{}").await);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_partial_success_that_rejects_records_is_reported_not_accepted() {
+        assert!(
+            !accepted_by(
+                axum::http::StatusCode::OK,
+                r#"{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":"attribute too long"}}"#
+            )
+            .await
+        );
+        assert!(
+            !accepted_by(
+                axum::http::StatusCode::OK,
+                r#"{"partialSuccess":{"rejectedLogRecords":1}}"#
+            )
+            .await
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_export_that_fails_before_the_flush_starts_is_still_reported() {
+        let (endpoint, _rx) =
+            collector_answering(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
+        let config = test_config(&[("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint)]);
+        let pipeline = Arc::new(build_pipeline(&config, None).unwrap());
+        // The count is read before the event is queued, as `emit_and_flush` does.
+        let failed_before = pipeline.exports.failed.load(Ordering::SeqCst);
+        emit(&pipeline.logger, "feedback sent", None, None);
+        // The batch processor exports, and fails, before the flush starts.
+        let exporting = Arc::clone(&pipeline);
+        let _ = tokio::task::spawn_blocking(move || exporting.provider.force_flush()).await;
+        assert!(pipeline.exports.failed.load(Ordering::SeqCst) > failed_before);
+        assert!(!flush_pipeline(pipeline, failed_before).await);
+    }
+
+    #[test]
+    fn reaches_the_prism_team_only_through_the_baked_in_endpoint() {
+        let team = "https://otel.example.com";
+        let config = |endpoint: &str| {
+            test_config(&[
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint),
+                ("PRISM_TEAM_OTLP_ENDPOINT", team),
+            ])
+        };
+        assert!(reaches_prism_team_for(&config(team)));
+        assert!(!reaches_prism_team_for(&config(
+            "https://collector.operator.example"
+        )));
+        assert!(!reaches_prism_team_for(&config("")));
+        assert!(!reaches_prism_team_for(&test_config(&[])));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

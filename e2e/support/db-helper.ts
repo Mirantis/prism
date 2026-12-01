@@ -8,6 +8,7 @@
 import { PrismaClient, Prisma } from '@prisma/client';
 import { createSqliteAdapter } from './prisma-adapter';
 import { DEFAULT_AGENT_ID, TEST_USER, DEFAULT_AGENT_SEED } from '../fixtures/test-data';
+import type { ToolCallRecord } from './tool-call-record';
 
 let prisma: PrismaClient | null = null;
 let cachedDeleteOrder: string[] | null = null;
@@ -308,6 +309,19 @@ export async function expireAttachmentContent(filename: string): Promise<string>
 /**
  * Disconnect the Prisma client. Call in global teardown.
  */
+/**
+ * Every tool call the default agent's replies stored, oldest first.
+ */
+export async function storedToolCalls(): Promise<ToolCallRecord[]> {
+  const rows = await getPrisma().conversationMessage.findMany({
+    where: { thread: { agentId: DEFAULT_AGENT_ID }, role: 'AGENT' },
+    select: { toolCalls: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  return rows.flatMap(row => Array.isArray(row.toolCalls)
+    ? row.toolCalls as unknown as ToolCallRecord[] : []);
+}
+
 export async function disconnect(): Promise<void> {
   if (prisma) {
     await prisma.$disconnect();
