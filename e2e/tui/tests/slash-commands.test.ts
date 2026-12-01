@@ -94,8 +94,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       await session.waitForFrame(/›\s*\/help/, 5_000);
       session.send(KEYS.ENTER);
       await session.waitForFrame('/exit — Shut down the TUI', 5_000);
-      // An empty composer shows its placeholder.
-      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/^ › .?Message \S+\s*$/m);
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/^ ›$/m);
     });
     When('I press the up arrow in the empty composer', () => {
       session.send(KEYS.UP);

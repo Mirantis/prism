@@ -74,13 +74,8 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       expect(session.screen()).not.toMatch(new RegExp(`\\$ echo ${sentinel}`));
     });
     And('the composer is still empty', () => {
-      // Two Ctrl+O presses must leave no trace in the draft: the prompt shows its placeholder.
-      const composer = session
-        .screen()
-        .split('\n')
-        .reverse()
-        .find((line) => line.startsWith(' › '));
-      expect(composer?.replace(/ › |Message \S+|\s/g, '')).toBe('');
+      // Two Ctrl+O presses must leave no trace in the draft.
+      expect(session.screen()).toMatch(/^ ›$/m);
     });
   });
 });
