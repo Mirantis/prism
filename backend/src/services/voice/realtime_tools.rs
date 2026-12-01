@@ -23,8 +23,8 @@ use tokio_util::sync::CancellationToken;
 use crate::ai::{Tool, ToolExecutionOptions, ToolSet};
 use crate::lib::llm_providers::deferred_tools::{LOAD_TOOLS_NAME, describe_load};
 use crate::lib::llm_providers::llm_provider::ToolLoad;
+use crate::lib::realtime_providers::voice_session::RealtimeFunctionTool;
 use crate::lib::tool_output_limiter::{ToolOutputCaptureOptions, render_and_spill};
-use crate::services::meeting::realtime_session::RealtimeFunctionTool;
 use crate::{log_debug, log_info, log_warn};
 
 /// Cap on a tool result handed back to the Realtime model.

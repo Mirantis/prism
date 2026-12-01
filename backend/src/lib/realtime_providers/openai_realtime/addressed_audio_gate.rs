@@ -50,8 +50,10 @@ use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::{Value, json};
 
+use crate::lib::realtime_providers::openai_realtime::realtime_session::{
+    OutOfBandRequest, RealtimeSession,
+};
 use crate::services::meeting::audio_playback::clock_ms;
-use crate::services::meeting::realtime_session::{OutOfBandRequest, RealtimeSession};
 use crate::services::meeting::transcript_log::{format_gate_reasoning, format_roster};
 use crate::support::js::slice16;
 use crate::{log_info, log_warn};

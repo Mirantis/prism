@@ -16,6 +16,8 @@ use serde_json::{Map, Value, json};
 
 use crate::ai::{Tool, ToolSet, execute_fn, tool, zod_schema};
 use crate::lib::has_binary::missing_binary;
+use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
+use crate::lib::realtime_providers::voice_session::ResponseMode;
 use crate::log_info;
 use crate::services::meeting::audio_stack::AUDIO_STACK_BINARIES;
 use crate::services::meeting::browser_control::BrowserCommand;
@@ -24,8 +26,6 @@ use crate::services::meeting::meeting_bot_service::{
     JoinMeetingInput as ServiceJoinInput, MEETING_BOT_SERVICE, MEETING_CHAT_CUT_MARK,
     MEETING_CHAT_MAX_CHARS, MEETING_CHAT_READ_LIMIT, MeetingBotService, MeetingState,
 };
-use crate::services::meeting::openai_endpoint::is_realtime_configured;
-use crate::services::meeting::response_policy::ResponseMode;
 
 pub const MEETING_READ_TOOL_NAME: &str = "read_meeting_chat";
 pub const JOIN_MEETING_DESCRIPTION: &str = "Join a video call as a live voice participant — you will speak and listen in real time. Google Meet links are supported today; the platform is taken from the URL. Returns once the request to join is in, or once the attempt has failed, which it names a step for; a host still has to admit you, so call meeting_status to find out whether you got in. Only one call at a time.";
@@ -313,7 +313,7 @@ pub fn empty_input_schema() -> Value {
 /// byte-identical across requests — the provider's prompt cache covers the tools
 /// block, and a set that changes shape mid-conversation misses it.
 pub async fn is_meeting_supported() -> bool {
-    if !is_realtime_configured() {
+    if !get_realtime_provider().is_configured() {
         return false;
     }
     if !is_browser_available().await {

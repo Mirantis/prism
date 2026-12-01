@@ -41,36 +41,38 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::config::CONFIG;
-use crate::lib::spend_context::with_spend_context;
-use crate::services::computer::agent_computer::ModelChannel;
-use crate::services::meeting::addressed_audio_gate::{
+use crate::lib::realtime_providers::openai_realtime::addressed_audio_gate::{
     ADDRESSED_DEADLINE_MS, JudgeAddressedInput, judge_addressed,
 };
-use crate::services::meeting::audio_playback::{AudioPlayback, PlaybackSink, clock_ms};
-use crate::services::meeting::barge_in::{BargeInHandlers, BargeInPolicy};
-use crate::services::meeting::meeting_provider_interface::SpeakerReading;
-use crate::services::meeting::openai_endpoint::RealtimeEndpoint;
-use crate::services::meeting::realtime_session::{
-    OutOfBandRequest, RealtimeFunctionCall, RealtimeFunctionTool, RealtimeSession,
-    RealtimeSessionEvent, RealtimeSessionOptions, RecordingSegment,
+use crate::lib::realtime_providers::openai_realtime::barge_in::{BargeInHandlers, BargeInPolicy};
+use crate::lib::realtime_providers::openai_realtime::openai_endpoint::RealtimeEndpoint;
+use crate::lib::realtime_providers::openai_realtime::realtime_session::{
+    OutOfBandRequest, RealtimeFunctionCall, RealtimeSession, RealtimeSessionEvent,
+    RealtimeSessionOptions,
 };
-use crate::services::meeting::realtime_usage::RealtimeSpend;
+use crate::lib::realtime_providers::openai_realtime::response_policy::{
+    ResponsePolicy, ResponsePolicyOptions, TurnDecision,
+};
+use crate::lib::realtime_providers::voice_session::{
+    EffectiveMode, RealtimeFunctionTool, RecordingSegment, StopWithTextRequest, VoiceSession,
+    VoiceSessionOptions, VoiceSessionStats,
+};
+use crate::lib::spend_context::with_spend_context;
+use crate::services::computer::agent_computer::ModelChannel;
+use crate::services::meeting::audio_playback::{AudioPlayback, clock_ms};
+use crate::services::meeting::meeting_provider_interface::SpeakerReading;
 use crate::services::meeting::resampler::{
     Downsampler, MEETING_SAMPLE_RATE, REALTIME_SAMPLE_RATE, Upsampler,
 };
-use crate::services::meeting::response_policy::{
-    EffectiveMode, ResponseMode, ResponsePolicy, ResponsePolicyOptions, TurnDecision,
-};
 use crate::services::meeting::transcript_log::format_transcript;
-use crate::services::voice::realtime_tools::PreparedTools;
 use crate::support::js::round as js_round;
 use crate::{log_debug, log_info, log_warn};
 
@@ -92,101 +94,6 @@ const SPEAKER_FRESHNESS_MS: i64 = 6_000;
 /// *all* of them likelier — including the agent's own name, where a false hit is the
 /// failure this feature exists to prevent.
 const KEYWORD_LIMIT: usize = 12;
-
-#[derive(Clone)]
-pub struct VoiceConversationOptions {
-    pub on_response_finished: Option<Arc<dyn Fn() + Send + Sync>>,
-    pub instructions: String,
-    /// What the session opens knowing, sent once as a user item after the configuration.
-    /// An item and not the instructions, because it holds text the agent stored from
-    /// whatever it read.
-    pub opening_context: Option<String>,
-    pub tools: PreparedTools,
-    /// Written with pcm16 at `sample_rate` — `pacat`'s stdin in production.
-    pub sink: Arc<dyn PlaybackSink>,
-    /// The rate the transport speaks, in and out.
-    ///
-    /// `REALTIME_SAMPLE_RATE` means the transport already speaks the model's own
-    /// rate, so both resamplers are skipped and the audio reaches the model as the
-    /// client captured it. Only those two values exist: the resampler is a fixed
-    /// 2:1 decimation, so anything else would need a converter that is not here,
-    /// and silently accepting it would change pitch rather than fail.
-    ///
-    /// Stated rather than defaulted, for the same reason `AudioPlayback` requires it: a
-    /// default is right for one of the two transports and wrong for the other, and getting
-    /// it wrong is audible rather than a failure.
-    pub sample_rate: u32,
-    /// `Auto` follows the participant count; see response_policy.rs.
-    pub response_mode: ResponseMode,
-    /// The name the agent answers to — the same one the room hears it introduce.
-    pub agent_name: String,
-    pub model: Option<String>,
-    pub voice: Option<String>,
-    pub endpoint_override: Option<RealtimeEndpoint>,
-    /// Where the session's tokens are spent.
-    pub spend: RealtimeSpend,
-    /// The session died on its own — the agent has no voice and no ears any more.
-    ///
-    /// Only fired for a close we did not ask for: `stop()` sets `stopped` before it
-    /// closes the socket, so a teardown-initiated close is already distinguishable.
-    /// The owner is expected to end the call, because everything that makes the bot a
-    /// participant is gone while the browser is still sitting in the room.
-    pub on_session_lost: Option<Arc<dyn Fn(String) + Send + Sync>>,
-}
-
-/// Counters the service reports as telemetry when the meeting ends.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VoiceConversationStats {
-    pub responses: i64,
-    pub tool_calls: i64,
-    pub interruptions: i64,
-    /// Utterances the room produced, and how they were handled.
-    pub utterances: i64,
-    pub suppressed: i64,
-    pub addressed_matches: i64,
-    pub mode_switches: i64,
-    /// How the "was I addressed" question went.
-    ///
-    /// `gate_calls` is how many utterances were put to the model, `gate_failed` how many
-    /// of those came back with no verdict at all. The second number is the one that
-    /// matters most in production: the gate fails closed, so a failing gate and a
-    /// quiet room look identical from outside, and only this distinguishes an agent
-    /// that was deaf from one that was simply not spoken to. `gate_latency_ms` is the
-    /// total across all calls, so a mean can be taken without this holding a list.
-    pub gate_calls: i64,
-    pub gate_failed: i64,
-    pub gate_latency_ms: i64,
-    /// Verdicts thrown away because a newer utterance had closed first.
-    ///
-    /// The conservative half of a deliberate trade: the agent never answers a turn
-    /// nothing judged, at the price of occasionally missing one it was asked. A high
-    /// count means the room is busy enough that the price is being paid often.
-    pub gate_superseded: i64,
-    /// Answers the agent decided to give that the room never heard.
-    ///
-    /// A response can end without producing audio — a rate limit, a server error. The
-    /// gate said yes, the request went out, and the room got silence, which is
-    /// indistinguishable from never having been addressed unless it is counted here.
-    pub responses_failed: i64,
-    /// How many closed utterances had a speaker attached, and how many did not.
-    ///
-    /// The reason this is measured at all: attribution is read off Meet's participants
-    /// panel, so it stops working when Google moves the UI, and it stops working
-    /// *silently* — the call carries on, just anonymously. A rate that falls off a cliff
-    /// between releases is the only signal that has happened.
-    pub attributed_utterances: i64,
-    pub unattributed_utterances: i64,
-}
-
-/// What `stop_with_text` asks the model: the parts of an out-of-band request a caller sets.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StopWithTextRequest {
-    pub instructions: String,
-    pub deadline_ms: u64,
-    pub max_output_tokens: Option<u32>,
-    pub reasoning_effort: Option<String>,
-}
 
 /// The conversation's own counters and readings, behind one lock.
 #[derive(Default)]
@@ -249,7 +156,7 @@ struct ConversationState {
 }
 
 pub struct VoiceConversation {
-    options: VoiceConversationOptions,
+    options: VoiceSessionOptions,
     session: Arc<RealtimeSession>,
     playback: AudioPlayback,
     barge_in: BargeInPolicy,
@@ -267,7 +174,10 @@ impl VoiceConversation {
     ///
     /// Fails with `A voice conversation speaks 48000 or 24000 Hz, not {rate}` for any
     /// other rate. A tool catalog is appended to the instructions after a blank line.
-    pub fn new(options: VoiceConversationOptions) -> anyhow::Result<Arc<Self>> {
+    pub fn new(
+        options: VoiceSessionOptions,
+        endpoint_override: Option<RealtimeEndpoint>,
+    ) -> anyhow::Result<Arc<Self>> {
         let rate = options.sample_rate;
         if rate != MEETING_SAMPLE_RATE && rate != REALTIME_SAMPLE_RATE {
             anyhow::bail!(
@@ -287,10 +197,10 @@ impl VoiceConversation {
         let session = RealtimeSession::new(RealtimeSessionOptions {
             instructions,
             tools: declared_tools.as_ref().clone(),
-            model: options.model.clone(),
+            model: None,
             voice: options.voice.clone(),
             agent_name: Some(options.agent_name.clone()),
-            endpoint_override: options.endpoint_override.clone(),
+            endpoint_override,
             spend: options.spend.clone(),
         });
         let response_policy = ResponsePolicy::new(ResponsePolicyOptions {
@@ -691,9 +601,39 @@ impl VoiceConversation {
         self.session.send_function_output(&call_id, &output);
     }
 
+    /// Model speech on its way to playback: identity, or 24 kHz up to 48 kHz.
+    #[allow(clippy::wrong_self_convention)] // TypeScript's `fromModel`.
+    fn from_model(&self, pcm24k: &[u8]) -> Vec<u8> {
+        if self.passthrough {
+            pcm24k.to_vec()
+        } else {
+            self.upsampler.lock().process(pcm24k)
+        }
+    }
+
+    /// Whether the last reading is recent enough to act on, whoever it named.
+    ///
+    /// Separate from `current_speaker` because staleness and identity are different
+    /// questions, and only this one is about the clock.
+    fn has_speaker_reading(state: &ConversationState) -> bool {
+        match &state.speaker {
+            None => false,
+            Some((_, at)) => clock_ms() - at <= SPEAKER_FRESHNESS_MS,
+        }
+    }
+
+    fn silence(&self) {
+        self.state.lock().stopped = true;
+        self.barge_in.dispose();
+        self.playback.dispose();
+    }
+}
+
+#[async_trait]
+impl VoiceSession for VoiceConversation {
     /// Open the Realtime session. Fails if the connection or auth fails. The opening
     /// context, when there is one, is sent as the first item.
-    pub async fn start(&self) -> anyhow::Result<()> {
+    async fn start(&self) -> anyhow::Result<()> {
         self.session.connect().await?;
         if let Some(opening) = self.options.opening_context.as_deref()
             && !opening.is_empty()
@@ -704,7 +644,7 @@ impl VoiceConversation {
     }
 
     /// Feed captured audio (pcm16 mono, at the configured rate) to the model.
-    pub fn push_audio(&self, pcm: &[u8]) {
+    fn push_audio(&self, pcm: &[u8]) {
         if self.state.lock().stopped || !self.session.is_open() {
             return;
         }
@@ -716,37 +656,6 @@ impl VoiceConversation {
         }
     }
 
-    /// Model speech on its way to playback: identity, or 24 kHz up to 48 kHz.
-    #[allow(clippy::wrong_self_convention)] // TypeScript's `fromModel`.
-    fn from_model(&self, pcm24k: &[u8]) -> Vec<u8> {
-        if self.passthrough {
-            pcm24k.to_vec()
-        } else {
-            self.upsampler.lock().process(pcm24k)
-        }
-    }
-
-    /// Tell the model something that happened rather than was said — being admitted
-    /// to the call, a participant leaving, the meeting winding down.
-    pub fn notify(&self, text: &str) {
-        if self.state.lock().stopped {
-            return;
-        }
-        self.session.send_context(text);
-    }
-
-    /// Show the model a picture of what the browser is displaying.
-    ///
-    /// Returns whether it was sent. A closed session takes nothing, and a tool that
-    /// reported success would have the agent describe a picture it never saw.
-    pub fn show_image(&self, image_url: &str, note: &str) -> bool {
-        if self.state.lock().stopped || !self.session.is_open() {
-            return false;
-        }
-        self.session.send_image(image_url, note);
-        true
-    }
-
     /// Show the model a recording of the user's own screen, with the narration over it.
     ///
     /// The audio is already at the model's own rate — the recording converts it as it
@@ -756,7 +665,7 @@ impl VoiceConversation {
     /// Asks for an answer as part of the same act. Nothing else would: the segments are
     /// items rather than speech, so no turn ends and the policy is never consulted, and a
     /// user who has just handed over a recording is waiting to be told about it.
-    pub fn show_recording(&self, segments: &[RecordingSegment], note: &str) -> bool {
+    fn show_recording(&self, segments: &[RecordingSegment], note: &str) -> bool {
         if self.state.lock().stopped || !self.session.is_open() {
             return false;
         }
@@ -770,7 +679,7 @@ impl VoiceConversation {
     /// The same act as a barge-in: drop what has not been heard, tell the client to drop what
     /// it holds, and tell the model how far each item actually got, so its context does not
     /// claim words nobody heard. Asked for here rather than triggered by a voice.
-    pub fn stop_speaking(&self) {
+    fn stop_speaking(&self) {
         if self.state.lock().stopped || !self.session.is_open() {
             return;
         }
@@ -789,7 +698,7 @@ impl VoiceConversation {
     }
 
     /// Ask the model to speak now (used to greet the room on admission).
-    pub fn speak_now(&self) {
+    fn speak_now(&self) {
         if self.state.lock().stopped {
             return;
         }
@@ -801,7 +710,7 @@ impl VoiceConversation {
     /// Drives `auto` mode: one human means everything said is said to the agent,
     /// more than one means it waits to be addressed. `None` (the count couldn't be
     /// read) leaves the current behaviour alone.
-    pub fn set_participant_count(&self, count: Option<i64>) {
+    fn set_participant_count(&self, count: Option<i64>) {
         if self.state.lock().stopped {
             return;
         }
@@ -815,7 +724,7 @@ impl VoiceConversation {
     /// known speaker in place to age out rather than clearing it: a read that failed is not
     /// evidence that the person who was talking has stopped, and a moment of quiet is usually
     /// a pause.
-    pub fn set_current_speaker(&self, reading: Option<SpeakerReading>) {
+    fn set_current_speaker(&self, reading: Option<SpeakerReading>) {
         let mut state = self.state.lock();
         if state.stopped {
             return;
@@ -832,7 +741,7 @@ impl VoiceConversation {
     ///
     /// The whole reading rather than the name, because a name cannot say whether it belongs
     /// to a person or to a room full of them sharing one microphone.
-    pub fn current_speaker(&self) -> Option<SpeakerReading> {
+    fn current_speaker(&self) -> Option<SpeakerReading> {
         let state = self.state.lock();
         if !Self::has_speaker_reading(&state) {
             return None;
@@ -846,24 +755,13 @@ impl VoiceConversation {
     /// Captured when the response is requested and held for the whole turn, which is what
     /// makes it the right answer to "who asked me this?" — the meters have moved on by the
     /// time the agent finishes speaking, and the model may ask at any point in between.
-    pub fn answering_speaker(&self) -> Option<SpeakerReading> {
+    fn answering_speaker(&self) -> Option<SpeakerReading> {
         self.state.lock().answering.clone()
     }
 
     /// The other people the platform last listed, agent excluded. Empty until the first read.
-    pub fn roster(&self) -> Vec<String> {
+    fn roster(&self) -> Vec<String> {
         self.state.lock().roster_names.clone()
-    }
-
-    /// Whether the last reading is recent enough to act on, whoever it named.
-    ///
-    /// Separate from `current_speaker` because staleness and identity are different
-    /// questions, and only this one is about the clock.
-    fn has_speaker_reading(state: &ConversationState) -> bool {
-        match &state.speaker {
-            None => false,
-            Some((_, at)) => clock_ms() - at <= SPEAKER_FRESHNESS_MS,
-        }
     }
 
     /// Report whether the room can hear the agent.
@@ -872,7 +770,7 @@ impl VoiceConversation {
     /// reasonable default for a one-to-one call and an expensive way to say nothing when
     /// the microphone is not live. The audio path itself is unaffected — playback still
     /// runs, so the moment the mic does come up the agent is ready to be heard.
-    pub fn set_audible(&self, audible: bool) {
+    fn set_audible(&self, audible: bool) {
         if self.state.lock().stopped {
             return;
         }
@@ -905,7 +803,7 @@ impl VoiceConversation {
     /// one mixed channel, so you cannot hear which of them is speaking — call
     /// \`meeting_speaker\` when you need to know who you are answering or who just spoke.
     /// Never guess at a name.`
-    pub fn set_participant_names(&self, names: &[String]) {
+    fn set_participant_names(&self, names: &[String]) {
         if self.state.lock().stopped {
             return;
         }
@@ -967,14 +865,14 @@ impl VoiceConversation {
     }
 
     /// What the policy is doing right now — reported by `meeting_status`.
-    pub fn response_mode(&self) -> EffectiveMode {
-        self.response_policy.lock().effective_mode()
+    fn response_mode(&self) -> Option<EffectiveMode> {
+        Some(self.response_policy.lock().effective_mode())
     }
 
-    pub fn statistics(&self) -> VoiceConversationStats {
+    fn statistics(&self) -> VoiceSessionStats {
         let policy = self.response_policy.lock().statistics();
         let state = self.state.lock();
-        VoiceConversationStats {
+        VoiceSessionStats {
             responses: state.responses,
             tool_calls: state.tool_calls,
             interruptions: state.interruptions,
@@ -993,7 +891,7 @@ impl VoiceConversation {
     }
 
     /// Tear down the session, playback timer and pending barge-in timer.
-    pub fn stop(&self) {
+    fn stop(&self) {
         if self.state.lock().stopped {
             return;
         }
@@ -1007,7 +905,7 @@ impl VoiceConversation {
     /// the user hears nothing more while the answer is written. Answers `None` when the
     /// session is already stopped or does not answer by the deadline. The question carries
     /// no `input`, so the answer reads the whole call.
-    pub async fn stop_with_text(&self, request: StopWithTextRequest) -> Option<String> {
+    async fn stop_with_text(&self, request: StopWithTextRequest) -> Option<String> {
         if self.state.lock().stopped {
             return None;
         }
@@ -1028,22 +926,29 @@ impl VoiceConversation {
         self.session.close();
         answer
     }
-
-    fn silence(&self) {
-        self.state.lock().stopped = true;
-        self.barge_in.dispose();
-        self.playback.dispose();
-    }
 }
 
 /// The conversation is the channel a computer tool's picture and notes reach the model on.
 impl ModelChannel for VoiceConversation {
-    fn show_image(&self, image_url: &str, note: &str) -> bool {
-        VoiceConversation::show_image(self, image_url, note)
+    /// Tell the model something that happened rather than was said — being admitted
+    /// to the call, a participant leaving, the meeting winding down.
+    fn notify(&self, text: &str) {
+        if self.state.lock().stopped {
+            return;
+        }
+        self.session.send_context(text);
     }
 
-    fn notify(&self, text: &str) {
-        VoiceConversation::notify(self, text)
+    /// Show the model a picture of what the browser is displaying.
+    ///
+    /// Returns whether it was sent. A closed session takes nothing, and a tool that
+    /// reported success would have the agent describe a picture it never saw.
+    fn show_image(&self, image_url: &str, note: &str) -> bool {
+        if self.state.lock().stopped || !self.session.is_open() {
+            return false;
+        }
+        self.session.send_image(image_url, note);
+        true
     }
 }
 

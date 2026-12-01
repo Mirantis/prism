@@ -25,8 +25,8 @@
 use std::sync::Arc;
 
 use crate::ai::ToolSet;
-use crate::config::CONFIG;
 use crate::lib::llm_providers::deferred_tools::REALTIME_DEFERRED_TOOLS;
+use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
 use crate::lib::tool_collection::{CollectToolsInput, collect_tools};
 use crate::lib::tool_search::plan::{PlanToolSearchInput, ToolSearchTelemetry, plan_tool_search};
 use crate::log_info;
@@ -75,7 +75,7 @@ pub struct MeetingToolBridgeInput {
 /// skills apply — the same position autonomous runs are in. The task invoker calls
 /// `invoke`. The session context is small, so the MCP tools wait for a `load_tools` call
 /// on the same terms as a chat turn's: the plan uses `REALTIME_DEFERRED_TOOLS` and
-/// `OPENAI_REALTIME_MODEL`, and the tools are labelled `Meeting` with
+/// the Realtime provider's model, and the tools are labelled `Meeting` with
 /// `VOICE_TRUNCATION_GUIDANCE`. Logs
 /// `[Meeting] Collected {count} tool(s) for a live session`, with `, {n} deferred` when
 /// the plan deferred any.
@@ -119,7 +119,7 @@ async fn prepare_collected_tools(
         tools,
         deferrable,
         protocol: Some(&*REALTIME_DEFERRED_TOOLS),
-        model_id: CONFIG.openai_realtime_model.clone(),
+        model_id: get_realtime_provider().model_id().to_string(),
         telemetry: ToolSearchTelemetry {
             user_id: input.user_id.clone(),
             agent_id: input.agent_id.clone(),

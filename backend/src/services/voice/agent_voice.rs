@@ -1,10 +1,10 @@
 //! The voice the agent speaks with.
 //!
-//! With `OPENAI_REALTIME_VOICE=auto`, the default, the voice follows the
-//! agent's name: a name that most people read as a man's gets `cedar`, and
-//! every other name gets `marin`. Nobody picks it, and an agent that renames
-//! itself sounds like its new name on its next call. Any other value of
-//! `OPENAI_REALTIME_VOICE` is the voice of every call.
+//! With the Realtime provider's voice set to `auto`, the default, the voice
+//! follows the agent's name: a name that most people read as a man's gets the
+//! provider's man's voice, and every other name gets its default voice. Nobody
+//! picks it, and an agent that renames itself sounds like its new name on its
+//! next call. Any other voice setting is the voice of every call.
 //!
 //! The classification model reads a name once. The reading is stored in
 //! `runtime_state`, so the voice stays the same across restarts, and every call
@@ -21,13 +21,13 @@ use parking_lot::Mutex;
 use serde_json::json;
 
 use crate::ai::{GenerateTextOptions, ModelMessage, TelemetryOptions};
-use crate::config::{CONFIG, NameVoices};
+use crate::config::NameVoices;
 use crate::lib::agent_name::normalise_agent_name;
 use crate::lib::classification::{GateRequest, get_gate_request};
 use crate::lib::log_redaction::err_json;
 use crate::lib::model_call::{ModelCallMeta, call_model};
+use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
 use crate::services::llm_call_service::LlmCallPurpose;
-use crate::services::meeting::openai_endpoint::is_realtime_configured;
 use crate::services::runtime_state_service::{AGENT_VOICE_READINGS, RUNTIME_STATE_SERVICE};
 use crate::{log_info, log_warn};
 
@@ -58,7 +58,7 @@ impl NameReading {
     }
 }
 
-/// Where a call's voice came from: `OPENAI_REALTIME_VOICE`, the reading of the
+/// Where a call's voice came from: the provider's voice setting, the reading of the
 /// agent's name, or the default voice because the name was not read in time,
 /// could not be read, or breaks the rule for names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +84,7 @@ pub struct AgentVoice {
     pub source: VoiceSource,
 }
 
-/// The `OPENAI_REALTIME_VOICE` value that has the voice follow the name.
+/// The voice setting that has the voice follow the name.
 pub const AUTO_VOICE: &str = "auto";
 
 /// How long a call waits for a name it has not read yet. After that it speaks with the default voice, and the next call has the answer.
@@ -121,7 +121,7 @@ pub fn reading_of_answer(answer: &str) -> NameReading {
 
 /// The voice for a call by the agent named `name`, and where it came from.
 ///
-/// With a voice set in `OPENAI_REALTIME_VOICE`, that voice. Otherwise waits up
+/// With a voice set for the provider, that voice. Otherwise waits up
 /// to `READING_WAIT_MS` for a name it has not read yet; a name still being read
 /// then gets the default voice, and the reading goes on for the next call.
 pub async fn voice_for_agent(name: &str) -> AgentVoice {
@@ -167,7 +167,7 @@ impl ReadingStore for RuntimeStateReadings {
 type ReadingInProgress = Shared<BoxFuture<'static, Option<NameReading>>>;
 
 struct AgentVoices {
-    /// `OPENAI_REALTIME_VOICE`.
+    /// The provider's voice setting.
     configured: String,
     voices: NameVoices,
     realtime_configured: fn() -> bool,
@@ -182,9 +182,9 @@ struct AgentVoices {
 
 static AGENT_VOICES: LazyLock<Arc<AgentVoices>> = LazyLock::new(|| {
     Arc::new(AgentVoices::new(
-        CONFIG.openai_realtime_voice.clone(),
-        CONFIG.openai_realtime_name_voices,
-        is_realtime_configured,
+        get_realtime_provider().voice().to_string(),
+        get_realtime_provider().name_voices(),
+        || get_realtime_provider().is_configured(),
         Arc::new(|name| read_name(name).boxed()),
         Arc::new(RuntimeStateReadings),
     ))

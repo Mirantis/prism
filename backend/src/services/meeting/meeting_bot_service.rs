@@ -28,6 +28,11 @@ use tokio::task::AbortHandle;
 
 use crate::config::CONFIG;
 use crate::lib::log_redaction::err_json;
+use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
+use crate::lib::realtime_providers::voice_session::{
+    EffectiveMode, ResponseMode, VoiceSession, VoiceSessionOptions, VoiceSessionStats,
+    mean_gate_latency_ms,
+};
 use crate::lib::telemetry::track_event;
 use crate::services::meeting::audio_stack::{AudioStack, AudioStackOptions};
 use crate::services::meeting::browser_control::{
@@ -35,7 +40,6 @@ use crate::services::meeting::browser_control::{
     normalize_url, read, run_browser_command, summarize_tabs,
 };
 use crate::services::meeting::browser_stack::{BrowserStack, BrowserStackOptions, PageHandle};
-use crate::services::meeting::gate_stats::mean_gate_latency_ms;
 use crate::services::meeting::meeting_provider_interface::{
     ChatMessageRead, ChatReadOptions, ChatReadResult, ChatReadStep, ChatSendResult, ChatSendStep,
     JoinOptions, JoinOutcome, JoinStep, MeetingProvider, ScreenShareOutcome, SignInOptions,
@@ -44,11 +48,7 @@ use crate::services::meeting::meeting_provider_interface::{
 use crate::services::meeting::providers::google_meet::GOOGLE_MEET_PROVIDER;
 use crate::services::meeting::realtime_usage::{RealtimePurpose, RealtimeSpend};
 use crate::services::meeting::resampler::MEETING_SAMPLE_RATE;
-use crate::services::meeting::response_policy::{EffectiveMode, ResponseMode};
 use crate::services::meeting::tool_bridge::{MeetingToolBridgeInput, prepare_meeting_tools};
-use crate::services::meeting::voice_conversation::{
-    VoiceConversation, VoiceConversationOptions, VoiceConversationStats,
-};
 use crate::services::voice::agent_voice::{AgentVoice, voice_for_agent};
 use crate::services::voice::realtime_tools::MAX_TOOL_RESULT_CHARS;
 use crate::services::voice::voice_instructions::{
@@ -224,7 +224,7 @@ pub struct MeetingStatus {
     pub sharing_screen: bool,
     /// Present once the call is under way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stats: Option<VoiceConversationStats>,
+    pub stats: Option<VoiceSessionStats>,
 }
 
 /// Whether attribution is working at all on a call.
@@ -454,7 +454,7 @@ enum ShareDirection {
 ///
 /// Zero rather than absent when nothing was judged, for the reason `mean_gate_latency_ms`
 /// gives: a missing property cannot be told apart from a build that never emitted one.
-fn attribution_rate(stats: Option<&VoiceConversationStats>) -> i64 {
+fn attribution_rate(stats: Option<&VoiceSessionStats>) -> i64 {
     let attributed = stats.map(|s| s.attributed_utterances).unwrap_or(0);
     let total = attributed + stats.map(|s| s.unattributed_utterances).unwrap_or(0);
     if total == 0 {
@@ -633,7 +633,7 @@ struct MeetingBotState {
     provider: Option<&'static dyn MeetingProvider>,
     audio: Option<Arc<AudioStack>>,
     browser: Option<Arc<BrowserStack>>,
-    conversation: Option<Arc<VoiceConversation>>,
+    conversation: Option<Arc<dyn VoiceSession>>,
     /// The voice the current call speaks with, for `meeting joined`.
     agent_voice: Option<AgentVoice>,
     page: Option<PageHandle>,
@@ -831,7 +831,7 @@ impl MeetingBotService {
             state: state.state,
             provider: state.provider.map(|p| p.name().to_string()),
             response_mode: state.response_mode,
-            effective_response_mode: state.conversation.as_ref().map(|c| c.response_mode()),
+            effective_response_mode: state.conversation.as_ref().and_then(|c| c.response_mode()),
             joined_at: state
                 .joined_at
                 .map(|ms| crate::support::iso(&crate::support::from_ms(ms))),
@@ -1083,7 +1083,7 @@ impl MeetingBotService {
 
         let response_mode = self.state.lock().response_mode;
         let agent_voice = voice_for_agent(&instructions.agent_name).await;
-        let conversation = VoiceConversation::new(VoiceConversationOptions {
+        let conversation = get_realtime_provider().open_voice(VoiceSessionOptions {
             on_response_finished: None,
             instructions: instructions.instructions.clone(),
             opening_context: instructions.opening_context.clone(),
@@ -1096,9 +1096,7 @@ impl MeetingBotService {
             // The name the prompt introduces it by: an agent that says one name and
             // answers to another would stay silent when addressed by the one it gave.
             agent_name: instructions.agent_name.clone(),
-            model: None,
             voice: Some(agent_voice.voice.clone()),
-            endpoint_override: None,
             spend: RealtimeSpend::new(RealtimePurpose::Meeting, None),
             on_session_lost: Some(Arc::new(move |reason| self.on_session_lost(epoch, reason))),
         })?;
@@ -1403,7 +1401,7 @@ impl MeetingBotService {
         properties.insert(
             "inference_provider".to_string(),
             CONFIG
-                .realtime_provider
+                .realtime_inference_provider
                 .clone()
                 .unwrap_or_else(|| "unknown".to_string()),
         );
@@ -1890,7 +1888,8 @@ impl MeetingBotService {
             if unreadable == UNREADABLE_COUNTS_BEFORE_WARNING {
                 let mode = conversation
                     .as_ref()
-                    .map(|c| c.response_mode().as_str())
+                    .and_then(|c| c.response_mode())
+                    .map(|mode| mode.as_str())
                     .unwrap_or("addressed");
                 log_warn!(
                     "[Meeting] Can't read the participant count ({} tries) — staying in \"{}\" mode and not checking for an empty room",
@@ -2972,14 +2971,14 @@ impl MeetingBotService {
             ended
         {
             let stats = conversation.as_ref().map(|c| c.statistics());
-            let stat = |pick: fn(&VoiceConversationStats) -> i64| {
+            let stat = |pick: fn(&VoiceSessionStats) -> i64| {
                 stats.as_ref().map(pick).unwrap_or(0).to_string()
             };
             let mut properties = IndexMap::new();
             properties.insert(
                 "inference_provider".to_string(),
                 CONFIG
-                    .realtime_provider
+                    .realtime_inference_provider
                     .clone()
                     .unwrap_or_else(|| "unknown".to_string()),
             );
@@ -3115,7 +3114,7 @@ impl MeetingBotService {
 struct Locals {
     audio: Option<Arc<AudioStack>>,
     browser: Option<Arc<BrowserStack>>,
-    conversation: Option<Arc<VoiceConversation>>,
+    conversation: Option<Arc<dyn VoiceSession>>,
 }
 
 /// A join answered without a call: `idle` and a sentence.

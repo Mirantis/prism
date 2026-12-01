@@ -15,6 +15,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use base64::Engine;
 use futures::{SinkExt, StreamExt};
 use indexmap::IndexMap;
@@ -26,13 +27,16 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::CONFIG;
-use crate::lib::telemetry::track_event;
-use crate::log_warn;
-use crate::services::meeting::audio_playback::clock_ms;
-use crate::services::meeting::openai_endpoint::{
+use crate::lib::realtime_providers::dictation::{
+    Dictation, DictationCancelReason, DictationOptions,
+};
+use crate::lib::realtime_providers::openai_realtime::openai_endpoint::{
     RealtimeEndpoint, build_realtime_socket_options, connect_realtime_socket, handshake_status,
     resolve_realtime_endpoint, url_host,
 };
+use crate::lib::telemetry::track_event;
+use crate::log_warn;
+use crate::services::meeting::audio_playback::clock_ms;
 use crate::services::meeting::realtime_usage::{
     RealtimePurpose, RealtimeSpend, record_realtime_usage,
 };
@@ -54,31 +58,6 @@ const RESULT_TIMEOUT_MS: u64 = 30_000;
 /// a press that short has no words in it, so the session answers an empty transcript itself.
 const MIN_COMMIT_MS: usize = 100;
 
-/// How the session answers the client that asked for it.
-pub trait DictationSignal: Send + Sync {
-    /// The upstream accepted the session; audio the client sends now is transcribed.
-    fn ready(&self);
-    /// Text of the transcript so far, in pieces, as the transcriber produces it.
-    fn delta(&self, text: &str);
-    /// The whole transcript. Empty when the recording had no speech in it.
-    fn result(&self, text: &str);
-    fn error(&self, message: &str);
-}
-
-#[derive(Clone)]
-pub struct DictationSessionOptions {
-    pub user_id: String,
-    pub signal: Arc<dyn DictationSignal>,
-    /// Called once, when the session has ended by any path.
-    pub on_end: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// A local server in tests; the managed endpoint otherwise.
-    pub endpoint_override: Option<RealtimeEndpoint>,
-    /// The limits below are shortened by tests only.
-    pub max_audio_ms: Option<u64>,
-    pub connect_timeout_ms: Option<u64>,
-    pub result_timeout_ms: Option<u64>,
-}
-
 /// How a dictation ended, as telemetry reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DictationOutcome {
@@ -99,14 +78,6 @@ impl DictationOutcome {
             DictationOutcome::Disconnected => "disconnected",
         }
     }
-}
-
-/// Why a client ended a dictation it no longer wants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DictationCancelReason {
-    #[default]
-    Cancelled,
-    Disconnected,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +119,9 @@ struct DictationState {
 }
 
 pub struct DictationSession {
-    options: DictationSessionOptions,
+    options: DictationOptions,
+    /// A local server in tests; the managed endpoint otherwise.
+    endpoint_override: Option<RealtimeEndpoint>,
     state: Mutex<DictationState>,
     /// Epoch ms.
     started_at: i64,
@@ -169,10 +142,14 @@ enum Say {
 }
 
 impl DictationSession {
-    pub fn new(options: DictationSessionOptions) -> Arc<Self> {
+    pub fn new(
+        options: DictationOptions,
+        endpoint_override: Option<RealtimeEndpoint>,
+    ) -> Arc<Self> {
         let max_audio_ms = options.max_audio_ms.unwrap_or(MAX_AUDIO_MS);
         Arc::new_cyclic(|this| Self {
             options,
+            endpoint_override,
             state: Mutex::new(DictationState {
                 state: State::Idle,
                 outbound: None,
@@ -193,9 +170,7 @@ impl DictationSession {
         })
     }
 
-    /// Open the upstream and configure it. Answers `true` once the upstream is ready, and
-    /// `false` when the session ended first, having told the client why if it failed.
-    pub async fn start(self: &Arc<Self>) -> bool {
+    async fn open(self: &Arc<Self>) -> bool {
         let (ready_tx, ready_rx) = oneshot::channel();
         {
             let mut state = self.state.lock();
@@ -211,7 +186,7 @@ impl DictationSession {
             Some(IndexMap::new()),
         );
 
-        let endpoint = match &self.options.endpoint_override {
+        let endpoint = match &self.endpoint_override {
             Some(endpoint) => endpoint.clone(),
             None => match resolve_realtime_endpoint(None) {
                 Ok(endpoint) => endpoint,
@@ -246,7 +221,7 @@ impl DictationSession {
                     .map(|url| url_host(&url))
                     .unwrap_or_default();
                 fields.insert("host".into(), Value::from(host));
-                if let Some(provider) = &CONFIG.realtime_provider {
+                if let Some(provider) = &CONFIG.realtime_inference_provider {
                     fields.insert("provider".into(), Value::from(provider.clone()));
                 }
                 if let Some(status) = handshake_status(&message) {
@@ -312,74 +287,6 @@ impl DictationSession {
             ready = ready_rx => ready.unwrap_or(false),
             _ = self.ended.cancelled() => false,
         }
-    }
-
-    /// One frame of the client's microphone, pcm16 mono at the Realtime rate.
-    pub fn push_audio(&self, pcm: &[u8]) {
-        let reached_cap = {
-            let mut state = self.state.lock();
-            if state.state != State::Connecting && state.state != State::Recording {
-                return;
-            }
-            if state.commit_requested {
-                return;
-            }
-            if !is_audio_frame_usable(pcm, self.max_frame) {
-                return;
-            }
-            state.audio_bytes += pcm.len();
-            Self::send(
-                &mut state,
-                json!({
-                    "type": "input_audio_buffer.append",
-                    "audio": base64::engine::general_purpose::STANDARD.encode(pcm),
-                }),
-            );
-            state.audio_bytes >= self.max_audio_bytes
-        };
-        // The cap stands in for the client's release, so a client that never lets go still
-        // gets its words back rather than a session held open for as long as the socket.
-        if reached_cap {
-            self.commit();
-        }
-    }
-
-    /// Transcribe everything recorded so far, then end.
-    pub fn commit(&self) {
-        let too_short = {
-            let mut state = self.state.lock();
-            if state.state != State::Connecting && state.state != State::Recording {
-                return;
-            }
-            if state.commit_requested {
-                return;
-            }
-            state.commit_requested = true;
-            if state.audio_bytes < MIN_COMMIT_MS * BYTES_PER_MS {
-                true
-            } else {
-                Self::send(&mut state, json!({ "type": "input_audio_buffer.commit" }));
-                if state.state == State::Recording {
-                    self.begin_transcribing(&mut state);
-                }
-                false
-            }
-        };
-        if too_short {
-            self.options.signal.result("");
-            self.end(DictationOutcome::Empty);
-        }
-    }
-
-    /// Drop the recording. Nothing is transcribed and nothing is sent back.
-    pub fn cancel(&self, reason: DictationCancelReason) {
-        if self.state.lock().state == State::Ended {
-            return;
-        }
-        self.end(match reason {
-            DictationCancelReason::Cancelled => DictationOutcome::Cancelled,
-            DictationCancelReason::Disconnected => DictationOutcome::Disconnected,
-        });
     }
 
     /// Send the session configuration: text output only, pcm16 at the Realtime rate, turn
@@ -649,6 +556,84 @@ impl DictationSession {
             Say::Delta(text) => self.options.signal.delta(&text),
             Say::Result(text) => self.options.signal.result(&text),
         }
+    }
+}
+
+#[async_trait]
+impl Dictation for DictationSession {
+    async fn start(&self) -> bool {
+        match self.this.upgrade() {
+            Some(this) => this.open().await,
+            None => false,
+        }
+    }
+
+    /// One frame of the client's microphone, pcm16 mono at the Realtime rate.
+    fn push_audio(&self, pcm: &[u8]) {
+        let reached_cap = {
+            let mut state = self.state.lock();
+            if state.state != State::Connecting && state.state != State::Recording {
+                return;
+            }
+            if state.commit_requested {
+                return;
+            }
+            if !is_audio_frame_usable(pcm, self.max_frame) {
+                return;
+            }
+            state.audio_bytes += pcm.len();
+            Self::send(
+                &mut state,
+                json!({
+                    "type": "input_audio_buffer.append",
+                    "audio": base64::engine::general_purpose::STANDARD.encode(pcm),
+                }),
+            );
+            state.audio_bytes >= self.max_audio_bytes
+        };
+        // The cap stands in for the client's release, so a client that never lets go still
+        // gets its words back rather than a session held open for as long as the socket.
+        if reached_cap {
+            self.commit();
+        }
+    }
+
+    /// Transcribe everything recorded so far, then end.
+    fn commit(&self) {
+        let too_short = {
+            let mut state = self.state.lock();
+            if state.state != State::Connecting && state.state != State::Recording {
+                return;
+            }
+            if state.commit_requested {
+                return;
+            }
+            state.commit_requested = true;
+            if state.audio_bytes < MIN_COMMIT_MS * BYTES_PER_MS {
+                true
+            } else {
+                Self::send(&mut state, json!({ "type": "input_audio_buffer.commit" }));
+                if state.state == State::Recording {
+                    self.begin_transcribing(&mut state);
+                }
+                false
+            }
+        };
+        if too_short {
+            self.options.signal.result("");
+            self.end(DictationOutcome::Empty);
+        }
+    }
+
+    /// Drop the recording. Nothing is transcribed and nothing is sent back.
+    fn cancel(&self, reason: DictationCancelReason) {
+        if self.state.lock().state == State::Ended {
+            return;
+        }
+        self.end(match reason {
+            DictationCancelReason::Cancelled => DictationOutcome::Cancelled,
+            DictationCancelReason::Disconnected => DictationOutcome::Disconnected,
+        });
     }
 }
 

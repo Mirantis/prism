@@ -3,7 +3,7 @@
 
 /// Which utterances reach the model: all of them (`open`), only the ones said to
 /// the agent (`addressed`), or all of them while the call has two people (`auto`).
-pub use crate::services::meeting::response_policy::ResponseMode;
+pub use crate::lib::realtime_providers::voice_session::ResponseMode;
 
 /// What to expect from the gate that decides which utterances reach the model. A model
 /// that does not know it is filtered explains its own silence, introduces itself again

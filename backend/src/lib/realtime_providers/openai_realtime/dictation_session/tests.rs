@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::config::CONFIG;
-use crate::services::meeting::realtime_session::tests::{MockServer, eventually};
+use crate::lib::realtime_providers::dictation::DictationSignal;
+use crate::lib::realtime_providers::openai_realtime::realtime_session::tests::{
+    MockServer, eventually,
+};
 
 /// `ms` of pcm16 at 24 kHz filled with `byte`, the size a client frame has.
 fn pcm(ms: u64, byte: u8) -> Vec<u8> {
@@ -92,17 +95,19 @@ async fn harness(limits: Limits) -> Harness {
     let signal = Arc::new(Recorder::default());
     let ended = Arc::new(AtomicUsize::new(0));
     let counter = ended.clone();
-    let session = DictationSession::new(DictationSessionOptions {
-        user_id: "user-1".into(),
-        signal: signal.clone(),
-        on_end: Some(Arc::new(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-        })),
-        endpoint_override: Some(server.endpoint()),
-        max_audio_ms: limits.max_audio_ms,
-        connect_timeout_ms: limits.connect_timeout_ms,
-        result_timeout_ms: limits.result_timeout_ms,
-    });
+    let session = DictationSession::new(
+        DictationOptions {
+            user_id: "user-1".into(),
+            signal: signal.clone(),
+            on_end: Some(Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            })),
+            max_audio_ms: limits.max_audio_ms,
+            connect_timeout_ms: limits.connect_timeout_ms,
+            result_timeout_ms: limits.result_timeout_ms,
+        },
+        Some(server.endpoint()),
+    );
     let starter = session.clone();
     let started = tokio::spawn(async move { starter.start().await });
     settle(40).await;

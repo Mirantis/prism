@@ -11,6 +11,7 @@
 //! in what they pass and nowhere else.
 
 use crate::db::models::ThreadSource;
+use crate::lib::realtime_providers::voice_session::ResponseMode;
 use crate::prompts::context_builder::{
     ConversationMessage, PromptMode, build_recent_memories, build_system_prompt_parts,
     recent_memory_content,
@@ -24,7 +25,6 @@ use crate::prompts::voice_delivery_prompt::ResponseMode as PromptResponseMode;
 use crate::prompts::voice_history::{VoiceHistoryInput, voice_history_content};
 use crate::services::context_service::{AgentContextOptions, CONTEXT_SERVICE};
 use crate::services::conversation_service::CONVERSATION_SERVICE;
-use crate::services::meeting::response_policy::ResponseMode;
 
 /// The desktop around a computer a voice chat opened, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

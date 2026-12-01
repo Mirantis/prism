@@ -309,12 +309,27 @@ mod usage {
     use crate::db::schema::llm_calls::dsl as l;
     use diesel::prelude::*;
 
+    /// The test database is the process's, and other session tests write to it while this
+    /// one runs, so this session spends on a request id of its own.
+    const REQUEST_ID: &str = "usage-call";
+
     #[tokio::test]
     #[serial_test::serial]
     async fn records_the_usage_of_every_finished_response_and_transcription() {
         let _db = crate::db::testing::test_db();
         crate::services::memory_store::tests::ensure_agent(&CONFIG.agent_id().unwrap());
-        let h = harness().await;
+        let server = MockServer::start().await;
+        let session = RealtimeSession::new(RealtimeSessionOptions {
+            endpoint_override: Some(server.endpoint()),
+            spend: RealtimeSpend {
+                request_id: REQUEST_ID.into(),
+                ..spend()
+            },
+            ..Default::default()
+        });
+        session.connect().await.unwrap();
+        let h = Harness { session, server };
+        h.sync().await;
         let usage = json!({ "input_tokens": 120, "output_tokens": 40, "input_token_details": { "audio_tokens": 100 } });
 
         h.emit(json!({ "type": "response.done", "response": { "id": "resp-1", "status": "completed", "usage": usage } }));
@@ -330,7 +345,7 @@ mod usage {
         for _ in 0..100 {
             rows = crate::db::run(|conn| {
                 Ok(l::llm_calls
-                    .filter(l::request_id.eq("call-1"))
+                    .filter(l::request_id.eq(REQUEST_ID))
                     .order(l::input_tokens.desc())
                     .select(LlmCall::as_select())
                     .load(conn)?)
@@ -365,7 +380,7 @@ mod usage {
                     120,
                     40,
                     100,
-                    Some("call-1"),
+                    Some(REQUEST_ID),
                     Some("meeting")
                 ),
                 (
@@ -374,7 +389,7 @@ mod usage {
                     30,
                     2,
                     0,
-                    Some("call-1"),
+                    Some(REQUEST_ID),
                     Some("meeting")
                 ),
             ]
@@ -1692,12 +1707,4 @@ mod probes {
             .unwrap();
         assert_eq!(answer, None);
     }
-}
-
-#[test]
-fn decodes_base64_the_way_node_does() {
-    assert_eq!(decode_base64_lenient("AAAA"), vec![0, 0, 0]);
-    assert_eq!(decode_base64_lenient("AQID"), vec![1, 2, 3]);
-    assert_eq!(decode_base64_lenient("AQI"), vec![1, 2]);
-    assert_eq!(decode_base64_lenient("AQ=="), vec![1]);
 }

@@ -47,6 +47,7 @@ pub mod proxy_dispatcher;
 pub mod public_url;
 pub mod raw_body;
 pub mod read_settled_file;
+pub mod realtime_providers;
 pub mod single_agent_bootstrap;
 pub mod slack_config;
 pub mod slack_source;

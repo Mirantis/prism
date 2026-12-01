@@ -38,6 +38,11 @@ to clear.
   vendor. Chat, classification and embeddings go through the `LlmProvider` seam
   (`lib/llm_providers/`, chosen by `create_provider.rs`), so a new model is a
   config value and a new vendor is one folder plus one entry in the selector.
+- **Voice providers stay generic.** Voice chat, meetings and dictation open a
+  `VoiceSession` or a `Dictation` through the `RealtimeProvider` seam
+  (`lib/realtime_providers/`, chosen by `get_realtime_provider.rs` from
+  `REALTIME_PROVIDER`). A provider owns its wire protocol and how its model takes
+  turns, so a new one is one folder plus one entry in the selector.
 - **Channels stay generic.** A delivery surface is a `ChannelAdapter`
   (`services/channel_adapter_interface.rs`) registered with
   `message_delivery_service`. Behavior that every channel needs belongs in a

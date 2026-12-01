@@ -6,10 +6,15 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::lib::realtime_providers::openai_realtime::realtime_session::tests::{
+    MockServer, eventually, settle, sync,
+};
+use crate::lib::realtime_providers::voice_session::ResponseMode;
+use crate::services::meeting::audio_playback::PlaybackSink;
 use crate::services::meeting::meeting_provider_interface::SpeakerDetails;
-use crate::services::meeting::realtime_session::tests::{MockServer, eventually, settle, sync};
 use crate::services::meeting::realtime_usage::{RealtimePurpose, RealtimeSpend};
 use crate::services::meeting::transcript_log;
+use crate::services::voice::realtime_tools::PreparedTools;
 
 struct NullSink;
 
@@ -28,8 +33,8 @@ fn no_tools() -> PreparedTools {
     }
 }
 
-fn options(server: &MockServer, sample_rate: u32) -> VoiceConversationOptions {
-    VoiceConversationOptions {
+fn options(sample_rate: u32) -> VoiceSessionOptions {
+    VoiceSessionOptions {
         on_response_finished: None,
         instructions: "You are Emma.".into(),
         opening_context: None,
@@ -39,9 +44,7 @@ fn options(server: &MockServer, sample_rate: u32) -> VoiceConversationOptions {
         // Named, so every utterance goes to the gate rather than being answered outright.
         response_mode: ResponseMode::Addressed,
         agent_name: "Emma".into(),
-        model: None,
         voice: None,
-        endpoint_override: Some(server.endpoint()),
         spend: RealtimeSpend {
             purpose: RealtimePurpose::Meeting,
             request_id: "call-1".into(),
@@ -110,17 +113,15 @@ impl Harness {
     }
 }
 
-async fn harness_with(
-    sample_rate: u32,
-    change: impl FnOnce(&mut VoiceConversationOptions),
-) -> Harness {
+async fn harness_with(sample_rate: u32, change: impl FnOnce(&mut VoiceSessionOptions)) -> Harness {
     let server = MockServer::start().await;
     let lost = Arc::new(Mutex::new(Vec::new()));
-    let mut options = options(&server, sample_rate);
+    let mut options = options(sample_rate);
+    let endpoint = Some(server.endpoint());
     let record = lost.clone();
     options.on_session_lost = Some(Arc::new(move |reason: String| record.lock().push(reason)));
     change(&mut options);
-    let conversation = VoiceConversation::new(options).unwrap();
+    let conversation = VoiceConversation::new(options, endpoint).unwrap();
     conversation.start().await.unwrap();
     sync(&conversation.session, &server).await;
     Harness {
@@ -492,12 +493,7 @@ async fn counts_an_unattributed_utterance_when_the_platform_said_nothing() {
 fn appended_lengths(h: &Harness) -> Vec<usize> {
     h.of_type("input_audio_buffer.append")
         .iter()
-        .map(|f| {
-            crate::services::meeting::realtime_session::decode_base64_lenient(
-                f["audio"].as_str().unwrap(),
-            )
-            .len()
-        })
+        .map(|f| crate::support::js::decode_base64_lenient(f["audio"].as_str().unwrap()).len())
         .collect()
 }
 
@@ -521,13 +517,13 @@ async fn sends_what_the_caller_pushes_untouched_when_the_transport_speaks_24khz(
 
 #[tokio::test]
 async fn refuses_a_rate_it_has_no_converter_for() {
-    let server = MockServer::start().await;
-    let mut options = options(&server, 16_000);
-    options.endpoint_override = Some(RealtimeEndpoint {
+    let endpoint = Some(RealtimeEndpoint {
         url: "ws://127.0.0.1:1".into(),
         ..Default::default()
     });
-    let err = VoiceConversation::new(options).err().unwrap();
+    let err = VoiceConversation::new(options(16_000), endpoint)
+        .err()
+        .unwrap();
     assert!(err.to_string().contains("16000"));
 }
 
