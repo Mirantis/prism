@@ -37,7 +37,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     Then('the chat header and input box are visible', async () => {
       // The welcome card names the agent; the composer is a `›` prompt between two rules.
       await session.waitForFrame(/Prism/, 5_000);
-      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/^ › .*Message \S+/m);
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/^ ›$/m);
       await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/^─{20,}/m);
     });
   });

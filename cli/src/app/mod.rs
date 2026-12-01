@@ -126,7 +126,6 @@ pub struct App {
     llm_provider: Option<LlmProviderStatus>,
     suspended: bool,
     spinner_frame: usize,
-    version: String,
     life: LifeReport,
     /// When the running or queued turn, or the compaction, began.
     turn_started: Option<Instant>,
@@ -252,7 +251,6 @@ impl App {
             llm_provider: None,
             suspended: false,
             spinner_frame: 0,
-            version: opts.version,
             life: LifeReport::default(),
             turn_started: None,
             turn_from: None,

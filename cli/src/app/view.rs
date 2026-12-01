@@ -17,7 +17,7 @@ use crate::ui::llm_warning::llm_provider_warning;
 use crate::ui::logo::logo_lines;
 use crate::ui::message_list::{MessageListProps, SHOWN_ENTRIES, Screen, message_list};
 use crate::ui::spinner::{Live, spinner_row};
-use crate::ui::status_bar::{StatusBarProps, prettify_model_id, status_bar};
+use crate::ui::status_bar::{StatusBarProps, status_bar};
 
 /// The name the composer's drawn width is recorded under.
 const COMPOSER: &str = "composer";
@@ -103,21 +103,13 @@ impl App {
     }
 
     /// The welcome card. It is the top of every frame, so it shows values that change
-    /// only when the person changes them (the agent's model or name), not the model
-    /// each turn ran: a change there after it scrolled away repaints the whole screen.
+    /// only when the person changes them: a change there after it scrolled away
+    /// repaints the whole screen.
     fn welcome(&mut self) -> Vec<Line> {
-        let model = self
-            .life
-            .model
-            .as_deref()
-            .or(self.cfg.model_id.as_deref())
-            .map(prettify_model_id);
         let logo = logo_lines(&self.graphics, &mut self.logo);
         header(
             HeaderProps {
                 agent_name: self.agent_name(),
-                version: &self.version,
-                model: model.as_deref(),
                 folder: &self.folder,
             },
             logo,
@@ -254,21 +246,11 @@ impl App {
             working.then_some(self.spinner_frame),
         )]));
         let prompt = styled(" › ", theme::accent().bold());
-        let field = if self.composer.value.is_empty() && self.ui_focus.is_none() {
-            row(vec![
-                self.composer
-                    .view(true, !self.cfg.hide_cursor)
-                    .record(COMPOSER)
-                    .el(),
-                styled(format!("Message {}", self.agent_name()), theme::faint()),
-            ])
-            .el()
-        } else {
-            self.composer
-                .view(self.ui_focus.is_none(), !self.cfg.hide_cursor)
-                .record(COMPOSER)
-                .el()
-        };
+        let field = self
+            .composer
+            .view(self.ui_focus.is_none(), !self.cfg.hide_cursor)
+            .record(COMPOSER)
+            .el();
         out.push(row(vec![prompt, field]).el());
         out.push(El::Raw(vec![rule(self.columns, None)]));
         if self.slash_mode() || self.attach_mode() {
