@@ -73,10 +73,13 @@ export function llmCacheEnv(): Record<string, string> {
 /**
  * The web suite's runtime environment on top of the Playwright config's: real managed voice
  * discovery against the mock Realtime server, and the LLM cache. OpenRouter precedes Azure in
- * the provider list but cannot serve Realtime; chat keeps its own configured provider.
+ * the provider list but cannot serve Realtime; chat keeps its own configured provider. The
+ * voice service is selected by name, the way an operator does, so the voice chat and dictation
+ * scenarios run through that selection.
  */
 export function webSuiteRuntimeEnv(): Record<string, string> {
   return {
+    REALTIME_PROVIDER: 'openai-realtime',
     OPENAI_REALTIME_URL: '',
     OPENAI_REALTIME_API_KEY: '',
     LENS_MANAGED_INFERENCE_PROVIDER: 'bedrock',

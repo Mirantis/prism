@@ -188,7 +188,7 @@ impl DictationSession {
 
         let endpoint = match &self.endpoint_override {
             Some(endpoint) => endpoint.clone(),
-            None => match resolve_realtime_endpoint(None) {
+            None => match resolve_realtime_endpoint() {
                 Ok(endpoint) => endpoint,
                 Err(err) => {
                     self.fail(&err.to_string());

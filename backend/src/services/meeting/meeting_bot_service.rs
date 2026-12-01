@@ -452,6 +452,11 @@ enum ShareDirection {
 
 /// Share of the room's utterances that came with a speaker, as a whole percentage.
 ///
+/// Measured because attribution is read off Meet's participants panel, so it stops working
+/// when Google moves the UI, and it stops working *silently* — the call carries on, just
+/// anonymously. A rate that falls off a cliff between releases is the only signal that has
+/// happened.
+///
 /// Zero rather than absent when nothing was judged, for the reason `mean_gate_latency_ms`
 /// gives: a missing property cannot be told apart from a build that never emitted one.
 fn attribution_rate(stats: Option<&VoiceSessionStats>) -> i64 {

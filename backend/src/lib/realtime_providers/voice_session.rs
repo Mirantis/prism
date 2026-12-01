@@ -69,13 +69,10 @@ pub struct VoiceSessionOptions {
     pub tools: PreparedTools,
     /// Written with pcm16 at `sample_rate` — `pacat`'s stdin in production.
     pub sink: Arc<dyn PlaybackSink>,
-    /// The rate the transport speaks, in and out.
-    ///
-    /// `REALTIME_SAMPLE_RATE` means the transport already speaks the model's own
-    /// rate, so both resamplers are skipped and the audio reaches the model as the
-    /// client captured it. Only those two values exist: the resampler is a fixed
-    /// 2:1 decimation, so anything else would need a converter that is not here,
-    /// and silently accepting it would change pitch rather than fail.
+    /// The rate the transport speaks, in and out: `MEETING_SAMPLE_RATE` (a browser on a
+    /// virtual audio device) or `REALTIME_SAMPLE_RATE`. A provider converts to and from
+    /// its model's own rate, and refuses a rate it cannot convert rather than accept it,
+    /// because a wrong rate changes pitch instead of failing.
     ///
     /// Stated rather than defaulted, for the same reason `AudioPlayback` requires it: a
     /// default is right for one of the two transports and wrong for the other, and getting
@@ -90,9 +87,7 @@ pub struct VoiceSessionOptions {
     pub spend: RealtimeSpend,
     /// The session died on its own — the agent has no voice and no ears any more.
     ///
-    /// Only fired for a close we did not ask for: `stop()` sets `stopped` before it
-    /// closes the socket, so a teardown-initiated close is already distinguishable.
-    /// The owner is expected to end the call, because everything that makes the bot a
+    /// Fired only for a close that `stop()` did not cause. The owner is expected to end the call, because everything that makes the bot a
     /// participant is gone while the browser is still sitting in the room.
     pub on_session_lost: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
@@ -133,11 +128,6 @@ pub struct VoiceSessionStats {
     /// indistinguishable from never having been addressed unless it is counted here.
     pub responses_failed: i64,
     /// How many closed utterances had a speaker attached, and how many did not.
-    ///
-    /// The reason this is measured at all: attribution is read off Meet's participants
-    /// panel, so it stops working when Google moves the UI, and it stops working
-    /// *silently* — the call carries on, just anonymously. A rate that falls off a cliff
-    /// between releases is the only signal that has happened.
     pub attributed_utterances: i64,
     pub unattributed_utterances: i64,
 }

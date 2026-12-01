@@ -104,17 +104,14 @@ struct EndpointSettings<'a> {
 /// Failing rather than returning `None`: callers only reach this after the meeting
 /// tools have already gated on `RealtimeProvider::is_configured`, so a missing key here is
 /// a programming error, not an operator misconfiguration to degrade around.
-pub fn resolve_realtime_endpoint(model: Option<&str>) -> anyhow::Result<RealtimeEndpoint> {
-    resolve_endpoint_from(
-        &EndpointSettings {
-            api_key: CONFIG.openai_realtime_api_key.as_deref(),
-            unavailable_reason: CONFIG.realtime_unavailable_reason.as_deref(),
-            model: &CONFIG.openai_realtime_model,
-            url: CONFIG.openai_realtime_url.as_deref(),
-            proxy_url: explicit_https_proxy(),
-        },
-        model,
-    )
+pub(super) fn resolve_realtime_endpoint() -> anyhow::Result<RealtimeEndpoint> {
+    resolve_endpoint_from(&EndpointSettings {
+        api_key: CONFIG.openai_realtime_api_key.as_deref(),
+        unavailable_reason: CONFIG.realtime_unavailable_reason.as_deref(),
+        model: &CONFIG.openai_realtime_model,
+        url: CONFIG.openai_realtime_url.as_deref(),
+        proxy_url: explicit_https_proxy(),
+    })
 }
 
 /// `HTTPS_PROXY`, else `https_proxy`; an empty value counts as unset.
@@ -129,10 +126,7 @@ fn explicit_https_proxy() -> Option<String> {
         })
 }
 
-fn resolve_endpoint_from(
-    settings: &EndpointSettings<'_>,
-    model: Option<&str>,
-) -> anyhow::Result<RealtimeEndpoint> {
+fn resolve_endpoint_from(settings: &EndpointSettings<'_>) -> anyhow::Result<RealtimeEndpoint> {
     let Some(api_key) = settings.api_key.filter(|key| !key.is_empty()) else {
         anyhow::bail!(
             "{}",
@@ -145,12 +139,11 @@ fn resolve_endpoint_from(
         );
     };
 
-    let model_id = model.filter(|m| !m.is_empty()).unwrap_or(settings.model);
     // The same transport serves managed, direct, and explicitly configured voice.
     let mut target = url::Url::parse(&resolve_realtime_base_from(settings.url)?)?;
     // Appended rather than written through a query builder, which would keep the model
     // name but rewrite a space as `+`, and it holds a query the override already carries.
-    let model_param = format!("model={}", encode_uri_component(model_id));
+    let model_param = format!("model={}", encode_uri_component(settings.model));
     let query = match target.query().filter(|q| !q.is_empty()) {
         Some(existing) => format!("{existing}&{model_param}"),
         None => model_param,
@@ -347,7 +340,7 @@ mod tests {
     }
 
     fn resolve(url: Option<&str>) -> anyhow::Result<RealtimeEndpoint> {
-        resolve_endpoint_from(&settings(url, Some("sk-test-key")), None)
+        resolve_endpoint_from(&settings(url, Some("sk-test-key")))
     }
 
     #[test]
@@ -360,13 +353,10 @@ mod tests {
 
     #[test]
     fn uses_a_managed_endpoint_with_its_scoped_placeholder_for_routing_and_auth() {
-        let endpoint = resolve_endpoint_from(
-            &settings(
-                Some("wss://lens.example/prefix/v1/projects/p/llm/openai/v1/realtime"),
-                Some("__lens_cred:nexus-llm-openai__"),
-            ),
-            None,
-        )
+        let endpoint = resolve_endpoint_from(&settings(
+            Some("wss://lens.example/prefix/v1/projects/p/llm/openai/v1/realtime"),
+            Some("__lens_cred:nexus-llm-openai__"),
+        ))
         .unwrap();
         assert_eq!(
             endpoint.url,
@@ -438,11 +428,8 @@ mod tests {
 
     #[test]
     fn still_requires_a_key_against_an_overridden_host() {
-        let err = resolve_endpoint_from(
-            &settings(Some("ws://127.0.0.1:3103/v1/realtime"), None),
-            None,
-        )
-        .unwrap_err();
+        let err = resolve_endpoint_from(&settings(Some("ws://127.0.0.1:3103/v1/realtime"), None))
+            .unwrap_err();
         assert!(
             err.to_string()
                 .contains("No Realtime credential configured")
@@ -453,14 +440,14 @@ mod tests {
     fn names_the_unavailable_reason_when_config_gave_one() {
         let mut s = settings(None, None);
         s.unavailable_reason = Some("No managed provider serves Realtime.");
-        let err = resolve_endpoint_from(&s, None).unwrap_err();
+        let err = resolve_endpoint_from(&s).unwrap_err();
         assert_eq!(err.to_string(), "No managed provider serves Realtime.");
     }
 
     #[test]
     fn sends_the_key_as_a_header_so_a_credential_sentinel_stays_rewritable() {
         let endpoint =
-            resolve_endpoint_from(&settings(None, Some("__nexus_cred:0d1a-uuid__")), None).unwrap();
+            resolve_endpoint_from(&settings(None, Some("__nexus_cred:0d1a-uuid__"))).unwrap();
         assert_eq!(
             endpoint.headers.get("Authorization").map(String::as_str),
             Some("Bearer __nexus_cred:0d1a-uuid__")
@@ -478,27 +465,22 @@ mod tests {
     }
 
     #[test]
-    fn honours_the_configured_model_and_an_explicit_override() {
+    fn honours_the_configured_model() {
         let mut s = settings(None, Some("k"));
         s.model = "gpt-realtime-mini";
         assert!(
-            resolve_endpoint_from(&s, None)
+            resolve_endpoint_from(&s)
                 .unwrap()
                 .url
                 .contains("model=gpt-realtime-mini")
-        );
-        assert!(
-            resolve_endpoint_from(&s, Some("gpt-realtime-2.1"))
-                .unwrap()
-                .url
-                .contains("model=gpt-realtime-2.1")
         );
     }
 
     #[test]
     fn url_encodes_the_model_name() {
-        let endpoint =
-            resolve_endpoint_from(&settings(None, Some("k")), Some("weird/model name")).unwrap();
+        let mut s = settings(None, Some("k"));
+        s.model = "weird/model name";
+        let endpoint = resolve_endpoint_from(&s).unwrap();
         assert!(endpoint.url.contains("model=weird%2Fmodel%20name"));
     }
 
@@ -508,10 +490,7 @@ mod tests {
         let mut s = settings(None, Some("k"));
         s.proxy_url = Some("http://proxy.internal:3128".into());
         assert_eq!(
-            resolve_endpoint_from(&s, None)
-                .unwrap()
-                .proxy_url
-                .as_deref(),
+            resolve_endpoint_from(&s).unwrap().proxy_url.as_deref(),
             Some("http://proxy.internal:3128")
         );
     }

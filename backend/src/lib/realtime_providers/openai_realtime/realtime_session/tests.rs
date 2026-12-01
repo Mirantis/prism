@@ -29,7 +29,6 @@ impl Default for RealtimeSessionOptions {
         RealtimeSessionOptions {
             instructions: String::new(),
             tools: Vec::new(),
-            model: None,
             voice: None,
             agent_name: None,
             endpoint_override: None,
