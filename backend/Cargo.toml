@@ -122,15 +122,18 @@ serial_test = "3"
 pretty_assertions = "1"
 tokio = { version = "1", features = ["full", "test-util"] }
 
+# Debug info and the incremental cache were most of target/. Panic messages keep their file and
+# line; for a debugger, build with `--config 'profile.dev.debug="full"'`.
 [profile.dev]
-debug = "line-tables-only"
+debug = false
+incremental = false
 
 [profile.dev.package."*"]
-debug = false
 opt-level = 1
 
 [profile.test]
-debug = "line-tables-only"
+debug = false
+incremental = false
 
 [profile.release]
 lto = "thin"
