@@ -26,7 +26,7 @@ use crate::ai::TelemetryOptions;
 use crate::config::{CONFIG, Config};
 use crate::lib::langfuse::is_langfuse_enabled;
 use crate::lib::local_owner::LOCAL_OWNER_USER_ID;
-use crate::{log_debug, log_info};
+use crate::{log_debug, log_info, log_warn};
 
 /// `deployment.environment.name` is a stable attribute name per the OTel spec.
 const ATTR_DEPLOYMENT_ENVIRONMENT_NAME: &str = "deployment.environment.name";
@@ -57,11 +57,34 @@ static PIPELINE: LazyLock<parking_lot::RwLock<Option<Arc<Pipeline>>>> =
     LazyLock::new(|| parking_lot::RwLock::new(None));
 
 /// The batch processor reports no export result to its caller, so the exporter
-/// counts the exports running and the exports that failed.
+/// counts the exports running and the exports that failed, and the HTTP client
+/// counts the exports the collector stored only in part.
 #[derive(Debug, Default)]
 struct ExportCounts {
     in_flight: AtomicUsize,
     failed: AtomicUsize,
+    rejected: AtomicUsize,
+}
+
+/// Which exports a flush counts as not accepting its records.
+#[derive(Debug, Clone, Copy)]
+enum Refusal {
+    /// An export that failed: the collector stored none of its records.
+    WholeBatch,
+    /// Also a 200 whose `partialSuccess` rejects records: the collector stored
+    /// the others, and any one record of the batch may be a rejected one.
+    AnyRecord,
+}
+
+impl ExportCounts {
+    /// The exports so far that `refusal` counts.
+    fn refused(&self, refusal: Refusal) -> usize {
+        let failed = self.failed.load(Ordering::SeqCst);
+        match refusal {
+            Refusal::WholeBatch => failed,
+            Refusal::AnyRecord => failed + self.rejected.load(Ordering::SeqCst),
+        }
+    }
 }
 
 /// The OTLP exporter, counting its exports in the pipeline's [`ExportCounts`].
@@ -122,6 +145,8 @@ where
 #[derive(Debug, Clone)]
 pub(crate) struct OtlpHttpClient {
     client: reqwest::Client,
+    /// Where a `/v1/logs` answer that rejects records is counted, if anywhere.
+    exports: Option<Arc<ExportCounts>>,
 }
 
 impl OtlpHttpClient {
@@ -130,7 +155,19 @@ impl OtlpHttpClient {
             .no_proxy()
             .timeout(timeout)
             .build()?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            exports: None,
+        })
+    }
+
+    /// Counts each `/v1/logs` answer whose `partialSuccess` rejects records in
+    /// `exports`. The answer still reaches the exporter as the 200 it is: an
+    /// error would make the exporter post the whole batch again, and the
+    /// collector already stored the records it did not reject.
+    fn counting_rejections(mut self, exports: Arc<ExportCounts>) -> Self {
+        self.exports = Some(exports);
+        self
     }
 }
 
@@ -141,6 +178,7 @@ impl opentelemetry_http::HttpClient for OtlpHttpClient {
         request: http::Request<Bytes>,
     ) -> Result<http::Response<Bytes>, opentelemetry_http::HttpError> {
         let client = self.client.clone();
+        let exports = self.exports.clone();
         let task = EXPORT_RUNTIME.spawn(async move {
             let (parts, body) = request.into_parts();
             let response = client
@@ -152,11 +190,13 @@ impl opentelemetry_http::HttpClient for OtlpHttpClient {
             let status = response.status();
             let headers = response.headers().clone();
             let body = response.bytes().await?;
-            if status.is_success()
+            if let Some(exports) = exports
+                && status.is_success()
                 && parts.uri.path().ends_with("/v1/logs")
                 && let Some(rejected) = rejected_log_records(&body)
             {
-                return Err(rejected.into());
+                log_warn!("[Telemetry] {rejected}");
+                exports.rejected.fetch_add(1, Ordering::SeqCst);
             }
             let mut out = http::Response::builder().status(status).body(body)?;
             *out.headers_mut() = headers;
@@ -168,8 +208,8 @@ impl opentelemetry_http::HttpClient for OtlpHttpClient {
 }
 
 /// Why the collector refused records it answered 200 to: an OTLP/JSON logs
-/// response with `partialSuccess.rejectedLogRecords` above 0. The exporter only
-/// logs a partial success, so the client turns it into a failed export.
+/// response with `partialSuccess.rejectedLogRecords` above 0. The exporter
+/// treats it as a success, so the client counts it.
 fn rejected_log_records(body: &[u8]) -> Option<String> {
     let response: serde_json::Value = serde_json::from_slice(body).ok()?;
     let partial = response.get("partialSuccess")?;
@@ -181,13 +221,16 @@ fn rejected_log_records(body: &[u8]) -> Option<String> {
     if rejected <= 0 {
         return None;
     }
-    let message = partial
+    match partial
         .get("errorMessage")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    Some(format!(
-        "the collector rejected {rejected} log records: {message}"
-    ))
+        .filter(|message| !message.is_empty())
+    {
+        Some(message) => Some(format!(
+            "the collector rejected {rejected} log records: {message}"
+        )),
+        None => Some(format!("the collector rejected {rejected} log records")),
+    }
 }
 
 /// Event names as the SDK stores them, which is `&'static str`. Each distinct
@@ -289,16 +332,18 @@ fn build_pipeline(config: &Config, deployment_id: Option<&str>) -> anyhow::Resul
         headers.insert("x-api-key".to_string(), config.otel_api_key.clone());
     }
 
+    let exports = Arc::new(ExportCounts::default());
     let mut builder = opentelemetry_otlp::LogExporter::builder()
         .with_http()
         .with_protocol(Protocol::HttpJson)
         .with_endpoint(format!("{}/v1/logs", config.otel_endpoint))
         .with_timeout(EXPORT_TIMEOUT)
-        .with_http_client(OtlpHttpClient::new(EXPORT_TIMEOUT)?);
+        .with_http_client(
+            OtlpHttpClient::new(EXPORT_TIMEOUT)?.counting_rejections(Arc::clone(&exports)),
+        );
     if !headers.is_empty() {
         builder = builder.with_headers(headers);
     }
-    let exports = Arc::new(ExportCounts::default());
     let exporter = CountingExporter {
         exporter: builder.build()?,
         exports: Arc::clone(&exports),
@@ -426,21 +471,25 @@ fn emit(
     logger.emit(record);
 }
 
-/// Export every buffered record now. Answers true when the collector accepted
-/// them: no export failed during the flush and none is still running. Answers
-/// false when telemetry is off or has shut down, since a record emitted then is
-/// dropped. A false answer can also come from another event's failed export.
+/// Export every buffered record now. Answers true when the collector stored
+/// them: no export failed during the flush and none is still running. A 200
+/// that rejects some records still answers true, since the collector stored the
+/// others and sending them again would count them twice. Answers false when
+/// telemetry is off or has shut down, since a record emitted then is dropped. A
+/// false answer can also come from another event's failed export.
 pub async fn flush_telemetry() -> bool {
     let Some(pipeline) = PIPELINE.read().clone() else {
         return false;
     };
-    let failed_before = pipeline.exports.failed.load(Ordering::SeqCst);
-    flush_pipeline(pipeline, failed_before).await && PIPELINE.read().is_some()
+    let refused_before = pipeline.exports.refused(Refusal::WholeBatch);
+    flush_pipeline(pipeline, Refusal::WholeBatch, refused_before).await && PIPELINE.read().is_some()
 }
 
-/// [`track_event`], then [`flush_telemetry`]: true when the collector accepted
-/// the event. The failure count is read before the event is queued, so an
-/// export of it that fails before the flush starts still answers false.
+/// [`track_event`], then a flush: true when the collector accepted the event.
+/// Unlike [`flush_telemetry`], a 200 that rejects any record of a batch answers
+/// false, as the rejected record may be this one. The counts are read before the
+/// event is queued, so an export of it that fails before the flush starts still
+/// answers false.
 pub(crate) async fn track_event_and_flush(
     event: &str,
     user_id: Option<&str>,
@@ -458,17 +507,17 @@ async fn emit_and_flush(
     user_id: Option<&str>,
     properties: Option<IndexMap<String, String>>,
 ) -> bool {
-    let failed_before = pipeline.exports.failed.load(Ordering::SeqCst);
+    let refused_before = pipeline.exports.refused(Refusal::AnyRecord);
     emit(&pipeline.logger, event, user_id, properties);
-    flush_pipeline(pipeline, failed_before).await
+    flush_pipeline(pipeline, Refusal::AnyRecord, refused_before).await
 }
 
-/// Flushes `pipeline`: true when no export failed since `failed_before` was read
-/// and none is still running.
-async fn flush_pipeline(pipeline: Arc<Pipeline>, failed_before: usize) -> bool {
+/// Flushes `pipeline`: true when no export that `refusal` counts happened since
+/// `refused_before` was read and none is still running.
+async fn flush_pipeline(pipeline: Arc<Pipeline>, refusal: Refusal, refused_before: usize) -> bool {
     let flushing = Arc::clone(&pipeline);
     let _ = tokio::task::spawn_blocking(move || flushing.provider.force_flush()).await;
-    pipeline.exports.failed.load(Ordering::SeqCst) == failed_before
+    pipeline.exports.refused(refusal) == refused_before
         && pipeline.exports.in_flight.load(Ordering::SeqCst) == 0
 }
 
@@ -698,6 +747,28 @@ mod tests {
         emit_and_flush(pipeline, "feedback sent", Some("user-123"), None).await
     }
 
+    /// A 200 that rejects one record of the batch.
+    const PARTIAL_SUCCESS: &str =
+        r#"{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":"attribute too long"}}"#;
+
+    /// Emits one event to a collector that answers [`PARTIAL_SUCCESS`] and
+    /// flushes it counting `refusal`: whether the flush reports it accepted, and
+    /// how many requests the collector got.
+    async fn flush_partial_success(refusal: Refusal) -> (bool, usize) {
+        let (endpoint, mut rx) =
+            collector_answering(axum::http::StatusCode::OK, PARTIAL_SUCCESS).await;
+        let config = test_config(&[("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint)]);
+        let pipeline = Arc::new(build_pipeline(&config, None).unwrap());
+        let refused_before = pipeline.exports.refused(refusal);
+        emit(&pipeline.logger, "llm usage aggregated", None, None);
+        let accepted = flush_pipeline(pipeline, refusal, refused_before).await;
+        let mut requests = 0;
+        while rx.try_recv().is_ok() {
+            requests += 1;
+        }
+        (accepted, requests)
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_event_the_collector_accepts_is_reported_accepted() {
         assert!(accepted_by(axum::http::StatusCode::OK, "{}").await);
@@ -717,13 +788,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_partial_success_that_rejects_records_is_reported_not_accepted() {
-        assert!(
-            !accepted_by(
-                axum::http::StatusCode::OK,
-                r#"{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":"attribute too long"}}"#
-            )
-            .await
-        );
+        assert!(!accepted_by(axum::http::StatusCode::OK, PARTIAL_SUCCESS).await);
         assert!(
             !accepted_by(
                 axum::http::StatusCode::OK,
@@ -731,6 +796,15 @@ mod tests {
             )
             .await
         );
+        // The collector stored the batch's other records, so it is not sent again.
+        assert_eq!(flush_partial_success(Refusal::AnyRecord).await, (false, 1));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_partial_success_counts_as_stored_for_a_whole_batch_flush() {
+        // `usage_telemetry` moves its mark on this answer, and does not send the
+        // records the collector stored again.
+        assert_eq!(flush_partial_success(Refusal::WholeBatch).await, (true, 1));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -740,13 +814,13 @@ mod tests {
         let config = test_config(&[("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint)]);
         let pipeline = Arc::new(build_pipeline(&config, None).unwrap());
         // The count is read before the event is queued, as `emit_and_flush` does.
-        let failed_before = pipeline.exports.failed.load(Ordering::SeqCst);
+        let refused_before = pipeline.exports.refused(Refusal::AnyRecord);
         emit(&pipeline.logger, "feedback sent", None, None);
         // The batch processor exports, and fails, before the flush starts.
         let exporting = Arc::clone(&pipeline);
         let _ = tokio::task::spawn_blocking(move || exporting.provider.force_flush()).await;
-        assert!(pipeline.exports.failed.load(Ordering::SeqCst) > failed_before);
-        assert!(!flush_pipeline(pipeline, failed_before).await);
+        assert!(pipeline.exports.refused(Refusal::AnyRecord) > refused_before);
+        assert!(!flush_pipeline(pipeline, Refusal::AnyRecord, refused_before).await);
     }
 
     #[test]
