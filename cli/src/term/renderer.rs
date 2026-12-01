@@ -15,7 +15,10 @@
 //! A narrower terminal rewraps the frame's lines, so the frame takes more rows than
 //! it has lines. `reflow` estimates those rows and erases them.
 
-use super::text::Line;
+use super::{
+    ansi::drop_controls,
+    text::{Line, str_width},
+};
 
 #[derive(Default)]
 pub struct Renderer {
@@ -40,7 +43,11 @@ impl Renderer {
     /// The bytes that turn the frame on screen into `lines`, in a terminal of `rows` rows.
     pub fn render(&mut self, lines: &[Line], rows: usize, out: &mut String) {
         let next: Vec<String> = lines.iter().map(Line::encoded).collect();
-        self.widths = lines.iter().map(Line::width).collect();
+        // Count only the visible cells of the exact strings we write.
+        self.widths = next
+            .iter()
+            .map(|line| str_width(&drop_controls(line)))
+            .collect();
         self.rows = rows;
         if !self.drawn {
             out.push_str(&next.join("\r\n"));
@@ -177,6 +184,17 @@ fn erase_up(height: usize, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reflow_counts_only_cells_written_to_the_terminal() {
+        let mut r = Renderer::new();
+        let mut out = String::new();
+        let styled = Line::plain(format!("\x1b[32m\x1b[1m{}\x1b[22m\x1b[39m", "x".repeat(55)));
+        r.render(&[styled, Line::plain("footer")], 30, &mut out);
+        out.clear();
+        r.reflow(60, 30, &mut out);
+        assert_eq!(out, "\r\x1b[1A\x1b[J");
+    }
 
     fn lines(v: &[&str]) -> Vec<Line> {
         v.iter().map(|s| Line::plain(*s)).collect()
