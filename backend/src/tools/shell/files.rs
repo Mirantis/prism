@@ -8,24 +8,23 @@
 //!
 //! Security model (inherited from upstream): `resolve_path` resolves
 //! relative paths against the workspace root and normalizes absolute
-//! paths as-is; `is_inside_workspace` then rejects anything not contained
+//! paths as-is; `reject_path` then rejects anything not contained
 //! in the workspace. Net effect: relative `..` traversal AND absolute
 //! paths outside the workspace are both rejected. Real boundary is
 //! still filesystem permissions; this layer matches the upstream shell
 //! sandbox's workspace semantics.
 //!
-//! The skills and plugins directories are reachable as well, since that is where a skill
-//! or a plugin is installed and the prompt tells the agent to put one there.
+//! The skills and plugins directories are reachable as well, and the rest of the
+//! runtime's data dir is not (`file_access`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::edit::{EditOutcome, apply_edit};
+use super::file_access::reject_path;
 use super::format::format_file_content;
-use super::workspace::{is_inside_workspace, resolve_path};
-use crate::lib::execution_environments::get_execution_environment::{
-    files_for, get_execution_environment,
-};
+use super::workspace::resolve_path;
+use crate::lib::execution_environments::get_execution_environment::files_for;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ReadFileInput {
@@ -139,47 +138,11 @@ pub enum WriteFileResult {
     Error { error: String },
 }
 
-/// Where a file tool may work, beyond the workspace root.
-///
-/// A skill and a plugin are installed by landing a bundle in the data dir, which is what
-/// the `# Skills` and `# Plugins` sections of the prompt tell the agent to do. `shell_exec`
-/// has always been able to write there — it takes a command rather than a path, so nothing
-/// checks where it lands — so a file tool refusing the same write left the two disagreeing
-/// and made the prompt's own instruction false for one of them.
-///
-/// Read on each call rather than once: `PRISM_SKILLS_DIR` and `PRISM_PLUGINS_DIR` move
-/// these, and a test sets them per case.
-///
-/// The rest of the data dir stays out. The database, the stored attachments and the saved
-/// tool outputs are the runtime's own files, and a tool that overwrites a whole file has no
-/// business in them.
-fn install_dirs() -> Vec<String> {
-    let paths = get_execution_environment().paths();
-    vec![paths.skills_dir, paths.plugins_dir]
-}
-
-fn reject_outside_workspace(full_path: &str, workspace: &str) -> Option<String> {
-    if is_inside_workspace(full_path, workspace) {
-        return None;
-    }
-    let reachable = install_dirs();
-    if reachable
-        .iter()
-        .any(|dir| is_inside_workspace(full_path, dir))
-    {
-        return None;
-    }
-    Some(format!(
-        "Path outside workspace. Write under {workspace}, or into {}.",
-        reachable.join(" or ")
-    ))
-}
-
 /// Read through the filesystem holding the path (`files_for`), so a write here
 /// and the thread's `shell_exec` agree.
-pub async fn run_read_file(input: ReadFileInput, workspace: &str) -> ReadFileResult {
+pub(crate) async fn run_read_file(input: ReadFileInput, workspace: &str) -> ReadFileResult {
     let full_path = resolve_path(workspace, &input.path);
-    if let Some(error) = reject_outside_workspace(&full_path, workspace) {
+    if let Some(error) = reject_path(&full_path, workspace) {
         return ReadFileResult::Error { error };
     }
     match files_for(&full_path).read_text(&full_path, None).await {
@@ -193,9 +156,9 @@ pub async fn run_read_file(input: ReadFileInput, workspace: &str) -> ReadFileRes
 }
 
 /// Creates the parent directory first.
-pub async fn run_write_file(input: WriteFileInput, workspace: &str) -> WriteFileResult {
+pub(crate) async fn run_write_file(input: WriteFileInput, workspace: &str) -> WriteFileResult {
     let full_path = resolve_path(workspace, &input.path);
-    if let Some(error) = reject_outside_workspace(&full_path, workspace) {
+    if let Some(error) = reject_path(&full_path, workspace) {
         return WriteFileResult::Error { error };
     }
     let files = files_for(&full_path);
@@ -212,9 +175,9 @@ pub async fn run_write_file(input: WriteFileInput, workspace: &str) -> WriteFile
     }
 }
 
-pub async fn run_edit_file(input: EditFileInput, workspace: &str) -> WriteFileResult {
+pub(crate) async fn run_edit_file(input: EditFileInput, workspace: &str) -> WriteFileResult {
     let full_path = resolve_path(workspace, &input.path);
-    if let Some(error) = reject_outside_workspace(&full_path, workspace) {
+    if let Some(error) = reject_path(&full_path, workspace) {
         return WriteFileResult::Error { error };
     }
     let files = files_for(&full_path);
@@ -412,6 +375,68 @@ mod tests {
         let error = error_of(run_write_file(write(&database, "nope"), &ws).await);
         assert!(error.contains("Path outside workspace"));
         assert!(!std::path::Path::new(&database).exists());
+    }
+
+    /// Points `PRISM_DATA_DIR` at `<ws>/.prism`, as the image does with `$HOME`, and
+    /// puts it back when the case ends.
+    struct DataDirInWorkspace(Option<String>);
+
+    impl DataDirInWorkspace {
+        fn new(ws: &str) -> DataDirInWorkspace {
+            let saved = std::env::var("PRISM_DATA_DIR").ok();
+            // SAFETY: serialized with every case that writes the environment.
+            unsafe { std::env::set_var("PRISM_DATA_DIR", format!("{ws}/.prism")) };
+            DataDirInWorkspace(saved)
+        }
+    }
+
+    impl Drop for DataDirInWorkspace {
+        fn drop(&mut self) {
+            // SAFETY: serialized with every case that writes the environment.
+            unsafe {
+                match &self.0 {
+                    Some(value) => std::env::set_var("PRISM_DATA_DIR", value),
+                    None => std::env::remove_var("PRISM_DATA_DIR"),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn refuses_the_data_directory_inside_the_workspace_except_skills_and_plugins() {
+        let (_ws_guard, ws) = workspace();
+        let _data = DataDirInWorkspace::new(&ws);
+
+        let database = format!("{ws}/.prism/agent.db");
+        let error = error_of(run_write_file(write(&database, "nope"), &ws).await);
+        assert!(error.contains("runtime's data directory"), "{error}");
+        assert!(!std::path::Path::new(&database).exists());
+        let ReadFileResult::Error { .. } = run_read_file(read(".prism/agent.db"), &ws).await else {
+            panic!("expected an error");
+        };
+
+        for allowed in [
+            format!("{ws}/.prism/skills/tidy-up/SKILL.md"),
+            format!("{ws}/.prism/plugins/weather/plugin.json"),
+            format!("{ws}/notes.txt"),
+        ] {
+            let result = run_write_file(write(&allowed, "ok"), &ws).await;
+            assert_eq!(result, WriteFileResult::Ok { ok: true }, "{allowed}");
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn accepts_a_workspace_inside_the_data_directory() {
+        // The standalone binary's workspace is `~/.prism/workspace`, inside its data dir.
+        let (_ws_guard, data) = workspace();
+        let _data = DataDirInWorkspace::new(&data);
+        let ws = format!("{data}/.prism/workspace");
+        let result = run_write_file(write("notes.txt", "ok"), &ws).await;
+        assert_eq!(result, WriteFileResult::Ok { ok: true });
+        let error = error_of(run_write_file(write("../agent.db", "nope"), &ws).await);
+        assert!(error.contains("Path outside workspace"), "{error}");
     }
 
     #[tokio::test]

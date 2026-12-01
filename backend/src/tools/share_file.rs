@@ -19,10 +19,10 @@
 //! why the ordering holds. Waiting is free: the step already joins on every tool
 //! promise before the next model call.
 //!
-//! Security model is inherited from the shell file tools: `resolve_path`
-//! resolves relative paths against the workspace root and normalizes absolute
-//! paths; `is_inside_workspace` then rejects anything that escapes the workspace
-//! (relative `..` traversal AND absolute paths outside it). Media type is
+//! Security model is the shell file tools' own: `resolve_path` resolves relative
+//! paths against the workspace root and normalizes absolute paths; `reject_path`
+//! then refuses anything outside the workspace and the skills and plugins
+//! directories, and the rest of the runtime's data dir. Media type is
 //! sniffed from magic bytes (clients/extensions lie), and the 10 MB cap mirrors
 //! the inbound upload limit.
 
@@ -41,7 +41,8 @@ use crate::services::attachment_service::{
     ATTACHMENT_SERVICE, AttachmentSource, CreateAttachmentInput, classify_media_type,
     detect_media_type,
 };
-use crate::tools::shell::workspace::{basename, is_inside_workspace, resolve_path};
+use crate::tools::shell::file_access::reject_path;
+use crate::tools::shell::workspace::{basename, resolve_path};
 use crate::{log_info, log_warn};
 
 pub const SHARE_FILE_TOOL_NAME: &str = "share_file";
@@ -137,7 +138,7 @@ pub const PENDING_WRITE_TIMEOUT_MS: u64 = 20_000;
 /// create-and-share finds the file. The read is confirmed against a second stat
 /// and retried once; a second change refuses the share. The size and emptiness
 /// guards are checked again against the bytes actually read.
-pub async fn run_share_file(
+async fn run_share_file(
     input: ShareFileInput,
     workspace: Option<&str>,
     deps: ShareFileDeps,
@@ -149,8 +150,8 @@ pub async fn run_share_file(
     let fail = |error: ShareFileFailure| Ok(ShareFileResult::Failure(error));
 
     let full_path = resolve_path(&workspace, &input.path);
-    if !is_inside_workspace(&full_path, &workspace) {
-        return fail(ShareFileFailure::new("Path outside workspace"));
+    if let Some(error) = reject_path(&full_path, &workspace) {
+        return fail(ShareFileFailure::new(error));
     }
 
     // Before the stat, not just before the read: a write that has not yet *created*
@@ -421,11 +422,24 @@ mod tests {
     async fn rejects_a_path_outside_the_workspace() {
         let f = Fixture::new();
         for path in ["/etc/hosts", "../../etc/hosts"] {
-            assert_eq!(
-                error(f.share(path, Default::default()).await),
-                "Path outside workspace"
-            );
+            let error = error(f.share(path, Default::default()).await);
+            assert!(error.starts_with("Path outside workspace"), "{error}");
         }
+        assert_eq!(stored_count().await, 0);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn refuses_a_file_in_the_data_directory_inside_the_workspace() {
+        let f = Fixture::new();
+        let data_dir = f.file(".prism");
+        // SAFETY: serialized; the fixture's `DataDirGuard` puts the variable back.
+        unsafe { std::env::set_var("PRISM_DATA_DIR", &data_dir) };
+        std::fs::create_dir_all(format!("{data_dir}/media")).unwrap();
+        std::fs::write(format!("{data_dir}/media/photo.png"), PNG_HEADER).unwrap();
+
+        let error = error(f.share(".prism/media/photo.png", Default::default()).await);
+        assert!(error.contains("runtime's data directory"), "{error}");
         assert_eq!(stored_count().await, 0);
     }
 

@@ -150,11 +150,9 @@ RUN npm install -g @anthropic-ai/claude-code @openai/codex
 
 # Operator CLIs via mise — parity with the upstream Mirantis Agent Platform shell
 # sandbox image.
-# Without these, FU-5's `shell_exec` is mostly useless beyond `ls /data`:
-# agents asking the obvious "list pods in cluster X" / "open a PR" /
-# "list S3 buckets" hit `command not found`. Installed under the `node`
-# user so the shims live in /home/node and stay accessible at runtime
-# (the outer Mirantis Agent Platform sandbox drops privileges to `node`).
+# Without these, `shell_exec` is mostly useless: agents asking the obvious
+# "list pods in cluster X" / "open a PR" / "list S3 buckets" hit
+# `command not found`.
 #
 # Same tool set as upstream, plus the document-skills interpreter, split
 # between mise and apt:
@@ -164,29 +162,24 @@ RUN npm install -g @anthropic-ai/claude-code @openai/codex
 #     poppler-utils/tesseract-ocr/fonts (not single-binary, apt-only).
 # python + pandoc go through mise (both first-class, both arm64): one
 # consistent mechanism, a current pandoc rather than Debian's older one, and a
-# python-build-standalone interpreter that is node-owned and NOT PEP-668
-# externally-managed — so `pip install` works globally with no venv, both
-# for the baked requirements below and for skills installing extra libs at
-# runtime (PyPI is on the egress allowlist).
+# python-build-standalone interpreter that is NOT PEP-668 externally-managed.
 # Credentials are out of scope for this image — the outer sandbox's
 # MITM-injection model rewrites `__nexus_cred:<id>__` placeholders on
 # the wire (no creds on disk).
 #
-# Pre-create ~/.cache node-owned: mise verifies tool downloads via
-# sigstore/cosign, whose TUF client writes a cache dir under ~/.cache. The
-# BuildKit cache mount on the next RUN creates the parent /home/node/.cache as
-# root, so without this the sigstore cache fails with "Permission denied" and
-# the gh/jq/yq installs abort.
-RUN mkdir -p /home/node/.cache && chown node:node /home/node/.cache
-USER node
-# Bumped from v2026.2.16 → v2026.7.12: the older mise picked a freethreaded
-# stripped python-build-standalone tarball for `python@3.13` that it couldn't
-# lay out ("missing lib directory"); v2026.7.12 selects the correct build.
+# The image's tools live outside HOME, because the persistent volume is mounted
+# at /home/node: a Kubernetes volume hides what the image put there, and a Docker
+# named volume copies it in once and keeps that copy through every upgrade. So
+# mise is /usr/local/bin/mise, the versions are pinned in the system config
+# /etc/mise/config.toml, and the tools are installed by root into mise's system
+# data dir, /usr/local/share/mise. Its shims come after the agent's own on PATH:
+# a tool the agent installs with `mise use -g` goes to its HOME and wins, and every
+# other tool is the current image's version. The config holds exact versions
+# (`--pin`), since resolving `latest` at run time needs the network.
+#
+# Nothing is written to /home/node at build time, for the same reason, so the
+# build runs as root and its BuildKit cache mounts are under /root.
 ARG MISE_VERSION=v2026.11.14
-# python is pinned to an exact patch: 3.13.15's from-source build fails in
-# `make install` while ensurepip bootstraps the bundled pip wheel (python-build
-# 2.8.3, seen on Debian 12, amd64 and arm64 alike). Re-float to python@3.13
-# once a fixed patch release or python-build definition ships.
 # mise's aqua backend resolves each tool's release through the GitHub API.
 # Unauthenticated that's ~60 req/hr/IP — CI runners share IPs and trip a
 # 403 "rate limit exceeded" (e.g. resolving yq's release tag). Mitigated two
@@ -198,10 +191,11 @@ ARG MISE_VERSION=v2026.11.14
 #   2. Cache mise's download/metadata dir across builds with a BuildKit cache
 #      mount, so a cold layer-cache rebuild reuses already-resolved versions
 #      and downloaded archives instead of re-hitting the API. The install dir
-#      (~/.local/share/mise) stays in the image layer, so the tools still ship.
-RUN --mount=type=secret,id=github_token,uid=1000,required=false \
-    --mount=type=cache,target=/home/node/.cache/mise,uid=1000,gid=1000 \
-    export MISE_CACHE_DIR=/home/node/.cache/mise; \
+#      (/usr/local/share/mise) stays in the image layer, so the tools still ship.
+RUN --mount=type=secret,id=github_token,required=false \
+    --mount=type=cache,target=/root/.cache/mise \
+    export MISE_INSTALL_PATH=/usr/local/bin/mise MISE_DATA_DIR=/usr/local/share/mise \
+      MISE_CACHE_DIR=/root/.cache/mise; \
     GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)"; \
     export GITHUB_TOKEN MISE_GITHUB_TOKEN="$GITHUB_TOKEN" AQUA_GITHUB_TOKEN="$GITHUB_TOKEN"; \
     # Never compile Python from source: when a CPython patch release has no
@@ -213,7 +207,7 @@ RUN --mount=type=secret,id=github_token,uid=1000,required=false \
     # re-floating to `python@3.13` safe.
     export MISE_PYTHON_COMPILE=false; \
     curl -fsSL https://mise.jdx.dev/install.sh | MISE_VERSION=${MISE_VERSION} sh \
- && ~/.local/bin/mise use -g \
+ && mise use --pin --path /etc/mise/config.toml \
         awscli@latest \
         # kubectl is pinned to an exact patch, not @latest and not a minor:
         # kubernetes publishes no GitHub releases, so aqua resolves @latest by
@@ -225,24 +219,30 @@ RUN --mount=type=secret,id=github_token,uid=1000,required=false \
         gh@latest \
         jq@latest \
         yq@latest \
+        # python is pinned to an exact patch: 3.13.15's from-source build fails
+        # in `make install` while ensurepip bootstraps the bundled pip wheel
+        # (python-build 2.8.3, seen on Debian 12, amd64 and arm64 alike).
+        # Re-float to python@3.13 once a fixed patch release or python-build
+        # definition ships.
         python@3.13.14 \
         pandoc@latest
+ENV PATH="/home/node/.local/share/mise/shims:/home/node/.local/bin:/usr/local/share/mise/shims:${PATH}"
 
 # Baked document-skills pip set — a separate layer AFTER the mise tool install
 # so editing the pins doesn't rebuild the CLI-install layer above (which floats
-# the `@latest` tools). Installs into the node-owned mise python: no venv, not
-# PEP-668-managed. pip reaches PyPI (build network / egress allowlist), not the
+# the `@latest` tools). Installs into the image's python, which only root can
+# write, so the agent's own `pip install` at run time goes to ~/.local and stays
+# on the volume. pip reaches PyPI (build network / egress allowlist), not the
 # GitHub API. The index can transiently return an empty version list, so retry
 # the complete resolution and keep downloads in BuildKit's cache between attempts.
-COPY --chown=node:node requirements.txt ./
-RUN --mount=type=cache,target=/home/node/.cache/pip,uid=1000,gid=1000 \
+COPY requirements.txt ./
+RUN --mount=type=cache,target=/root/.cache/pip \
     for attempt in 1 2 3; do \
-      ~/.local/bin/mise exec -- pip install -r /app/requirements.txt && exit 0; \
+      pip install --root-user-action=ignore -r /app/requirements.txt && break; \
       [ "$attempt" -eq 3 ] && exit 1; \
       sleep 5; \
-    done
-ENV PATH="/home/node/.local/share/mise/shims:/home/node/.local/bin:${PATH}"
-USER root
+    done \
+ && chmod -R a+rX /usr/local/share/mise /etc/mise
 
 # The runtime, which migrates the database itself at boot.
 COPY --from=runtime-builder /build/prism-server ./prism-server
@@ -309,16 +309,12 @@ RUN --mount=type=secret,id=otel_api_key \
 # 3979 is the Microsoft Teams bot endpoint, the one port to publish publicly.
 EXPOSE 3003 3004 3005 3979
 
-# Per-agent SQLite DB and the installed skills bundles live here. Owned by node
-# so the runtime user can write; the skills/ subdir is pre-created so first-boot
-# ownership is correct before the runtime's ensureDataDirs() touches it.
-RUN mkdir -p /data/skills && chown -R node:node /data
-VOLUME ["/data"]
-
-# The persistent data dir for the runtime (skills, the coding agent's config). The
-# resolver (backend/src/lib/data_dir.rs) uses PRISM_DATA_DIR when set, else ~/.prism —
-# so the container points it at the mounted /data volume here.
-ENV PRISM_DATA_DIR=/data
+# The persistent volume goes at /home/node, and start.sh keeps the runtime's data dir
+# (database, media, skills, plugins, browser profiles) in $HOME/.prism. A volume an
+# existing install mounts at /data stays the data dir. /data is node-owned so that a
+# new Docker named volume mounted there is node-owned too: the engine copies the
+# mount point's owner into the volume.
+RUN mkdir -p /data && chown node:node /data
 
 # Where Chromium reads managed policies. Debian's chromium package ships
 # /etc/chromium root-owned and the runtime user has no sudo, so only the build can
@@ -364,10 +360,14 @@ RUN tar -xJf /tmp/orchis.tar.xz -C /usr/share/themes Orchis-Dark \
 # on the window frames, the wallpaper behind them, and one panel along the top.
 # XFCE's own default puts a second panel along the bottom edge, where the dock goes. The
 # dock items are the browser, the terminal and the file manager.
-COPY --chown=node:node docker/xsettings.xml docker/xfwm4.xml docker/xfce4-panel.xml \
+#
+# Kept under /usr/share/prism/home, laid out as in HOME, because HOME is the persistent
+# volume: start.sh copies each one into HOME when HOME does not have it yet, so a setting
+# a person changes stays changed.
+COPY docker/xsettings.xml docker/xfwm4.xml docker/xfce4-panel.xml \
      docker/xfce4-desktop.xml \
-     /home/node/.config/xfce4/xfconf/xfce-perchannel-xml/
-COPY --chown=node:node docker/plank/ /home/node/.config/plank/dock1/launchers/
+     /usr/share/prism/home/.config/xfce4/xfconf/xfce-perchannel-xml/
+COPY docker/plank/ /usr/share/prism/home/.config/plank/dock1/launchers/
 COPY --chmod=0444 docker/wallpaper.svg /usr/share/backgrounds/prism/wallpaper.svg
 
 # Health check
@@ -375,8 +375,8 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
   CMD wget -q --spider http://127.0.0.1:3003/health || exit 1
 
 # Drop the runtime user from root → node. The agent has no root-requiring
-# runtime path: port 3003 is unprivileged, /data is already chown'd to
-# node above, and the runtime binary and dist layers are 0755/0644.
+# runtime path: port 3003 is unprivileged, HOME and /data are node-owned,
+# and the runtime binary and dist layers are 0755/0644.
 USER node
 
 

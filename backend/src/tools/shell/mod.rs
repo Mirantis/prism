@@ -6,6 +6,7 @@ pub mod coding_agent;
 pub mod config;
 pub mod edit;
 pub mod exec;
+pub mod file_access;
 pub mod files;
 pub mod format;
 pub mod monitor;

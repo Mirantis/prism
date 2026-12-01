@@ -481,8 +481,7 @@ pub struct Config {
     pub webhook_public_url: Option<String>,
     /// Other agents' messages arrive here, apart from everything else.
     pub agent_messages_port: u16,
-    /// Dev convenience default; production sets `DATABASE_URL=file:/data/agent.db`
-    /// via start.sh so the container's mounted /data volume is used.
+    /// Dev convenience default; the container's start.sh sets `agent.db` in the data dir.
     pub database_url: String,
     pub bedrock_model_id: String,
     pub bedrock_classification_model_id: String,

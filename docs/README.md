@@ -101,6 +101,6 @@ What the agent can do.
 One container, one agent. The embedded database holds everything: agent
 identity, conversation history, memory, scheduled
 tasks, and Slack mappings. When you install natively it lives under your install
-directory; in Docker it lives in the `/data` volume at `/data/agent.db`. There
+directory; in Docker it lives in the volume at `/home/node/.prism/agent.db`. There
 is no separate datastore to stand up — back up that one file and you've backed
 up the whole agent.

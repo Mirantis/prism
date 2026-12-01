@@ -168,7 +168,7 @@ public HTTPS (see [Microsoft Teams](teams.md#the-public-messaging-endpoint)).
 | `PRISM_HOST` | Network interface the runtime listens on. The default accepts connections from this machine only. Set it to `0.0.0.0` to accept them from the network — the Docker image does, so a published port works. The name is prefixed because a bare `HOST` is the machine's own hostname in some environments. | `127.0.0.1` (`0.0.0.0` in Docker) |
 | `PRISM_ALLOWED_ORIGINS` | Comma-separated web origins on other sites whose pages may call the runtime, open its chat connection and use the [Computer](computer.md) desktop with pointer and keyboard. Write each as `https://app.example.com`, or `https://app.example.com:*` for any port. Set it only when an authenticating proxy is in front of the runtime: with a loopback `PRISM_HOST` the runtime refuses to start. | empty |
 | `PRISM_PROGRAM_STATUS` | Whether the runtime reports the agent's state on its output, so that a terminal can show when the agent waits for you, has finished or has failed: `on` or `off`. | `on` when the output is a terminal |
-| `DATABASE_URL` | SQLite URL for the agent database. The Docker image's `start.sh` sets this to `file:/data/agent.db`; locally it resolves next to the Prisma schema. | `file:/data/agent.db` (Docker) |
+| `DATABASE_URL` | SQLite URL for the agent database. The Docker image's `start.sh` sets this to `agent.db` in the data dir; locally it resolves next to the Prisma schema. | `file:/home/node/.prism/agent.db` (Docker) |
 | `AGENT_ID` | Pin the agent's UUID. Unset → a fresh UUID is generated on first boot and reused thereafter. | generated |
 | `AGENT_MESSAGES_TOKEN_ID` | The API token id the ingress names in `x-forwarded-token-id` for the delivery service of [agent messages](agent-messages.md); deliveries from any other caller are refused. The header is trustworthy only for requests that arrive through the ingress. Unset, the agent-messages port is not opened. | unset |
 | `AGENT_NAME` | Display name on first boot | `Prism` |
@@ -177,7 +177,7 @@ public HTTPS (see [Microsoft Teams](teams.md#the-public-messaging-endpoint)).
 | `PRISM_WORKSPACE_SEED_DIR` | A directory of documents the agent starts with on first boot instead of the defaults: `soulMd.md`, `agentMd.md`, `userMd.md`, `heartbeatMd.md`, `visionMd.md` and `bootstrapMd.md`, each optional. `{{agentName}}` and `{{teamName}}` in them are filled in. An empty `bootstrapMd.md` skips first-run onboarding; an empty file for any other document starts it empty. A seeded Agent Guide is the [risk gate](#tool-risk-gate)'s policy unless it is the stock guide. | unset |
 | `SHELL_WORKSPACE_ROOT` | Working directory for the agent's [shell tools](tools.md#shell) when its commands run on this machine. In a container the workspace is `/prism/workspace`. | install `workspace` dir (Docker image: `/home/node`) |
 | `EXECUTION_ENVIRONMENT` | **Detected automatically — set this only to override it.** Where the agent's commands run, and where its workspace and skills are kept: `docker` (a container, with storage Docker keeps) or `local` (this machine). See [where commands run](tools.md#where-commands-run). | `docker` when a container engine answers, else `local` |
-| `PRISM_DATA_DIR` | Persistent data dir for [skills](skills.md), [plugins](plugins.md), attachment media (`<data dir>/media`) and the coding agent's config. The Docker image sets this to the `/data` volume. When the agent's commands run in a container, its skills, plugins and coding-agent config are in that container under `/prism`. | `/data` (Docker image), else `~/.prism` |
+| `PRISM_DATA_DIR` | Persistent data dir for [skills](skills.md), [plugins](plugins.md), attachment media (`<data dir>/media`) and the coding agent's config. In the Docker image it is `/home/node/.prism`, or `/data` when a volume is mounted at `/data`. When the agent's commands run in a container, its skills, plugins and coding-agent config are in that container under `/prism`. | `~/.prism` |
 | `PRISM_SKILLS_DIR` | Override the [skills](skills.md) directory specifically, when the agent's commands run on this machine. | `<data dir>/skills` |
 | `PRISM_PLUGINS_DIR` | Override the [plugins](plugins.md) directory specifically, when the agent's commands run on this machine. | `<data dir>/plugins` |
 | `ATTACHMENT_TTL_HOURS` | How long shared-file content is kept before the hourly sweep deletes it. The conversation keeps a *content expired* stub. See [Tools](tools.md#attachments). | `168` (7 days) |
@@ -259,7 +259,7 @@ then set `CLAUDE_CODE_SUBSCRIPTION=true` and restart the agent:
 | ------------------ | ------- |
 | On this machine | `CLAUDE_CONFIG_DIR=<data dir>/.claude claude auth login`, where the data dir is `~/.prism` by default |
 | In the container Prism starts | `docker exec -it -e CLAUDE_CONFIG_DIR=/prism/claude prism-agent-exec-<id> claude auth login` |
-| In the Prism image | `docker exec -it -e CLAUDE_CONFIG_DIR=/data/.claude prism claude auth login` |
+| In the Prism image | `docker exec -it -e CLAUDE_CONFIG_DIR=/home/node/.prism/.claude prism claude auth login` |
 
 Open the link that the command prints, choose your subscription account, and paste
 the code back if the command asks for it. Claude Code then uses the subscription and
@@ -297,7 +297,7 @@ then set `CODEX_SUBSCRIPTION=true` and restart the agent:
 | ------------------ | ------- |
 | On this machine | `CODEX_HOME=<data dir>/.codex codex login`, where the data dir is `~/.prism` by default |
 | In the container Prism starts | `docker exec -it -e CODEX_HOME=/prism/codex prism-agent-exec-<id> codex login --device-auth` |
-| In the Prism image | `docker exec -it -e CODEX_HOME=/data/.codex prism codex login --device-auth` |
+| In the Prism image | `docker exec -it -e CODEX_HOME=/home/node/.prism/.codex prism codex login --device-auth` |
 
 Sign in with ChatGPT. In a container, open the link that the command prints and
 enter its one-time code there. Codex then uses the subscription and none of the
@@ -523,7 +523,7 @@ known holes:
 
 - **The [shell](tools.md#shell) is never withheld.** Every agent has `shell_exec`,
   in every mode. The lock takes away the document tools, not the shell, and on
-  the host a shell writes the documents straight into `/data/agent.db`. Such a
+  the host a shell writes the documents straight into the database file. Such a
   write records no revision, so the document's
   [history](agent-identity.md#version-history) marks it as changed outside the
   app. When commands run in a container the database is not in the agent's
