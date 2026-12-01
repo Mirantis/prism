@@ -131,10 +131,6 @@ incremental = false
 [profile.dev.package."*"]
 opt-level = 1
 
-[profile.test]
-debug = false
-incremental = false
-
 [profile.release]
 lto = "thin"
 codegen-units = 4

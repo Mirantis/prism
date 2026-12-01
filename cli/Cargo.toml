@@ -44,12 +44,8 @@ tempfile = "3"
 type_complexity = "allow"
 large_enum_variant = "allow"
 
-# The same lean dev and test profiles as the runtime crate.
+# The same lean dev profile as the runtime crate; test builds inherit it.
 [profile.dev]
-debug = false
-incremental = false
-
-[profile.test]
 debug = false
 incremental = false
 
