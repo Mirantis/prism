@@ -6,6 +6,7 @@ pub mod coding_agent_sign_in;
 pub mod computer;
 pub mod conversation_search;
 pub mod cron;
+pub mod feedback;
 pub mod goals;
 pub mod meeting;
 pub mod memory;

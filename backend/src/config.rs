@@ -767,6 +767,10 @@ pub struct Config {
     /// expires, under CHAT_CACHE_TTL=1h. IDLE_COMPACTION=off turns it off.
     pub idle_compaction: bool,
 
+    /// The `send_feedback` tool is offered unless FEEDBACK_TOOL is `off`, for a
+    /// platform that gives the agent a feedback tool of its own.
+    pub feedback_tool: bool,
+
     /// How long a chat turn asks the provider to keep its prompt cache.
     pub chat_cache_ttl: CacheTtl,
 
@@ -1540,6 +1544,11 @@ impl Config {
             .map(|v| v.trim().to_lowercase())
             .as_deref()
             != Some("off");
+        let feedback_tool = e
+            .get("FEEDBACK_TOOL")
+            .map(|v| v.trim().to_lowercase())
+            .as_deref()
+            != Some("off");
 
         // The prompt-cache lifetime a chat turn asks for: `5m` unless
         // CHAT_CACHE_TTL is `1h`.
@@ -1854,6 +1863,7 @@ impl Config {
             heartbeat_interval_ms,
             compaction_tail_messages,
             idle_compaction,
+            feedback_tool,
             chat_cache_ttl,
             openai_api_key,
             openai_realtime_model,

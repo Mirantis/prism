@@ -44,6 +44,14 @@ Ask for one in your own words, such as "compare these plans in a table". The fir
 press of a button sends its label as your reply, and the buttons then show who
 pressed. The terminal UI and Teams show the same content as text.
 
+## Feedback
+
+**Send feedback** — tell the agent that something is missing or does not work, or
+ask it to send feedback. It shows you the text first and sends it to the Prism team
+only after you agree. The team does not reply in the conversation. The tool needs
+OpenTelemetry export, and `FEEDBACK_TOOL=off` removes it (see
+[Configuration](configuration.md#observability)).
+
 ## Memory
 
 Manage long-term memory. See **[Memory](memory.md)** for the full picture.

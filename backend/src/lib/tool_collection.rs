@@ -21,6 +21,7 @@ use crate::lib::mcp_client::{MCPConnectionConfig, get_mcp_tools};
 use crate::lib::pending_file_writes::PendingFileWrites;
 use crate::lib::task_tool::Invoker;
 use crate::lib::task_tool::create_task_tool;
+use crate::lib::telemetry::is_telemetry_enabled;
 use crate::lib::tool_names::{cap_tool_names, to_model_tool_name};
 use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::agent_workspace_service::SubagentInfo;
@@ -42,6 +43,7 @@ use crate::tools::conversation_search::{
     ConversationSearchToolsInput, get_conversation_search_tools,
 };
 use crate::tools::cron::get_cron_tools;
+use crate::tools::feedback::get_feedback_tools;
 use crate::tools::goals::get_goal_tools;
 use crate::tools::meeting::{
     MEETING_MEMBERSHIP_TOOL_NAMES, MEETING_READ_TOOL_NAME, MEETING_SCREEN_TOOL_NAMES,
@@ -242,6 +244,10 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
             &input.agent_id,
             thread_id,
             origin_channel,
+        ));
+        built_in_tools.extend(get_feedback_tools(
+            &input.user_id,
+            CONFIG.feedback_tool && is_telemetry_enabled(),
         ));
     }
     built_in_tools.extend(get_agent_config_tools()?);
