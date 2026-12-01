@@ -268,7 +268,7 @@ carry text alone.
 ## Attachments
 
 When you send the agent a file, its content is stored as a plain file under
-the data dir's `media/` folder (`/data/media` in the container) and the file
+the data dir's `media/` folder (`/home/node/.prism/media` in the container) and the file
 appears as a **metadata stub** in the conversation context — the agent sees
 the filename, MIME type, size, and an opaque `id`, but not the raw bytes.
 This avoids flooding the context window with large payloads. The agent then

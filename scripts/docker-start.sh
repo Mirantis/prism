@@ -4,8 +4,9 @@
 # Nothing from the working tree but that file: the code, the web bundle and the Prisma
 # client are the image's own, so this is the image as it would ship.
 #
-# The container is removed when it exits. The data volume is not: the agent's database,
-# its skills and its browser profile outlive a restart, as they do in a deployment.
+# The container is removed when it exits. The volume at the agent's home directory is
+# not: the agent's database, its files and the tools it installs outlive a restart, as
+# they do in a deployment.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -32,7 +33,7 @@ if [ -f .env ]; then
 else
   echo "No .env in this checkout: the agent starts without a model provider or Slack." >&2
 fi
-ARGS+=(-v "$VOLUME:/data")
+ARGS+=(-v "$VOLUME:/home/node")
 
 echo "Starting $IMAGE on http://localhost:$PORT — Ctrl+C stops it."
 exec docker run "${ARGS[@]}" "$IMAGE"

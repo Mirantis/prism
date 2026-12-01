@@ -2,23 +2,74 @@
 # Agent Runtime startup orchestrator (invoked via `CMD ["./start.sh"]`).
 #
 # Responsibilities:
-#   1. Default DATABASE_URL, the same default the runtime has, so the
-#      pending-import step below finds the database an unconfigured
-#      `docker run` uses.
-#   2. Hand the sandbox's TLS-interception CAs to Chromium as managed
+#   1. Choose the data dir and default DATABASE_URL inside it, so the
+#      pending-import step below and the runtime open the same database.
+#   2. Move the files of a volume first mounted at /data into the data dir,
+#      once, when that volume is now mounted at HOME.
+#   3. Copy the desktop's defaults into HOME where HOME has none.
+#   4. Hand the sandbox's TLS-interception CAs to Chromium as managed
 #      enterprise policy — the browser cannot see them any other way.
 #      No-op outside a sandbox.
-#   3. Apply any pending `.prism` import (`prism-server apply-pending-import`)
+#   5. Apply any pending `.prism` import (`prism-server apply-pending-import`)
 #      before the runtime opens the SQLite file.
-#   4. Exec the runtime as PID 1, so signal handling and crash semantics
+#   6. Exec the runtime as PID 1, so signal handling and crash semantics
 #      match a clean process tree. The runtime migrates the database and
 #      runs the embedding backfill itself, so this script forks nothing
 #      that outlives it.
 
 set -e
 
-: "${DATABASE_URL:=file:/data/agent.db}"
+# The persistent volume is mounted at HOME, and the data dir is $HOME/.prism. An
+# install whose volume is mounted at /data keeps its data dir there, a new empty
+# volume included, so the test is the mount and not its content. An operator's
+# PRISM_DATA_DIR wins over both. The directory has to exist before the database
+# opens, which happens before the runtime creates its data dir.
+if [ -z "${PRISM_DATA_DIR:-}" ]; then
+  if mountpoint -q /data; then
+    PRISM_DATA_DIR=/data
+  else
+    PRISM_DATA_DIR="$HOME/.prism"
+  fi
+fi
+mkdir -p "$PRISM_DATA_DIR"
+export PRISM_DATA_DIR
+: "${DATABASE_URL:=file:$PRISM_DATA_DIR/agent.db}"
 export DATABASE_URL
+
+# A volume that was mounted at /data and is now mounted at HOME has the data dir's
+# files at the root of HOME. Each one is renamed into the data dir on the same
+# filesystem, the database last, so a boot stopped part way finishes the move on the
+# next boot: the move runs while $HOME/agent.db is there. An entry the data dir
+# already has stays where it is, and the database files move only as a set.
+move_from_home_root() {
+  [ "$PRISM_DATA_DIR" = "$HOME/.prism" ] && [ -e "$HOME/agent.db" ] || return 0
+  echo "data dir: moving the files of a volume first mounted at /data from $HOME into $PRISM_DATA_DIR"
+  for entry in skills plugins plugin-data media tool-outputs .claude .codex coding-agent-bin \
+      meeting-browser-profile voice-chat-browser-profile meeting-join-failure.png \
+      agent.db.next agent.db-wal agent.db-shm agent.db; do
+    [ -e "$HOME/$entry" ] || [ -L "$HOME/$entry" ] || continue
+    taken="$PRISM_DATA_DIR/$entry"
+    case "$entry" in agent.db*) taken="$PRISM_DATA_DIR/agent.db" ;; esac
+    if [ -e "$taken" ] || [ -e "$PRISM_DATA_DIR/$entry" ] || [ -L "$PRISM_DATA_DIR/$entry" ]; then
+      echo "data dir: kept $HOME/$entry, $PRISM_DATA_DIR has its own copy" >&2
+      continue
+    fi
+    mv "$HOME/$entry" "$PRISM_DATA_DIR/$entry"
+  done
+}
+move_from_home_root
+
+# The desktop's theme, panel and dock, copied into HOME once. A file HOME already has
+# is a setting a person may have changed, so it is never replaced.
+DESKTOP_DEFAULTS=/usr/share/prism/home
+(
+  cd "$DESKTOP_DEFAULTS"
+  for entry in .config/xfce4/xfconf/xfce-perchannel-xml/*.xml .config/plank/dock1/launchers; do
+    [ -e "$HOME/$entry" ] && continue
+    { mkdir -p "$HOME/$(dirname "$entry")" && cp -R "$entry" "$HOME/$entry"; } \
+      || echo "desktop defaults: could not copy $entry into $HOME" >&2
+  done
+)
 
 # An operator-provided env var — even an empty one — takes precedence.
 if [ -z "${OTEL_EXPORTER_OTLP_API_KEY+x}" ] && [ -s /app/.otel-api-key ]; then

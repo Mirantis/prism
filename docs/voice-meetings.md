@@ -58,7 +58,7 @@ docker run -d \
   -e OPENAI_API_KEY=sk-... \
   -e GOOGLE_BOT_EMAIL=prism-bot@example.com \
   -e GOOGLE_BOT_PASSWORD=... \
-  -p 3003:3003 -v prism-data:/data \
+  -p 3003:3003 -v prism-data:/home/node \
   ghcr.io/mirantis/prism:latest
 ```
 
@@ -142,7 +142,7 @@ sit in a lobby that will refuse it.
 
 So give the agent a **dedicated** account, not a person's:
 
-- It signs in once, and the browser profile under `/data` keeps that session, so later
+- It signs in once, and the browser profile in the agent's data directory keeps that session, so later
   meetings type no password. Google challenges a *new* device, not a returning one.
 - It signs in again only when Google stops accepting the stored session, and the log
   then names what refused it.

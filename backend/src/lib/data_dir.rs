@@ -1,19 +1,18 @@
 //! Single source of truth for the persistent **data directory** — the place
 //! that survives container/process restarts and holds the agent's durable
-//! state. Today that location is implicit in `DATABASE_URL` (set per context:
-//! `/data` in the container via start.sh, `~/.prism` for the SEA binary via
-//! server-entry.ts). This module makes it explicit so anything that needs a
-//! persistent home (skills, plugins, the coding agent's config dir) derives
-//! from one place.
+//! state. The container's start.sh chooses it and sets `PRISM_DATA_DIR` and
+//! `DATABASE_URL` from it; the SEA binary keeps it at `~/.prism`. Anything that
+//! needs a persistent home (skills, plugins, the coding agent's config dir)
+//! derives from this module.
 
 use anyhow::Context;
 
 /// Resolve the persistent data dir.
 ///
-///  1. `PRISM_DATA_DIR` when set — the container image bakes
-///     `PRISM_DATA_DIR=/data` (the mounted volume), so in-container this is `/data`.
-///     It's also the pin set by the temp-dir fallback below so every resolver
-///     agrees within a process, and an operator can override it.
+///  1. `PRISM_DATA_DIR` when set — the container's start.sh sets it
+///     (`$HOME/.prism`, or `/data` when a volume is mounted there). It's also
+///     the pin set by the temp-dir fallback below so every resolver agrees
+///     within a process, and an operator can override it.
 ///  2. `~/.prism` — everywhere else (local dev, the packaged SEA binary, which
 ///     also keeps its DB under `~/.prism`).
 pub fn resolve_data_dir() -> String {
@@ -39,7 +38,7 @@ pub fn resolve_plugins_dir() -> String {
     join_path(&resolve_data_dir(), "plugins")
 }
 
-/// Media directory for attachment content (`/data/media` in the container).
+/// Media directory for attachment content (`<data dir>/media`).
 /// Attachment bytes live here as files — the DB row keeps only metadata plus
 /// the file's basename (see `lib/media_store.rs`, the sole reader/writer).
 pub fn resolve_media_dir() -> String {
@@ -47,7 +46,7 @@ pub fn resolve_media_dir() -> String {
 }
 
 /// Where an oversized tool result is saved so the omitted middle stays reachable
-/// (`/data/tool-outputs` in the container). Files only — no DB row points at one,
+/// (`<data dir>/tool-outputs`). Files only — no DB row points at one,
 /// so a spill's whole lifecycle is its mtime against the TTL. See
 /// `lib/tool_output_store.rs`, the sole reader/writer.
 pub fn resolve_tool_output_dir() -> String {
@@ -127,7 +126,7 @@ fn create_dir_link(target: &str, link_path: &str) -> std::io::Result<()> {
 /// business (`CodingAgent::prepare_home`), run by `index.rs` right after this.
 ///
 /// Mirrors `ensure_workspace_root()`'s temp-dir fallback: when the intended data
-/// dir can't be created (e.g. `/data` on a local macOS run), fall back to a
+/// dir can't be created (e.g. a read-only path on a local run), fall back to a
 /// writable temp dir (`<tmpdir>/prism-data`) and pin it via `PRISM_DATA_DIR` so
 /// every subsequent resolve agrees. Called once at startup, before any tool can
 /// spawn. Fails when the fallback or one of the canonical dirs cannot be created.

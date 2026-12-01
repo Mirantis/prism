@@ -546,7 +546,7 @@ After:  esbuild receives `playwright-core` as a prebuilt bundle ...
 ## Deployment shape
 
 One `AGENT_ID` per container, with embedded SQLite and sqlite-vec at
-`file:/data/agent.db`, and one LLM provider per container (`LLM_PROVIDER`).
+`/home/node/.prism/agent.db`, and one LLM provider per container (`LLM_PROVIDER`).
 `docs/docker.md` lists the image tags. A fork's PR builds the image and pushes
 nothing, because its token is read-only, and `pr-image-cleanup.yml` deletes the
 `pr-<n>` tags when the PR closes. The provider sections of
@@ -655,7 +655,7 @@ Skip the image rebuild while still hitting `:3003` directly: volume-mount
 
 ```bash
 docker run -d --name prism-smoke \
-  -v /tmp/agent-data:/data \
+  -v /tmp/agent-home:/home/node \
   -v "$PWD/web/dist:/app/web/dist:ro" \
   -p 3003:3003 \
   -e AGENT_ID="$(uuidgen)" \
@@ -692,7 +692,7 @@ locally.
    threads + messages, active-thread resolution, agent field updates
    (heartbeat timestamp/status), cron task state, Slack mappings, and the
    pending Slack-message queue all live in the embedded SQLite DB
-   (`file:/data/agent.db`), accessed through `backend/src/db/`. Vector search
+   (`/home/node/.prism/agent.db`), accessed through `backend/src/db/`. Vector search
    over `memory_entries.embedding` uses the `sqlite-vec` extension
    (`lib/sqlite_bootstrap.rs`).
 
@@ -1349,7 +1349,7 @@ frontmatter with required `name` + `description`, optional `scripts/`/
 - **Where skills live.** Two sources, merged by `skill_catalog_service` with
   workspace winning a name clash (project > personal, like Claude Code):
   - **Global** — `<DATA>/skills`, the persistent data dir resolved by
-    `backend/src/lib/data_dir.rs`: `/data` inside the container, `~/.prism` outside
+    `backend/src/lib/data_dir.rs`: `/home/node/.prism` inside the container, `~/.prism` outside
     (local dev, standalone install), overridable via `PRISM_DATA_DIR` (or
     `PRISM_SKILLS_DIR`). One physical copy — no duplicates.
   - **Workspace** — the repo the CLI was started in: `<workspaceRoot>/.claude/skills`

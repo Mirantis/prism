@@ -17,7 +17,7 @@ run skills explicitly with the [`/skills` command](#the-skills-command).
 Skills are discovered from three places, and the sets are merged:
 
 - **Global skills** — the agent's skills directory, which lives in its data dir:
-  `~/.prism/skills` for a native install, `/data/skills` in the Docker image. (Override the
+  `~/.prism/skills` for a native install, `/home/node/.prism/skills` in the Docker image. (Override the
   data dir with `PRISM_DATA_DIR`, or the skills dir specifically with
   `PRISM_SKILLS_DIR` — see **[Configuration](configuration.md)**.) These are
   available in every conversation.

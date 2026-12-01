@@ -32,7 +32,7 @@ instruction does not come from the agent's own editing.
 It is a guardrail against drift, not a security boundary — the same caveat
 [locked-in mode](configuration.md#locked-in-mode) carries, and for the same two
 reasons. The [shell](tools.md#shell) is never withheld, so `shell_exec` can
-write the document straight into `/data/agent.db`; and the Management API takes
+write the document straight into the database file; and the Management API takes
 no credential from inside the container, so a shell can call the same endpoint
 your editor does. What this removes is the ordinary path — a tool the model
 reaches for while doing its work — not every path.

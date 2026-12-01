@@ -17,7 +17,7 @@ tools appear; delete the folder and they disappear.
 ## Where plugins live
 
 Plugins are discovered from the agent's plugins directory, which lives in its
-data dir: `~/.prism/plugins` for a native install, `/data/plugins` in the Docker image.
+data dir: `~/.prism/plugins` for a native install, `/home/node/.prism/plugins` in the Docker image.
 Override the data dir with `PRISM_DATA_DIR`, or the plugins dir specifically with
 `PRISM_PLUGINS_DIR` — see **[Configuration](configuration.md)**. When the agent's
 commands run in a container, its plugins directory is `/prism/plugins` inside that

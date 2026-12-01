@@ -6,8 +6,8 @@ agent, with its database persisted in a mounted volume.
 - **Image:** `ghcr.io/mirantis/prism:latest`
 - **Architectures:** linux/amd64, linux/arm64
 - **Ports:** 3003 (Web UI and API), 3004 ([webhooks](webhooks.md))
-- **Data:** the agent's SQLite database lives at `/data/agent.db` inside the
-  container — mount a volume at `/data` to persist it.
+- **Data:** mount a volume at `/home/node`, the agent's home directory, to
+  persist the agent.
 
 Five tag families are published:
 
@@ -29,13 +29,13 @@ request closes. A pull request from a fork publishes no image, because its
 registry token is read-only.
 
 To update, pull a newer tag and recreate the container; the agent's state
-survives on the `/data` volume. A platform that runs the container can update
+survives on the `/home/node` volume. A platform that runs the container can update
 the image for you.
 
 ## Run the agent and boot into the terminal UI
 
 ```bash
-docker run -it -p 3003:3003 -v prism-data:/data -e AWS_BEARER_TOKEN_BEDROCK \
+docker run -it -p 3003:3003 -v prism-data:/home/node -e AWS_BEARER_TOKEN_BEDROCK \
   ghcr.io/mirantis/prism:latest \
   /bin/sh -c './start.sh > /dev/null 2>&1 & exec prism'
 ```
@@ -45,8 +45,8 @@ This starts the runtime in the background and attaches your terminal to the
 
 - `-e AWS_BEARER_TOKEN_BEDROCK` (no `=`) passes the value through from your
   parent shell — so export it first: `export AWS_BEARER_TOKEN_BEDROCK=<your-key>`.
-- `-v prism-data:/data` persists the agent's database in the `prism-data` named
-  volume across container restarts.
+- `-v prism-data:/home/node` persists the agent's home directory in the
+  `prism-data` named volume across container restarts.
 - `-p 3003:3003` exposes the runtime so you can also reach the
   **[Web UI](web-ui.md)** at <http://localhost:3003>. That publishes the port on
   every interface of the host, so the network can connect to it. Publish it to
@@ -62,7 +62,7 @@ attached TUI, run the image with its default entrypoint:
 ```bash
 docker run -d --name prism \
   -p 3003:3003 \
-  -v prism-data:/data \
+  -v prism-data:/home/node \
   -e AWS_BEARER_TOKEN_BEDROCK=<your-key> \
   ghcr.io/mirantis/prism:latest
 ```
@@ -82,10 +82,11 @@ docker exec -it prism prism
 
 Everything the agent knows — identity, conversation history, memory, scheduled
 tasks, and Slack mappings — lives in the single SQLite database at
-`/data/agent.db`. Shared file content (chat uploads, Slack attachments) lives
-next to it as plain files under `/data/media`, kept for 7 days (see
-**[Tools](tools.md#attachments)**). Mount a volume at `/data` (named volume or
-host bind mount) so both survive container restarts and image upgrades. You can
+`/home/node/.prism/agent.db`. Shared file content (chat uploads, Slack attachments) lives
+next to it as plain files under `/home/node/.prism/media`, kept for 7 days (see
+**[Tools](tools.md#attachments)**). Mount a volume at `/home/node` (named volume or
+host bind mount) so these, the agent's workspace, its dotfiles and the tools and
+packages it installs survive container restarts and image upgrades. You can
 stop the container at any time: when it starts again, the agent continues the
 work it was doing. A call in progress ends, and so does a command the agent left
 running in the background. Back up
@@ -93,8 +94,12 @@ the agent by backing up that volume, or export a `.prism` snapshot from the
 **[Web UI](web-ui.md)** (the snapshot carries the database, not the media
 files).
 
-`start.sh` defaults `DATABASE_URL` to `file:/data/agent.db`; you generally don't
-need to set it. See **[Configuration](configuration.md)** for the rest of the
+A volume mounted at `/data` stays the agent's data directory, so an existing
+`-v prism-data:/data` keeps working. To move it to `/home/node`, mount the same
+volume there: the first start moves the agent's files into `/home/node/.prism`.
+After that, do not run an older image on the volume.
+
+See **[Configuration](configuration.md)** for the rest of the
 environment variables.
 
 ## Pinning the agent identity
@@ -118,10 +123,9 @@ The `python`/`pandoc`/`poppler`/`tesseract` set — plus the Python libraries th
 Anthropic `pdf`/`docx`/`xlsx`/`pptx` skills import (`openpyxl`, `python-pptx`,
 `pypdf`, `pdfplumber`, `Pillow`, and more; see `requirements.txt`) — is the
 toolchain those document skills need. The image ships the *toolchain*, not the
-skills themselves; skills are installed at runtime into `/data/skills`, and
-[plugins](plugins.md) into `/data/plugins`. Because
-`python` is a node-owned, non-externally-managed interpreter, `pip install`
-works out of the box (against PyPI, which is already reachable — no extra network
+skills themselves; skills are installed at runtime into `/home/node/.prism/skills`, and
+[plugins](plugins.md) into `/home/node/.prism/plugins`. `pip install` installs into
+`~/.local` with no virtual environment (against PyPI, which is already reachable — no extra network
 allowances needed). LibreOffice is intentionally not bundled (size), so document
 skills' LibreOffice-backed conversion/recalc/render paths are unavailable.
 
