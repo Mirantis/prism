@@ -197,6 +197,33 @@ pub fn encode_uri_component(text: &str) -> String {
     percent_encoding::utf8_percent_encode(text, URI_COMPONENT).to_string()
 }
 
+/// base64 decoded as Node's `Buffer.from(text, 'base64')` decodes it: padding optional,
+/// and characters outside the alphabet skipped.
+pub(crate) fn decode_base64_lenient(text: &str) -> Vec<u8> {
+    use base64::Engine;
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    const LENIENT: GeneralPurpose = GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    if let Ok(bytes) = LENIENT.decode(text) {
+        return bytes;
+    }
+    let cleaned: String = text
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '+' || *c == '/')
+        .collect();
+    let usable = cleaned.len() - cleaned.len() % 4
+        + if cleaned.len() % 4 >= 2 {
+            cleaned.len() % 4
+        } else {
+            0
+        };
+    LENIENT.decode(&cleaned[..usable]).unwrap_or_default()
+}
+
 /// `JSON.parse` of a UTF-8 frame. `JSON.parse` accepts a lone surrogate escape such as
 /// `\ud83d`, which `JSON.stringify` writes for a text holding half of an emoji pair;
 /// `serde_json` refuses it, and a Rust string cannot hold it. A text that fails to parse
@@ -317,5 +344,13 @@ mod tests {
         assert_eq!(parse_int("x"), None);
         assert_eq!(number_from(""), Some(0.0));
         assert_eq!(number_from("12abc"), None);
+    }
+
+    #[test]
+    fn decodes_base64_the_way_node_does() {
+        assert_eq!(decode_base64_lenient("AAAA"), vec![0, 0, 0]);
+        assert_eq!(decode_base64_lenient("AQID"), vec![1, 2, 3]);
+        assert_eq!(decode_base64_lenient("AQI"), vec![1, 2]);
+        assert_eq!(decode_base64_lenient("AQ=="), vec![1]);
     }
 }

@@ -41,6 +41,10 @@ use crate::config::CONFIG;
 use crate::lib::forwarded_sender::{ForwardedSender, header_of, sender_of};
 use crate::lib::log_redaction::err_json;
 use crate::lib::origin_guard::is_allowed_origin;
+use crate::lib::realtime_providers::dictation::{
+    Dictation, DictationCancelReason, DictationOptions, DictationSignal,
+};
+use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
 use crate::lib::telemetry::{agent_props, track_event};
 use crate::lib::token_bucket::TokenBucket;
 use crate::protocol::chat_protocol::{
@@ -58,14 +62,10 @@ use crate::services::event_stream_service::{EVENT_STREAM_SERVICE, StreamEntry, U
 use crate::services::inbound_message_service::{
     INBOUND_MESSAGE_SERVICE, InboundMessage, InboundMessageError, InboundSender,
 };
-use crate::services::meeting::openai_endpoint::is_realtime_configured;
 use crate::services::meeting::resampler::MEETING_SAMPLE_RATE;
 use crate::services::question_cards::question_card_service::QUESTION_CARD_SERVICE;
 use crate::services::thread_title_service::THREAD_TITLE_SERVICE;
 use crate::services::update::update_service::UPDATE_SERVICE;
-use crate::services::voice::dictation_session::{
-    DictationCancelReason, DictationSession, DictationSessionOptions, DictationSignal,
-};
 use crate::services::voice::socket_audio::{SocketAudioChannel, VOICE_AUDIO_FORMAT};
 use crate::services::voice::voice_chat_service::{
     ScreenRect, StartVoiceChatInput, VOICE_CHAT_SERVICE, VoiceChatEndStatus, VoiceChatLiveInfo,
@@ -447,7 +447,7 @@ pub struct WebSocketGatewayService {
     /// The dictation each socket is recording, from `dictation_start` until it ends,
     /// keyed by socket id. One per socket and any number per runtime, since a dictation
     /// never takes the agent's voice.
-    dictations: Mutex<HashMap<u64, Arc<DictationSession>>>,
+    dictations: Mutex<HashMap<u64, Arc<dyn Dictation>>>,
     /// The protocol-level heartbeat, which terminates a socket that stopped answering.
     heartbeat: Mutex<Option<JoinHandle<()>>>,
 }
@@ -1570,7 +1570,7 @@ impl WebSocketGatewayService {
             Some("A dictation is already running on this connection.")
         } else if voice_here {
             Some("A voice chat is running on this connection. End it first.")
-        } else if !is_realtime_configured() {
+        } else if !get_realtime_provider().is_configured() {
             Some("Dictation needs a managed voice provider for this agent.")
         } else {
             None
@@ -1585,31 +1585,31 @@ impl WebSocketGatewayService {
             return;
         }
 
-        let this_session: Arc<Mutex<Weak<DictationSession>>> = Arc::new(Mutex::new(Weak::new()));
+        let this_session: Arc<Mutex<Option<Weak<dyn Dictation>>>> = Arc::new(Mutex::new(None));
         let socket_id = ws.id;
         let on_end = {
             let this_session = Arc::clone(&this_session);
             Arc::new(move || {
                 let mut dictations = WEB_SOCKET_GATEWAY_SERVICE.dictations.lock();
                 let current = this_session.lock().clone();
-                if dictations
-                    .get(&socket_id)
-                    .is_some_and(|session| Weak::ptr_eq(&Arc::downgrade(session), &current))
+                if let Some(current) = current
+                    && dictations
+                        .get(&socket_id)
+                        .is_some_and(|session| Weak::ptr_eq(&Arc::downgrade(session), &current))
                 {
                     dictations.remove(&socket_id);
                 }
             })
         };
-        let session = DictationSession::new(DictationSessionOptions {
+        let session = get_realtime_provider().open_dictation(DictationOptions {
             user_id: user_id.to_string(),
             signal: Arc::new(SocketDictationSignal { ws: Arc::clone(ws) }),
             on_end: Some(on_end),
-            endpoint_override: None,
             max_audio_ms: None,
             connect_timeout_ms: None,
             result_timeout_ms: None,
         });
-        *this_session.lock() = Arc::downgrade(&session);
+        *this_session.lock() = Some(Arc::downgrade(&session));
         self.dictations.lock().insert(ws.id, Arc::clone(&session));
         tokio::spawn(async move {
             session.start().await;

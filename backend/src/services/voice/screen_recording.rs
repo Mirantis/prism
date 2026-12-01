@@ -27,7 +27,7 @@ use crate::log_info;
 use crate::services::meeting::audio_playback::clock_ms;
 use crate::services::meeting::resampler::pcm16_bytes_duration_ms;
 
-pub use crate::services::meeting::realtime_session::RecordingSegment;
+pub use crate::lib::realtime_providers::voice_session::RecordingSegment;
 use crate::services::meeting::resampler::{Downsampler, REALTIME_SAMPLE_RATE};
 use crate::support::js::round as js_round;
 

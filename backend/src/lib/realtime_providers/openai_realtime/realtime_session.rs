@@ -41,7 +41,6 @@ use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use indexmap::IndexMap;
 use parking_lot::{Mutex, RwLock};
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
@@ -52,14 +51,16 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use crate::config::CONFIG;
 use crate::lib::inference_gate::INFERENCE_GATE;
 use crate::lib::log_redaction::err_json;
-use crate::services::meeting::audio_playback::{PlaybackSnapshot, clock_ms};
-use crate::services::meeting::openai_endpoint::{
+use crate::lib::realtime_providers::openai_realtime::openai_endpoint::{
     RealtimeEndpoint, build_realtime_socket_options, connect_realtime_socket, handshake_status,
     resolve_realtime_endpoint, url_host,
 };
+use crate::lib::realtime_providers::voice_session::{RealtimeFunctionTool, RecordingSegment};
+use crate::services::meeting::audio_playback::{PlaybackSnapshot, clock_ms};
 use crate::services::meeting::realtime_usage::{RealtimeSpend, record_realtime_usage};
 use crate::services::meeting::resampler::REALTIME_SAMPLE_RATE;
 use crate::services::meeting::transcript_log;
+use crate::support::js::decode_base64_lenient;
 use crate::{log_debug, log_error, log_info, log_warn};
 
 /// How long to wait for `response.created` after asking for a response.
@@ -81,14 +82,6 @@ const TRUNCATE_SLACK_MS: f64 = 50.0;
 /// How long a close we asked for may wait for the server's answer before the socket is
 /// dropped anyway.
 const CLOSE_TIMEOUT_MS: u64 = 30_000;
-
-/// A function tool offered to the model, already in JSON Schema form.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RealtimeFunctionTool {
-    pub name: String,
-    pub description: String,
-    pub parameters: Value,
-}
 
 /// The metadata key that marks a response as ours-and-out-of-band.
 ///
@@ -136,17 +129,6 @@ pub struct OutOfBandRequest {
     /// word at all — the response came back `incomplete` with empty output, which for
     /// a caller that treats no answer as a failure means silence every time.
     pub reasoning_effort: Option<String>,
-}
-
-/// One window of a recording of the user's own screen: the pictures taken in it, and the
-/// narration over them as pcm16 mono at this session's own input rate.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RecordingSegment {
-    /// Where the window starts, the way the model is told it: `0:30`.
-    pub label: String,
-    /// Pictures in the order they were taken, as data URIs.
-    pub images: Vec<String>,
-    pub audio: Bytes,
 }
 
 /// Whether a conversation item is somebody's turn in the room.
@@ -295,32 +277,6 @@ fn session_settings() -> SessionSettings {
         noise_reduction: CONFIG.noise_reduction.as_str().to_string(),
         transcription_model: CONFIG.openai_transcription_model.clone(),
     }
-}
-
-/// base64 decoded as Node's `Buffer.from(text, 'base64')` decodes it: padding optional,
-/// and characters outside the alphabet skipped.
-pub(crate) fn decode_base64_lenient(text: &str) -> Vec<u8> {
-    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-    const LENIENT: GeneralPurpose = GeneralPurpose::new(
-        &base64::alphabet::STANDARD,
-        GeneralPurposeConfig::new()
-            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
-            .with_decode_allow_trailing_bits(true),
-    );
-    if let Ok(bytes) = LENIENT.decode(text) {
-        return bytes;
-    }
-    let cleaned: String = text
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '+' || *c == '/')
-        .collect();
-    let usable = cleaned.len() - cleaned.len() % 4
-        + if cleaned.len() % 4 >= 2 {
-            cleaned.len() % 4
-        } else {
-            0
-        };
-    LENIENT.decode(&cleaned[..usable]).unwrap_or_default()
 }
 
 fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -600,7 +556,7 @@ impl RealtimeSession {
                     .map(|url| url_host(&url))
                     .unwrap_or_default();
                 fields.insert("host".into(), Value::from(host));
-                if let Some(provider) = &CONFIG.realtime_provider {
+                if let Some(provider) = &CONFIG.realtime_inference_provider {
                     fields.insert("provider".into(), Value::from(provider.clone()));
                 }
                 fields.insert(

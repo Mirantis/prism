@@ -52,8 +52,8 @@ use crate::services::computer::screen_size::{MAX_SCREEN, ScreenSize, bounded_pic
 use crate::services::computer::screen_text::{find_text, read_screen_words, upscale_for_ocr};
 use crate::services::computer::sign_in_form::SignInCredentials;
 use crate::services::meeting::browser_control::{BrowserCommand, BrowserResult};
-use crate::services::meeting::realtime_session::decode_base64_lenient;
 use crate::support::js;
+use crate::support::js::decode_base64_lenient;
 use crate::support::js::round as js_round;
 use crate::{log_info, log_warn};
 

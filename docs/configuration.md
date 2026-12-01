@@ -787,6 +787,7 @@ once rather than per meeting.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
+| `REALTIME_PROVIDER` | The service that gives the agent its voice in meetings and voice chats, and transcribes dictation: `openai-realtime`. Any other value uses the default and logs a warning at startup. | `openai-realtime` |
 | `OPENAI_API_KEY` | Legacy direct-voice credential fallback. The same key drives chat when `LLM_PROVIDER=openai`, and memory embeddings by default when `LLM_PROVIDER=anthropic` — see [Provider selection](#provider-selection). | — (disabled) |
 | `OPENAI_REALTIME_MODEL` | Realtime model for the agent's voice, in a meeting and in a [voice chat](voice-chat.md). Pinned to a snapshot so a new one cannot change behaviour under you; `gpt-realtime-mini` is materially cheaper. | `gpt-realtime-2.1` |
 | `OPENAI_REALTIME_URL` | Explicit voice WebSocket endpoint; opts out of managed endpoint and credential discovery. | managed Realtime, else direct OpenAI |

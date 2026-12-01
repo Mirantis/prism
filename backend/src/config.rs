@@ -146,6 +146,28 @@ impl EmbeddingProviderName {
     }
 }
 
+/// The Realtime provider that gives the agent its voice (`REALTIME_PROVIDER`,
+/// `lib/realtime_providers/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RealtimeProviderName {
+    #[serde(rename = "openai-realtime")]
+    OpenaiRealtime,
+}
+
+pub const REALTIME_PROVIDERS: [RealtimeProviderName; 1] = [RealtimeProviderName::OpenaiRealtime];
+
+impl RealtimeProviderName {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::OpenaiRealtime => "openai-realtime",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        REALTIME_PROVIDERS.into_iter().find(|p| p.as_str() == text)
+    }
+}
+
 /// How hard the in-meeting model thinks before it answers or picks a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -748,6 +770,10 @@ pub struct Config {
     /// How long a chat turn asks the provider to keep its prompt cache.
     pub chat_cache_ttl: CacheTtl,
 
+    /// Realtime provider selection (REALTIME_PROVIDER, default `openai-realtime`).
+    pub realtime_provider: RealtimeProviderName,
+    /// The unrecognized non-empty REALTIME_PROVIDER value, kept for the startup warning.
+    pub invalid_realtime_provider: Option<String>,
     /// Live voice meetings. The meeting tools are only registered when
     /// `openai_realtime_api_key` is set and the container has the browser and
     /// audio toolchain.
@@ -758,7 +784,8 @@ pub struct Config {
     pub openai_realtime_url: Option<String>,
     pub openai_realtime_api_key: Option<String>,
     pub realtime_source: RealtimeSource,
-    pub realtime_provider: Option<String>,
+    /// The managed inference provider that serves the voice endpoint, when one does.
+    pub realtime_inference_provider: Option<String>,
     pub realtime_unavailable_reason: Option<String>,
     /// OPENAI_REALTIME_VOICE, trimmed and lowercased, default `auto`.
     pub openai_realtime_voice: String,
@@ -1336,6 +1363,18 @@ impl Config {
             EmbeddingProviderName::None => String::new(),
         };
 
+        let raw_realtime_provider = e
+            .or("REALTIME_PROVIDER")
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let parsed_realtime_provider = RealtimeProviderName::parse(&raw_realtime_provider);
+        let realtime_provider =
+            parsed_realtime_provider.unwrap_or(RealtimeProviderName::OpenaiRealtime);
+        let invalid_realtime_provider = (!raw_realtime_provider.is_empty()
+            && parsed_realtime_provider.is_none())
+        .then(|| raw_realtime_provider.clone());
+
         // Pinned to a snapshot rather than the `gpt-realtime` alias, which follows
         // OpenAI's current snapshot and shifts turn-taking under a live deployment.
         let openai_realtime_model = e.or_default("OPENAI_REALTIME_MODEL", "gpt-realtime-2.1");
@@ -1821,7 +1860,9 @@ impl Config {
             openai_realtime_url: realtime_configuration.url,
             openai_realtime_api_key: realtime_configuration.api_key,
             realtime_source: realtime_configuration.source,
-            realtime_provider: realtime_configuration.provider,
+            realtime_provider,
+            invalid_realtime_provider,
+            realtime_inference_provider: realtime_configuration.provider,
             realtime_unavailable_reason: realtime_configuration.unavailable_reason,
             openai_realtime_voice,
             openai_realtime_name_voices: NAME_VOICES,

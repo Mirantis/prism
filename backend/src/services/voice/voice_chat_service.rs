@@ -33,6 +33,10 @@ use serde_json::{Value, json};
 use crate::config::{CONFIG, ThreadMode};
 use crate::db::models::{MessageTrigger, ThreadSource};
 use crate::lib::log_redaction::err_json;
+use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
+use crate::lib::realtime_providers::voice_session::{
+    ResponseMode, StopWithTextRequest, VoiceSession, VoiceSessionOptions, mean_gate_latency_ms,
+};
 use crate::lib::telemetry::track_event;
 use crate::prompts::voice_chat_prompt::NO_CALL_SUMMARY;
 use crate::services::channel_adapter_interface::{ChannelContext, ChannelName};
@@ -44,13 +48,8 @@ use crate::services::computer::computer_tools::ComputerDesktop;
 use crate::services::computer::picture_stream::ScreenFrame;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::meeting::audio_playback::clock_ms;
-use crate::services::meeting::gate_stats::mean_gate_latency_ms;
 use crate::services::meeting::realtime_usage::{RealtimePurpose, RealtimeSpend};
-use crate::services::meeting::response_policy::ResponseMode;
 use crate::services::meeting::tool_bridge::{MeetingToolBridgeInput, prepare_meeting_tools};
-use crate::services::meeting::voice_conversation::{
-    StopWithTextRequest, VoiceConversation, VoiceConversationOptions,
-};
 use crate::services::message_delivery_service::{MESSAGE_DELIVERY_SERVICE, PublishOptions};
 use crate::services::voice::agent_voice::voice_for_agent;
 use crate::services::voice::realtime_tools::{RealtimeToolsOptions, prepare_realtime_tools};
@@ -367,7 +366,7 @@ struct VoiceChatServiceState {
     /// act — and so `stop()` can cancel a start that is still several awaits from done.
     epoch: u64,
     transport: Option<Arc<SocketAudio>>,
-    conversation: Option<Arc<VoiceConversation>>,
+    conversation: Option<Arc<dyn VoiceSession>>,
     computer: Option<Arc<AgentComputer>>,
     computer_use: Option<Arc<ComputerUse>>,
     /// The user's recording of their own screen. Built for a session that has a page.
@@ -649,7 +648,7 @@ impl VoiceChatService {
 
         let computer_use = locals.computer_use.clone();
         let agent_voice = voice_for_agent(&voice.agent_name).await;
-        let conversation = VoiceConversation::new(VoiceConversationOptions {
+        let conversation = get_realtime_provider().open_voice(VoiceSessionOptions {
             instructions: voice.instructions.clone(),
             opening_context: voice.opening_context.clone(),
             tools: tools.clone(),
@@ -657,9 +656,7 @@ impl VoiceChatService {
             sample_rate,
             response_mode: mode.response_mode(),
             agent_name: voice.agent_name.clone(),
-            model: None,
             voice: Some(agent_voice.voice.clone()),
-            endpoint_override: None,
             spend: RealtimeSpend::new(RealtimePurpose::VoiceChat, thread_id.clone()),
             on_session_lost: Some(Arc::new(move |reason: String| {
                 tokio::spawn(async move {
@@ -1228,16 +1225,16 @@ async fn conversation_for(input: &StartVoiceChatInput) -> anyhow::Result<Option<
 #[derive(Default)]
 struct StartLocals {
     transport: Option<Arc<SocketAudio>>,
-    conversation: Option<Arc<VoiceConversation>>,
+    conversation: Option<Arc<dyn VoiceSession>>,
     /// The conversation the computer tools show their pictures to, once it exists.
-    conversation_cell: Arc<Mutex<Option<Arc<VoiceConversation>>>>,
+    conversation_cell: Arc<Mutex<Option<Arc<dyn VoiceSession>>>>,
     computer: Option<Arc<AgentComputer>>,
     computer_use: Option<Arc<ComputerUse>>,
 }
 
 /// What an ending took from the service, to finish without holding its state.
 struct EndedSession {
-    conversation: Option<Arc<VoiceConversation>>,
+    conversation: Option<Arc<dyn VoiceSession>>,
     transport: Option<Arc<SocketAudio>>,
     computer: bool,
     computer_use: Option<Arc<ComputerUse>>,
@@ -1273,7 +1270,7 @@ impl SocketAudioEvents for TransportEvents {
 /// The provider that serves the Realtime session, as telemetry names it.
 fn inference_provider() -> String {
     CONFIG
-        .realtime_provider
+        .realtime_inference_provider
         .clone()
         .unwrap_or_else(|| "unknown".to_string())
 }

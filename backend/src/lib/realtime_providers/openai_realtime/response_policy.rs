@@ -41,43 +41,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::lib::inference_gate::INFERENCE_GATE;
+use crate::lib::realtime_providers::voice_session::{EffectiveMode, ResponseMode};
 use crate::log_info;
-
-/// What the caller asked for. `auto` resolves from the participant count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ResponseMode {
-    Auto,
-    Open,
-    Addressed,
-}
-
-impl ResponseMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ResponseMode::Auto => "auto",
-            ResponseMode::Open => "open",
-            ResponseMode::Addressed => "addressed",
-        }
-    }
-}
-
-/// What the policy is actually doing right now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EffectiveMode {
-    Open,
-    Addressed,
-}
-
-impl EffectiveMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            EffectiveMode::Open => "open",
-            EffectiveMode::Addressed => "addressed",
-        }
-    }
-}
 
 /// What to do with an utterance the turn detector has just closed.
 ///

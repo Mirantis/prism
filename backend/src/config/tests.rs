@@ -1136,6 +1136,24 @@ fn falls_back_to_the_derived_embedding_provider_and_keeps_an_invalid_value() {
 }
 
 #[test]
+fn realtime_provider_defaults_to_openai_realtime_and_keeps_an_invalid_value() {
+    let cfg = load(&[]);
+    assert_eq!(cfg.realtime_provider, RealtimeProviderName::OpenaiRealtime);
+    assert_eq!(cfg.invalid_realtime_provider, None);
+
+    let cfg = load(&[("REALTIME_PROVIDER", " OpenAI-Realtime ")]);
+    assert_eq!(cfg.realtime_provider, RealtimeProviderName::OpenaiRealtime);
+    assert_eq!(cfg.invalid_realtime_provider, None);
+
+    let cfg = load(&[("REALTIME_PROVIDER", "voice-vendor")]);
+    assert_eq!(cfg.realtime_provider, RealtimeProviderName::OpenaiRealtime);
+    assert_eq!(
+        cfg.invalid_realtime_provider.as_deref(),
+        Some("voice-vendor")
+    );
+}
+
+#[test]
 fn an_empty_mantle_embedding_model_disables_even_under_an_explicit_bedrock_selection() {
     let cfg = load(&[
         ("LLM_PROVIDER", "bedrock-mantle"),
@@ -1577,7 +1595,7 @@ fn selects_managed_azure_voice_while_keeping_bedrock_chat() {
         ("OPENAI_REALTIME_MODEL", "voice-deployment"),
     ]);
     assert_eq!(cfg.llm_provider, LlmProviderName::Bedrock);
-    assert_eq!(cfg.realtime_provider.as_deref(), Some("azure"));
+    assert_eq!(cfg.realtime_inference_provider.as_deref(), Some("azure"));
     assert_eq!(cfg.realtime_source, RealtimeSource::Managed);
     assert_eq!(
         cfg.openai_realtime_url.as_deref(),

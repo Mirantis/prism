@@ -67,7 +67,7 @@ fn resolve_realtime_base_from(configured: Option<&str>) -> anyhow::Result<String
         // The host, never the URL: a query string an operator added is not ours to log.
         let mut fields = Map::new();
         fields.insert("host".into(), Value::from(url_host(&parsed)));
-        if let Some(provider) = &CONFIG.realtime_provider {
+        if let Some(provider) = &CONFIG.realtime_inference_provider {
             fields.insert("provider".into(), Value::from(provider.clone()));
         }
         fields.insert(
@@ -102,7 +102,7 @@ struct EndpointSettings<'a> {
 /// Resolve the Realtime endpoint, or fail when no key is configured.
 ///
 /// Failing rather than returning `None`: callers only reach this after the meeting
-/// tools have already gated on `is_realtime_configured()`, so a missing key here is
+/// tools have already gated on `RealtimeProvider::is_configured`, so a missing key here is
 /// a programming error, not an operator misconfiguration to degrade around.
 pub fn resolve_realtime_endpoint(model: Option<&str>) -> anyhow::Result<RealtimeEndpoint> {
     resolve_endpoint_from(
@@ -170,14 +170,6 @@ fn resolve_endpoint_from(
         headers,
         proxy_url: settings.proxy_url.clone(),
     })
-}
-
-/// Whether a Realtime session can be opened at all (used to gate the tools).
-pub fn is_realtime_configured() -> bool {
-    CONFIG
-        .openai_realtime_api_key
-        .as_deref()
-        .is_some_and(|key| !key.is_empty())
 }
 
 /// What a Realtime WebSocket client connects with.

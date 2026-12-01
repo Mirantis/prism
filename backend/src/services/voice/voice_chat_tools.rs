@@ -6,7 +6,7 @@ use std::sync::Arc;
 use futures::FutureExt;
 use parking_lot::Mutex;
 
-use crate::services::meeting::realtime_session::RealtimeFunctionTool;
+use crate::lib::realtime_providers::voice_session::RealtimeFunctionTool;
 use crate::services::voice::realtime_tools::PreparedTools;
 use crate::tools::meeting::MEETING_TOOL_NAMES;
 
