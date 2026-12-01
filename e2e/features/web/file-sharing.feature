@@ -52,6 +52,18 @@ Feature: Share files with the agent
     Then the downloaded file should be named "export.txt"
     And the downloaded file should contain "PRISMRELOAD7"
 
+  # The demo plugin is seeded into the data dir's plugins directory, outside the
+  # workspace (playwright.config.ts). share_file reaches the skills and plugins
+  # directories, where the prompt tells the agent it installs them.
+  Scenario: The agent shares a file from an installed plugin as a download
+    When I navigate to the agent chat page
+    And I type "Share the plugin.json file of the installed demo plugin with me as a download, straight from your plugins directory. Do not copy it first." in the chat input
+    And I send the message
+    Then I should see "plugin.json" as an attachment on the agent's message
+    When I download the attachment "plugin.json"
+    Then the downloaded file should be named "plugin.json"
+    And the downloaded file should contain "A demo plugin."
+
   # The image is placed by its path, and the text file is shared as a download,
   # so one reply shows both. The reload reads the placement back from history.
   @slow

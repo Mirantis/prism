@@ -3,8 +3,9 @@
 //! `attachment:<id>`, and the stored message names each image it placed by the
 //! attachment that holds it.
 //!
-//! A path is held to `share_file`'s bound: it must resolve inside the run's
-//! workspace, and it is read through the filesystem that holds it. Placement runs
+//! A path is held to `share_file`'s bound (`reject_path`): it must resolve inside
+//! the run's workspace or the skills and plugins directories, never in the rest of
+//! the runtime's data dir, and it is read through the filesystem that holds it. Placement runs
 //! once the step's tool calls have finished, so no write of that step is still
 //! pending. A file this turn already shared is placed as that attachment, not
 //! stored a second time.
@@ -23,7 +24,8 @@ use crate::services::attachment_service::{
     ATTACHMENT_SERVICE, AttachmentCategory, AttachmentSource, CreateAttachmentInput,
     classify_media_type, detect_media_type,
 };
-use crate::tools::shell::workspace::{basename, is_inside_workspace, resolve_path};
+use crate::tools::shell::file_access::reject_path;
+use crate::tools::shell::workspace::{basename, resolve_path};
 use crate::{log_error, log_info};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -169,11 +171,8 @@ async fn capture_image(
 ) -> anyhow::Result<Option<String>> {
     let workspace = resolve_workspace(context.workspace_root);
     let full_path = resolve_path(&workspace, target);
-    if !is_inside_workspace(&full_path, &workspace) {
-        log_info!(
-            "[InlineImages] {} shows no image: it is outside the workspace",
-            target
-        );
+    if let Some(error) = reject_path(&full_path, &workspace) {
+        log_info!("[InlineImages] {} shows no image: {}", target, error);
         return Ok(None);
     }
     let data = match read_settled_file(&full_path, target).await {
@@ -234,5 +233,50 @@ fn agent_image(filename: String, media_type: String, data: Vec<u8>) -> CreateAtt
         message_id: None,
         external_file_id: None,
         external_ts: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lib::media_store::tests::DataDirGuard;
+
+    /// 8-byte PNG signature — media detection sniffs the first bytes for the type.
+    const PNG_HEADER: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn places_no_image_from_the_data_directory_inside_the_workspace() {
+        let _db = crate::db::testing::test_db();
+        let _data = DataDirGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        let ws = crate::lib::execution_environments::workspace::path_resolve(
+            dir.path().to_str().unwrap(),
+        );
+        // The image's layout: the data dir is `$HOME/.prism` and the workspace is `$HOME`.
+        let data_dir = format!("{ws}/.prism");
+        // SAFETY: serialized; the `DataDirGuard` puts the variable back.
+        unsafe { std::env::set_var("PRISM_DATA_DIR", &data_dir) };
+        std::fs::create_dir_all(format!("{data_dir}/media")).unwrap();
+        std::fs::write(format!("{data_dir}/media/photo.png"), PNG_HEADER).unwrap();
+        std::fs::write(format!("{ws}/chart.png"), PNG_HEADER).unwrap();
+
+        let context = PlacementContext {
+            thread_id: "thread-1",
+            workspace_root: Some(&ws),
+            shared: &[],
+        };
+        let placed = place_inline_images(
+            "![stored](.prism/media/photo.png)\n![chart](chart.png)",
+            &context,
+        )
+        .await;
+        assert_eq!(placed.missed, 1);
+        assert_eq!(placed.attachment_ids.len(), 1);
+        assert!(
+            placed.content.contains("](.prism/media/photo.png)"),
+            "{}",
+            placed.content
+        );
     }
 }

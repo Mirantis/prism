@@ -252,7 +252,7 @@ then set `CLAUDE_CODE_SUBSCRIPTION=true` and restart the agent:
 | ------------------ | ------- |
 | On this machine | `CLAUDE_CONFIG_DIR=<data dir>/.claude claude auth login`, where the data dir is `~/.prism` by default |
 | In the container Prism starts | `docker exec -it -e CLAUDE_CONFIG_DIR=/prism/claude prism-agent-exec-<id> claude auth login` |
-| In the Prism image | `docker exec -it -e CLAUDE_CONFIG_DIR=/home/node/.prism/.claude prism claude auth login` |
+| In the Prism image | `docker exec -it -e CLAUDE_CONFIG_DIR=<data dir>/.claude prism claude auth login`, where the data dir is `/home/node/.prism`, or `/data` when a volume is mounted at `/data` |
 
 Open the link that the command prints, choose your subscription account, and paste
 the code back if the command asks for it. Claude Code then uses the subscription and
@@ -290,7 +290,7 @@ then set `CODEX_SUBSCRIPTION=true` and restart the agent:
 | ------------------ | ------- |
 | On this machine | `CODEX_HOME=<data dir>/.codex codex login`, where the data dir is `~/.prism` by default |
 | In the container Prism starts | `docker exec -it -e CODEX_HOME=/prism/codex prism-agent-exec-<id> codex login --device-auth` |
-| In the Prism image | `docker exec -it -e CODEX_HOME=/home/node/.prism/.codex prism codex login --device-auth` |
+| In the Prism image | `docker exec -it -e CODEX_HOME=<data dir>/.codex prism codex login --device-auth`, where the data dir is `/home/node/.prism`, or `/data` when a volume is mounted at `/data` |
 
 Sign in with ChatGPT. In a container, open the link that the command prints and
 enter its one-time code there. Codex then uses the subscription and none of the

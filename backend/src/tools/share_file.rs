@@ -445,6 +445,35 @@ mod tests {
 
     #[tokio::test]
     #[serial_test::serial]
+    async fn shares_a_file_from_the_skills_and_plugins_directories() {
+        let f = Fixture::new();
+        // Outside the workspace, as on a host install, where the data dir is `~/.prism`.
+        for (var, dir) in [
+            ("PRISM_SKILLS_DIR", "skills"),
+            ("PRISM_PLUGINS_DIR", "plugins"),
+        ] {
+            let root = format!("{}/{dir}", f._data.tmp.path().to_str().unwrap());
+            std::fs::create_dir_all(format!("{root}/demo")).unwrap();
+            let path = format!("{root}/demo/chart.png");
+            std::fs::write(&path, PNG_HEADER).unwrap();
+            // SAFETY: serialized; the variable is removed again right after the share.
+            unsafe { std::env::set_var(var, &root) };
+            let result = f.share(&path, Default::default()).await;
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(var) };
+            let result = shared(result);
+            assert_eq!(result.filename, "chart.png", "{dir}");
+            assert_eq!(
+                stored_bytes(&result.attachment_id).await,
+                PNG_HEADER,
+                "{dir}"
+            );
+        }
+        assert_eq!(stored_count().await, 2);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
     async fn refuses_a_missing_file_an_empty_file_and_a_directory() {
         let f = Fixture::new();
         std::fs::write(f.file("empty.txt"), "").unwrap();
