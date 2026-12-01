@@ -28,6 +28,12 @@ Then('the command popup should list {string}', async ({ page }, name: string) =>
   await expect(home.commandPopupItem(name)).toBeVisible();
 });
 
+Then('the command popup should not list {string}', async ({ page }, name: string) => {
+  const home = new HomePage(page);
+  await expect(home.commandPopup).toBeVisible({ timeout: 5_000 });
+  await expect(home.commandPopupItem(name)).toHaveCount(0);
+});
+
 Then('the chat input should contain {string}', async ({ page }, expected: string) => {
   const home = new HomePage(page);
   await expect.poll(() => home.inputValue()).toContain(expected);

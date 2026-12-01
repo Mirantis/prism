@@ -6,6 +6,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { runtimeApi } from '@/api/runtime-client';
 import { ApiError } from '@/api/errors';
 import { useAgent } from '@/lib/agent-context';
+import { EXTENSION_COMMANDS_QUERY_KEY } from '@/lib/extensions';
 import { buildTranscript, compareMessages, type TranscriptNote } from '@/lib/chat-socket/transcript';
 import { useChatSocket } from '@/hooks/use-chat-socket';
 import { useOlderMessages, useThread } from '@/hooks/use-thread';
@@ -24,7 +25,7 @@ import ChatInput from './ChatInput';
 import VoiceCallBar from './voice-call-bar';
 import VoiceCallControl from './voice-call-control';
 import type { PendingAttachment } from './ChatAttachmentChip';
-import { findExact, parseCommandLine, type SlashCommand } from './commands';
+import { findExact, parseCommandLine, withExtensionCommands, type SlashCommand } from './commands';
 
 let attachmentSeq = 0;
 let noteSeq = 0;
@@ -91,6 +92,15 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
     isConnected: status === 'connected',
   });
   voiceRef.current = voice;
+
+  // The command list is fetched again each time the popup opens. The last result stays
+  // for filtering while the user types, and for a command line sent without the popup.
+  const { data: extensionCommands, refetch: refetchExtensionCommands } = useQuery({
+    queryKey: EXTENSION_COMMANDS_QUERY_KEY,
+    queryFn: () => runtimeApi.listExtensionCommands(),
+  });
+  const commands = useMemo(() => withExtensionCommands(extensionCommands ?? []), [extensionCommands]);
+  const handleCommandListOpen = useCallback(() => void refetchExtensionCommands(), [refetchExtensionCommands]);
 
   // Only resolve/create the latest thread when no specific thread is in the URL
   // — deep-linking to /chat/<id> must not create a fresh thread.
@@ -335,25 +345,59 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
     [activeThreadId, appendSystemMessage],
   );
 
+  // Set while a slash line waits for the extension commands, so a second submit sends or runs nothing.
+  const slashLookupRef = useRef(false);
+
   const handleSend = (e: FormEvent) => {
     e.preventDefault();
+    if (slashLookupRef.current) return;
     const userMessage = message.trim();
 
     // Slash-command dispatch: a registered leading command runs locally instead
     // of being sent to the agent. Staged attachments are untouched (only a chat
     // send consumes them), matching the TUI.
     if (userMessage.startsWith('/')) {
-      const { headWord, args, rawArgs } = parseCommandLine(userMessage);
-      const cmd = findExact(headWord);
-      if (cmd) {
-        setMessage('');
-        void runSlashCommand(cmd, args, rawArgs);
-        return;
-      }
+      void dispatchSlashLine(userMessage);
+      return;
     }
 
     setMessage('');
     sendChat(userMessage);
+  };
+
+  /**
+   * Run a line that starts with '/' as a command, or send it as chat when no command has
+   * its name. A name the registry lacks waits for the extension commands to load again,
+   * since they can still be loading, or an extension can be installed since they loaded.
+   * The draft stays in the composer when that lookup fails.
+   */
+  const dispatchSlashLine = async (line: string) => {
+    const { headWord, args, rawArgs } = parseCommandLine(line);
+    // Clear the draft only while it still holds this line, so text typed during the lookup stays.
+    const clearDraft = () => setMessage((current) => (current.trim() === line ? '' : current));
+
+    const known = findExact(headWord, commands);
+    if (known) {
+      clearDraft();
+      void runSlashCommand(known, args, rawArgs);
+      return;
+    }
+
+    // refetch reports a failure in its result and never rejects, so the flag is always cleared.
+    slashLookupRef.current = true;
+    const fresh = await refetchExtensionCommands({ cancelRefetch: false });
+    slashLookupRef.current = false;
+    if (fresh.error) {
+      appendSystemMessage(`Could not load the extension commands: ${fresh.error.message}`);
+      return;
+    }
+    const cmd = findExact(headWord, withExtensionCommands(fresh.data ?? []));
+    clearDraft();
+    if (cmd) {
+      void runSlashCommand(cmd, args, rawArgs);
+      return;
+    }
+    sendChat(line);
   };
 
   /**
@@ -453,6 +497,8 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
           isCompacting={isCompacting}
           dictation={dictation}
           dictationBlockedReason={dictationBlockedReason}
+          commands={commands}
+          onCommandListOpen={handleCommandListOpen}
         />
       </div>
     </div>

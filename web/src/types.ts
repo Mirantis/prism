@@ -442,6 +442,58 @@ export interface PluginSummary {
   diagnostics: string[];
 }
 
+/** A provider an extension adds; `selected` when the deployment runs on it. */
+export interface ExtensionProvider {
+  name: string;
+  models: string[];
+  selected: boolean;
+}
+
+/** An installed Prism extension, as listed by GET /agents/extensions. */
+export interface ExtensionSummary {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  license: string;
+  source: string | null;
+  description: string | null;
+  interfaceVersion: string;
+  /** The hosts it may call. */
+  hosts: string[];
+  /** The environment variables it reads, and whether each one is set. */
+  env: { name: string; set: boolean }[];
+  /** A fingerprint of the hosts and env it declares, which an enable sends back. */
+  access: string;
+  enabled: boolean;
+  /** Loaded from the development directory: removed by deleting its file. */
+  development: boolean;
+  status: 'loaded' | 'disabled' | 'failed';
+  /** Why it failed to load, or a note about a command it could not add. */
+  error: string | null;
+  commands: { name: string; description: string; argumentHint: string | null }[];
+  llmProviders: ExtensionProvider[];
+  embeddingProviders: ExtensionProvider[];
+  /** Voice providers, selected by REALTIME_PROVIDER. */
+  realtimeProviders: ExtensionProvider[];
+  /** Null for a development extension. */
+  installedAt: string | null;
+}
+
+/** A command of a loaded, enabled extension (GET /agents/extensions/commands). */
+export interface ExtensionCommand {
+  /** Without the leading '/'. */
+  name: string;
+  description: string;
+  argumentHint: string | null;
+  extensionId: string;
+}
+
+/** What running an extension command did: a reply to show, or a chat turn it started. */
+export type ExtensionCommandResult =
+  | { kind: 'reply'; text: string }
+  | { kind: 'prompt'; threadId: string };
+
 /** A background goal the agent works toward across turns (GET/POST /agents/goals). */
 export interface Goal {
   id: string;

@@ -62,25 +62,52 @@ ARG MISE_VERSION=v2026.11.14
 #
 # The GitHub token is optional and never lands in a layer: mise's aqua backend
 # resolves releases through the GitHub API, which is ~60 req/hr unauthenticated
-# and shared per CI runner IP.
+# and shared per CI runner IP. That API now and then answers a release
+# attestation with something that is not a bundle, so the install is retried.
 RUN --mount=type=secret,id=github_token,required=false \
     GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)"; \
     export GITHUB_TOKEN MISE_GITHUB_TOKEN="$GITHUB_TOKEN" AQUA_GITHUB_TOKEN="$GITHUB_TOKEN"; \
     export MISE_PYTHON_COMPILE=false; \
     curl -fsSL https://mise.jdx.dev/install.sh | MISE_VERSION=${MISE_VERSION} sh \
- && mise use -g \
+ && for attempt in 1 2 3; do \
+      mise use -g \
         awscli@latest \
         kubectl@latest \
         gh@latest \
         yq@latest \
         python@3.13.14 \
         pandoc@latest \
+      && break; \
+      [ "$attempt" -eq 3 ] && exit 1; \
+      sleep 10; \
+    done \
  && mise reshim
 
 # The coding sub-agent's two CLIs. npm's global prefix here is /usr/local, so
 # they are on PATH for every uid.
 RUN npm install -g @anthropic-ai/claude-code @openai/codex \
  && npm cache clean --force
+
+# Rust with the WebAssembly target, so the agent can build a Prism Extension. The
+# minimal profile, at the version rust-toolchain.toml pins. The toolchain lives in
+# /opt like mise; cargo's own home stays the default under $HOME, a volume, so the
+# crates it downloads survive a restart. The installer is a pinned rustup-init,
+# checked against its checksum; the toolchain is read-only to every uid but root.
+ARG TARGETARCH
+ENV RUSTUP_HOME=/opt/rustup \
+    PATH=/opt/cargo/bin:$PATH
+RUN case "$TARGETARCH" in \
+      amd64) triple=x86_64-unknown-linux-gnu; sha=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;; \
+      arm64) triple=aarch64-unknown-linux-gnu; sha=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;; \
+      *) echo "no rustup-init for $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/1.29.3/$triple/rustup-init" \
+ && echo "$sha  /tmp/rustup-init" | sha256sum -c - \
+ && chmod +x /tmp/rustup-init \
+ && CARGO_HOME=/opt/cargo /tmp/rustup-init -y --no-modify-path \
+        --profile minimal --default-toolchain 1.94.0 --target wasm32-wasip2 \
+ && rm /tmp/rustup-init \
+ && chmod -R a+rX /opt/rustup /opt/cargo
 
 # Readable and traversable by any uid; the cache and state dirs writable,
 # because mise touches them when a shim runs. Done once, after every install,
@@ -98,7 +125,7 @@ RUN chmod -R a+rX /opt/mise \
 # Keep this list in step with CONTAINER_PATHS in
 # backend/src/lib/execution_environments/docker/volumes.rs: a path missing here becomes
 # a root-owned volume the agent cannot write.
-RUN mkdir -p /prism/workspace /prism/skills /prism/plugins /prism/plugin-data \
+RUN mkdir -p /prism/workspace /prism/skills /prism/plugins /prism/plugin-data /prism/extensions-dev \
              /prism/tool-outputs /prism/claude /prism/codex /prism/home \
  && chmod 1777 /prism /prism/*
 

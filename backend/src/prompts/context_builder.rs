@@ -31,6 +31,9 @@ use crate::services::attachment_service::{AttachmentCategory, AttachmentMeta, hu
 use crate::services::channel_adapter_interface::{LinkedTarget, LinkedTargetKind, WEB_CHAT_TARGET};
 use crate::services::computer::supported::{has_computer, has_computer_for_mode};
 use crate::services::delivery_target_service::PostingCeiling;
+use crate::services::extensions::extension_service::{
+    EXTENSION_SERVICE, ExtensionStatus, ExtensionSummary,
+};
 use crate::services::memory_manager_service::{MEMORY_MANAGER_SERVICE, MemoryBlock};
 use crate::services::plugin_catalog_service::{PLUGIN_CATALOG_SERVICE, PluginEntry};
 use crate::services::skill_catalog_service::{SKILL_CATALOG_SERVICE, SkillEntry, SkillSource};
@@ -250,6 +253,11 @@ pub async fn build_system_prompt_parts(
     // tools are named, the one thing the tools block itself cannot convey.
     // Cacheable on the same terms as the skills section.
     stable_sections.push(build_plugins_section().await);
+
+    // Extensions: what the installed Prism Extensions provide, and how the agent
+    // builds one. Changes only when an extension is installed, updated, enabled,
+    // disabled or removed.
+    stable_sections.push(build_extensions_section());
 
     // Concise delivery instructions (chat only, non-verbose)
     if mode == PromptMode::Chat && !context.verbose {
@@ -703,6 +711,86 @@ fn render_plugins_section(
         "# Plugins\n\nInstalled Agent Plugins, with the skills and tools each one adds:\n\n{}{overflow_note}\n\n\
          A plugin's tools are named `<plugin>__<server>__<tool>`. A name too long for the \
          limit is shortened, so call a tool by the name in your tool set.\n\n{install}",
+        lines.join("\n")
+    )
+}
+
+/// The `# Extensions` section: the extensions that are installed, and what the agent
+/// needs to build one.
+pub(crate) fn build_extensions_section() -> String {
+    // The turn reads the list as it is; a development change appears from the next.
+    tokio::spawn(EXTENSION_SERVICE.refresh());
+    let dev_dir = get_execution_environment().paths().extensions_dev_dir;
+    render_extensions_section(
+        &EXTENSION_SERVICE.summaries(),
+        &dev_dir,
+        &crate::config::CONFIG.service_version,
+    )
+}
+
+/// The section for `extensions`. `service_version` picks the repository tag the
+/// links point at; a build without a release tag links to `main`.
+fn render_extensions_section(
+    extensions: &[ExtensionSummary],
+    dev_dir: &str,
+    service_version: &str,
+) -> String {
+    let git_ref = if service_version.starts_with('v') {
+        service_version
+    } else {
+        "main"
+    };
+    let build = format!(
+        "To build one, follow \
+         https://github.com/Mirantis/prism/blob/{git_ref}/docs/extensions.md and move the \
+         `.wasm` file into `{dev_dir}` with `mv`. It runs after the user enables it on the \
+         Extensions page."
+    );
+    let intro = "Prism Extensions add slash commands and LLM, embedding and realtime (voice) \
+                 providers to this Prism.";
+    if extensions.is_empty() {
+        return format!("# Extensions\n\n{intro} None is installed. {build}");
+    }
+    let lines: Vec<String> = extensions
+        .iter()
+        .map(|e| {
+            let version = e
+                .version
+                .as_deref()
+                .map(|v| format!(" v{v}"))
+                .unwrap_or_default();
+            let status = match e.status {
+                ExtensionStatus::Loaded => "loaded",
+                ExtensionStatus::Disabled => "disabled",
+                ExtensionStatus::Failed => "failed",
+            };
+            let mut provides: Vec<String> = Vec::new();
+            provides.extend(e.commands.iter().map(|c| format!("/{}", c.name)));
+            provides.extend(
+                e.llm_providers
+                    .iter()
+                    .map(|p| format!("LLM provider `{}`", p.name)),
+            );
+            provides.extend(
+                e.embedding_providers
+                    .iter()
+                    .map(|p| format!("embedding provider `{}`", p.name)),
+            );
+            provides.extend(
+                e.realtime_providers
+                    .iter()
+                    .map(|p| format!("realtime provider `{}`", p.name)),
+            );
+            let provides = if provides.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", provides.join(", "))
+            };
+            format!("- **{}**{version} ({status}){provides}", e.id)
+        })
+        .collect();
+    format!(
+        "# Extensions\n\n{intro} Installed:\n\n{}\n\n{build}",
         lines.join("\n")
     )
 }

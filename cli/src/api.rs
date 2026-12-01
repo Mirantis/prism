@@ -4,6 +4,8 @@
 //! id appears in a URL. A non-2xx answer is an `ApiError` with the body's
 //! `error` or `detail` text when it has one.
 
+mod extensions;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,6 +14,8 @@ use serde_json::{Value, json};
 
 use crate::attachments::{MAX_ATTACHMENT_BYTES, format_file_size};
 use crate::protocol::AttachmentMeta;
+
+pub use extensions::{CommandRun, ExtensionCommand, ExtensionSummary};
 
 #[derive(Clone, Debug)]
 pub struct ApiError {

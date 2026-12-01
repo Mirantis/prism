@@ -46,7 +46,7 @@ use crate::templates::default_workspace::get_default_workspace_files;
 pub fn resolve_effective_model(stored: Option<&str>) -> String {
     stored
         .map(str::to_string)
-        .unwrap_or_else(|| crate::config::CONFIG.chat_model_id.clone())
+        .unwrap_or_else(crate::lib::provider_selection::chat_model_id)
 }
 
 /// Resolve the effective model for a scoped override (heartbeat or cron): the

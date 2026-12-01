@@ -43,6 +43,7 @@ pub mod prisma;
 pub mod prisma_adapter;
 pub mod program_status;
 pub mod prompt_fence;
+pub mod provider_selection;
 pub mod proxy_dispatcher;
 pub mod public_url;
 pub mod raw_body;

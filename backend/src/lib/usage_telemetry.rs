@@ -22,7 +22,6 @@ use indexmap::IndexMap;
 use serde_json::json;
 use tokio::task::JoinHandle;
 
-use crate::config::CONFIG;
 use crate::db::schema::llm_calls::dsl as l;
 use crate::db::sql_types::DbDateTime;
 use crate::lib::log_redaction::err_json;
@@ -172,7 +171,10 @@ async fn report_window(
         };
         put("usage.period_start", iso(&from_ms(hour_start)));
         put("usage.period_end", iso(&from_ms(hour_start + HOUR_MS)));
-        put("usage.provider", CONFIG.llm_provider.as_str().to_string());
+        put(
+            "usage.provider",
+            crate::lib::provider_selection::llm_provider_name(),
+        );
         put("usage.model", model);
         // The whole prompt, cache reads and writes included.
         put("usage.input_tokens", bucket.input_tokens.to_string());

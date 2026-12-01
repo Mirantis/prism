@@ -69,6 +69,25 @@ pub enum LlmProviderName {
     LlamaCpp,
 }
 
+/// `LLM_PROVIDER`, `EMBEDDING_PROVIDER` and `REALTIME_PROVIDER` name an extension's
+/// provider as `extension:<name>`, so no built-in name ever means an extension.
+pub const EXTENSION_PROVIDER_PREFIX: &str = "extension:";
+
+/// The provider name in `extension:<name>`, or `None` for any other value.
+fn extension_provider(raw: &str) -> Option<String> {
+    raw.strip_prefix(EXTENSION_PROVIDER_PREFIX)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+/// A provider variable's value when it names neither a built-in provider nor
+/// `extension:<name>`, kept for the startup warning. Empty means unset, the
+/// documented way to ask for the default.
+fn unrecognized_provider(raw: &str, built_in: bool) -> Option<String> {
+    (!raw.is_empty() && !built_in && extension_provider(raw).is_none()).then(|| raw.to_string())
+}
+
 /// Sign in with ChatGPT always calls api.openai.com directly (tokens stay local).
 pub const CHATGPT_CHAT_ENDPOINT: &str = "https://api.openai.com/v1";
 
@@ -502,6 +521,10 @@ pub struct Config {
     /// `classification_model_id` / `embedding_model_id` below, which the rest of
     /// the runtime reads instead of the vendor-specific fields.
     pub llm_provider: LlmProviderName,
+    /// The name in `LLM_PROVIDER=extension:<name>`: an extension's LLM provider
+    /// (`lib/provider_selection.rs`). `llm_provider` then stays at its default and
+    /// nothing reads its vendor's endpoint.
+    pub llm_provider_extension: Option<String>,
     /// The unrecognized non-empty LLM_PROVIDER value, kept for the startup
     /// warning; `None` when the value was valid or unset.
     pub invalid_llm_provider: Option<String>,
@@ -510,6 +533,9 @@ pub struct Config {
     /// (`lib/embedding_providers`), decoupled from `llm_provider`; unset derives
     /// the chat vendor's historical default.
     pub embedding_provider: EmbeddingProviderName,
+    /// The name in `EMBEDDING_PROVIDER=extension:<name>`: an extension's embedding
+    /// provider.
+    pub embedding_provider_extension: Option<String>,
     /// The unrecognized non-empty EMBEDDING_PROVIDER value, kept for the startup
     /// warning; `None` when the value was valid or unset.
     pub invalid_embedding_provider: Option<String>,
@@ -786,6 +812,9 @@ pub struct Config {
 
     /// Realtime provider selection (REALTIME_PROVIDER, default `openai-realtime`).
     pub realtime_provider: RealtimeProviderName,
+    /// The name in `REALTIME_PROVIDER=extension:<name>`: an extension's realtime
+    /// provider.
+    pub realtime_provider_extension: Option<String>,
     /// The unrecognized non-empty REALTIME_PROVIDER value, kept for the startup warning.
     pub invalid_realtime_provider: Option<String>,
     /// Live voice meetings. The meeting tools are only registered when
@@ -1028,12 +1057,13 @@ impl Config {
         let aws_region = e.or("AWS_REGION").unwrap_or("us-east-1").to_string();
 
         let raw_llm_provider = e.or("LLM_PROVIDER").unwrap_or("").trim().to_lowercase();
+        let llm_provider_extension = extension_provider(&raw_llm_provider);
         let parsed_llm_provider = LlmProviderName::parse(&raw_llm_provider);
         let llm_provider = parsed_llm_provider.unwrap_or(LlmProviderName::Bedrock);
         // Kept for the startup warning: a fallback to bedrock on a value nobody
         // meant as bedrock otherwise surfaces only as a refused gateway call.
-        let invalid_llm_provider = (!raw_llm_provider.is_empty() && parsed_llm_provider.is_none())
-            .then(|| raw_llm_provider.clone());
+        let invalid_llm_provider =
+            unrecognized_provider(&raw_llm_provider, parsed_llm_provider.is_some());
 
         // The gateway mounts: `/projects/{projectId}/llm/…` with PROJECT_ID set,
         // `/llm/…` (auto-resolve) without. `None` when NEXUS_API_URL is unset.
@@ -1300,6 +1330,13 @@ impl Config {
                 llama_cpp_classification_model_id.clone(),
             ),
         };
+        // An extension provider's models are known once it loads
+        // (`lib/provider_selection.rs`), so no vendor default stands in for them.
+        let (chat_model_id, classification_model_id) = if llm_provider_extension.is_some() {
+            (String::new(), String::new())
+        } else {
+            (chat_model_id, classification_model_id)
+        };
 
         // MODEL_MODE=auto needs a small and a large model.
         let model_mode = if e.get("MODEL_MODE").unwrap_or("").trim().to_lowercase() == "auto" {
@@ -1337,6 +1374,9 @@ impl Config {
         // gateway's openai mount can hold one, and otherwise runs without
         // vectors. litellm runs without them.
         let embedding_default = match llm_provider {
+            // An extension serves chat: memory text goes to no vendor the operator
+            // did not name.
+            _ if llm_provider_extension.is_some() => EmbeddingProviderName::None,
             LlmProviderName::Bedrock | LlmProviderName::BedrockMantle => {
                 EmbeddingProviderName::Bedrock
             }
@@ -1359,13 +1399,11 @@ impl Config {
             .unwrap_or("")
             .trim()
             .to_lowercase();
+        let embedding_provider_extension = extension_provider(&raw_embedding_provider);
         let parsed_embedding_provider = EmbeddingProviderName::parse(&raw_embedding_provider);
         let embedding_provider = parsed_embedding_provider.unwrap_or(embedding_default);
-        // Empty means unset, the documented way to ask for the default, so only a
-        // non-empty mismatch counts.
-        let invalid_embedding_provider = (!raw_embedding_provider.is_empty()
-            && parsed_embedding_provider.is_none())
-        .then(|| raw_embedding_provider.clone());
+        let invalid_embedding_provider =
+            unrecognized_provider(&raw_embedding_provider, parsed_embedding_provider.is_some());
 
         // The embedding model id, keyed off the embedding provider. When a
         // bedrock-mantle deployment embeds on Titan, the mantle-scoped var stays
@@ -1383,18 +1421,23 @@ impl Config {
             EmbeddingProviderName::Openrouter => openrouter_embedding_model_id.clone(),
             EmbeddingProviderName::None => String::new(),
         };
+        let embedding_model_id = if embedding_provider_extension.is_some() {
+            String::new()
+        } else {
+            embedding_model_id
+        };
 
         let raw_realtime_provider = e
             .or("REALTIME_PROVIDER")
             .unwrap_or("")
             .trim()
             .to_lowercase();
+        let realtime_provider_extension = extension_provider(&raw_realtime_provider);
         let parsed_realtime_provider = RealtimeProviderName::parse(&raw_realtime_provider);
         let realtime_provider =
             parsed_realtime_provider.unwrap_or(RealtimeProviderName::OpenaiRealtime);
-        let invalid_realtime_provider = (!raw_realtime_provider.is_empty()
-            && parsed_realtime_provider.is_none())
-        .then(|| raw_realtime_provider.clone());
+        let invalid_realtime_provider =
+            unrecognized_provider(&raw_realtime_provider, parsed_realtime_provider.is_some());
 
         // Pinned to a snapshot rather than the `gpt-realtime` alias, which follows
         // OpenAI's current snapshot and shifts turn-taking under a live deployment.
@@ -1762,8 +1805,10 @@ impl Config {
             aws_secret_access_key: e.get("AWS_SECRET_ACCESS_KEY").map(str::to_string),
             aws_session_token: e.get("AWS_SESSION_TOKEN").map(str::to_string),
             llm_provider,
+            llm_provider_extension,
             invalid_llm_provider,
             embedding_provider,
+            embedding_provider_extension,
             invalid_embedding_provider,
             azure_resource_name,
             azure_direct_endpoint,
@@ -1893,6 +1938,7 @@ impl Config {
             openai_realtime_api_key: realtime_configuration.api_key,
             realtime_source: realtime_configuration.source,
             realtime_provider,
+            realtime_provider_extension,
             invalid_realtime_provider,
             realtime_inference_provider: realtime_configuration.provider,
             realtime_unavailable_reason: realtime_configuration.unavailable_reason,

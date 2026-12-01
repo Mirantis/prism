@@ -706,6 +706,36 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::db::sql_types::*;
+
+    extensions (id) {
+        id -> Text,
+        enabled -> Bool,
+        #[sql_name = "approvedAccess"]
+        approved_access -> Nullable<Text>,
+        #[sql_name = "installedAt"]
+        installed_at -> Nullable<PrismaDateTime>,
+        #[sql_name = "updatedAt"]
+        updated_at -> PrismaDateTime,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::db::sql_types::*;
+
+    extension_store_entries (extension_id, key) {
+        #[sql_name = "extensionId"]
+        extension_id -> Text,
+        key -> Text,
+        value -> Binary,
+        #[sql_name = "updatedAt"]
+        updated_at -> PrismaDateTime,
+    }
+}
+
 diesel::joinable!(agent_workspace_revisions -> agent_workspaces (agent_id));
 diesel::joinable!(conversation_threads -> agent_workspaces (agent_id));
 diesel::joinable!(conversation_messages -> conversation_threads (thread_id));
@@ -759,4 +789,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     update_attempts,
     runtime_state,
     pending_work,
+    extensions,
+    extension_store_entries,
 );

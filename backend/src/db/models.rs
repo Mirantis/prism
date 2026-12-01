@@ -2537,3 +2537,49 @@ impl Default for PendingWorkChangeset {
         }
     }
 }
+
+/// An installed Prism Extension's state. What the table is for is on the model in
+/// `prisma/sqlite/schema.prisma`.
+#[derive(Debug, Clone, PartialEq, Queryable, Selectable, Identifiable, Serialize, Deserialize)]
+#[diesel(table_name = extensions, check_for_backend(Sqlite), primary_key(id))]
+#[serde(rename_all = "camelCase")]
+pub struct Extension {
+    pub id: String,
+    pub enabled: bool,
+    pub approved_access: Option<String>,
+    #[serde(with = "crate::support::serde_iso::option")]
+    pub installed_at: Option<DateTime<Utc>>,
+    #[serde(with = "crate::support::serde_iso")]
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One `Extension` row to insert.
+#[derive(Debug, Clone, PartialEq, Insertable)]
+#[diesel(table_name = extensions, check_for_backend(Sqlite), treat_none_as_default_value = false)]
+pub struct NewExtension {
+    pub id: String,
+    pub enabled: bool,
+    pub approved_access: Option<String>,
+    pub installed_at: Option<DbDateTime>,
+    pub updated_at: DbDateTime,
+}
+
+/// One key of an extension's key-value store.
+#[derive(Debug, Clone, PartialEq, Queryable, Selectable, Identifiable)]
+#[diesel(table_name = extension_store_entries, check_for_backend(Sqlite), primary_key(extension_id, key))]
+pub struct ExtensionStoreEntry {
+    pub extension_id: String,
+    pub key: String,
+    pub value: Vec<u8>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One `ExtensionStoreEntry` row to insert.
+#[derive(Debug, Clone, PartialEq, Insertable)]
+#[diesel(table_name = extension_store_entries, check_for_backend(Sqlite), treat_none_as_default_value = false)]
+pub struct NewExtensionStoreEntry {
+    pub extension_id: String,
+    pub key: String,
+    pub value: Vec<u8>,
+    pub updated_at: DbDateTime,
+}

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::ai::{ApiCallError, GenerateObjectOptions, TelemetryOptions, zod_schema};
-use crate::config::CONFIG;
+
 use crate::lib::classification::get_classification_request;
 use crate::lib::log_redaction::err_json;
 use crate::lib::model_call::{ModelCallMeta, call_model_for_object};
@@ -305,11 +305,11 @@ impl ThreadReplyClassifierService {
                 props.insert("agent.id".to_string(), input.agent_id.clone());
                 props.insert(
                     "llm.provider".to_string(),
-                    CONFIG.llm_provider.as_str().to_string(),
+                    crate::lib::provider_selection::llm_provider_name(),
                 );
                 props.insert(
                     "llm.classification_model".to_string(),
-                    CONFIG.classification_model_id.clone(),
+                    crate::lib::provider_selection::classification_model_id(),
                 );
                 props.extend(error_shape(&error));
                 track_event(

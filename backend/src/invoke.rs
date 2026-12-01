@@ -513,13 +513,13 @@ async fn stream_invocation(mut request: InvokeRequest, out: &StepOut) -> anyhow:
     let missing_settings = missing_provider_settings().await;
     if !missing_settings.is_empty() {
         log_error!(
-            json!({ "provider": CONFIG.llm_provider.as_str(), "missingSettings": missing_settings }),
+            json!({ "provider": crate::lib::provider_selection::llm_provider_name(), "missingSettings": missing_settings }),
             "LLM provider not configured, returning placeholder response"
         );
         out.step(InvokeStep {
             text: format!(
                 "I am not fully configured yet: the {} LLM provider needs {}.",
-                CONFIG.llm_provider.as_str(),
+                crate::lib::provider_selection::llm_provider_name(),
                 missing_settings.join(" and ")
             ),
             tool_calls: Vec::new(),

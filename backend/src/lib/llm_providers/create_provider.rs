@@ -1,6 +1,7 @@
 //! Unified LLM provider factory.
 //!
-//! Two orthogonal choices:
+//! A `LLM_PROVIDER` that names no vendor below selects an extension's provider
+//! (`services/extensions/llm_adapter.rs`). Otherwise there are two orthogonal choices:
 //!  - Vendor: `CONFIG.llm_provider` (`bedrock` default, `azure`, `bedrock-mantle`,
 //!    `openai`, `chatgpt`, `openrouter`, `anthropic`, `litellm`, or `llama-cpp`).
 //!  - Endpoint: each vendor's factory takes the endpoint config resolved for it —
@@ -71,6 +72,9 @@ use crate::lib::llm_providers::openai::openai_provider::{
 use crate::lib::llm_providers::openrouter::openrouter_provider::{
     create_open_router_provider, missing_open_router_settings,
 };
+use crate::services::extensions::llm_adapter::{
+    create_extension_llm_provider, missing_extension_llm_settings,
+};
 
 /// The vendor factory a configuration selects, with the endpoint it is handed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +107,9 @@ fn route(config: &Config) -> ProviderRoute<'_> {
 }
 
 pub fn create_provider() -> LlmProvider {
+    if let Some(name) = CONFIG.llm_provider_extension.as_deref() {
+        return create_extension_llm_provider(name);
+    }
     match route(&CONFIG) {
         ProviderRoute::Azure(endpoint) => create_azure_provider(endpoint),
         ProviderRoute::BedrockMantle(endpoint) => create_bedrock_mantle_provider(endpoint),
@@ -121,6 +128,9 @@ pub fn create_provider() -> LlmProvider {
 /// key or an endpoint. Bedrock can wait on the network while the AWS chain looks for
 /// a source.
 pub async fn missing_provider_settings() -> Vec<String> {
+    if let Some(name) = CONFIG.llm_provider_extension.as_deref() {
+        return missing_extension_llm_settings(name);
+    }
     match CONFIG.llm_provider {
         LlmProviderName::Azure => missing_azure_settings(),
         LlmProviderName::BedrockMantle => missing_bedrock_mantle_settings(),

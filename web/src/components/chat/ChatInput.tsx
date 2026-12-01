@@ -48,6 +48,10 @@ interface ChatInputProps {
   dictation?: Dictation;
   /** Why a voice message cannot be recorded right now, such as a call holding the microphone. */
   dictationBlockedReason?: string | null;
+  /** The commands the popup offers: the built-ins and the extensions' commands. */
+  commands: SlashCommand[];
+  /** Called each time the command popup opens, so the caller can refresh `commands`. */
+  onCommandListOpen: () => void;
 }
 
 const statusColors: Record<ConnectionStatus, string> = {
@@ -77,6 +81,8 @@ export default function ChatInput({
   isCompacting = false,
   dictation,
   dictationBlockedReason = null,
+  commands,
+  onCommandListOpen,
 }: ChatInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const cancelDictationRef = useRef<HTMLButtonElement>(null);
@@ -132,10 +138,15 @@ export default function ChatInput({
   // Filtered command list shown while typing a leading "/" with no space yet.
   // '/' alone lists everything; '/sk' filters by prefix. Mirrors the TUI's
   // `filterByPrefix(value === '/' ? '/' : value)`.
+  const slashMode = isSlashMode(value);
   const filteredCommands = useMemo<SlashCommand[]>(
-    () => (isSlashMode(value) ? filterByPrefix(value) : []),
-    [value],
+    () => (slashMode ? filterByPrefix(value, commands) : []),
+    [slashMode, value, commands],
   );
+
+  useEffect(() => {
+    if (slashMode) onCommandListOpen();
+  }, [slashMode, onCommandListOpen]);
   const showCommandPopup = filteredCommands.length > 0 && !dismissed;
 
   // Keep the highlight in range as the filtered list shrinks/grows.

@@ -74,7 +74,8 @@ export class HomePage extends BasePage {
 
   /** A command popup row matching the given command name (e.g. "/skills"). */
   commandPopupItem(name: string) {
-    return this.commandPopupItems.filter({ hasText: name });
+    // The exact name, so "/hello" does not also match "/hello-agent".
+    return this.commandPopupItems.filter({ has: this.page.getByText(name, { exact: true }) });
   }
 
   /** Press a key while the composer is focused (e.g. Tab to autocomplete). */

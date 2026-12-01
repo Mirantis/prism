@@ -19,14 +19,15 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
 use self::adapter::{Adapter, Out};
-use crate::api::{ApiClient, LlmProviderStatus};
+use crate::api::{ApiClient, ExtensionCommand, LlmProviderStatus};
 use crate::attachments::{PathSuggestion, list_path_suggestions};
-use crate::commands::{ATTACH_COMMAND, SlashCommand, filter_by_prefix};
+use crate::commands::{ATTACH_COMMAND, list_commands};
 use crate::config::{PrismConfig, ws_url_from_http_url};
 use crate::event::LifeReport;
 use crate::event::{AppEvent, AppTx, Ctx, Opened, PanelId};
 use crate::images::graphics::TerminalGraphics;
 use crate::panels::config::ConfigPanel;
+use crate::panels::extensions::ExtensionsPanel;
 use crate::panels::resume::ResumeList;
 use crate::panels::schedules::SchedulesPanel;
 use crate::panels::sign_in::SignInPanel;
@@ -42,6 +43,7 @@ use crate::term::input::InputParser;
 use crate::term::renderer::Renderer;
 use crate::term::terminal::{self, Reader, TermInput};
 use crate::transcript::{ChatEntry, append_local, mark_failed, upsert_message, with_history};
+use crate::ui::command_popup::PopupItem;
 use crate::ui::logo::LogoImage;
 use crate::ui::message_list::{RowCache, TURN_END, TURN_FAILED, is_turn_marker};
 use crate::ui::question_card::{Card, QuestionPanel, card_of};
@@ -63,6 +65,7 @@ pub enum Panel {
     Schedules(SchedulesPanel),
     Config(ConfigPanel),
     Webhooks(WebhooksPanel),
+    Extensions(ExtensionsPanel),
 }
 
 pub struct Options {
@@ -106,6 +109,10 @@ pub struct App {
     shutting_down: bool,
     composer: TextInput,
     command_index: usize,
+    /// The extension commands as last read, listed in the popup while it is open.
+    extension_commands: Vec<ExtensionCommand>,
+    /// A submitted slash draft waits for the extension commands to be read.
+    discovering: bool,
     /// The `/attach` suggestions and the draft they were listed for, so a frame reads the
     /// directory only when the draft changes.
     path_cache: RefCell<Option<(String, Arc<Vec<PathSuggestion>>)>>,
@@ -235,6 +242,8 @@ impl App {
             shutting_down: false,
             composer: TextInput::default(),
             command_index: 0,
+            extension_commands: Vec::new(),
+            discovering: false,
             path_cache: RefCell::default(),
             expanded_message_id: None,
             panel: None,
@@ -519,12 +528,23 @@ impl App {
         self.composer.value.starts_with(&Self::attach_prefix())
     }
 
-    fn filtered_commands(&self) -> Vec<&'static SlashCommand> {
+    fn filtered_commands(&self) -> Vec<PopupItem> {
         if !self.slash_mode() {
             return Vec::new();
         }
         let v = &self.composer.value;
-        filter_by_prefix(if v.len() == 1 { "/" } else { v })
+        list_commands(if v.len() == 1 { "/" } else { v }, &self.extension_commands)
+    }
+
+    /// Read the extension commands again, for a draft that just started a command.
+    /// The last list stays until the answer arrives, and a failed read keeps it.
+    fn refresh_extension_commands(&self) {
+        let ctx = self.ctx.clone();
+        tokio::spawn(async move {
+            if let Ok(commands) = ctx.api.list_extension_commands().await {
+                ctx.send(AppEvent::ExtensionCommands(commands));
+            }
+        });
     }
 
     fn path_suggestions(&self) -> Arc<Vec<PathSuggestion>> {
@@ -621,7 +641,25 @@ impl App {
                     PanelId::Schedules => Panel::Schedules(SchedulesPanel::open(&self.ctx)),
                     PanelId::Config => Panel::Config(ConfigPanel::open(&self.ctx)),
                     PanelId::Webhooks => Panel::Webhooks(WebhooksPanel::open(&self.ctx)),
+                    PanelId::Extensions => Panel::Extensions(ExtensionsPanel::open(&self.ctx)),
                 });
+            }
+            AppEvent::SlashDiscovered { draft, commands } => {
+                self.discovering = false;
+                match commands {
+                    Ok(commands) => {
+                        self.extension_commands = commands;
+                        self.submit_slash(draft, true);
+                    }
+                    // The draft stays in the composer and nothing reaches the model.
+                    Err(error) => self.append_system(&format!(
+                        "Could not read the extension commands, so {draft} was not sent: {error}"
+                    )),
+                }
+            }
+            AppEvent::ExtensionCommands(commands) => {
+                self.extension_commands = commands;
+                self.clamp_command_index();
             }
             AppEvent::Stage(att) => self.staged.push(att),
             AppEvent::ClearStaged => self.staged.clear(),
@@ -698,11 +736,17 @@ impl App {
         // A result for a panel that has closed since its request started is dropped.
         let current = panel == ctx.open_panel.load(Ordering::Relaxed);
         match (msg, &mut self.panel) {
-            (PanelMsg::Schedules(_) | PanelMsg::Config(_) | PanelMsg::Webhooks(_), _)
-                if !current => {}
+            (
+                PanelMsg::Schedules(_)
+                | PanelMsg::Config(_)
+                | PanelMsg::Webhooks(_)
+                | PanelMsg::Extensions(_),
+                _,
+            ) if !current => {}
             (PanelMsg::Schedules(m), Some(Panel::Schedules(p))) => p.on_msg(m, &ctx),
             (PanelMsg::Config(m), Some(Panel::Config(p))) => p.on_msg(m),
             (PanelMsg::Webhooks(m), Some(Panel::Webhooks(p))) => p.on_msg(m),
+            (PanelMsg::Extensions(m), Some(Panel::Extensions(p))) => p.on_msg(m, &ctx),
             (PanelMsg::SignIn(m), _) => {
                 if let Some(p) = &mut self.sign_in_panel
                     && p.on_msg(m) == PanelAction::Close
@@ -919,6 +963,7 @@ impl App {
                 Panel::Schedules(p) => p.busy(),
                 Panel::Config(p) => p.busy(),
                 Panel::Webhooks(p) => p.busy(),
+                Panel::Extensions(p) => p.busy(),
             };
         }
         !self.show_sign_in() && (self.turn_state() != TurnState::Idle || self.compacting)

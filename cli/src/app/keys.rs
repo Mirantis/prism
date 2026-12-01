@@ -3,7 +3,9 @@
 
 use super::{App, Panel, last_message_content};
 use crate::attachments::latest_turn_attachments;
-use crate::commands::{self, CommandContext, find_exact, parse_command_line};
+use crate::commands::{
+    self, CommandContext, SlashTarget, find_exact, parse_command_line, resolve_slash, run_extension,
+};
 use crate::event::AppEvent;
 use crate::panels::PanelAction;
 use crate::panels::resume::Pick;
@@ -53,6 +55,7 @@ impl App {
                 Panel::Schedules(p) => p.handle_key(&ev, &ctx),
                 Panel::Config(p) => p.handle_key(&ev, &ctx, self.columns, self.rows),
                 Panel::Webhooks(p) => p.handle_key(&ev, &ctx),
+                Panel::Extensions(p) => p.handle_key(&ev, &ctx),
             };
             if action == PanelAction::Close {
                 self.close_panel();
@@ -67,7 +70,12 @@ impl App {
             self.on_buttons_key(&ev);
             return;
         }
+        // A draft that starts a command, typed or pasted, reads the extension commands again.
+        let was_command = self.composer.value.starts_with('/');
         self.on_chat_key(&ev);
+        if !was_command && self.composer.value.starts_with('/') {
+            self.refresh_extension_commands();
+        }
     }
 
     /// Keys while a question card has the keyboard: choose, answer, or leave it to the chat.
@@ -320,8 +328,55 @@ impl App {
                 self.run_command(cmd.id, args, raw_args);
                 return;
             }
+            self.submit_slash(trimmed, false);
+            return;
         }
+        self.send_draft(trimmed);
+    }
 
+    /// Run a submitted `/name …` draft that names no built-in as an extension command,
+    /// or send it to the chat once a read of the extension commands has not matched it.
+    pub(super) fn submit_slash(&mut self, draft: String, discovered: bool) {
+        let (head, _, raw_args) = parse_command_line(&draft);
+        let name = match resolve_slash(&head, &self.extension_commands, discovered) {
+            SlashTarget::Extension(command) => command.name.clone(),
+            SlashTarget::Chat => return self.send_draft(draft),
+            SlashTarget::Discover => {
+                // A second Enter while the read runs submits nothing more.
+                if self.discovering {
+                    return;
+                }
+                self.discovering = true;
+                let ctx = self.ctx.clone();
+                tokio::spawn(async move {
+                    let commands = ctx
+                        .api
+                        .list_extension_commands()
+                        .await
+                        .map_err(|e| e.detail_or_message());
+                    ctx.send(AppEvent::SlashDiscovered { draft, commands });
+                });
+                return;
+            }
+        };
+        self.clear_composer_of(&draft);
+        let ctx = self.ctx.clone();
+        let thread_id = self.active_thread_id.clone();
+        tokio::spawn(async move {
+            let text = run_extension(&ctx.api, &name, &raw_args, thread_id.as_deref()).await;
+            ctx.send(AppEvent::CommandDone(text));
+        });
+    }
+
+    /// Empty the composer, unless it was edited after `draft` was submitted.
+    fn clear_composer_of(&mut self, draft: &str) {
+        if self.composer.value.trim() == draft {
+            self.composer.set_value("");
+        }
+    }
+
+    /// Send a trimmed draft to the agent, with the staged files.
+    fn send_draft(&mut self, trimmed: String) {
         // The draft stays in the composer, so nothing typed is lost.
         let chars = js_len(&trimmed);
         if chars > MAX_MESSAGE_CHARS {
@@ -330,7 +385,7 @@ impl App {
             ));
             return;
         }
-        self.composer.set_value("");
+        self.clear_composer_of(&trimmed);
         let to_send = std::mem::take(&mut self.staged);
         self.send_message(trimmed, to_send);
     }

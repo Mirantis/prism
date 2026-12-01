@@ -3,6 +3,7 @@
 //! requests in the background, reporting back as a `PanelMsg`.
 
 pub mod config;
+pub mod extensions;
 pub mod resume;
 pub mod schedules;
 pub mod sign_in;
@@ -23,6 +24,7 @@ pub enum PanelMsg {
     Schedules(schedules::Msg),
     Config(config::Msg),
     Webhooks(webhooks::Msg),
+    Extensions(extensions::Msg),
     SignIn(sign_in::Msg),
 }
 

@@ -151,7 +151,7 @@ fn live_url_from(realtime_url: Option<&str>) -> String {
 }
 
 /// `HTTPS_PROXY`, else `https_proxy`; an empty value counts as unset.
-fn explicit_https_proxy() -> Option<String> {
+pub fn explicit_https_proxy() -> Option<String> {
     std::env::var("HTTPS_PROXY")
         .ok()
         .filter(|value| !value.is_empty())
@@ -279,15 +279,7 @@ pub async fn connect_realtime_socket(
     url: &str,
     options: &RealtimeSocketOptions,
 ) -> anyhow::Result<RealtimeSocket> {
-    let mut request = url
-        .into_client_request()
-        .map_err(|err| anyhow::anyhow!("{}", describe_ws_error(&err)))?;
-    for (name, value) in &options.headers {
-        let name = HeaderName::from_bytes(name.as_bytes())?;
-        let value = HeaderValue::from_str(value)?;
-        request.headers_mut().insert(name, value);
-    }
-
+    let request = upgrade_request(url, &options.headers)?;
     let result = match options.proxy_url.as_deref() {
         None => tokio_tungstenite::connect_async(request)
             .await
@@ -383,6 +375,35 @@ pub(crate) fn run_realtime_socket(
         reader: reader.abort_handle(),
         go,
     }
+}
+
+/// Opens the socket for `url` over `stream`, a TCP connection the caller made to an
+/// address it checked.
+pub async fn connect_realtime_socket_on(
+    url: &str,
+    headers: &IndexMap<String, String>,
+    stream: TcpStream,
+) -> anyhow::Result<RealtimeSocket> {
+    let request = upgrade_request(url, headers)?;
+    tokio_tungstenite::client_async_tls_with_config(request, stream, None, None)
+        .await
+        .map(|(socket, _)| socket)
+        .map_err(|err| anyhow::anyhow!("{}", describe_ws_error(&err)))
+}
+
+fn upgrade_request(
+    url: &str,
+    headers: &IndexMap<String, String>,
+) -> anyhow::Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
+    let mut request = url
+        .into_client_request()
+        .map_err(|err| anyhow::anyhow!("{}", describe_ws_error(&err)))?;
+    for (name, value) in headers {
+        let name = HeaderName::from_bytes(name.as_bytes())?;
+        let value = HeaderValue::from_str(value)?;
+        request.headers_mut().insert(name, value);
+    }
+    Ok(request)
 }
 
 /// A handshake failure in the words a WebSocket client uses for it.

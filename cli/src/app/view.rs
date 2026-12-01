@@ -85,6 +85,7 @@ impl App {
                     Panel::Schedules(p) => p.view(true, self.spinner_frame),
                     Panel::Config(p) => p.view(self.columns, self.rows, self.spinner_frame),
                     Panel::Webhooks(p) => p.view(true, self.spinner_frame),
+                    Panel::Extensions(p) => p.view(self.spinner_frame),
                 };
                 children.push(col(vec![view]).pad_x(1).el());
             }
@@ -256,14 +257,6 @@ impl App {
         if self.slash_mode() || self.attach_mode() {
             let items: Vec<PopupItem> = if self.slash_mode() {
                 self.filtered_commands()
-                    .iter()
-                    .map(|c| PopupItem {
-                        name: c.name.into(),
-                        description: c.description.into(),
-                        args: c.args.into(),
-                        group: Some(c.group.title()),
-                    })
-                    .collect()
             } else {
                 self.path_suggestions()
                     .iter()

@@ -11,6 +11,8 @@ mod commands;
 mod config;
 mod editor;
 mod event;
+mod extension_cli;
+mod extension_source;
 mod images;
 mod launch;
 mod markdown;
@@ -59,6 +61,12 @@ fn version() -> String {
 const HELP: &str = "prism — Prism Agent terminal UI (connects to prism-server at $PRISM_HTTP_URL, default http://127.0.0.1:3003).
   update         Check for a newer Prism release and install it.
   acp            Serve the Agent Client Protocol on stdio, for an editor to start.
+  extension list List the installed extensions.
+  extension install <file.wasm | https URL>
+                 Install an extension, or update the installed one with the same id. An https
+                 URL is downloaded on this machine first.
+  extension uninstall|enable|disable <id>
+                 Remove, turn on or turn off an installed extension.
   --resume       Pick a previous conversation to resume instead of starting fresh.
                  An agent in single-thread mode always opens its one conversation.
   --resume <id>  Open the conversation with this id.
@@ -97,6 +105,7 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("update") => runtime.block_on(update_cli::run_update_command()),
         Some("acp") => runtime.block_on(acp::run_acp_command(&version())),
+        Some("extension") => runtime.block_on(extension_cli::run_extension_command(&args[1..])),
         _ => runtime.block_on(chat(
             parse_launch_args(&args),
             parse_worktree_arg(&args),

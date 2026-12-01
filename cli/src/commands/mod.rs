@@ -3,6 +3,7 @@
 //! SYSTEM line; an empty text shows nothing.
 
 mod catalog;
+mod extension_commands;
 mod files;
 mod goal;
 mod heartbeat;
@@ -12,6 +13,7 @@ mod settings;
 use crate::event::{AppEvent, Ctx, PanelId};
 use crate::protocol::AttachmentMeta;
 
+pub use extension_commands::{SlashTarget, list_commands, resolve_slash, run_extension};
 pub use session::reason_text;
 
 /// The name of the `/attach` command, shared with the path completion.
@@ -33,6 +35,7 @@ pub enum CommandId {
     Goal,
     Skills,
     Plugins,
+    Extensions,
     Compact,
     Attach,
     Detach,
@@ -50,6 +53,8 @@ pub enum Group {
     Agent,
     Files,
     App,
+    /// The commands that extensions provide, listed after the built-ins.
+    Extensions,
 }
 
 impl Group {
@@ -60,6 +65,7 @@ impl Group {
             Group::Agent => "Agent",
             Group::Files => "Files",
             Group::App => "App",
+            Group::Extensions => "Extensions",
         }
     }
 }
@@ -181,6 +187,13 @@ pub const COMMANDS: &[SlashCommand] = &[
         group: Group::Agent,
     },
     SlashCommand {
+        id: CommandId::Extensions,
+        name: "/extensions",
+        description: "Manage extensions (install, enable, disable, uninstall)",
+        args: "",
+        group: Group::Agent,
+    },
+    SlashCommand {
         id: CommandId::Attach,
         name: ATTACH_COMMAND,
         description: "Attach a file to your next message",
@@ -292,6 +305,10 @@ pub async fn run(id: CommandId, c: CommandContext) -> String {
         }
         CommandId::Config => {
             c.open_panel(PanelId::Config);
+            String::new()
+        }
+        CommandId::Extensions => {
+            c.open_panel(PanelId::Extensions);
             String::new()
         }
         CommandId::AgentGuide => settings::agent_guide(&c).await,

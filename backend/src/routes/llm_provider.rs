@@ -9,7 +9,6 @@ use axum::response::Response;
 use axum::routing::get;
 use serde::Serialize;
 
-use crate::config::CONFIG;
 use crate::lib::llm_providers::create_provider::missing_provider_settings;
 use crate::support::http::json;
 
@@ -21,7 +20,7 @@ pub fn router() -> Router {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmProviderBody {
-    pub provider: &'static str,
+    pub provider: String,
     pub missing_settings: Vec<String>,
 }
 
@@ -30,7 +29,7 @@ async fn get_llm_provider() -> Response {
     json(
         200,
         LlmProviderBody {
-            provider: CONFIG.llm_provider.as_str(),
+            provider: crate::lib::provider_selection::llm_provider_name(),
             missing_settings: missing_provider_settings().await,
         },
     )

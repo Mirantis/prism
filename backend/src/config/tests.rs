@@ -1904,3 +1904,32 @@ fn warns_about_an_openrouter_title_without_its_url() {
         )]
     );
 }
+
+#[test]
+fn names_an_extension_provider_with_the_extension_prefix() {
+    let cfg = load(&[
+        ("LLM_PROVIDER", "extension:openai-compatible"),
+        ("EMBEDDING_PROVIDER", "Extension:Embedder"),
+        ("REALTIME_PROVIDER", "extension:voice"),
+    ]);
+    assert_eq!(
+        cfg.llm_provider_extension.as_deref(),
+        Some("openai-compatible")
+    );
+    assert_eq!(cfg.invalid_llm_provider, None);
+    assert_eq!(
+        cfg.embedding_provider_extension.as_deref(),
+        Some("embedder")
+    );
+    assert_eq!(cfg.invalid_embedding_provider, None);
+    assert_eq!(cfg.realtime_provider_extension.as_deref(), Some("voice"));
+    assert_eq!(cfg.invalid_realtime_provider, None);
+    assert_eq!(cfg.chat_model_id, "");
+}
+
+#[test]
+fn turns_embeddings_off_by_default_when_an_extension_serves_chat() {
+    let cfg = load(&[("LLM_PROVIDER", "extension:openai-compatible")]);
+    assert_eq!(cfg.embedding_provider, EmbeddingProviderName::None);
+    assert_eq!(cfg.embedding_model_id, "");
+}

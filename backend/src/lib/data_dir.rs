@@ -53,6 +53,13 @@ pub fn resolve_tool_output_dir() -> String {
     join_path(&resolve_data_dir(), "tool-outputs")
 }
 
+/// Where installed Prism Extensions are kept, one `<id>.wasm` each (`/data/extensions`
+/// in the container). The runtime alone runs them, so they stay out of the execution
+/// environment. See `services/extensions/extension_service.rs`, the sole writer.
+pub fn resolve_extensions_dir() -> String {
+    join_path(&resolve_data_dir(), "extensions")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataDirsSetup {
     pub data_dir: String,

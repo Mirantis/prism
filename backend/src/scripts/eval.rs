@@ -249,9 +249,9 @@ async fn run(op: &str, params: Value, id: u64, channel: &Arc<Channel>) -> anyhow
 
 fn info() -> Value {
     json!({
-        "provider": CONFIG.llm_provider.as_str(),
+        "provider": crate::lib::provider_selection::llm_provider_name(),
         "chatModel": resolve_effective_model(None),
-        "classificationModel": CONFIG.classification_model_id,
+        "classificationModel": crate::lib::provider_selection::classification_model_id(),
         "texts": {
             "heartbeatPrompt": HEARTBEAT_PROMPT,
             "alertTheUser": ALERT_THE_USER,

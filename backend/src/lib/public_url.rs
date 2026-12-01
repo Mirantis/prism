@@ -162,24 +162,31 @@ pub struct PublicResolver;
 impl Resolve for PublicResolver {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
-            let hostname = name.as_str().to_string();
-            let answers: Vec<std::net::SocketAddr> =
-                tokio::net::lookup_host((hostname.as_str(), 0))
-                    .await?
-                    .collect();
-            if let Some(refused) = answers
-                .iter()
-                .find(|a| !is_public_address(&a.ip().to_string()))
-            {
-                let err: Box<dyn std::error::Error + Send + Sync> = Box::new(
-                    PrivateAddressError::new(hostname.clone(), refused.ip().to_string()),
-                );
-                return Err(err);
-            }
+            let answers = resolve_public(name.as_str(), 0).await?;
             let addrs: reqwest::dns::Addrs = Box::new(answers.into_iter());
             Ok(addrs)
         })
     }
+}
+
+/// The addresses of `host:port`, failing with `PrivateAddressError` when any DNS
+/// answer is not public. For a connection that does not go through
+/// `get_public_dispatcher`.
+pub async fn resolve_public(
+    host: &str,
+    port: u16,
+) -> Result<Vec<std::net::SocketAddr>, Box<dyn std::error::Error + Send + Sync>> {
+    let answers: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+    if let Some(refused) = answers
+        .iter()
+        .find(|a| !is_public_address(&a.ip().to_string()))
+    {
+        return Err(Box::new(PrivateAddressError::new(
+            host,
+            refused.ip().to_string(),
+        )));
+    }
+    Ok(answers)
 }
 
 static PUBLIC_DISPATCHER: LazyLock<reqwest::Client> = LazyLock::new(|| {

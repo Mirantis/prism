@@ -15,6 +15,9 @@ prism [command] [flags]
 | `prism` | Start the terminal UI. |
 | `prism update` | Check for a newer release and install it. The server downloads, verifies, and restarts; the command waits until the new version is up. |
 | `prism acp` | Serve the Agent Client Protocol on standard input and output. An [editor](editors.md) starts it; you do not run it yourself. |
+| `prism extension list` | List the installed [extensions](extensions.md) with their status and what each provides. |
+| `prism extension install <file.wasm \| https URL>` | Install or update an extension. |
+| `prism extension enable <id>`, `disable <id>`, `uninstall <id>` | Turn an extension on or off, or remove it. |
 
 ## Flags
 
@@ -59,6 +62,7 @@ or **Enter** to complete the selection, then **Enter** to run.
 | `/goal` | `<objective>` \| `status` \| `list` \| `pause` \| `resume` \| `stop` | Set or manage a background goal the agent pursues across turns. |
 | `/skills` | `[list]` \| `run <name>` | List installed [skills](skills.md), or run one. |
 | `/plugins` | — | List installed [plugins](plugins.md) and what each contributes. |
+| `/extensions` | — | Open the [extensions](extensions.md) panel. Enabled extensions' commands appear in the popup too. |
 | `/compact` | — | Summarize older history to free up context ([compaction](compaction.md)). |
 | `/update` | — | Check for a newer Prism release and install it (native installs only). |
 | `/schedules` | — | Open the scheduled-tasks panel. |

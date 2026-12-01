@@ -118,6 +118,7 @@ complete the selection, then **Enter** to run. The available commands:
 | `/goal <…>` | Set or manage a background [goal](#goal) — see below |
 | `/skills [list\|run <name>]` | List installed [skills](skills.md), or run one |
 | `/plugins` | List installed [plugins](plugins.md) and what each contributes |
+| `/extensions` | Manage [extensions](extensions.md): space turns one on or off, `i` installs, `u` uninstalls |
 | `/compact` | Summarize older history to free up context — see [Compaction](compaction.md) |
 | `/schedules` | Open the scheduled-tasks panel |
 | `/webhooks` | Open the webhooks panel |

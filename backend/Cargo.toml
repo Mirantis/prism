@@ -114,6 +114,13 @@ opentelemetry_sdk = "0.33.1"
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-json", "http-proto", "logs", "trace", "reqwest-client", "reqwest-rustls"] }
 opentelemetry-http = { version = "0.33.1", default-features = false }
 
+# Prism Extensions: WebAssembly components (`services/extensions/`). 47 is the newest
+# release whose minimum Rust is the one `rust-toolchain.toml` pins.
+wasmtime = { version = "47", default-features = false, features = ["runtime", "std", "anyhow", "cranelift", "component-model", "async", "parallel-compilation"] }
+wasmtime-wasi = { version = "47", default-features = false, features = ["p2"] }
+# The version wasmtime itself uses, for reading an extension's details without running it.
+wasmparser = { version = "0.252", default-features = false, features = ["std", "component-model"] }
+
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.29", features = ["signal", "process", "fs", "user"] }
 

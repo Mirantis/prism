@@ -67,6 +67,7 @@ use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::cron_scheduler_service::{
     CRON_SCHEDULER_SERVICE, ScheduleSource, ScheduleTaskOptions,
 };
+use crate::services::extensions::extension_service::EXTENSION_SERVICE;
 use crate::services::goal_service::GOAL_SERVICE;
 use crate::services::heartbeat_service::{HEARTBEAT_SERVICE, HeartbeatSchedule};
 use crate::services::inbound_message_service::INBOUND_MESSAGE_SERVICE;
@@ -497,6 +498,15 @@ async fn initialize() -> anyhow::Result<()> {
     // files, over-TTL content, legacy BLOBs) before anything can serve them.
     reconcile_attachment_storage(&dirs.media_dir).await;
 
+    // Before the provider is created, since LLM_PROVIDER or EMBEDDING_PROVIDER can
+    // name an extension's provider. A failed extension does not stop the boot.
+    if let Err(err) = EXTENSION_SERVICE.start().await {
+        log_error!(
+            json!({ "err": err_json(&err) }),
+            "[Startup] the extensions did not load"
+        );
+    }
+
     // The provider answers for prompt caching, and only a vendor whose answer varies
     // by model declares the member at all — so the field is absent for a vendor that
     // has nothing to say, and no vendor is named here.
@@ -509,7 +519,7 @@ async fn initialize() -> anyhow::Result<()> {
             return;
         }
         log_warn!(
-            json!({ "provider": CONFIG.llm_provider.as_str(), "missingSettings": missing_settings }),
+            json!({ "provider": crate::lib::provider_selection::llm_provider_name(), "missingSettings": missing_settings }),
             "[Startup] the LLM provider is missing settings; chat answers with a notice until they are set"
         );
         track_event(
@@ -518,7 +528,7 @@ async fn initialize() -> anyhow::Result<()> {
             Some(IndexMap::from([
                 (
                     "llm.provider".to_string(),
-                    CONFIG.llm_provider.as_str().to_string(),
+                    crate::lib::provider_selection::llm_provider_name(),
                 ),
                 (
                     "llm.missing_settings".to_string(),
@@ -713,9 +723,13 @@ async fn initialize() -> anyhow::Result<()> {
 /// it can be off, and without this line the only signal is a per-call warning once
 /// a memory write happens.
 fn log_provider(provider: &crate::lib::llm_providers::llm_provider::LlmProvider) {
-    let model = CONFIG.chat_model_id.as_str();
+    let model = crate::lib::provider_selection::chat_model_id();
+    let model = model.as_str();
     let mut fields = Map::new();
-    fields.insert("provider".into(), json!(CONFIG.llm_provider.as_str()));
+    fields.insert(
+        "provider".into(),
+        json!(crate::lib::provider_selection::llm_provider_name()),
+    );
     fields.insert("routing".into(), json!(CONFIG.chat_routing.as_str()));
     fields.insert("endpoint".into(), json!(CONFIG.chat_endpoint_for_log));
     fields.insert(
@@ -725,14 +739,12 @@ fn log_provider(provider: &crate::lib::llm_providers::llm_provider::LlmProvider)
     fields.insert("chatModel".into(), json!(model));
     fields.insert(
         "embeddings".into(),
-        json!(if CONFIG.embedding_model_id.is_empty() {
-            "disabled".to_string()
-        } else {
-            format!(
-                "{}:{}",
-                CONFIG.embedding_provider.as_str(),
-                CONFIG.embedding_model_id
-            )
+        json!(match crate::lib::provider_selection::embedding_model_id() {
+            model if model.is_empty() => "disabled".to_string(),
+            model => format!(
+                "{}:{model}",
+                crate::lib::provider_selection::embedding_provider_name()
+            ),
         }),
     );
     if let Some(state) = provider.prompt_cache_state(model) {
@@ -770,20 +782,44 @@ fn log_config_warnings() {
             "[Startup] invalid LLM_PROVIDER; using bedrock"
         );
     }
-
-    // A typo'd EMBEDDING_PROVIDER keeps the derived default running, so nothing ever
-    // looks broken without this line.
     if let Some(configured) = &CONFIG.invalid_embedding_provider {
         log_warn!(
             json!({ "configuredProvider": configured, "effectiveProvider": CONFIG.embedding_provider.as_str() }),
             "[Startup] invalid EMBEDDING_PROVIDER; using the chat vendor default"
         );
     }
-
     if let Some(configured) = &CONFIG.invalid_realtime_provider {
         log_warn!(
             json!({ "configuredProvider": configured, "effectiveProvider": CONFIG.realtime_provider.as_str() }),
             "[Startup] invalid REALTIME_PROVIDER; using openai-realtime"
+        );
+    }
+
+    // Runs after the extensions load, so a provider no extension provides is a typo
+    // or a missing extension, and its calls fail until it is fixed.
+    if let Some(configured) = &CONFIG.llm_provider_extension
+        && EXTENSION_SERVICE.llm_provider(configured).is_none()
+    {
+        log_warn!(
+            json!({ "configuredProvider": configured }),
+            "[Startup] LLM_PROVIDER names an extension provider that no enabled extension provides"
+        );
+    }
+    if let Some(configured) = &CONFIG.embedding_provider_extension
+        && EXTENSION_SERVICE.embedding_provider(configured).is_none()
+    {
+        log_warn!(
+            json!({ "configuredProvider": configured }),
+            "[Startup] EMBEDDING_PROVIDER names an extension provider that no enabled extension provides; embeddings are off"
+        );
+    }
+
+    if let Some(configured) = &CONFIG.realtime_provider_extension
+        && EXTENSION_SERVICE.realtime_provider(configured).is_none()
+    {
+        log_warn!(
+            json!({ "configuredProvider": configured }),
+            "[Startup] REALTIME_PROVIDER names an extension provider that no enabled extension provides; voice is off"
         );
     }
 

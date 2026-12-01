@@ -53,6 +53,7 @@ pub enum Migrated {
     Skills,
     Plugins,
     PluginData,
+    ExtensionsDev,
     ClaudeHome,
     CodexHome,
 }
@@ -64,17 +65,19 @@ impl Migrated {
             Migrated::Skills => "skills",
             Migrated::Plugins => "plugins",
             Migrated::PluginData => "plugin data",
+            Migrated::ExtensionsDev => "development extensions",
             Migrated::ClaudeHome => "claude home",
             Migrated::CodexHome => "codex home",
         }
     }
 }
 
-pub const MIGRATED: [Migrated; 6] = [
+pub const MIGRATED: [Migrated; 7] = [
     Migrated::Workspace,
     Migrated::Skills,
     Migrated::Plugins,
     Migrated::PluginData,
+    Migrated::ExtensionsDev,
     Migrated::ClaudeHome,
     Migrated::CodexHome,
 ];
@@ -388,6 +391,7 @@ fn directory_of(environment: &dyn ExecutionEnvironment, what: Migrated) -> Strin
         Migrated::Skills => paths.skills_dir,
         Migrated::Plugins => paths.plugins_dir,
         Migrated::PluginData => paths.plugin_data_dir,
+        Migrated::ExtensionsDev => paths.extensions_dev_dir,
         Migrated::ClaudeHome if on_host => resolve_claude_config_dir(&ProcessEnv::new(), None),
         Migrated::ClaudeHome => paths.claude_home,
         Migrated::CodexHome if on_host => resolve_codex_home(&ProcessEnv::new(), None),
@@ -537,6 +541,7 @@ mod tests {
             Migrated::Skills => "/host/skills",
             Migrated::Plugins => "/host/plugins",
             Migrated::PluginData => "/host/plugin-data",
+            Migrated::ExtensionsDev => "/host/extensions-dev",
             Migrated::ClaudeHome => "/host/data/.claude",
             Migrated::CodexHome => "/host/data/.codex",
         }
@@ -549,6 +554,7 @@ mod tests {
             Migrated::Skills => "/prism/skills",
             Migrated::Plugins => "/prism/plugins",
             Migrated::PluginData => "/prism/plugin-data",
+            Migrated::ExtensionsDev => "/prism/extensions-dev",
             Migrated::ClaudeHome => "/prism/claude",
             Migrated::CodexHome => "/prism/codex",
         }
