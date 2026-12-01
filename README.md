@@ -199,3 +199,13 @@ Apache License 2.0. See [LICENSE](LICENSE).
 
 Some files are copied or adapted from third-party projects. See
 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+
+## Star History
+
+<a href="https://www.star-history.com/#mirantis/prism&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=mirantis/prism&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=mirantis/prism&type=Date" />
+    <img alt="Star history chart for Mirantis/prism" src="https://api.star-history.com/svg?repos=mirantis/prism&type=Date" />
+  </picture>
+</a>
