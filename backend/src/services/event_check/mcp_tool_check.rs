@@ -92,21 +92,25 @@ async fn find(server: &str, tool: &str) -> Option<Tool> {
         .cloned()
 }
 
-/// Why the tool may not be a check: its server marks it as one that changes something.
+/// Why the tool may not be a check: its server does not mark it read-only. The MCP
+/// spec's defaults, `readOnlyHint: false` and `destructiveHint: true`, apply to a
+/// tool with no annotations, so only an explicit `readOnlyHint: true` passes. The
+/// trade: a server that sends no hints offers no checks, and a command check
+/// (which `schedule_task`'s risk gate reviews) takes their place.
 pub fn refusal(tool: &Tool) -> Option<String> {
-    let annotations = tool
+    let read_only = tool
         .metadata
         .as_ref()
-        .and_then(|metadata| metadata.get("annotations"))?;
-    let marked =
-        |key: &str, value: bool| annotations.get(key).and_then(Value::as_bool) == Some(value);
-    (marked("readOnlyHint", false) || marked("destructiveHint", true)).then(|| {
-        "Its server marks this tool as one that changes something, so it cannot be a check. Use a tool that only reads.".to_string()
+        .and_then(|metadata| metadata.get("annotations"))
+        .and_then(|annotations| annotations.get("readOnlyHint"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    (!read_only).then(|| {
+        "Its server does not mark this tool read-only (readOnlyHint), so it cannot be a check. Use a tool marked read-only, or a command check.".to_string()
     })
 }
 
-/// Whether the tool may be a check: it is connected and its server does not mark
-/// it as one that changes something.
+/// Whether the tool may be a check: it is connected and its server marks it read-only.
 pub async fn check_allowed(server: &str, tool: &str) -> Result<(), String> {
     let found = find(server, tool)
         .await
@@ -224,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_tool_its_server_marks_as_changing_something() {
+    fn accepts_only_a_tool_its_server_marks_read_only() {
         let with = |annotations: Value| Tool {
             metadata: Some(
                 json!({ "annotations": annotations })
@@ -237,6 +241,7 @@ mod tests {
         assert!(refusal(&with(json!({ "readOnlyHint": false }))).is_some());
         assert!(refusal(&with(json!({ "destructiveHint": true }))).is_some());
         assert!(refusal(&with(json!({ "readOnlyHint": true }))).is_none());
-        assert!(refusal(&Tool::default()).is_none());
+        assert!(refusal(&with(json!({ "title": "List" }))).is_some());
+        assert!(refusal(&Tool::default()).is_some());
     }
 }

@@ -18,6 +18,7 @@ export function CheckIntervalField({
         id="cron-check-interval"
         type="number"
         min={5}
+        max={10080}
         step={1}
         inputMode="numeric"
         aria-invalid={Boolean(error) || undefined}

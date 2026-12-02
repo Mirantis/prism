@@ -434,22 +434,28 @@ async fn run_schedule_task(ctx: CronToolContext, input: Value) -> anyhow::Result
         row.origin_channel = Some(ctx.origin_channel.as_str().to_string());
         row.origin_channel_id = ctx.origin_channel_id.clone();
     }
-    let task: CronTask = crate::db::run(move |conn| {
-        Ok(diesel::insert_into(cron_tasks::table)
-            .values(&row)
-            .returning(CronTask::as_returning())
-            .get_result(conn)?)
-    })
-    .await?;
-    let found = match timing {
+    let (found, baseline) = match timing {
         TaskTiming::Event(_, items) => {
             let first = items.first().map(|item| item.data.clone());
-            let count = items.len();
-            seen_items::record_baseline(&task.id, items).await?;
-            Some((count, first))
+            (Some((items.len(), first)), Some(items))
         }
-        TaskTiming::Schedule(_) => None,
+        TaskTiming::Schedule(_) => (None, None),
     };
+    // An event task and its baseline are written together: a task stored without
+    // one would count every item its next check finds as new.
+    let task: CronTask = crate::db::run(move |conn| {
+        conn.immediate_transaction(|conn| {
+            let task: CronTask = diesel::insert_into(cron_tasks::table)
+                .values(&row)
+                .returning(CronTask::as_returning())
+                .get_result(conn)?;
+            if let Some(items) = &baseline {
+                seen_items::record_baseline_in(conn, &task.id, items)?;
+            }
+            Ok(task)
+        })
+    })
+    .await?;
 
     CRON_SCHEDULER_SERVICE.schedule_task(
         to_backend_cron_task(&task),
@@ -954,7 +960,15 @@ mod tests {
                 "check": { "command": "true" },
             }))
             .await,
-            "checkIntervalMinutes must be at least 5"
+            "checkIntervalMinutes must be at least 5 and at most 10080 (a week)"
+        );
+        assert_eq!(
+            refused(json!({
+                "name": "watch", "instruction": "x", "checkIntervalMinutes": 1_000_000_000_000_i64,
+                "check": { "command": "true" },
+            }))
+            .await,
+            "checkIntervalMinutes must be at least 5 and at most 10080 (a week)"
         );
 
         let count =

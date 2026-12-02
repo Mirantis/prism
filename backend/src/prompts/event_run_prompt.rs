@@ -27,8 +27,13 @@ pub fn event_run_prompt(
     );
     for (index, item) in items.iter().enumerate() {
         let text = item.data.to_string();
+        // A cut item keeps its id, which the cut may have dropped, at the front.
         let text = if js::len16(&text) > MAX_ITEM_CHARS {
-            format!("{}…", js::slice16(&text, 0, MAX_ITEM_CHARS))
+            format!(
+                "(cut; id {}) {}…",
+                serde_json::Value::String(item.id.clone()),
+                js::slice16(&text, 0, MAX_ITEM_CHARS)
+            )
         } else {
             text
         };
@@ -68,14 +73,15 @@ mod tests {
     }
 
     #[test]
-    fn cuts_a_long_item() {
+    fn cuts_a_long_item_and_keeps_its_id() {
         let items = vec![CheckItem {
-            id: "1".into(),
-            data: json!({ "id": 1, "body": "x".repeat(10_000) }),
+            id: "pr-42".into(),
+            data: json!({ "body": "x".repeat(10_000), "id": "pr-42" }),
         }];
         let prompt = event_run_prompt("Summarize", &items, None);
         assert!(prompt.contains("found 1 new item."));
         assert!(prompt.len() < 5_000);
+        assert!(prompt.contains("<event_data>(cut; id \"pr-42\") {\"body\":\"xxx"));
         assert!(prompt.ends_with("…</event_data>"));
     }
 }

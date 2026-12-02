@@ -101,12 +101,19 @@ writes a **check** that lists the current items, and the task runs only when the
 check finds items it has not seen, with those items.
 
 - A check is a shell command the agent writes, or a read-only MCP tool the agent
-  already has with a jq expression that picks out the items. The **Scheduled
-  Tasks** page shows the command, or the MCP server, tool, arguments and jq.
+  already has with a jq expression that picks out the items. The tool's server
+  must mark it read-only (`readOnlyHint`); a tool with no such mark can't be a
+  check, so use a command instead. The **Scheduled Tasks** page shows the
+  command, or the MCP server, tool, arguments and jq.
 - A check makes no model call. It runs 5 minutes after the last new item, then
   less often while nothing is new, up to once an hour. Ask for a fixed interval
-  ("check every 15 minutes") to keep it steady; the shortest is 5 minutes.
+  ("check every 15 minutes") to keep it steady; the shortest is 5 minutes and
+  the longest a week.
 - What the check finds when the task is created counts as seen.
+- A run handles at most 100 new items; any more wait for the next run.
+- A run that fails (a model error, or the spending limit) and posted nothing
+  keeps its items, and the run after the next check tries them again. After 3
+  failed runs in a row the items are dropped.
 - A check that fails 5 times in a row, or for a whole day, pauses the task and
   posts one message with the error. Fix the check, or ask the agent to, then
   resume the task.
