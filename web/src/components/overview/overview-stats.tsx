@@ -74,7 +74,8 @@ function ScheduledTasksStat() {
   });
 
   const activeTasks = tasks?.filter((t) => t.isActive) ?? [];
-  const nextRun = nextRunAt(activeTasks);
+  // A task triggered by event has a next check, not a next run.
+  const nextRun = nextRunAt(activeTasks.filter((t) => t.trigger !== 'event'));
   const detail = isError
     ? 'Could not be read'
     : !tasks || tasks.length === 0

@@ -13,18 +13,21 @@ use crate::db::models::{CronTask, NewCronTask};
 use crate::db::schema::cron_tasks;
 use crate::services::channel_adapter_interface::ChannelName;
 use crate::services::conversation_search_service::SearchScope;
+use crate::services::cron_schedule::ParsedSchedule;
 use crate::services::cron_schedule::{ScheduleOptions, parse_schedule, validate_cron};
 use crate::services::cron_scheduler_service::{
     CRON_SCHEDULER_SERVICE, CronTaskChanges, CronTaskEdit, CurrentTaskDelivery,
-    ScheduleTaskOptions, TaskDeliveryChanges, TaskOwner, UpdateTaskOptions, read_task_delivery,
-    to_backend_cron_task,
+    ScheduleTaskOptions, TaskDeliveryChanges, TaskOwner, UpdateTaskOptions, check_interval_refusal,
+    read_task_delivery, to_backend_cron_task,
 };
 use crate::services::delivery_target_service::{DELIVER_TARGETS, parse_comma_list};
+use crate::services::event_check::check_timing::next_wait_minutes;
+use crate::services::event_check::{CheckInput, CheckItem, EVENT_TRIGGER, EventCheck, seen_items};
 use crate::support::iso;
 
-pub const SCHEDULE_TASK_DESCRIPTION: &str = "Schedule a task to run at a specific time or interval. When the user asks to be reminded or alerted, set it up at once; use it also to check again later on something that is not ready yet. Set continueInThread to resume in this conversation thread instead of reporting as a scheduled task — this is how you \"wait\" for something and pick the conversation back up here.";
+pub const SCHEDULE_TASK_DESCRIPTION: &str = "Schedule a task to run at a specific time or interval. When the user asks to be reminded or alerted, set it up at once; use it also to check again later on something that is not ready yet. Set continueInThread to resume in this conversation thread instead of reporting as a scheduled task — this is how you \"wait\" for something and pick the conversation back up here. To act when something new appears, such as a new pull request, issue or alert, give a check instead of a schedule: the runtime runs the check every few minutes without you, and runs the instruction only for new items.";
 pub const LIST_SCHEDULED_TASKS_DESCRIPTION: &str = "List all scheduled tasks.";
-pub const UPDATE_SCHEDULED_TASK_DESCRIPTION: &str = "Change the name, schedule, instruction or delivery of a scheduled task. A field you leave out keeps its value.";
+pub const UPDATE_SCHEDULED_TASK_DESCRIPTION: &str = "Change the name, schedule, check, instruction or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value.";
 pub const DELETE_SCHEDULED_TASK_DESCRIPTION: &str = "Delete a scheduled task.";
 
 const DELIVER_TO_DESCRIPTION: &str = "Where the result goes: \"all\" (every connected channel), \"chat\" (web chat only), a channel name (its direct conversation, else its main channel), or \"none\" (run without posting). Default \"all\". A task that continues in the thread replies there.";
@@ -32,6 +35,8 @@ const CHANNEL_IDS_DESCRIPTION: &str =
     "Linked channel ids of the deliverTo channel to post to, instead of its default destination";
 const SCHEDULE_DESCRIPTION: &str =
     "When to run: \"in 30 seconds\", \"in 2 minutes\", \"every hour\", \"at 3pm\", cron expression";
+const CHECK_DESCRIPTION: &str = "Instead of a schedule: how to list the current items, each a JSON object with an \"id\". Give command, or mcpTool with jq. The check runs once now and what it finds counts as seen; the task then runs for each item with a new id.";
+const CHECK_INTERVAL_DESCRIPTION: &str = "With a check: check at this fixed interval, at least 5 minutes. By default the first check is after 5 minutes, and the wait doubles each time nothing is new, up to an hour.";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,7 +44,8 @@ pub struct ScheduleTaskInput {
     /// Short name for the task.
     pub name: String,
     /// When to run: "in 30 seconds", "every hour", "at 3pm", a cron expression.
-    pub schedule: String,
+    #[serde(default)]
+    pub schedule: Option<String>,
     /// What to do when the task runs.
     pub instruction: String,
     /// Continue in this conversation/thread when the task runs.
@@ -51,6 +57,11 @@ pub struct ScheduleTaskInput {
     /// Linked channel ids of the deliverTo channel to post to.
     #[serde(default)]
     pub channel_ids: Option<Vec<String>>,
+    /// Instead of a schedule: run when the check finds a new item.
+    #[serde(default)]
+    pub check: Option<CheckInput>,
+    #[serde(default)]
+    pub check_interval_minutes: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -68,6 +79,13 @@ pub struct UpdateScheduledTaskInput {
     pub deliver_to: Option<String>,
     #[serde(default)]
     pub channel_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub check: Option<CheckInput>,
+    /// 0 goes back to the default wait.
+    #[serde(default)]
+    pub check_interval_minutes: Option<i64>,
+    #[serde(default)]
+    pub active: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -95,6 +113,39 @@ fn channel_ids_param() -> Value {
     })
 }
 
+fn check_param() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "command": {
+                "type": "string",
+                "description": "A shell command run in your workspace that prints one JSON object per line, each with an \"id\". Print at most 100, newest first."
+            },
+            "mcpTool": {
+                "type": "string",
+                "description": "The name of a read-only MCP tool in your tool list"
+            },
+            "arguments": {
+                "type": "object",
+                "description": "The MCP tool's arguments"
+            },
+            "jq": {
+                "type": "string",
+                "description": "A jq expression that turns the MCP tool's JSON result into objects with an \"id\", such as .items[] | {id: .number, title}"
+            }
+        },
+        "additionalProperties": false,
+        "description": CHECK_DESCRIPTION
+    })
+}
+
+fn check_interval_param(description: &str) -> Value {
+    json!({
+        "type": "integer",
+        "description": description
+    })
+}
+
 pub fn schedule_task_input_schema() -> Value {
     json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
@@ -117,9 +168,11 @@ pub fn schedule_task_input_schema() -> Value {
                 "type": "boolean"
             },
             "deliverTo": deliver_to_param(),
-            "channelIds": channel_ids_param()
+            "channelIds": channel_ids_param(),
+            "check": check_param(),
+            "checkIntervalMinutes": check_interval_param(CHECK_INTERVAL_DESCRIPTION)
         },
-        "required": ["name", "schedule", "instruction"],
+        "required": ["name", "instruction"],
         "additionalProperties": false
     })
 }
@@ -155,7 +208,13 @@ pub fn update_scheduled_task_input_schema() -> Value {
                 "type": "string"
             },
             "deliverTo": deliver_to_param(),
-            "channelIds": channel_ids_param()
+            "channelIds": channel_ids_param(),
+            "check": check_param(),
+            "checkIntervalMinutes": check_interval_param("New fixed interval between checks, at least 5 minutes; 0 goes back to the default wait"),
+            "active": {
+                "description": "false pauses the task, true resumes it",
+                "type": "boolean"
+            }
         },
         "required": ["taskId"],
         "additionalProperties": false
@@ -222,11 +281,25 @@ pub fn format_run_time(date: &chrono::DateTime<chrono::Utc>) -> anyhow::Result<S
 }
 
 /// `to run at <time>` for a task with a next run, else `with schedule: <schedule>`.
+/// A task triggered by event names its next check.
 fn when_text(task: &CronTask) -> anyhow::Result<String> {
-    Ok(match &task.next_run_at {
-        Some(next) => format!("to run at {}", format_run_time(next)?),
-        None => format!("with schedule: {}", task.schedule),
+    Ok(match (&task.next_run_at, task.trigger == EVENT_TRIGGER) {
+        (Some(next), true) => format!("to check for new items, next at {}", format_run_time(next)?),
+        (None, true) => "to check for new items".to_string(),
+        (Some(next), false) => format!("to run at {}", format_run_time(next)?),
+        (None, false) => format!("with schedule: {}", task.schedule),
     })
+}
+
+fn refusal(error: impl Into<String>) -> anyhow::Result<Value> {
+    Ok(json!({ "success": false, "error": error.into() }))
+}
+
+/// When a new task runs: on its schedule, or when its check finds something.
+enum TaskTiming {
+    Schedule(ParsedSchedule),
+    /// The check, and what it found when the task was created.
+    Event(EventCheck, Vec<CheckItem>),
 }
 
 /// The bound identity and origin of a run the tools act for.
@@ -250,28 +323,57 @@ async fn run_schedule_task(ctx: CronToolContext, input: Value) -> anyhow::Result
         continue_in_thread,
         deliver_to,
         channel_ids,
+        check,
+        check_interval_minutes,
     } = serde_json::from_value(input)?;
-    let parsed = parse_schedule(
-        &schedule,
-        ScheduleOptions {
-            timezone: Some(CRON_SCHEDULER_SERVICE.timezone()),
-            now: None,
-        },
-    )?;
-
-    if !parsed.is_one_shot && !validate_cron(&parsed.cron_expression) {
-        anyhow::bail!("Invalid cron expression: {}", parsed.cron_expression);
-    }
 
     // Thread continuation is only meaningful for a one-off "wait then resume"
     // and needs a thread to resume in (absent on autonomous/subagent runs).
     let bind_to_thread = continue_in_thread == Some(true);
-    if bind_to_thread && !parsed.is_one_shot {
-        return Ok(json!({
-            "success": false,
-            "error": "continueInThread only works with one-off schedules (e.g. \"in 10 minutes\"), not recurring ones.",
-        }));
-    }
+    let one_off_only = "continueInThread only works with one-off schedules (e.g. \"in 10 minutes\"), not recurring ones.";
+    let timing = match (schedule, check) {
+        (Some(_), Some(_)) => return refusal("Give a schedule or a check, not both."),
+        (None, None) => {
+            return refusal(
+                "Give a schedule, or a check to run the task when something new appears.",
+            );
+        }
+        (Some(schedule), None) => {
+            if check_interval_minutes.is_some() {
+                return refusal("checkIntervalMinutes goes with a check, not with a schedule.");
+            }
+            let parsed = parse_schedule(
+                &schedule,
+                ScheduleOptions {
+                    timezone: Some(CRON_SCHEDULER_SERVICE.timezone()),
+                    now: None,
+                },
+            )?;
+            if !parsed.is_one_shot && !validate_cron(&parsed.cron_expression) {
+                anyhow::bail!("Invalid cron expression: {}", parsed.cron_expression);
+            }
+            if bind_to_thread && !parsed.is_one_shot {
+                return refusal(one_off_only);
+            }
+            TaskTiming::Schedule(parsed)
+        }
+        (None, Some(check)) => {
+            if bind_to_thread {
+                return refusal(one_off_only);
+            }
+            if let Some(error) = check_interval_minutes.and_then(check_interval_refusal) {
+                return refusal(error);
+            }
+            let check = match EventCheck::from_input(check).await {
+                Ok(check) => check,
+                Err(error) => return refusal(error),
+            };
+            match check.run(None).await {
+                Ok(items) => TaskTiming::Event(check, items),
+                Err(reason) => return refusal(format!("The check failed: {reason}")),
+            }
+        }
+    };
     if bind_to_thread && ctx.thread_id.is_none() {
         return Ok(json!({
             "success": false,
@@ -304,10 +406,24 @@ async fn run_schedule_task(ctx: CronToolContext, input: Value) -> anyhow::Result
         ctx.agent_id.clone(),
         ctx.user_id.clone(),
         name.clone(),
-        parsed.cron_expression.clone(),
+        match &timing {
+            TaskTiming::Schedule(parsed) => parsed.cron_expression.clone(),
+            TaskTiming::Event(..) => String::new(),
+        },
         instruction,
     );
-    row.next_run_at = parsed.next_run_at;
+    match &timing {
+        TaskTiming::Schedule(parsed) => row.next_run_at = parsed.next_run_at,
+        TaskTiming::Event(check, _) => {
+            let now = Utc::now();
+            let wait = next_wait_minutes(check_interval_minutes, None, true);
+            row.trigger = EVENT_TRIGGER.to_string();
+            row.event_check = Some(check.stored());
+            row.check_interval_minutes = check_interval_minutes;
+            row.last_check_at = Some(now);
+            row.next_run_at = Some(now + chrono::Duration::minutes(wait));
+        }
+    }
     row.deliver_to = delivery.deliver_to;
     row.channel_ids = delivery.channel_ids;
     // The task's runs search no further than this run may: an unbound task has no
@@ -325,6 +441,15 @@ async fn run_schedule_task(ctx: CronToolContext, input: Value) -> anyhow::Result
             .get_result(conn)?)
     })
     .await?;
+    let found = match timing {
+        TaskTiming::Event(_, items) => {
+            let first = items.first().map(|item| item.data.clone());
+            let count = items.len();
+            seen_items::record_baseline(&task.id, items).await?;
+            Some((count, first))
+        }
+        TaskTiming::Schedule(_) => None,
+    };
 
     CRON_SCHEDULER_SERVICE.schedule_task(
         to_backend_cron_task(&task),
@@ -335,6 +460,15 @@ async fn run_schedule_task(ctx: CronToolContext, input: Value) -> anyhow::Result
     );
 
     let when = when_text(&task)?;
+    if let Some((count, first)) = found {
+        return Ok(json!({
+            "success": true,
+            "taskId": task.id,
+            "message": format!("Scheduled \"{name}\" {when}. The check found {count} items now, and they count as seen."),
+            "nextRunAt": task.next_run_at.as_ref().map(iso),
+            "firstItem": first,
+        }));
+    }
     let message = if bind_to_thread {
         format!("Scheduled \"{name}\" {when} — it will continue in this conversation.")
     } else {
@@ -364,7 +498,7 @@ async fn run_list_scheduled_tasks(ctx: CronToolContext) -> anyhow::Result<Value>
     let listed: Vec<Value> = tasks
         .iter()
         .map(|t| {
-            json!({
+            let mut listed = json!({
                 "id": t.id,
                 "name": t.name,
                 "schedule": t.schedule,
@@ -374,7 +508,14 @@ async fn run_list_scheduled_tasks(ctx: CronToolContext) -> anyhow::Result<Value>
                 "channelIds": parse_comma_list(t.channel_ids.as_deref()),
                 "nextRunAt": t.next_run_at.as_ref().map(iso),
                 "lastRunAt": t.last_run_at.as_ref().map(iso),
-            })
+            });
+            if t.trigger == EVENT_TRIGGER {
+                listed["check"] = json!(EventCheck::from_stored(t.event_check.as_deref()));
+                listed["checkIntervalMinutes"] = json!(t.check_interval_minutes);
+                listed["lastCheckAt"] = json!(t.last_check_at.as_ref().map(iso));
+                listed["failedChecks"] = json!(t.failed_checks);
+            }
+            listed
         })
         .collect();
     Ok(json!({ "success": true, "count": tasks.len(), "tasks": listed }))
@@ -388,7 +529,17 @@ async fn run_update_scheduled_task(ctx: CronToolContext, input: Value) -> anyhow
         instruction,
         deliver_to,
         channel_ids,
+        check,
+        check_interval_minutes,
+        active,
     } = serde_json::from_value(input)?;
+    let event_check = match check {
+        Some(check) => match EventCheck::from_input(check).await {
+            Ok(check) => Some(check),
+            Err(error) => return refusal(error),
+        },
+        None => None,
+    };
     let result = CRON_SCHEDULER_SERVICE
         .update_task(
             &task_id,
@@ -398,6 +549,10 @@ async fn run_update_scheduled_task(ctx: CronToolContext, input: Value) -> anyhow
                 instruction,
                 deliver_to,
                 channel_ids: channel_ids.map(Some),
+                is_active: active,
+                event_check,
+                check_interval_minutes: check_interval_minutes
+                    .map(|minutes| (minutes != 0).then_some(minutes)),
             },
             UpdateTaskOptions {
                 owner: Some(TaskOwner {
@@ -685,5 +840,127 @@ mod tests {
         assert_eq!(stored_scope(&task_id).await.as_deref(), Some("current"));
 
         CRON_SCHEDULER_SERVICE.unschedule_task(&task_id, None, None);
+    }
+
+    async fn insert_agent() {
+        crate::db::run(|conn| {
+            let mut agent = crate::db::models::NewAgentWorkspace::new("user-1", "", "", "", "", "");
+            agent.id = "agent-1".into();
+            diesel::insert_into(crate::db::schema::agent_workspaces::table)
+                .values(&agent)
+                .execute(conn)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    fn chat_ctx() -> CronToolContext {
+        CronToolContext {
+            user_id: "user-1".into(),
+            agent_id: "agent-1".into(),
+            mode: "chat".into(),
+            thread_id: Some("thread-1".into()),
+            origin_channel: ChannelName::Websocket,
+            origin_channel_id: None,
+            search_scope: SearchScope::All,
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_event_task_counts_what_its_first_check_finds_as_seen() {
+        let _db = crate::db::testing::test_db();
+        crate::lib::execution_environments::local::local_workspace::prepare_local_workspace();
+        insert_agent().await;
+
+        let created = run_schedule_task(
+            chat_ctx(),
+            json!({
+                "name": "watch orders",
+                "instruction": "Summarize each new order",
+                "check": { "command": "printf '{\"id\":\"A-1\"}\\n{\"id\":\"B-2\"}\\n'" },
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created["success"], json!(true), "{created}");
+        assert_eq!(created["firstItem"], json!({ "id": "A-1" }));
+        let task_id = created["taskId"].as_str().unwrap().to_string();
+
+        let id = task_id.clone();
+        let task: CronTask = crate::db::read(move |conn| {
+            Ok(cron_tasks::table
+                .find(id)
+                .select(CronTask::as_select())
+                .first(conn)?)
+        })
+        .await
+        .unwrap();
+        assert_eq!(task.trigger, EVENT_TRIGGER);
+        assert_eq!(
+            EventCheck::from_stored(task.event_check.as_deref()),
+            Some(EventCheck::Command {
+                command: "printf '{\"id\":\"A-1\"}\\n{\"id\":\"B-2\"}\\n'".into()
+            })
+        );
+        assert!(task.next_run_at.is_some_and(|next| next > Utc::now()));
+        assert!(seen_items::pending(&task_id).await.unwrap().is_empty());
+        let again = vec![CheckItem {
+            id: "B-2".into(),
+            data: json!({ "id": "B-2" }),
+        }];
+        assert_eq!(seen_items::record_check(&task_id, again).await.unwrap(), 0);
+
+        CRON_SCHEDULER_SERVICE.unschedule_task(&task_id, None, None);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn refuses_an_event_task_it_cannot_check() {
+        let _db = crate::db::testing::test_db();
+        crate::lib::execution_environments::local::local_workspace::prepare_local_workspace();
+        insert_agent().await;
+        let refused = |input: Value| async move {
+            let result = run_schedule_task(chat_ctx(), input).await.unwrap();
+            assert_eq!(result["success"], json!(false), "{result}");
+            result["error"].as_str().unwrap().to_string()
+        };
+
+        let failed = refused(json!({
+            "name": "watch", "instruction": "x", "check": { "command": "echo broken >&2; exit 3" },
+        }))
+        .await;
+        assert_eq!(
+            failed,
+            "The check failed: The command exited with code 3: broken"
+        );
+        let no_id = refused(json!({
+            "name": "watch", "instruction": "x", "check": { "command": "echo '{\"title\":\"x\"}'" },
+        }))
+        .await;
+        assert!(no_id.contains("\"id\""), "{no_id}");
+        assert_eq!(
+            refused(json!({
+                "name": "watch", "instruction": "x", "schedule": "every hour",
+                "check": { "command": "true" },
+            }))
+            .await,
+            "Give a schedule or a check, not both."
+        );
+        assert_eq!(
+            refused(json!({
+                "name": "watch", "instruction": "x", "checkIntervalMinutes": 2,
+                "check": { "command": "true" },
+            }))
+            .await,
+            "checkIntervalMinutes must be at least 5"
+        );
+
+        let count =
+            crate::db::read(|conn| Ok(cron_tasks::table.count().get_result::<i64>(conn)?))
+                .await
+                .unwrap();
+        assert_eq!(count, 0);
     }
 }

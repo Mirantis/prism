@@ -11,6 +11,7 @@ import {
   FieldSeparator,
   FieldSet,
 } from '@/components/ui/field';
+import { CheckIntervalField } from '@/components/schedules/check-interval-field';
 import { DeliverToField } from '@/components/shared/deliver-to-field';
 import { SlackChannelsField } from '@/components/shared/slack-channels-field';
 import { CRON_PRESETS, describeSchedule, normalizeSchedule } from '@/lib/cron-presets';
@@ -27,6 +28,8 @@ interface ScheduledTaskFieldsProps {
   runsOnceAt?: string | null;
   /** True for a task that continues a conversation: it only runs once, and it answers there. */
   continuesConversation?: boolean;
+  /** For a task triggered by event, which has a check interval in place of a schedule. */
+  checkInterval?: { value: string; onChange: (value: string) => void };
 }
 
 /** Name, schedule, instruction and delivery of a scheduled task, as the task dialog asks for them. */
@@ -36,6 +39,7 @@ export function ScheduledTaskFields({
   fieldErrors,
   runsOnceAt,
   continuesConversation = false,
+  checkInterval,
 }: ScheduledTaskFieldsProps) {
   const agent = useAgent();
 
@@ -65,43 +69,51 @@ export function ScheduledTaskFields({
         />
         {fieldErrors.name && <FieldError>{fieldErrors.name}</FieldError>}
       </Field>
-      <Field data-invalid={Boolean(fieldErrors.schedule)}>
-        <FieldLabel htmlFor="cron-schedule">Schedule</FieldLabel>
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Common schedules">
-          {CRON_PRESETS.map((p) => {
-            const selected = normalizeSchedule(values.schedule) === p.schedule;
-            return (
-              <button
-                key={p.schedule}
-                type="button"
-                aria-pressed={selected}
-                onClick={() => onChange('schedule', p.schedule)}
-                className={cn(
-                  'rounded-full px-2.5 py-1 text-xs ring-1 transition-colors ring-inset outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  selected
-                    ? 'bg-primary/15 text-strong ring-primary/40'
-                    : 'text-muted-foreground ring-border hover:bg-muted/50 hover:text-strong',
-                )}
-              >
-                {p.label}
-              </button>
-            );
-          })}
-        </div>
-        <Input
-          id="cron-schedule"
-          aria-invalid={Boolean(fieldErrors.schedule) || undefined}
-          value={values.schedule}
-          onChange={(e) => onChange('schedule', e.target.value)}
-          placeholder="0 9 * * *"
-          className="font-mono"
+      {checkInterval ? (
+        <CheckIntervalField
+          value={checkInterval.value}
+          onChange={checkInterval.onChange}
+          error={fieldErrors.checkIntervalMinutes}
         />
-        {fieldErrors.schedule ? (
-          <FieldError>{fieldErrors.schedule}</FieldError>
-        ) : (
-          <FieldDescription data-testid="schedule-help">{scheduleHelp}</FieldDescription>
-        )}
-      </Field>
+      ) : (
+        <Field data-invalid={Boolean(fieldErrors.schedule)}>
+          <FieldLabel htmlFor="cron-schedule">Schedule</FieldLabel>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Common schedules">
+            {CRON_PRESETS.map((p) => {
+              const selected = normalizeSchedule(values.schedule) === p.schedule;
+              return (
+                <button
+                  key={p.schedule}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => onChange('schedule', p.schedule)}
+                  className={cn(
+                    'rounded-full px-2.5 py-1 text-xs ring-1 transition-colors ring-inset outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    selected
+                      ? 'bg-primary/15 text-strong ring-primary/40'
+                      : 'text-muted-foreground ring-border hover:bg-muted/50 hover:text-strong',
+                  )}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+          <Input
+            id="cron-schedule"
+            aria-invalid={Boolean(fieldErrors.schedule) || undefined}
+            value={values.schedule}
+            onChange={(e) => onChange('schedule', e.target.value)}
+            placeholder="0 9 * * *"
+            className="font-mono"
+          />
+          {fieldErrors.schedule ? (
+            <FieldError>{fieldErrors.schedule}</FieldError>
+          ) : (
+            <FieldDescription data-testid="schedule-help">{scheduleHelp}</FieldDescription>
+          )}
+        </Field>
+      )}
       <Field data-invalid={Boolean(fieldErrors.instruction)}>
         <FieldLabel htmlFor="cron-instruction">Instruction</FieldLabel>
         <Textarea

@@ -131,11 +131,22 @@ pub struct CronTask {
     pub recurring: bool,
     pub instruction: Option<String>,
     pub is_active: bool,
+    /// The next run, or for a task triggered by event the next check.
     pub next_run_at: Option<String>,
+    /// For a task triggered by event: where it looks for new items, as one line.
+    pub check: Option<String>,
+    pub check_interval_minutes: Option<i64>,
 }
 
 impl CronTask {
     fn parse(v: &Value) -> CronTask {
+        let check = (s(v, "trigger") == "event").then(|| {
+            let check = v.get("check").unwrap_or(&Value::Null);
+            match s(check, "kind").as_str() {
+                "command" => s(check, "command"),
+                _ => format!("{} · {}", s(check, "server"), s(check, "tool")),
+            }
+        });
         CronTask {
             id: s(v, "id"),
             name: s(v, "name"),
@@ -144,6 +155,8 @@ impl CronTask {
             instruction: opt_s(v, "instruction"),
             is_active: boolean(v, "isActive"),
             next_run_at: opt_s(v, "nextRunAt"),
+            check,
+            check_interval_minutes: v.get("checkIntervalMinutes").and_then(Value::as_i64),
         }
     }
 }

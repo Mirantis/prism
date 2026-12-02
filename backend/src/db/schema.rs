@@ -291,6 +291,35 @@ diesel::table! {
         updated_at -> PrismaDateTime,
         #[sql_name = "searchScope"]
         search_scope -> Nullable<Text>,
+        trigger -> Text,
+        #[sql_name = "eventCheck"]
+        event_check -> Nullable<Text>,
+        #[sql_name = "checkIntervalMinutes"]
+        check_interval_minutes -> Nullable<BigInt>,
+        #[sql_name = "checkWaitMinutes"]
+        check_wait_minutes -> Nullable<BigInt>,
+        #[sql_name = "lastCheckAt"]
+        last_check_at -> Nullable<PrismaDateTime>,
+        #[sql_name = "failedChecks"]
+        failed_checks -> BigInt,
+        #[sql_name = "failingSince"]
+        failing_since -> Nullable<PrismaDateTime>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::db::sql_types::*;
+
+    cron_task_items (task_id, item_id) {
+        #[sql_name = "taskId"]
+        task_id -> Text,
+        #[sql_name = "itemId"]
+        item_id -> Text,
+        #[sql_name = "seenAt"]
+        seen_at -> PrismaDateTime,
+        #[sql_name = "pendingData"]
+        pending_data -> Nullable<Text>,
     }
 }
 
@@ -713,6 +742,7 @@ diesel::joinable!(message_attachments -> conversation_messages (message_id));
 diesel::joinable!(channel_messages -> conversation_threads (thread_id));
 diesel::joinable!(message_search_entries -> conversation_messages (message_id));
 diesel::joinable!(conversation_participants -> conversation_threads (thread_id));
+diesel::joinable!(cron_task_items -> cron_tasks (task_id));
 diesel::joinable!(cron_tasks -> agent_workspaces (agent_id));
 diesel::joinable!(cron_tasks -> conversation_threads (thread_id));
 diesel::joinable!(goals -> agent_workspaces (agent_id));
@@ -742,6 +772,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     message_search_entries,
     message_attachments,
     conversation_participants,
+    cron_task_items,
     cron_tasks,
     goals,
     llm_calls,

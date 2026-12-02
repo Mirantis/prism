@@ -105,6 +105,9 @@ dom_query = "0.29.0"
 html5ever = "0.40.1"
 encoding_rs = "0.8"
 croner = "4.0.3"
+jaq-core = "3.1"
+jaq-std = "3.0"
+jaq-json = { version = "2.0", features = ["serde"] }
 jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
 aws-sigv4 = "1.4.5"
 aws-credential-types = "1.2.14"

@@ -125,6 +125,7 @@ fn loads_every_model_from_the_migrated_schema_and_models_every_column() {
         message_attachments => MessageAttachment,
         conversation_participants => ConversationParticipant,
         cron_tasks => CronTask,
+        cron_task_items => CronTaskItem,
         goals => Goal,
         llm_calls => LlmCall,
         memory_entries => MemoryEntry,

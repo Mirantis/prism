@@ -976,6 +976,20 @@ pub struct CronTask {
     /// The conversations the task's runs may search, kept from the run that
     /// created it (see `SearchScope::stored`); NULL = every conversation.
     pub search_scope: Option<String>,
+    /// `scheduled` or `event` (`TaskTrigger`).
+    pub trigger: String,
+    /// An event task's check, as JSON (`EventCheck`).
+    pub event_check: Option<String>,
+    /// A fixed wait between checks; `None` doubles the wait while nothing is new.
+    pub check_interval_minutes: Option<i64>,
+    /// The doubling wait that led to the next check.
+    pub check_wait_minutes: Option<i64>,
+    #[serde(with = "crate::support::serde_iso::option")]
+    pub last_check_at: Option<DateTime<Utc>>,
+    /// Failed checks in a row, and when the first of them ran.
+    pub failed_checks: i64,
+    #[serde(with = "crate::support::serde_iso::option")]
+    pub failing_since: Option<DateTime<Utc>>,
 }
 
 /// One `CronTask` row to insert. [`Self::new`] takes the fields the schema requires
@@ -1000,6 +1014,13 @@ pub struct NewCronTask {
     pub created_at: DbDateTime,
     pub updated_at: DbDateTime,
     pub search_scope: Option<String>,
+    pub trigger: String,
+    pub event_check: Option<String>,
+    pub check_interval_minutes: Option<i64>,
+    pub check_wait_minutes: Option<i64>,
+    pub last_check_at: Option<DateTime<Utc>>,
+    pub failed_checks: i64,
+    pub failing_since: Option<DateTime<Utc>>,
 }
 
 impl NewCronTask {
@@ -1029,6 +1050,13 @@ impl NewCronTask {
             created_at: now.into(),
             updated_at: now.into(),
             search_scope: None,
+            trigger: "scheduled".to_string(),
+            event_check: None,
+            check_interval_minutes: None,
+            check_wait_minutes: None,
+            last_check_at: None,
+            failed_checks: 0,
+            failing_since: None,
         }
     }
 }
@@ -1055,6 +1083,13 @@ pub struct CronTaskChangeset {
     pub created_at: Option<DbDateTime>,
     pub updated_at: Option<DbDateTime>,
     pub search_scope: Option<Option<String>>,
+    pub trigger: Option<String>,
+    pub event_check: Option<Option<String>>,
+    pub check_interval_minutes: Option<Option<i64>>,
+    pub check_wait_minutes: Option<Option<i64>>,
+    pub last_check_at: Option<Option<DateTime<Utc>>>,
+    pub failed_checks: Option<i64>,
+    pub failing_since: Option<Option<DateTime<Utc>>>,
 }
 
 impl Default for CronTaskChangeset {
@@ -1076,8 +1111,28 @@ impl Default for CronTaskChangeset {
             created_at: None,
             updated_at: Some(DbDateTime::now()),
             search_scope: None,
+            trigger: None,
+            event_check: None,
+            check_interval_minutes: None,
+            check_wait_minutes: None,
+            last_check_at: None,
+            failed_checks: None,
+            failing_since: None,
         }
     }
+}
+
+// ---------------------------------------------------------------- CronTaskItem
+
+/// An item an event task's check reported. `pending_data` holds a new item's data
+/// until a run handles it.
+#[derive(Debug, Clone, PartialEq, Queryable, Selectable)]
+#[diesel(table_name = cron_task_items, check_for_backend(Sqlite))]
+pub struct CronTaskItem {
+    pub task_id: String,
+    pub item_id: String,
+    pub seen_at: DateTime<Utc>,
+    pub pending_data: Option<String>,
 }
 
 // ---------------------------------------------------------------- Goal

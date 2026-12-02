@@ -220,7 +220,11 @@ List, create, edit, and delete the agent's cron-driven runs.
   names the agent's time zone, which every schedule runs in. **May post to** sets
   where the run may post, as for a [webhook](webhooks.md#delivery-targets--storage).
 - **Edit** (the pencil on a task) opens the same form with the task's name,
-  schedule, instruction and delivery.
+  schedule, instruction and delivery. A task that
+  [runs when something new appears](scheduled-tasks.md#run-when-something-new-appears)
+  shows its check in the list, and its form has a check interval in place of a
+  schedule.
+- **Pause** and **Resume** stop a task and start it again.
 - **Delete** removes a task after a confirmation.
 
 The Web UI's form takes raw cron expressions. (The agent itself, and the

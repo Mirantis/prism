@@ -5,6 +5,7 @@ pub mod compaction_prompt;
 pub mod computer_prompt;
 pub mod context_builder;
 pub mod early_stopping_prompt;
+pub mod event_run_prompt;
 pub mod goal_prompt;
 pub mod meeting_prompt;
 pub mod memory_block_tags;

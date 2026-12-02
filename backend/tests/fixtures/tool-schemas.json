@@ -564,16 +564,42 @@
               "type": "string"
             },
             "description": "Linked channel ids of the deliverTo channel to post to, instead of its default destination"
+          },
+          "check": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "A shell command run in your workspace that prints one JSON object per line, each with an \"id\". Print at most 100, newest first."
+              },
+              "mcpTool": {
+                "type": "string",
+                "description": "The name of a read-only MCP tool in your tool list"
+              },
+              "arguments": {
+                "type": "object",
+                "description": "The MCP tool's arguments"
+              },
+              "jq": {
+                "type": "string",
+                "description": "A jq expression that turns the MCP tool's JSON result into objects with an \"id\", such as .items[] | {id: .number, title}"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Instead of a schedule: how to list the current items, each a JSON object with an \"id\". Give command, or mcpTool with jq. The check runs once now and what it finds counts as seen; the task then runs for each item with a new id."
+          },
+          "checkIntervalMinutes": {
+            "type": "integer",
+            "description": "With a check: check at this fixed interval, at least 5 minutes. By default the first check is after 5 minutes, and the wait doubles each time nothing is new, up to an hour."
           }
         },
         "required": [
           "name",
-          "schedule",
           "instruction"
         ],
         "additionalProperties": false
       },
-      "description": "Schedule a task to run at a specific time or interval. When the user asks to be reminded or alerted, set it up at once; use it also to check again later on something that is not ready yet. Set continueInThread to resume in this conversation thread instead of reporting as a scheduled task — this is how you \"wait\" for something and pick the conversation back up here."
+      "description": "Schedule a task to run at a specific time or interval. When the user asks to be reminded or alerted, set it up at once; use it also to check again later on something that is not ready yet. Set continueInThread to resume in this conversation thread instead of reporting as a scheduled task — this is how you \"wait\" for something and pick the conversation back up here. To act when something new appears, such as a new pull request, issue or alert, give a check instead of a schedule: the runtime runs the check every few minutes without you, and runs the instruction only for new items."
     },
     {
       "type": "function",
@@ -626,6 +652,37 @@
               "type": "string"
             },
             "description": "Linked channel ids of the deliverTo channel to post to, instead of its default destination"
+          },
+          "check": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "A shell command run in your workspace that prints one JSON object per line, each with an \"id\". Print at most 100, newest first."
+              },
+              "mcpTool": {
+                "type": "string",
+                "description": "The name of a read-only MCP tool in your tool list"
+              },
+              "arguments": {
+                "type": "object",
+                "description": "The MCP tool's arguments"
+              },
+              "jq": {
+                "type": "string",
+                "description": "A jq expression that turns the MCP tool's JSON result into objects with an \"id\", such as .items[] | {id: .number, title}"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Instead of a schedule: how to list the current items, each a JSON object with an \"id\". Give command, or mcpTool with jq. The check runs once now and what it finds counts as seen; the task then runs for each item with a new id."
+          },
+          "checkIntervalMinutes": {
+            "type": "integer",
+            "description": "New fixed interval between checks, at least 5 minutes; 0 goes back to the default wait"
+          },
+          "active": {
+            "description": "false pauses the task, true resumes it",
+            "type": "boolean"
           }
         },
         "required": [
@@ -633,7 +690,7 @@
         ],
         "additionalProperties": false
       },
-      "description": "Change the name, schedule, instruction or delivery of a scheduled task. A field you leave out keeps its value."
+      "description": "Change the name, schedule, check, instruction or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value."
     },
     {
       "type": "function",
@@ -696,16 +753,42 @@
               "type": "string"
             },
             "description": "Linked channel ids of the deliverTo channel to post to, instead of its default destination"
+          },
+          "check": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "A shell command run in your workspace that prints one JSON object per line, each with an \"id\". Print at most 100, newest first."
+              },
+              "mcpTool": {
+                "type": "string",
+                "description": "The name of a read-only MCP tool in your tool list"
+              },
+              "arguments": {
+                "type": "object",
+                "description": "The MCP tool's arguments"
+              },
+              "jq": {
+                "type": "string",
+                "description": "A jq expression that turns the MCP tool's JSON result into objects with an \"id\", such as .items[] | {id: .number, title}"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Instead of a schedule: how to list the current items, each a JSON object with an \"id\". Give command, or mcpTool with jq. The check runs once now and what it finds counts as seen; the task then runs for each item with a new id."
+          },
+          "checkIntervalMinutes": {
+            "type": "integer",
+            "description": "With a check: check at this fixed interval, at least 5 minutes. By default the first check is after 5 minutes, and the wait doubles each time nothing is new, up to an hour."
           }
         },
         "required": [
           "name",
-          "schedule",
           "instruction"
         ],
         "additionalProperties": false
       },
-      "description": "Schedule a task to run at a specific time or interval. When the user asks to be reminded or alerted, set it up at once; use it also to check again later on something that is not ready yet. Set continueInThread to resume in this conversation thread instead of reporting as a scheduled task — this is how you \"wait\" for something and pick the conversation back up here."
+      "description": "Schedule a task to run at a specific time or interval. When the user asks to be reminded or alerted, set it up at once; use it also to check again later on something that is not ready yet. Set continueInThread to resume in this conversation thread instead of reporting as a scheduled task — this is how you \"wait\" for something and pick the conversation back up here. To act when something new appears, such as a new pull request, issue or alert, give a check instead of a schedule: the runtime runs the check every few minutes without you, and runs the instruction only for new items."
     },
     {
       "type": "function",
@@ -758,6 +841,37 @@
               "type": "string"
             },
             "description": "Linked channel ids of the deliverTo channel to post to, instead of its default destination"
+          },
+          "check": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "A shell command run in your workspace that prints one JSON object per line, each with an \"id\". Print at most 100, newest first."
+              },
+              "mcpTool": {
+                "type": "string",
+                "description": "The name of a read-only MCP tool in your tool list"
+              },
+              "arguments": {
+                "type": "object",
+                "description": "The MCP tool's arguments"
+              },
+              "jq": {
+                "type": "string",
+                "description": "A jq expression that turns the MCP tool's JSON result into objects with an \"id\", such as .items[] | {id: .number, title}"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Instead of a schedule: how to list the current items, each a JSON object with an \"id\". Give command, or mcpTool with jq. The check runs once now and what it finds counts as seen; the task then runs for each item with a new id."
+          },
+          "checkIntervalMinutes": {
+            "type": "integer",
+            "description": "New fixed interval between checks, at least 5 minutes; 0 goes back to the default wait"
+          },
+          "active": {
+            "description": "false pauses the task, true resumes it",
+            "type": "boolean"
           }
         },
         "required": [
@@ -765,7 +879,7 @@
         ],
         "additionalProperties": false
       },
-      "description": "Change the name, schedule, instruction or delivery of a scheduled task. A field you leave out keeps its value."
+      "description": "Change the name, schedule, check, instruction or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value."
     },
     {
       "type": "function",

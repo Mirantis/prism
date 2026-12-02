@@ -442,11 +442,40 @@ model CronTask {
   // that channel's conversations. An update narrows it to the updating run's.
   searchScope String?
 
+  // `scheduled` runs on `schedule`. `event` runs when `eventCheck` reports an item
+  // it has not seen, and `nextRunAt` is its next check.
+  trigger              String    @default("scheduled")
+  // The check as JSON (`EventCheck`).
+  eventCheck           String?
+  // A fixed wait between checks; null doubles the wait while nothing is new.
+  checkIntervalMinutes Int?
+  // The doubling wait that led to the next check.
+  checkWaitMinutes     Int?
+  lastCheckAt          DateTime?
+  // Failed checks in a row, and when the first of them ran.
+  failedChecks         Int       @default(0)
+  failingSince         DateTime?
+
   agentWorkspace AgentWorkspace      @relation(fields: [agentId], references: [id], onDelete: Cascade)
   thread         ConversationThread? @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  items          CronTaskItem[]
 
   @@index([threadId])
   @@map("cron_tasks")
+}
+
+// An item an event task's check reported: the ids it has seen, newest
+// `MAX_SEEN_ITEMS` kept. `pendingData` holds a new item's data until a run handles it.
+model CronTaskItem {
+  taskId      String
+  itemId      String
+  seenAt      DateTime
+  pendingData String?
+
+  task CronTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, itemId])
+  @@map("cron_task_items")
 }
 
 // ============================================================================
