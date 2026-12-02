@@ -1,13 +1,17 @@
 import { Clock, Pause, Pencil, Play, Trash2, Zap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { IconTile } from '@/components/shared/icon-tile';
-import { EventCheckSource } from '@/components/schedules/event-check-source';
 import { describeSchedule } from '@/lib/cron-presets';
 import { DELIVER_LABELS, slackChannelNames } from '@/lib/delivery-labels';
 import { useSlackChannels } from '@/hooks/use-slack-channels';
 import { formatRelativeTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import type { CronTask } from '@/types';
+import type { CronTask, EventCheck } from '@/types';
+
+/** The check in one line: the command, or the MCP server and tool. */
+function checkSummary(check: EventCheck): string {
+  return check.kind === 'command' ? check.command : `${check.server} / ${check.tool}`;
+}
 
 /** One scheduled task: what it does, when or on what it runs, and whether it is running at all. */
 export function ScheduledTaskItem({
@@ -54,30 +58,19 @@ export function ScheduledTaskItem({
             />
             {task.isActive ? 'Active' : 'Paused'}
           </span>
-          {isEvent && <span className="text-xs text-muted-foreground">Runs on new items</span>}
         </div>
         {task.instruction && (
           <p className="line-clamp-2 text-sm text-muted-foreground text-pretty">{task.instruction}</p>
         )}
-        {isEvent && task.check && <EventCheckSource check={task.check} />}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-xs text-muted-foreground">
           {isEvent ? (
             <>
-              <span
-                className="text-foreground"
-                title={
-                  task.checkIntervalMinutes
-                    ? undefined
-                    : 'Every 5 minutes after a new item, then less often while nothing is new, up to once an hour'
-                }
-              >
-                {task.checkIntervalMinutes
-                  ? `Checks every ${task.checkIntervalMinutes} min`
-                  : 'Checks every 5–60 min'}
-              </span>
-              {task.isActive && task.nextRunAt && (
-                <span title={new Date(task.nextRunAt).toLocaleString()}>
-                  Next check {formatRelativeTime(task.nextRunAt)}
+              {task.check && (
+                <span data-testid="event-trigger" className="inline-flex min-w-0 items-center gap-1.5">
+                  <span className="text-foreground">Event-triggered task:</span>
+                  <code className="rounded-md bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-foreground break-all">
+                    {checkSummary(task.check)}
+                  </code>
                 </span>
               )}
               {task.failedChecks > 0 && (
@@ -97,11 +90,11 @@ export function ScheduledTaskItem({
                   Next run {formatRelativeTime(task.nextRunAt)}
                 </span>
               )}
+              <span title={task.lastRunAt ? new Date(task.lastRunAt).toLocaleString() : undefined}>
+                {task.lastRunAt ? `Last run ${formatRelativeTime(task.lastRunAt)}` : 'Not run yet'}
+              </span>
             </>
           )}
-          <span title={task.lastRunAt ? new Date(task.lastRunAt).toLocaleString() : undefined}>
-            {task.lastRunAt ? `Last run ${formatRelativeTime(task.lastRunAt)}` : 'Not run yet'}
-          </span>
           {delivery && (
             <span data-testid="scheduled-task-delivery">
               {task.deliverTo === 'none' ? 'Delivers nowhere' : `Delivers to ${delivery}`}

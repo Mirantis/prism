@@ -104,7 +104,7 @@ check finds items it has not seen, with those items.
   already has with a jq expression that picks out the items. The tool's server
   must mark it read-only (`readOnlyHint`); a tool with no such mark can't be a
   check, so use a command instead. The **Scheduled Tasks** page shows the
-  command, or the MCP server, tool, arguments and jq.
+  command or the MCP tool, and the task's edit form shows the whole check.
 - A check makes no model call. It runs 5 minutes after the last new item, then
   less often while nothing is new, up to once an hour. Ask for a fixed interval
   ("check every 15 minutes") to keep it steady; the shortest is 5 minutes and

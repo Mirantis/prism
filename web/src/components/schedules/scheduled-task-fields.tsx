@@ -12,13 +12,14 @@ import {
   FieldSet,
 } from '@/components/ui/field';
 import { CheckIntervalField } from '@/components/schedules/check-interval-field';
+import { EventTaskStatus } from '@/components/schedules/event-task-status';
 import { DeliverToField } from '@/components/shared/deliver-to-field';
 import { SlackChannelsField } from '@/components/shared/slack-channels-field';
 import { CRON_PRESETS, describeSchedule, normalizeSchedule } from '@/lib/cron-presets';
 import { cn } from '@/lib/utils';
 import { runtimeApi } from '@/api/runtime-client';
 import { useAgent } from '@/lib/agent-context';
-import type { CronTaskInput } from '@/types';
+import type { CronTask, CronTaskInput } from '@/types';
 
 interface ScheduledTaskFieldsProps {
   values: CronTaskInput;
@@ -28,8 +29,8 @@ interface ScheduledTaskFieldsProps {
   runsOnceAt?: string | null;
   /** True for a task that continues a conversation: it only runs once, and it answers there. */
   continuesConversation?: boolean;
-  /** For a task triggered by event, which has a check interval in place of a schedule. */
-  checkInterval?: { value: string; onChange: (value: string) => void };
+  /** For a task triggered by event, which shows its check and has a check interval in place of a schedule. */
+  checkInterval?: { task: CronTask; value: string; onChange: (value: string) => void };
 }
 
 /** Name, schedule, instruction and delivery of a scheduled task, as the task dialog asks for them. */
@@ -70,11 +71,14 @@ export function ScheduledTaskFields({
         {fieldErrors.name && <FieldError>{fieldErrors.name}</FieldError>}
       </Field>
       {checkInterval ? (
-        <CheckIntervalField
-          value={checkInterval.value}
-          onChange={checkInterval.onChange}
-          error={fieldErrors.checkIntervalMinutes}
-        />
+        <>
+          <EventTaskStatus task={checkInterval.task} />
+          <CheckIntervalField
+            value={checkInterval.value}
+            onChange={checkInterval.onChange}
+            error={fieldErrors.checkIntervalMinutes}
+          />
+        </>
       ) : (
         <Field data-invalid={Boolean(fieldErrors.schedule)}>
           <FieldLabel htmlFor="cron-schedule">Schedule</FieldLabel>
