@@ -5,7 +5,7 @@ import { ScheduledTaskFields } from '@/components/schedules/scheduled-task-field
 import { runtimeApi } from '@/api/runtime-client';
 import { useAgent } from '@/lib/agent-context';
 import { useFormErrors } from '@/hooks/use-form-errors';
-import type { CronTask, CronTaskInput } from '@/types';
+import type { CronTask, CronTaskChanges, CronTaskInput } from '@/types';
 
 interface ScheduledTaskDialogProps {
   /** The task to edit. Without one, the dialog creates a task. */
@@ -14,8 +14,10 @@ interface ScheduledTaskDialogProps {
 }
 
 const TEXT_FIELDS = ['name', 'schedule', 'instruction'] as const;
+// A task triggered by event has a check interval in place of a schedule.
+const EVENT_TEXT_FIELDS = ['name', 'instruction'] as const;
 
-/** Create a scheduled task, or edit the name, schedule, instruction and delivery of one. */
+/** Create a scheduled task, or edit the name, schedule or check interval, instruction and delivery of one. */
 export function ScheduledTaskDialog({ task, onClose }: ScheduledTaskDialogProps) {
   const agent = useAgent();
   const queryClient = useQueryClient();
@@ -27,6 +29,8 @@ export function ScheduledTaskDialog({ task, onClose }: ScheduledTaskDialogProps)
     deliverTo: task?.deliverTo ?? 'all',
     channelIds: task?.channelIds ?? [],
   });
+  const isEvent = task?.trigger === 'event';
+  const [checkInterval, setCheckInterval] = useState(task?.checkIntervalMinutes?.toString() ?? '');
   const input: CronTaskInput = {
     name: values.name.trim(),
     schedule: values.schedule.trim(),
@@ -48,9 +52,13 @@ export function ScheduledTaskDialog({ task, onClose }: ScheduledTaskDialogProps)
         return;
       }
       // An edit sends only the fields that changed: a schedule that is sent is read again from now.
-      const changes: Partial<CronTaskInput> = {};
-      for (const key of TEXT_FIELDS) {
+      const changes: CronTaskChanges = {};
+      for (const key of isEvent ? EVENT_TEXT_FIELDS : TEXT_FIELDS) {
         if (input[key] !== (task[key] ?? '').trim()) changes[key] = input[key];
+      }
+      if (isEvent) {
+        const minutes = checkInterval.trim() === '' ? null : Number(checkInterval);
+        if (minutes !== task.checkIntervalMinutes) changes.checkIntervalMinutes = minutes;
       }
       if (input.deliverTo !== task.deliverTo) changes.deliverTo = input.deliverTo;
       if (input.channelIds.join(',') !== task.channelIds.join(',')) changes.channelIds = input.channelIds;
@@ -78,7 +86,7 @@ export function ScheduledTaskDialog({ task, onClose }: ScheduledTaskDialogProps)
       }}
       isSubmitting={saveMut.isPending}
       submitLabel={task ? 'Save' : 'Schedule'}
-      submitDisabled={!input.name || !input.schedule || !input.instruction}
+      submitDisabled={!input.name || (!isEvent && !input.schedule) || !input.instruction}
     >
       <ScheduledTaskFields
         values={values}
@@ -86,6 +94,17 @@ export function ScheduledTaskDialog({ task, onClose }: ScheduledTaskDialogProps)
         fieldErrors={fieldErrors}
         runsOnceAt={keepsRunTime ? task.nextRunAt : null}
         continuesConversation={Boolean(task?.threadId)}
+        checkInterval={
+          isEvent
+            ? {
+                value: checkInterval,
+                onChange: (value) => {
+                  setCheckInterval(value);
+                  clearFieldError('checkIntervalMinutes');
+                },
+              }
+            : undefined
+        }
       />
     </CreateModal>
   );

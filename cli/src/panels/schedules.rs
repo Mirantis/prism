@@ -1,4 +1,4 @@
-//! The schedules panel: list, create, edit and delete scheduled tasks.
+//! The schedules panel: list, create, edit, pause and delete scheduled tasks.
 
 use serde_json::{Map, Value, json};
 
@@ -64,6 +64,11 @@ fn next_run(iso: Option<&str>) -> String {
         .unwrap_or_else(|| "—".into())
 }
 
+/// A task triggered by event has a check interval in place of a schedule.
+fn is_event(task: Option<&CronTask>) -> bool {
+    task.is_some_and(|task| task.check.is_some())
+}
+
 impl SchedulesPanel {
     pub fn open(ctx: &Ctx) -> SchedulesPanel {
         let mut panel = SchedulesPanel {
@@ -104,9 +109,16 @@ impl SchedulesPanel {
     }
 
     fn start_edit(&mut self, task: CronTask) {
+        let timing = match task.check {
+            Some(_) => task
+                .check_interval_minutes
+                .map(|minutes| minutes.to_string())
+                .unwrap_or_default(),
+            None => task.schedule.clone(),
+        };
         self.fields = [
             TextInput::new(&task.name),
-            TextInput::new(&task.schedule),
+            TextInput::new(&timing),
             TextInput::new(task.instruction.as_deref().unwrap_or("")),
         ];
         self.editing = Some(task);
@@ -163,7 +175,12 @@ impl SchedulesPanel {
         let name = self.fields[0].value.trim().to_string();
         let schedule = self.fields[1].value.trim().to_string();
         let instruction = self.fields[2].value.trim().to_string();
-        if name.is_empty() || schedule.is_empty() || instruction.is_empty() || self.submitting {
+        let event = is_event(self.editing.as_ref());
+        if name.is_empty()
+            || (schedule.is_empty() && !event)
+            || instruction.is_empty()
+            || self.submitting
+        {
             return;
         }
         self.submitting = true;
@@ -178,7 +195,13 @@ impl SchedulesPanel {
                     if name != task.name.trim() {
                         changes.insert("name".into(), json!(name));
                     }
-                    if schedule != task.schedule.trim() {
+                    if event {
+                        // An empty interval goes back to the default wait.
+                        let interval = schedule.parse::<i64>().ok();
+                        if interval != task.check_interval_minutes {
+                            changes.insert("checkIntervalMinutes".into(), json!(interval));
+                        }
+                    } else if schedule != task.schedule.trim() {
                         changes.insert("schedule".into(), json!(schedule));
                     }
                     if instruction != task.instruction.as_deref().unwrap_or("").trim() {
@@ -197,6 +220,24 @@ impl SchedulesPanel {
         spawn_request(ctx, request, |result| {
             PanelMsg::Schedules(Msg::Saved(result))
         });
+    }
+
+    fn toggle_active(&mut self, ctx: &Ctx) {
+        let Some(task) = self.tasks.get(self.selected).cloned() else {
+            return;
+        };
+        self.submitting = true;
+        self.error = None;
+        let api = ctx.api.clone();
+        spawn_request(
+            ctx,
+            async move {
+                api.update_cron_task(&task.id, json!({ "isActive": !task.is_active }))
+                    .await
+                    .map_err(|e| error_text(&e))
+            },
+            |result| PanelMsg::Schedules(Msg::Saved(result)),
+        );
     }
 
     fn confirm_delete(&mut self, ctx: &Ctx) {
@@ -249,6 +290,8 @@ impl SchedulesPanel {
                     if let Some(task) = self.tasks.get(self.selected).cloned() {
                         self.start_edit(task);
                     }
+                } else if ev.input == "p" && !self.submitting {
+                    self.toggle_active(ctx);
                 } else if ev.input == "d" && !self.tasks.is_empty() {
                     self.mode = Mode::ConfirmDelete;
                 }
@@ -308,7 +351,12 @@ impl SchedulesPanel {
     }
 
     fn form_view(&self, input_active: bool, frame: usize) -> El {
-        let labels = ["Name", "Schedule", "Instruction"];
+        let event = is_event(self.editing.as_ref());
+        let labels = [
+            "Name",
+            if event { "Check every" } else { "Schedule" },
+            "Instruction",
+        ];
         let mut children = vec![styled(
             if self.editing.is_some() {
                 "Edit schedule"
@@ -339,17 +387,25 @@ impl SchedulesPanel {
                 .then(|| t.next_run_at.clone())
                 .flatten()
         });
-        let mut notes = vec![styled("All three fields are required.", Style::new().dim())];
-        if let Some(at) = runs_once_at {
+        let mut notes = Vec::new();
+        if event {
             notes.push(styled(
-                format!("Runs once, at {}.", next_run(Some(&at))),
+                "Check every: minutes between checks, at least 5. Empty checks 5 minutes after a new item, then less often while nothing is new, up to once an hour.",
+                Style::new().dim(),
+            ));
+        } else {
+            notes.push(styled("All three fields are required.", Style::new().dim()));
+            if let Some(at) = runs_once_at {
+                notes.push(styled(
+                    format!("Runs once, at {}.", next_run(Some(&at))),
+                    Style::new().dim(),
+                ));
+            }
+            notes.push(styled(
+                "Schedule accepts cron or natural language ('every day at 9am', 'in 2 minutes').",
                 Style::new().dim(),
             ));
         }
-        notes.push(styled(
-            "Schedule accepts cron or natural language ('every day at 9am', 'in 2 minutes').",
-            Style::new().dim(),
-        ));
         children.push(col(notes).margin_top(1).el());
         if let Some(error) = &self.error {
             children.push(styled(error.clone(), Style::new().fg(Color::Red)));
@@ -397,10 +453,17 @@ impl SchedulesPanel {
                 } else {
                     Color::Red
                 });
+                let (schedule, next) = match &task.check {
+                    Some(check) => (
+                        format!("on new: {check}"),
+                        format!("check {}", next_run(task.next_run_at.as_deref())),
+                    ),
+                    None => (task.schedule.clone(), next_run(task.next_run_at.as_deref())),
+                };
                 vec![
                     (task.name.clone(), Style::default()),
-                    (task.schedule.clone(), Style::default()),
-                    (next_run(task.next_run_at.as_deref()), Style::default()),
+                    (schedule, Style::default()),
+                    (next, Style::default()),
                     ((if task.is_active { "✓" } else { "✗" }).to_string(), active),
                 ]
             })
@@ -411,8 +474,8 @@ impl SchedulesPanel {
             rows,
             selected: self.selected,
             empty: "No scheduled tasks. Press n to create one.",
-            error: None,
-            hint: "↑↓ select · n new · e edit · d delete · esc close",
+            error: self.error.as_deref(),
+            hint: "↑↓ select · n new · e edit · p pause/resume · d delete · esc close",
         }
         .view()
     }

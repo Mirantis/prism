@@ -39,6 +39,11 @@ function CronPage() {
     },
   });
 
+  const toggleMut = useMutation({
+    mutationFn: (task: CronTask) => runtimeApi.updateCronTask(task.id, { isActive: !task.isActive }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['cron-tasks', agent.agentId] }),
+  });
+
   if (isLoading) {
     return (
       <Page>
@@ -57,7 +62,7 @@ function CronPage() {
     <Page>
       <PageHeader
         title="Scheduled Tasks"
-        description="Recurring agent runs on a cron schedule. Each run can report back to you."
+        description="Agent runs on a schedule, or when a check finds something new. Each run can report back to you."
         actions={
           <Button onClick={() => setDialog({})}>
             <Plus />
@@ -92,6 +97,8 @@ function CronPage() {
                 task={task}
                 onEdit={() => setDialog({ task })}
                 onDelete={() => setDeleteTarget({ id: task.id, name: task.name })}
+                onToggleActive={() => toggleMut.mutate(task)}
+                isToggling={toggleMut.isPending && toggleMut.variables?.id === task.id}
               />
             ))}
           </ul>

@@ -1,0 +1,242 @@
+//! An MCP tool check: a call to one of the agent's read-only MCP tools, with fixed
+//! arguments, whose JSON result a jq expression turns into items.
+//!
+//! A server is `platform` for the platform's endpoint, or `<plugin id>/<server name>`
+//! for a server an installed plugin declares.
+
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+use super::items::{CheckItem, items_from_values};
+use super::jq_filter::run_jq;
+use crate::ai::{Tool, ToolExecutionOptions, ToolSet};
+use crate::config::CONFIG;
+use crate::lib::mcp_client::{MCPConnectionConfig, get_mcp_tools};
+use crate::lib::tool_names::to_model_tool_name;
+use crate::services::plugin_mcp_service::{PLUGIN_MCP_SERVICE, qualify_tool_name};
+
+const PLATFORM_SERVER: &str = "platform";
+
+const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// An MCP tool found by the name the agent knows it by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpToolRef {
+    pub server: String,
+    pub tool: String,
+}
+
+async fn platform_tools() -> ToolSet {
+    match CONFIG
+        .nexus_mcp_url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+    {
+        Some(url) => {
+            get_mcp_tools(MCPConnectionConfig {
+                url: url.to_string(),
+            })
+            .await
+        }
+        None => ToolSet::new(),
+    }
+}
+
+/// The tool's name as its server gives it.
+fn server_tool_name(name: &str, tool: &Tool) -> String {
+    tool.metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("toolName"))
+        .and_then(Value::as_str)
+        .unwrap_or(name)
+        .to_string()
+}
+
+/// The MCP tool the agent calls `name` in its tool list.
+pub async fn resolve(name: &str) -> Option<McpToolRef> {
+    for (key, tool) in platform_tools().await {
+        if key == name || to_model_tool_name(&key) == name {
+            return Some(McpToolRef {
+                server: PLATFORM_SERVER.to_string(),
+                tool: server_tool_name(&key, &tool),
+            });
+        }
+    }
+    let plugin_tools = PLUGIN_MCP_SERVICE.get_tools().await;
+    let (key, tool) = plugin_tools.iter().find(|(key, _)| key.as_str() == name)?;
+    let tool_name = server_tool_name(key, tool);
+    PLUGIN_MCP_SERVICE
+        .configured_servers()
+        .into_iter()
+        .find(|configured| {
+            qualify_tool_name(&configured.plugin_id, configured.server.name(), &tool_name) == *key
+        })
+        .map(|configured| McpToolRef {
+            server: format!("{}/{}", configured.plugin_id, configured.server.name()),
+            tool: tool_name,
+        })
+}
+
+/// The tool `server` serves as `tool`, if it is connected now.
+async fn find(server: &str, tool: &str) -> Option<Tool> {
+    if server == PLATFORM_SERVER {
+        return platform_tools().await.get(tool).cloned();
+    }
+    let (plugin_id, server_name) = server.split_once('/')?;
+    PLUGIN_MCP_SERVICE
+        .get_tools()
+        .await
+        .get(&qualify_tool_name(plugin_id, server_name, tool))
+        .cloned()
+}
+
+/// Why the tool may not be a check: its server marks it as one that changes something.
+pub fn refusal(tool: &Tool) -> Option<String> {
+    let annotations = tool
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("annotations"))?;
+    let marked =
+        |key: &str, value: bool| annotations.get(key).and_then(Value::as_bool) == Some(value);
+    (marked("readOnlyHint", false) || marked("destructiveHint", true)).then(|| {
+        "Its server marks this tool as one that changes something, so it cannot be a check. Use a tool that only reads.".to_string()
+    })
+}
+
+/// Whether the tool may be a check: it is connected and its server does not mark
+/// it as one that changes something.
+pub async fn check_allowed(server: &str, tool: &str) -> Result<(), String> {
+    let found = find(server, tool)
+        .await
+        .ok_or_else(|| not_available(server, tool))?;
+    match refusal(&found) {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
+    }
+}
+
+fn not_available(server: &str, tool: &str) -> String {
+    format!("The MCP tool \"{tool}\" of \"{server}\" is not available")
+}
+
+/// The JSON a tool result holds: its `structuredContent`, else its text content parsed.
+fn result_json(result: &Value) -> Result<Value, String> {
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        let text = text_content(result);
+        return Err(format!(
+            "The tool returned an error: {}",
+            crate::support::js::slice16(&text, 0, 500)
+        ));
+    }
+    if let Some(structured) = result.get("structuredContent").filter(|v| !v.is_null()) {
+        return Ok(structured.clone());
+    }
+    let text = text_content(result);
+    serde_json::from_str(&text).map_err(|_| {
+        "The tool's result is not JSON, so a jq expression cannot read it. Use a command check instead."
+            .to_string()
+    })
+}
+
+fn text_content(result: &Value) -> String {
+    result
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|parts| {
+            parts
+                .iter()
+                .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default()
+}
+
+/// Call the tool once and run `jq` on its result.
+pub async fn run(
+    server: &str,
+    tool: &str,
+    arguments: &Value,
+    jq: &str,
+    abort: Option<CancellationToken>,
+) -> Result<Vec<CheckItem>, String> {
+    let found = find(server, tool)
+        .await
+        .ok_or_else(|| not_available(server, tool))?;
+    if let Some(refusal) = refusal(&found) {
+        return Err(refusal);
+    }
+    let execute = found
+        .execute
+        .clone()
+        .ok_or_else(|| not_available(server, tool))?;
+    let call = execute(
+        arguments.clone(),
+        ToolExecutionOptions {
+            tool_call_id: format!("event-check-{}", uuid::Uuid::new_v4()),
+            abort_signal: abort,
+            ..ToolExecutionOptions::default()
+        },
+    );
+    let result = match tokio::time::timeout(CALL_TIMEOUT, call).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => return Err(format!("The tool call failed: {err}")),
+        Err(_) => {
+            return Err(format!(
+                "The tool did not answer within {} seconds",
+                CALL_TIMEOUT.as_secs()
+            ));
+        }
+    };
+    let json = result_json(&result)?;
+    items_from_values(run_jq(jq, &json).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_structured_content_before_text() {
+        let result = json!({
+            "content": [{ "type": "text", "text": "not json" }],
+            "structuredContent": { "items": [] }
+        });
+        assert_eq!(result_json(&result).unwrap(), json!({ "items": [] }));
+        let text = json!({ "content": [{ "type": "text", "text": "[{\"id\": 1}]" }] });
+        assert_eq!(result_json(&text).unwrap(), json!([{ "id": 1 }]));
+    }
+
+    #[test]
+    fn an_error_result_or_text_that_is_not_json_fails() {
+        let error =
+            json!({ "isError": true, "content": [{ "type": "text", "text": "rate limited" }] });
+        assert_eq!(
+            result_json(&error).unwrap_err(),
+            "The tool returned an error: rate limited"
+        );
+        let markdown = json!({ "content": [{ "type": "text", "text": "# Pull requests" }] });
+        assert!(result_json(&markdown).unwrap_err().contains("not JSON"));
+    }
+
+    #[test]
+    fn refuses_a_tool_its_server_marks_as_changing_something() {
+        let with = |annotations: Value| Tool {
+            metadata: Some(
+                json!({ "annotations": annotations })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+            ..Tool::default()
+        };
+        assert!(refusal(&with(json!({ "readOnlyHint": false }))).is_some());
+        assert!(refusal(&with(json!({ "destructiveHint": true }))).is_some());
+        assert!(refusal(&with(json!({ "readOnlyHint": true }))).is_none());
+        assert!(refusal(&Tool::default()).is_none());
+    }
+}

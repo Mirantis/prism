@@ -49,8 +49,8 @@ Schedules run in the agent's configured **timezone** (see
 | Where | How |
 |-------|-----|
 | Conversation | "Schedule a daily 9am summary of failing pods." or "Move that summary to 8am." The agent creates or changes the task. |
-| Web UI | **Scheduled Tasks** page — create (name + cron + instruction + delivery), list, edit, delete. |
-| Terminal UI | `/schedules` panel — list, **n** to create, **e** to edit, **d** to delete. |
+| Web UI | **Scheduled Tasks** page — create (name + cron + instruction + delivery), list, edit, pause, resume, delete. |
+| Terminal UI | `/schedules` panel — list, **n** to create, **e** to edit, **p** to pause or resume, **d** to delete. |
 | Voice meeting | "Look into that and get back to me." The agent schedules a one-off task and says when it runs — see [Voice meetings](voice-meetings.md). |
 
 Each task has a **name**, a **schedule**, and an **instruction** — the prompt the
@@ -92,6 +92,24 @@ conversation — with its full history — and replies right where you left off:
 - In the **web** and **terminal** UIs, it continues the same conversation thread.
 
 A continuation whose wait is not over yet waits again and posts nothing.
+
+## Run when something new appears
+
+Ask the agent to watch something instead of naming a time: "review each new pull
+request on example-org/app," "tell me about every new P1 alert." The agent
+writes a **check** that lists the current items, and the task runs only when the
+check finds items it has not seen, with those items.
+
+- A check is a shell command the agent writes, or a read-only MCP tool the agent
+  already has with a jq expression that picks out the items. The **Scheduled
+  Tasks** page shows the command, or the MCP server, tool, arguments and jq.
+- A check makes no model call. It runs 5 minutes after the last new item, then
+  less often while nothing is new, up to once an hour. Ask for a fixed interval
+  ("check every 15 minutes") to keep it steady; the shortest is 5 minutes.
+- What the check finds when the task is created counts as seen.
+- A check that fails 5 times in a row, or for a whole day, pauses the task and
+  posts one message with the error. Fix the check, or ask the agent to, then
+  resume the task.
 
 ## Quiet when there's nothing to report
 

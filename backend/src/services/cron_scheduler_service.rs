@@ -11,6 +11,10 @@
 //! A task's `nextRunAt` moves past a run only when that run completes, so a run
 //! a restart interrupted, or a tick that fell while the runtime was down, is
 //! still due at the next boot, which runs it once.
+//!
+//! A task triggered by event has no schedule. Its `nextRunAt` is its next check
+//! (`event_check`), and it runs when a check finds items it has not seen. The new
+//! items stay pending until a run ends, so a restart part-way runs them again.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -39,6 +43,7 @@ use crate::lib::log_redaction::err_json;
 use crate::lib::telemetry::{agent_props, track_event};
 use crate::lib::timezone::{is_timezone, resolve_timezone};
 use crate::lib::visible_text::visible_text;
+use crate::prompts::event_run_prompt::event_run_prompt;
 use crate::prompts::scheduled_run_prompt::scheduled_run_prompt;
 use crate::services::channel_adapter_interface::ChannelName;
 use crate::services::conversation_search_service::SearchScope;
@@ -48,6 +53,10 @@ use crate::services::delivery_target_service::{
     DELIVER_TARGETS, DELIVERY_TARGET_SERVICE, DeliverTo, DeliveryTarget, TargetPublishOptions,
     TargetTrigger, is_valid_deliver_to_str, parse_comma_list,
 };
+use crate::services::event_check::check_timing::{
+    SHORTEST_WAIT_MINUTES, next_wait_minutes, pauses,
+};
+use crate::services::event_check::{CheckItem, EVENT_TRIGGER, EventCheck, seen_items};
 use crate::services::inline_image_placement::place_reply_images;
 use crate::services::message_delivery_service::{MESSAGE_DELIVERY_SERVICE, PublishOptions};
 use crate::services::outbound_message_service::{
@@ -95,6 +104,25 @@ pub struct BackendCronTask {
     /// The conversations the task's runs may search (see `SearchScope::stored`).
     #[serde(default)]
     pub search_scope: Option<String>,
+    /// `scheduled` or `event`.
+    #[serde(default = "scheduled_trigger")]
+    pub trigger: String,
+    /// The stored check of a task triggered by event.
+    #[serde(default)]
+    pub event_check: Option<String>,
+    /// A fixed wait between checks, in minutes.
+    #[serde(default)]
+    pub check_interval_minutes: Option<i64>,
+}
+
+fn scheduled_trigger() -> String {
+    crate::services::event_check::SCHEDULED_TRIGGER.to_string()
+}
+
+impl BackendCronTask {
+    pub fn is_event(&self) -> bool {
+        self.trigger == EVENT_TRIGGER
+    }
 }
 
 /// A stored task in the scheduler's shape, its dates as ISO strings.
@@ -117,6 +145,9 @@ pub fn to_backend_cron_task(row: &CronTask) -> BackendCronTask {
         created_at: iso(&row.created_at),
         updated_at: iso(&row.updated_at),
         search_scope: row.search_scope.clone(),
+        trigger: row.trigger.clone(),
+        event_check: row.event_check.clone(),
+        check_interval_minutes: row.check_interval_minutes,
     }
 }
 
@@ -130,6 +161,13 @@ pub struct CronTaskChanges {
     /// The linked channels of the target's channel to post to; `Some(None)` or
     /// empty = its default destination.
     pub channel_ids: Option<Option<Vec<String>>>,
+    /// False pauses the task; true resumes it and clears its failed checks.
+    pub is_active: Option<bool>,
+    /// A new check for a task triggered by event. It runs once, and what it finds
+    /// is the new baseline.
+    pub event_check: Option<EventCheck>,
+    /// A fixed wait between checks; `Some(None)` goes back to the doubling wait.
+    pub check_interval_minutes: Option<Option<i64>>,
 }
 
 /// A task field an edit can be refused over.
@@ -140,6 +178,8 @@ pub enum CronTaskField {
     Schedule,
     DeliverTo,
     ChannelIds,
+    Check,
+    CheckIntervalMinutes,
 }
 
 impl CronTaskField {
@@ -149,8 +189,16 @@ impl CronTaskField {
             CronTaskField::Schedule => "schedule",
             CronTaskField::DeliverTo => "deliverTo",
             CronTaskField::ChannelIds => "channelIds",
+            CronTaskField::Check => "check",
+            CronTaskField::CheckIntervalMinutes => "checkIntervalMinutes",
         }
     }
+}
+
+/// Why `minutes` cannot be a fixed check interval.
+pub fn check_interval_refusal(minutes: i64) -> Option<String> {
+    (minutes < SHORTEST_WAIT_MINUTES)
+        .then(|| format!("checkIntervalMinutes must be at least {SHORTEST_WAIT_MINUTES}"))
 }
 
 /// What an edit did.
@@ -307,6 +355,11 @@ enum Job {
     OneShot {
         timer: Mutex<Option<AbortHandle>>,
     },
+    /// The check loop of a task triggered by event.
+    Event {
+        next_check: Arc<Mutex<DateTime<Utc>>>,
+        runner: Mutex<Option<AbortHandle>>,
+    },
 }
 
 impl Job {
@@ -318,7 +371,7 @@ impl Job {
                 stopped.store(true, Ordering::SeqCst);
                 runner.abort();
             }
-            Job::OneShot { timer } => {
+            Job::OneShot { timer } | Job::Event { runner: timer, .. } => {
                 if let Some(timer) = timer.lock().take() {
                     timer.abort();
                 }
@@ -326,13 +379,14 @@ impl Job {
         }
     }
 
-    /// When a running recurring job next fires; `None` once stopped, and for a
-    /// one-shot's timer.
+    /// When a running recurring job next fires, or an event job next checks;
+    /// `None` once stopped, and for a one-shot's timer.
     fn next_run(&self) -> Option<DateTime<Utc>> {
         match self {
             Job::Recurring {
                 matcher, stopped, ..
             } if !stopped.load(Ordering::SeqCst) => matcher.next_match(Utc::now()).ok(),
+            Job::Event { next_check, .. } => Some(*next_check.lock()),
             _ => None,
         }
     }
@@ -599,7 +653,7 @@ impl CronSchedulerService {
         };
         let jobs: Vec<Arc<ScheduledJob>> = self.scheduled_jobs.lock().values().cloned().collect();
         for scheduled in jobs {
-            if scheduled.is_one_shot {
+            if !matches!(scheduled.job, Job::Recurring { .. }) {
                 continue;
             }
             scheduled.job.stop();
@@ -781,7 +835,8 @@ impl CronSchedulerService {
             return;
         }
 
-        let is_one_shot = task.next_run_at.is_some() && !validate_cron(&task.schedule);
+        let is_one_shot =
+            !task.is_event() && task.next_run_at.is_some() && !validate_cron(&task.schedule);
         let source = opts.source.unwrap_or(ScheduleSource::Create);
 
         if source != ScheduleSource::Boot {
@@ -803,10 +858,21 @@ impl CronSchedulerService {
                     .to_string(),
             );
             props.insert("cron.deliver_to".to_string(), task.deliver_to.clone());
+            props.insert("cron.trigger".to_string(), task.trigger.clone());
+            if let Some(check) = EventCheck::from_stored(task.event_check.as_deref()) {
+                props.insert("cron.check".to_string(), check.kind().to_string());
+            }
             if let Some(mode) = opts.invoke_mode.as_ref().filter(|mode| !mode.is_empty()) {
                 props.insert("invoke.mode".to_string(), mode.clone());
             }
             track_event(event, Some(&task.user_id), Some(props));
+        }
+
+        if task.is_event() {
+            let name = task.name.clone();
+            self.register_event(task, source == ScheduleSource::Boot);
+            log_info!("[CronScheduler] Watching \"{}\" for new items", name);
+            return;
         }
 
         if is_one_shot {
@@ -895,6 +961,265 @@ impl CronSchedulerService {
         self.scheduled_jobs.lock().insert(task_id, scheduled);
     }
 
+    /// Start the check loop of a task triggered by event and hold it. The first check
+    /// is at the stored next check, or at once when that has passed. At boot, the
+    /// items a run did not finish run again first.
+    fn register_event(&'static self, task: BackendCronTask, at_boot: bool) {
+        let first = task
+            .next_run_at
+            .as_deref()
+            .and_then(parse_iso)
+            .unwrap_or_else(Utc::now);
+        let next_check = Arc::new(Mutex::new(first));
+        let scheduled = Arc::new(ScheduledJob {
+            task: task.clone(),
+            job: Job::Event {
+                next_check: Arc::clone(&next_check),
+                runner: Mutex::new(None),
+            },
+            is_one_shot: false,
+        });
+        self.scheduled_jobs
+            .lock()
+            .insert(task.id.clone(), Arc::clone(&scheduled));
+        let looped = Arc::clone(&scheduled);
+        let runner = tokio::spawn(async move {
+            if at_boot {
+                self.run_pending_items(&looped.task, true).await;
+            }
+            loop {
+                let due = next_check.lock().timestamp_millis();
+                let delay = (due - now_ms()).clamp(0, MAX_TICK_DELAY_MS);
+                tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+                if !self.is_live(&looped) {
+                    return;
+                }
+                if next_check.lock().timestamp_millis() > now_ms() {
+                    continue;
+                }
+                match self.check_event_task(&looped).await {
+                    Some(next) => *next_check.lock() = next,
+                    None => break,
+                }
+            }
+            let mut jobs = self.scheduled_jobs.lock();
+            if jobs
+                .get(&looped.task.id)
+                .is_some_and(|current| Arc::ptr_eq(current, &looped))
+            {
+                jobs.shift_remove(&looped.task.id);
+            }
+        });
+        if let Job::Event { runner: slot, .. } = &scheduled.job {
+            *slot.lock() = Some(runner.abort_handle());
+        }
+    }
+
+    /// Whether `scheduled` is still the task's job: no edit replaced it, and no delete removed it.
+    fn is_live(&self, scheduled: &Arc<ScheduledJob>) -> bool {
+        self.scheduled_jobs
+            .lock()
+            .get(&scheduled.task.id)
+            .is_some_and(|current| Arc::ptr_eq(current, scheduled))
+    }
+
+    /// Check a task triggered by event once, record what the check found, and start a
+    /// run when items are pending. Returns when to check next, or `None` when the task
+    /// stops checking: it is gone or paused, or the runtime is shutting down.
+    async fn check_event_task(
+        &'static self,
+        scheduled: &Arc<ScheduledJob>,
+    ) -> Option<DateTime<Utc>> {
+        let task = &scheduled.task;
+        let Some(check) = EventCheck::from_stored(task.event_check.as_deref()) else {
+            log_error!("[CronScheduler] \"{}\" has no check it can run", task.name);
+            return None;
+        };
+        let shutdown = PENDING_WORK_SERVICE.shutdown_signal();
+        let found = check.run(Some(shutdown.clone())).await;
+        if shutdown.is_cancelled() || !self.is_live(scheduled) {
+            return None;
+        }
+        let found = match found {
+            Ok(items) => seen_items::record_check(&task.id, items)
+                .await
+                .map_err(|err| format!("The items could not be stored: {err}")),
+            Err(reason) => Err(reason),
+        };
+
+        let id = task.id.clone();
+        let row = crate::db::read(move |conn| {
+            Ok(ct::cron_tasks
+                .filter(ct::id.eq(&id))
+                .select(CronTask::as_select())
+                .first(conn)
+                .optional()?)
+        })
+        .await;
+        let row = match row {
+            Ok(Some(row)) if row.is_active => row,
+            Ok(_) => return None,
+            Err(err) => {
+                log_error!(
+                    json!({ "err": err_json(&err) }),
+                    "[CronScheduler] Could not read \"{}\" after its check",
+                    task.name
+                );
+                return Some(Utc::now() + chrono::Duration::minutes(SHORTEST_WAIT_MINUTES));
+            }
+        };
+        let now = Utc::now();
+        let found_new = matches!(found, Ok(new) if new > 0);
+        let wait = next_wait_minutes(
+            task.check_interval_minutes,
+            row.check_wait_minutes,
+            found_new,
+        );
+        let next = now + chrono::Duration::minutes(wait);
+        let mut changes = CronTaskChangeset {
+            last_check_at: Some(Some(now)),
+            check_wait_minutes: Some(Some(wait)),
+            next_run_at: Some(Some(next)),
+            failed_checks: Some(0),
+            failing_since: Some(None),
+            ..CronTaskChangeset::default()
+        };
+        let mut paused = None;
+        if let Err(reason) = &found {
+            let failed = row.failed_checks + 1;
+            let since = row.failing_since.unwrap_or(now);
+            log_warn!(
+                "[CronScheduler] The check of \"{}\" failed: {}",
+                task.name,
+                reason
+            );
+            changes.failed_checks = Some(failed);
+            changes.failing_since = Some(Some(since));
+            if pauses(failed, since, now) {
+                changes.is_active = Some(false);
+                changes.next_run_at = Some(None);
+                paused = Some((failed, reason.clone()));
+            }
+        }
+        let id = task.id.clone();
+        let written = crate::db::run(move |conn| {
+            diesel::update(ct::cron_tasks.filter(ct::id.eq(&id)))
+                .set(&changes)
+                .execute(conn)?;
+            Ok(())
+        })
+        .await;
+        if let Err(err) = written {
+            log_error!(
+                json!({ "err": err_json(&err) }),
+                "[CronScheduler] Could not record the check of \"{}\"",
+                task.name
+            );
+        }
+        if let Some((failed, reason)) = paused {
+            self.report_paused_check(task, failed, &reason).await;
+            return None;
+        }
+        if found.is_ok() {
+            self.run_pending_items(task, false).await;
+        }
+        Some(next)
+    }
+
+    /// Start a run of the task when it has items no run has handled. At boot, a task
+    /// whose runs stopped the runtime on too many boots gives up its items instead.
+    async fn run_pending_items(&'static self, task: &BackendCronTask, after_restart: bool) {
+        let pending = match seen_items::pending(&task.id).await {
+            Ok(pending) => pending,
+            Err(err) => {
+                log_error!(
+                    json!({ "err": err_json(&err) }),
+                    "[CronScheduler] Could not read the new items of \"{}\"",
+                    task.name
+                );
+                return;
+            }
+        };
+        if pending.is_empty() {
+            return;
+        }
+        if after_restart && self.gives_up(task) {
+            let ids = pending.into_iter().map(|item| item.id).collect();
+            if let Err(err) = seen_items::mark_handled(&task.id, ids).await {
+                log_error!(
+                    json!({ "err": err_json(&err) }),
+                    "[CronScheduler] Could not give up the new items of \"{}\"",
+                    task.name
+                );
+            }
+            return;
+        }
+        let task = task.clone();
+        tokio::spawn(async move {
+            self.execute_task(task, after_restart).await;
+        });
+    }
+
+    /// Tell the task's target that its failing check paused it. The scheduler owns the
+    /// `cron task paused` event.
+    async fn report_paused_check(&self, task: &BackendCronTask, failed: i64, reason: &str) {
+        log_warn!(
+            "[CronScheduler] Paused \"{}\" after {} failed checks",
+            task.name,
+            failed
+        );
+        let mut props = IndexMap::new();
+        props.insert("agent.id".to_string(), task.agent_id.clone());
+        props.insert("cron.task.id".to_string(), task.id.clone());
+        props.insert("cron.failed_checks".to_string(), failed.to_string());
+        if let Some(check) = EventCheck::from_stored(task.event_check.as_deref()) {
+            props.insert("cron.check".to_string(), check.kind().to_string());
+        }
+        track_event("cron task paused", Some(&task.user_id), Some(props));
+
+        let content = format!(
+            "**Scheduled Task: {}**\n\nI paused this task because its check failed {failed} times in a row. The last error was: {reason}\n\nResume the task when the check works again.",
+            task.name
+        );
+        let target = DeliveryTarget {
+            deliver_to: task.deliver_to.clone(),
+            channel_ids: parse_comma_list(task.channel_ids.as_deref()),
+        };
+        let delivered = DELIVERY_TARGET_SERVICE
+            .deliver(
+                &task.agent_id,
+                &task.user_id,
+                &target,
+                &content,
+                TargetTrigger::CronTask,
+                TargetPublishOptions::default(),
+            )
+            .await;
+        let kept = match delivered {
+            Ok(delivery) if delivery.message.is_some() => Ok(()),
+            Ok(_) => OUTBOUND_MESSAGE_SERVICE
+                .keep_withheld_run(WithheldRun {
+                    agent_id: task.agent_id.clone(),
+                    user_id: task.user_id.clone(),
+                    thread_id: None,
+                    content,
+                    triggered_by: MessageTrigger::CronTask,
+                    trigger_name: None,
+                    tool_calls: Vec::new(),
+                })
+                .await
+                .map(|_| ()),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = kept {
+            log_error!(
+                json!({ "err": err_json(&err) }),
+                "[CronScheduler] Could not post the pause of \"{}\"",
+                task.name
+            );
+        }
+    }
+
     /// Run a one-shot, then delete it. A run of the task's earlier schedule ends first. An edit or a
     /// delete that replaced or removed this job before the start leaves this one nothing to do. One a
     /// shutdown interrupts stays, and the next boot runs it.
@@ -968,6 +1293,14 @@ impl CronSchedulerService {
                 error: "Schedule is required".to_string(),
             });
         }
+        if let Some(Some(minutes)) = changes.check_interval_minutes
+            && let Some(error) = check_interval_refusal(minutes)
+        {
+            return Ok(CronTaskEdit::Invalid {
+                field: CronTaskField::CheckIntervalMinutes,
+                error,
+            });
+        }
 
         self.with_task_lock(task_id, async {
             let id = task_id.to_string();
@@ -996,6 +1329,39 @@ impl CronSchedulerService {
                         .to_string(),
                 });
             }
+            let is_event = task.trigger == EVENT_TRIGGER;
+            if is_event && schedule.is_some() {
+                return Ok(CronTaskEdit::Invalid {
+                    field: CronTaskField::Schedule,
+                    error: "A task triggered by event has no schedule. Set checkIntervalMinutes to change how often it checks.".to_string(),
+                });
+            }
+            if !is_event
+                && (changes.event_check.is_some() || changes.check_interval_minutes.is_some())
+            {
+                return Ok(CronTaskEdit::Invalid {
+                    field: CronTaskField::Check,
+                    error: "Only a task triggered by event has a check".to_string(),
+                });
+            }
+            let current_check = EventCheck::from_stored(task.event_check.as_deref());
+            let new_check = changes
+                .event_check
+                .clone()
+                .filter(|check| current_check.as_ref() != Some(check));
+            // A new check runs once now: it has to work, and what it finds is not new.
+            let baseline = match &new_check {
+                Some(check) => match check.run(None).await {
+                    Ok(items) => Some(items),
+                    Err(reason) => {
+                        return Ok(CronTaskEdit::Invalid {
+                            field: CronTaskField::Check,
+                            error: format!("The check failed: {reason}"),
+                        });
+                    }
+                },
+                None => None,
+            };
 
             let mut timing = (task.schedule.clone(), task.next_run_at);
             if let Some(schedule) = &schedule {
@@ -1051,19 +1417,26 @@ impl CronSchedulerService {
             let new_instruction = instruction
                 .clone()
                 .unwrap_or_else(|| task.instruction.clone());
+            let new_active = changes.is_active.unwrap_or(task.is_active);
+            let resumed = new_active && !task.is_active;
+            let new_interval = changes
+                .check_interval_minutes
+                .unwrap_or(task.check_interval_minutes);
             let unchanged = new_name == task.name
                 && new_instruction == task.instruction
                 && timing.0 == task.schedule
                 && timing.1.map(|at| at.timestamp_millis())
                     == task.next_run_at.map(|at| at.timestamp_millis())
                 && delivery.deliver_to == task.deliver_to
-                && delivery.channel_ids == task.channel_ids;
+                && delivery.channel_ids == task.channel_ids
+                && new_active == task.is_active
+                && new_interval == task.check_interval_minutes
+                && baseline.is_none();
             if unchanged {
                 return Ok(CronTaskEdit::Updated { task });
             }
 
-            let id = task_id.to_string();
-            let changes = CronTaskChangeset {
+            let mut write = CronTaskChangeset {
                 name: Some(new_name),
                 instruction: Some(new_instruction.clone()),
                 schedule: Some(timing.0),
@@ -1075,8 +1448,32 @@ impl CronSchedulerService {
                         .narrowed(opts.search_scope.clone())
                         .stored(),
                 ),
+                is_active: Some(new_active),
+                check_interval_minutes: Some(new_interval),
                 ..CronTaskChangeset::default()
             };
+            if resumed {
+                write.failed_checks = Some(0);
+                write.failing_since = Some(None);
+            }
+            // A new check or interval starts the waits over; a resumed task checks at once.
+            let now = Utc::now();
+            if new_check.is_some() || new_interval != task.check_interval_minutes {
+                let wait = next_wait_minutes(new_interval, None, true);
+                write.next_run_at = Some(Some(now + chrono::Duration::minutes(wait)));
+                write.check_wait_minutes = Some(None);
+            }
+            if is_event && resumed {
+                write.next_run_at = Some(Some(now));
+                write.check_wait_minutes = Some(None);
+            }
+            if let Some(check) = &new_check {
+                write.event_check = Some(Some(check.stored()));
+                write.last_check_at = Some(Some(now));
+            }
+
+            let id = task_id.to_string();
+            let changes = write;
             let updated = crate::db::run(move |conn| {
                 let count = diesel::update(ct::cron_tasks.filter(ct::id.eq(&id)))
                     .set(&changes)
@@ -1098,6 +1495,9 @@ impl CronSchedulerService {
                 });
             };
 
+            if let Some(items) = baseline {
+                seen_items::record_baseline(task_id, items).await?;
+            }
             // A new instruction starts with no send record, so no run reads the old one's sends from
             // storage, whether the task has a job now or runs again later.
             if new_instruction != task.instruction {
@@ -1361,6 +1761,23 @@ impl CronSchedulerService {
 
     /// The body of one run: invoke, deliver per the task, record the outcome.
     async fn run_task(&'static self, task: BackendCronTask, after_restart: bool) -> bool {
+        // A task triggered by event runs on the items no run has handled, and with none it has nothing to do.
+        let items = if task.is_event() {
+            match seen_items::pending(&task.id).await {
+                Ok(items) if !items.is_empty() => Some(items),
+                Ok(_) => return true,
+                Err(err) => {
+                    log_error!(
+                        json!({ "err": err_json(&err) }),
+                        "[CronScheduler] Could not read the new items of \"{}\"",
+                        task.name
+                    );
+                    return true;
+                }
+            }
+        } else {
+            None
+        };
         // A run that stops the process leaves its row, so the bound counts the boots that run it again.
         if let Err(err) = PENDING_WORK_SERVICE
             .begin(PendingWorkKind::Cron, &task.id, json!({}))
@@ -1395,6 +1812,7 @@ impl CronSchedulerService {
                 start_time,
                 bound_thread_id.as_deref(),
                 &instruction,
+                items.as_deref(),
                 &mut sent_calls,
                 &mut stopped,
             )
@@ -1410,6 +1828,16 @@ impl CronSchedulerService {
         // Every way out of the run, a failure included, is a run that ended,
         // except a shutdown before the delivery, which leaves the run due.
         if !stopped {
+            let handled = items.map(|items| items.into_iter().map(|item| item.id).collect());
+            if let Some(handled) = handled
+                && let Err(err) = seen_items::mark_handled(&task.id, handled).await
+            {
+                log_error!(
+                    json!({ "err": err_json(&err) }),
+                    "[CronScheduler] Could not mark the items of \"{}\" handled",
+                    task.name
+                );
+            }
             self.record_run(&task.id, Some(Utc::now())).await;
             PENDING_WORK_SERVICE.finish(PendingWorkKind::Cron, &task.id);
         }
@@ -1443,6 +1871,7 @@ impl CronSchedulerService {
                         .to_string(),
                 ),
                 ("cron.deliver_to".to_string(), task.deliver_to.clone()),
+                ("cron.trigger".to_string(), task.trigger.clone()),
                 (
                     "cron.duration_ms".to_string(),
                     (now_ms() - start_time).to_string(),
@@ -1459,6 +1888,7 @@ impl CronSchedulerService {
         start_time: i64,
         bound_thread_id: Option<&str>,
         instruction: &str,
+        items: Option<&[CheckItem]>,
         sent_calls: &mut Vec<ToolCallRecord>,
         stopped: &mut bool,
     ) -> anyhow::Result<bool> {
@@ -1515,10 +1945,10 @@ impl CronSchedulerService {
             // No further than the run that scheduled the task.
             search_scope_limit: SearchScope::from_stored(task.search_scope.as_deref()),
             source_id: Some(task.id.clone()),
-            prompt: if bound_thread_id.is_some() {
-                instruction.to_string()
-            } else {
-                scheduled_run_prompt(instruction, last_send.as_ref())
+            prompt: match (bound_thread_id, items) {
+                (Some(_), _) => instruction.to_string(),
+                (None, Some(items)) => event_run_prompt(instruction, items, last_send.as_ref()),
+                (None, None) => scheduled_run_prompt(instruction, last_send.as_ref()),
             },
             after_restart,
             abort_signal: Some(shutdown.clone()),
@@ -1796,3 +2226,110 @@ impl Default for CronSchedulerService {
 
 pub static CRON_SCHEDULER_SERVICE: LazyLock<CronSchedulerService> =
     LazyLock::new(CronSchedulerService::new);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::models::{NewAgentWorkspace, NewCronTask};
+    use crate::db::schema::agent_workspaces::dsl as aw;
+
+    async fn insert_event_task(command: &str) -> CronTask {
+        let mut task = NewCronTask::new("agent-1", "user-1", "watch", "", "Summarize each item");
+        task.trigger = EVENT_TRIGGER.to_string();
+        task.event_check = Some(
+            EventCheck::Command {
+                command: command.to_string(),
+            }
+            .stored(),
+        );
+        task.next_run_at = Some(Utc::now() + chrono::Duration::minutes(5));
+        task.deliver_to = "none".to_string();
+        crate::db::run(move |conn| {
+            let mut agent = NewAgentWorkspace::new("user-1", "", "", "", "", "");
+            agent.id = "agent-1".into();
+            diesel::insert_into(aw::agent_workspaces)
+                .values(&agent)
+                .execute(conn)?;
+            Ok(diesel::insert_into(ct::cron_tasks)
+                .values(&task)
+                .returning(CronTask::as_returning())
+                .get_result(conn)?)
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn read_task(id: &str) -> CronTask {
+        let id = id.to_string();
+        crate::db::read(move |conn| {
+            Ok(ct::cron_tasks
+                .find(id)
+                .select(CronTask::as_select())
+                .first(conn)?)
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn five_failed_checks_in_a_row_pause_the_task_and_a_resume_clears_them() {
+        let _db = crate::db::testing::test_db();
+        crate::lib::execution_environments::local::local_workspace::prepare_local_workspace();
+        let task = insert_event_task("exit 1").await;
+        CRON_SCHEDULER_SERVICE.schedule_task(
+            to_backend_cron_task(&task),
+            ScheduleTaskOptions {
+                source: Some(ScheduleSource::Boot),
+                invoke_mode: None,
+            },
+        );
+        let job = CRON_SCHEDULER_SERVICE
+            .scheduled_jobs
+            .lock()
+            .get(&task.id)
+            .cloned()
+            .expect("the event task has a job");
+
+        let mut waits = Vec::new();
+        for _ in 0..4 {
+            let next = CRON_SCHEDULER_SERVICE
+                .check_event_task(&job)
+                .await
+                .expect("a failed check before the fifth keeps checking");
+            assert!(next > Utc::now());
+            waits.push(read_task(&task.id).await.check_wait_minutes);
+        }
+        assert_eq!(waits, vec![Some(5), Some(10), Some(20), Some(40)]);
+        let failing = read_task(&task.id).await;
+        assert_eq!(failing.failed_checks, 4);
+        assert!(failing.is_active);
+
+        assert_eq!(CRON_SCHEDULER_SERVICE.check_event_task(&job).await, None);
+        let paused = read_task(&task.id).await;
+        assert!(!paused.is_active);
+        assert_eq!(paused.failed_checks, 5);
+        assert_eq!(paused.next_run_at, None);
+
+        let resumed = CRON_SCHEDULER_SERVICE
+            .update_task(
+                &task.id,
+                CronTaskChanges {
+                    is_active: Some(true),
+                    ..CronTaskChanges::default()
+                },
+                UpdateTaskOptions::default(),
+            )
+            .await
+            .unwrap();
+        let CronTaskEdit::Updated { task: resumed } = resumed else {
+            panic!("the resume is an update");
+        };
+        assert!(resumed.is_active);
+        assert_eq!(resumed.failed_checks, 0);
+        assert_eq!(resumed.failing_since, None);
+        assert!(resumed.next_run_at.is_some_and(|next| next <= Utc::now()));
+
+        CRON_SCHEDULER_SERVICE.unschedule_task(&task.id, None, None);
+    }
+}

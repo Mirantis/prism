@@ -11,6 +11,7 @@ import type {
   ConversationMessage,
   ConversationThread,
   CronTask,
+  CronTaskChanges,
   CronTaskInput,
   DocumentField,
   DocumentRevision,
@@ -365,7 +366,7 @@ export const runtimeApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  updateCronTask: (taskId: string, body: Partial<CronTaskInput>) =>
+  updateCronTask: (taskId: string, body: CronTaskChanges) =>
     request<CronTask>(`/agents/cron-tasks/${taskId}`, {
       method: 'PATCH',
       body: JSON.stringify(body),

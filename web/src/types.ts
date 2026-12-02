@@ -355,6 +355,25 @@ export interface CronTask {
   channelIds: string[];
   createdAt: string;
   updatedAt: string;
+  /** `event` runs when its check finds a new item; its `nextRunAt` is the next check. */
+  trigger: 'scheduled' | 'event';
+  check: EventCheck | null;
+  /** A fixed wait between checks; null doubles the wait while nothing is new. */
+  checkIntervalMinutes: number | null;
+  lastCheckAt: string | null;
+  /** Failed checks in a row. */
+  failedChecks: number;
+}
+
+/** How a task triggered by event lists its items. */
+export type EventCheck =
+  | { kind: 'command'; command: string }
+  | { kind: 'mcpTool'; server: string; tool: string; arguments: Record<string, unknown>; jq: string };
+
+/** What an edit of a scheduled task may change besides the fields a person creates it with. */
+export interface CronTaskChanges extends Partial<CronTaskInput> {
+  isActive?: boolean;
+  checkIntervalMinutes?: number | null;
 }
 
 /** The fields a person writes when they create or edit a scheduled task. */

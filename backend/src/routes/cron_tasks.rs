@@ -42,7 +42,8 @@ pub fn router() -> Router {
 
 /// The body of `POST /agents/cron-tasks` (`{ name, schedule, instruction,
 /// deliverTo?, channelIds? }`) and of `PATCH /agents/cron-tasks/{taskId}` (the
-/// same fields, each optional, at least one given).
+/// same fields and `isActive` and `checkIntervalMinutes`, each optional, at least
+/// one given).
 ///
 /// Every field keeps the difference between a missing key (outer `None`) and an
 /// explicit `null` (`Some(None)`), and takes any JSON type, because the handlers
@@ -58,6 +59,11 @@ pub struct CronTaskBody {
     pub deliver_to: Option<Option<Value>>,
     /// The linked channels of the target's channel to post to; `null` clears them.
     pub channel_ids: Option<Option<Value>>,
+    /// PATCH only: `false` pauses the task, `true` resumes it.
+    pub is_active: Option<Option<Value>>,
+    /// PATCH only, for a task triggered by event: a fixed wait between checks;
+    /// `null` goes back to the doubling wait.
+    pub check_interval_minutes: Option<Option<Value>>,
 }
 
 impl CronTaskBody {
@@ -76,6 +82,8 @@ impl CronTaskBody {
             instruction: read("instruction"),
             deliver_to: read("deliverTo"),
             channel_ids: read("channelIds"),
+            is_active: read("isActive"),
+            check_interval_minutes: read("checkIntervalMinutes"),
         }
     }
 }
@@ -161,6 +169,15 @@ pub struct ListedCronTask {
     pub created_at: DateTime<Utc>,
     #[serde(with = "crate::support::serde_iso")]
     pub updated_at: DateTime<Utc>,
+    /// `scheduled` or `event`.
+    pub trigger: String,
+    /// The check of a task triggered by event (`EventCheck`), else `null`.
+    pub check: Option<Value>,
+    pub check_interval_minutes: Option<i64>,
+    #[serde(with = "crate::support::serde_iso::option")]
+    pub last_check_at: Option<DateTime<Utc>>,
+    /// Failed checks in a row.
+    pub failed_checks: i64,
     /// Whether the stored schedule is a valid cron expression.
     pub recurring: bool,
 }
@@ -189,6 +206,14 @@ pub fn to_listed_task(task: &CronTask) -> ListedCronTask {
         channel_ids: parse_comma_list(task.channel_ids.as_deref()),
         created_at: task.created_at,
         updated_at: task.updated_at,
+        trigger: task.trigger.clone(),
+        check: task
+            .event_check
+            .as_deref()
+            .and_then(|check| serde_json::from_str(check).ok()),
+        check_interval_minutes: task.check_interval_minutes,
+        last_check_at: task.last_check_at,
+        failed_checks: task.failed_checks,
         recurring,
     }
 }
@@ -346,8 +371,8 @@ async fn create(body: JsonBody) -> anyhow::Result<Response> {
 ///
 /// Edit a task and re-register it. A field the body leaves out keeps its value, and
 /// a schedule the body gives is read again from now.
-/// Body: `{ name?, schedule?, instruction?, deliverTo?, channelIds? }`, at least one
-/// of them.
+/// Body: `{ name?, schedule?, instruction?, deliverTo?, channelIds?, isActive?,
+/// checkIntervalMinutes? }`, at least one of them.
 async fn update_task(Path(task_id): Path<String>, body: JsonBody) -> Response {
     match update(&task_id, body).await {
         Ok(response) => response,
@@ -397,10 +422,35 @@ async fn update(task_id: &str, body: JsonBody) -> anyhow::Result<Response> {
         changes.channel_ids = delivery.channel_ids;
         changed = true;
     }
+    match &fields.is_active {
+        None => {}
+        Some(Some(Value::Bool(active))) => {
+            changes.is_active = Some(*active);
+            changed = true;
+        }
+        Some(_) => return Ok(reject_field("isActive", "isActive must be a boolean")),
+    }
+    match &fields.check_interval_minutes {
+        None => {}
+        Some(None) => {
+            changes.check_interval_minutes = Some(None);
+            changed = true;
+        }
+        Some(Some(value)) => {
+            let Some(minutes) = value.as_i64() else {
+                return Ok(reject_field(
+                    "checkIntervalMinutes",
+                    "checkIntervalMinutes must be a whole number of minutes",
+                ));
+            };
+            changes.check_interval_minutes = Some(Some(minutes));
+            changed = true;
+        }
+    }
     if !changed {
         return Ok(error_json(
             400,
-            "Nothing to change: send a name, a schedule, an instruction or a delivery",
+            "Nothing to change: send a name, a schedule, an instruction, a delivery, isActive or checkIntervalMinutes",
         ));
     }
 
