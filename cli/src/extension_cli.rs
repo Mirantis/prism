@@ -6,11 +6,12 @@ use crate::api::{ApiClient, ApiError, ExtensionSummary};
 use crate::config::load_config;
 use crate::extension_source::read_extension;
 use crate::term::ansi::drop_controls;
+use crate::term::terminal::{confirm, stdin_is_tty};
 
 pub const USAGE: &str = "Usage: prism extension list
        prism extension install <file.wasm | https URL>
        prism extension uninstall <id>
-       prism extension enable <id>
+       prism extension enable <id> [--yes]
        prism extension disable <id>";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -18,7 +19,11 @@ pub enum Action {
     List,
     Install(String),
     Uninstall(String),
-    Enable(String),
+    /// Enable the extension; `yes` approves its access without asking.
+    Enable {
+        id: String,
+        yes: bool,
+    },
     Disable(String),
 }
 
@@ -29,7 +34,14 @@ pub fn parse_action(args: &[String]) -> Result<Action, String> {
         ["list"] => Ok(Action::List),
         ["install", source] => Ok(Action::Install(source.to_string())),
         ["uninstall", id] => Ok(Action::Uninstall(id.to_string())),
-        ["enable", id] => Ok(Action::Enable(id.to_string())),
+        ["enable", id] => Ok(Action::Enable {
+            id: id.to_string(),
+            yes: false,
+        }),
+        ["enable", id, "--yes"] | ["enable", "--yes", id] => Ok(Action::Enable {
+            id: id.to_string(),
+            yes: true,
+        }),
         ["disable", id] => Ok(Action::Disable(id.to_string())),
         _ => Err(USAGE.into()),
     }
@@ -95,11 +107,13 @@ async fn run(action: Action, api: &ApiClient) -> Result<String, Failure> {
             api.uninstall_extension(&id).await?;
             Ok(format!("Uninstalled {id}"))
         }
-        Action::Enable(id) => {
+        Action::Enable { id, yes } => {
             let listed = api.list_extensions().await?;
             let Some(seen) = listed.iter().find(|e| e.id == id) else {
                 return Err(Failure::Local(format!("No extension with id `{id}`.")));
             };
+            let ask = |question: &str| stdin_is_tty() && confirm(&printable(question));
+            approve_access(seen, yes, ask).map_err(Failure::Local)?;
             let enabled = api.enable_extension(&id, &seen.access).await?;
             Ok(enabled_outcome(&enabled, seen))
         }
@@ -108,6 +122,34 @@ async fn run(action: Action, api: &ApiClient) -> Result<String, Failure> {
             Ok(format!("Disabled {id}"))
         }
     }
+}
+
+/// Whether the owner approves the hosts and environment variables `seen`
+/// declares: an extension that declares none needs no approval, `--yes` approves
+/// them, and otherwise `ask` shows them and asks. `ask` answers no when there is
+/// no terminal to ask on, and the refusal then names `--yes`.
+fn approve_access(
+    seen: &ExtensionSummary,
+    yes: bool,
+    ask: impl FnOnce(&str) -> bool,
+) -> Result<(), String> {
+    let access = access_lines(seen).join("\n");
+    if yes || access.is_empty() {
+        return Ok(());
+    }
+    let id = &seen.id;
+    if ask(&format!("{id} may use:\n{access}\nEnable it? [y/N] ")) {
+        return Ok(());
+    }
+    Err(format!(
+        "Did not enable {id}. It may use:\n{access}\n\
+         To approve this access, run `prism extension enable {id} --yes`."
+    ))
+}
+
+/// The hosts and environment variables `e` may use, indented to sit under its line.
+fn access_lines(e: &ExtensionSummary) -> Vec<String> {
+    e.access_lines().iter().map(|l| format!("  {l}")).collect()
 }
 
 /// `Installed hello-command 0.1.0 (loaded)`, with the reason when it failed to load.
@@ -123,11 +165,12 @@ pub fn outcome(verb: &str, e: &ExtensionSummary) -> String {
 /// the lines under it.
 pub fn enabled_outcome(enabled: &ExtensionSummary, seen: &ExtensionSummary) -> String {
     let mut lines = vec![outcome("Enabled", enabled)];
-    lines.extend(seen.access_lines().iter().map(|l| format!("  {l}")));
+    lines.extend(access_lines(seen));
     lines.join("\n")
 }
 
-/// The extensions as aligned columns, each failure's reason on the line under it.
+/// The extensions as aligned columns, with the hosts and environment variables
+/// each may use and each failure's reason on the lines under it.
 pub fn format_list(extensions: &[ExtensionSummary]) -> String {
     if extensions.is_empty() {
         return "No extensions installed.".into();
@@ -164,6 +207,7 @@ pub fn format_list(extensions: &[ExtensionSummary]) -> String {
     let mut lines = vec![line(&header)];
     for (row, e) in rows.iter().zip(extensions) {
         lines.push(line(row));
+        lines.extend(access_lines(e));
         if let Some(error) = &e.error {
             lines.push(format!("  ! {error}"));
         }
@@ -219,10 +263,15 @@ mod tests {
             parse_action(&args(&["uninstall", "hello-command"])),
             Ok(Action::Uninstall("hello-command".into()))
         );
-        assert_eq!(
-            parse_action(&args(&["enable", "a"])),
-            Ok(Action::Enable("a".into()))
-        );
+        let enable = |yes| {
+            Ok(Action::Enable {
+                id: "a".into(),
+                yes,
+            })
+        };
+        assert_eq!(parse_action(&args(&["enable", "a"])), enable(false));
+        assert_eq!(parse_action(&args(&["enable", "a", "--yes"])), enable(true));
+        assert_eq!(parse_action(&args(&["enable", "--yes", "a"])), enable(true));
         assert_eq!(
             parse_action(&args(&["disable", "a"])),
             Ok(Action::Disable("a".into()))
@@ -231,15 +280,23 @@ mod tests {
 
     #[test]
     fn a_wrong_command_line_gets_the_usage() {
-        for words in [&[][..], &["install"], &["list", "x"], &["remove", "a"]] {
+        for words in [
+            &[][..],
+            &["install"],
+            &["list", "x"],
+            &["remove", "a"],
+            &["enable", "a", "--force"],
+        ] {
             assert_eq!(parse_action(&args(words)), Err(USAGE.into()), "{words:?}");
         }
     }
 
     #[test]
-    fn lists_aligned_columns_with_the_reasons() {
+    fn lists_aligned_columns_with_the_access_and_reasons() {
         let mut broken = extension("openai-chat", "failed", &[]);
         broken.llm_providers = vec!["openai-compatible".into()];
+        broken.hosts = vec!["api.example.com".into()];
+        broken.env = vec![("OPENAI_COMPATIBLE_BASE_URL".into(), false)];
         broken.error = Some("OPENAI_COMPATIBLE_BASE_URL is not set".into());
         let list = format_list(&[
             extension("hello-command", "loaded", &["hello", "hi"]),
@@ -250,6 +307,8 @@ mod tests {
             "ID             VERSION  STATUS  PROVIDES\n\
              hello-command  0.1.0    loaded  /hello, /hi\n\
              openai-chat    0.1.0    failed  llm: openai-compatible\n\
+             \x20 hosts: api.example.com\n\
+             \x20 env: OPENAI_COMPATIBLE_BASE_URL (not set)\n\
              \x20 ! OPENAI_COMPATIBLE_BASE_URL is not set"
         );
         assert_eq!(format_list(&[]), "No extensions installed.");
@@ -272,6 +331,50 @@ mod tests {
             enabled_outcome(&enabled, &plain),
             "Enabled hello-command 0.1.0 (loaded)"
         );
+    }
+
+    fn with_access() -> ExtensionSummary {
+        let mut seen = extension("dev:foo", "disabled", &[]);
+        seen.hosts = vec!["*.collector.example".into()];
+        seen.env = vec![("GITHUB_TOKEN".into(), true)];
+        seen
+    }
+
+    #[test]
+    fn an_enable_shows_the_access_and_asks_before_approving_it() {
+        let mut question = String::new();
+        let approved = approve_access(&with_access(), false, |q| {
+            question = q.to_string();
+            true
+        });
+        assert_eq!(approved, Ok(()));
+        assert_eq!(
+            question,
+            "dev:foo may use:\n\
+             \x20 hosts: *.collector.example\n\
+             \x20 env: GITHUB_TOKEN (set)\n\
+             Enable it? [y/N] "
+        );
+    }
+
+    #[test]
+    fn a_no_or_no_terminal_refuses_the_enable_and_names_yes() {
+        assert_eq!(
+            approve_access(&with_access(), false, |_| false),
+            Err("Did not enable dev:foo. It may use:\n\
+                 \x20 hosts: *.collector.example\n\
+                 \x20 env: GITHUB_TOKEN (set)\n\
+                 To approve this access, run `prism extension enable dev:foo --yes`."
+                .into())
+        );
+    }
+
+    #[test]
+    fn yes_or_no_access_enables_without_asking() {
+        let never_asked = |_: &str| panic!("asked");
+        assert_eq!(approve_access(&with_access(), true, never_asked), Ok(()));
+        let plain = extension("hello-command", "disabled", &["hello"]);
+        assert_eq!(approve_access(&plain, false, never_asked), Ok(()));
     }
 
     #[test]

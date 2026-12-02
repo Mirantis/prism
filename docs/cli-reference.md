@@ -15,9 +15,10 @@ prism [command] [flags]
 | `prism` | Start the terminal UI. |
 | `prism update` | Check for a newer release and install it. The server downloads, verifies, and restarts; the command waits until the new version is up. |
 | `prism acp` | Serve the Agent Client Protocol on standard input and output. An [editor](editors.md) starts it; you do not run it yourself. |
-| `prism extension list` | List the installed [extensions](extensions.md) with their status and what each provides. |
+| `prism extension list` | List the installed [extensions](extensions.md) with their status, what each provides, and the hosts and environment variables each may use. |
 | `prism extension install <file.wasm \| https URL>` | Install or update an extension. |
-| `prism extension enable <id>`, `disable <id>`, `uninstall <id>` | Turn an extension on or off, or remove it. |
+| `prism extension enable <id> [--yes]` | Turn an extension on. It first shows the hosts and environment variables the extension may use and asks you to approve them; with no terminal, `--yes` approves them. |
+| `prism extension disable <id>`, `uninstall <id>` | Turn an extension off, or remove it. |
 
 ## Flags
 

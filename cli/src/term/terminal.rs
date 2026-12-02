@@ -218,6 +218,18 @@ pub fn stdout_is_tty() -> bool {
     std::io::stdout().is_terminal()
 }
 
+/// Ask a yes/no question on the terminal. Only a "y" or "yes" is a yes.
+pub fn confirm(question: &str) -> bool {
+    use std::io::Write;
+    print!("{question}");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() {
+        return false;
+    }
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
 pub fn enable_raw() {
     // A Windows console draws escape sequences once virtual terminal processing is on.
     #[cfg(windows)]

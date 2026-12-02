@@ -5,12 +5,12 @@
 //! open session is still using.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::api::{ApiClient, OpenedWorktree};
 use crate::launch::{once, until_answered};
 use crate::protocol::ThreadMode;
+use crate::term::terminal::confirm;
 
 /// The worktree this session works in, the session's lease on it, and the directory
 /// the session started in.
@@ -191,17 +191,6 @@ fn held_by_another(dir: &Path, own: Option<&Path>) -> bool {
         }
     }
     held
-}
-
-/// Ask a yes/no question on the terminal. Only a "y" or "yes" is a yes.
-fn confirm(question: &str) -> bool {
-    print!("{question}");
-    let _ = std::io::stdout().flush();
-    let mut answer = String::new();
-    if std::io::stdin().read_line(&mut answer).is_err() {
-        return false;
-    }
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 #[cfg(test)]
