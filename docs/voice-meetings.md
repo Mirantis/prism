@@ -183,6 +183,10 @@ a meeting returns an error rather than dropping the first.
 
 ## In the call
 
+With `REALTIME_PROVIDER=openai-live`, the GPT-Live model hears the room and decides for
+itself when to speak and when to yield the floor. The rest of this section describes
+the default, `openai-realtime`.
+
 **It reads the room before it speaks.** The audio it hears is the whole room, and the
 words alone never say who they were aimed at — it is one mixed channel with no speaker
 labels. So how much it speaks up depends on how many people are in the call:
@@ -396,6 +400,8 @@ hears everything — a quiet hour still costs. Expect roughly **$0.10–0.30 per
 minute** with the default `gpt-realtime-2.1`. Two levers:
 
 - `OPENAI_REALTIME_MODEL=gpt-realtime-mini` is materially cheaper.
+- `REALTIME_PROVIDER=openai-live` bills the voice per minute of the call instead of
+  per token, plus the tokens of `OPENAI_LIVE_BACKEND_MODEL`.
 - `OPENAI_REALTIME_REASONING_EFFORT` moves the bill too: thinking is output tokens,
   so a lower level spends less per answer as well as answering sooner. See
   [Reasoning effort](#reasoning-effort) for what it costs in accuracy.

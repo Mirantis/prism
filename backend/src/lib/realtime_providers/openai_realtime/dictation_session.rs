@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
-use futures::{SinkExt, StreamExt};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
@@ -31,8 +30,8 @@ use crate::lib::realtime_providers::dictation::{
     Dictation, DictationCancelReason, DictationOptions,
 };
 use crate::lib::realtime_providers::openai_realtime::openai_endpoint::{
-    RealtimeEndpoint, build_realtime_socket_options, connect_realtime_socket, handshake_status,
-    resolve_realtime_endpoint, url_host,
+    RealtimeEndpoint, SocketRead, build_realtime_socket_options, connect_realtime_socket,
+    handshake_status, resolve_realtime_endpoint, run_realtime_socket, url_host,
 };
 use crate::lib::telemetry::track_event;
 use crate::log_warn;
@@ -233,55 +232,42 @@ impl DictationSession {
             }
         };
 
-        let (mut sink, mut stream) = socket.split();
-        let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
-        tokio::spawn(async move {
-            while let Some(message) = rx.recv().await {
-                let closing = matches!(message, Message::Close(_));
-                if sink.send(message).await.is_err() || closing {
-                    break;
+        let read_weak = self.this.clone();
+        let end_weak = self.this.clone();
+        let running = run_realtime_socket(
+            socket,
+            move |read| {
+                let Some(session) = read_weak.upgrade() else {
+                    return false;
+                };
+                if let SocketRead::Text(text) = read {
+                    session.handle_event(text);
                 }
-            }
-        });
+                true
+            },
+            move |code, _reason| {
+                let Some(session) = end_weak.upgrade() else {
+                    return;
+                };
+                if session.state.lock().state != State::Ended {
+                    session.fail(&format!(
+                        "The transcriber closed the connection (code {code})."
+                    ));
+                }
+                session.resolve_start(false);
+            },
+        );
         {
             let mut state = self.state.lock();
             if state.state == State::Ended {
-                let _ = tx.send(Message::Close(None));
+                running.reader.abort();
+                let _ = running.outbound.send(Message::Close(None));
                 return false;
             }
-            state.outbound = Some(tx);
+            state.outbound = Some(running.outbound);
         }
         self.configure();
-
-        let weak = self.this.clone();
-        tokio::spawn(async move {
-            let mut code = 1006u16;
-            while let Some(item) = stream.next().await {
-                let Some(session) = weak.upgrade() else {
-                    return;
-                };
-                match item {
-                    Ok(Message::Text(text)) => session.handle_event(text.as_str()),
-                    Ok(Message::Binary(data)) => {
-                        session.handle_event(&String::from_utf8_lossy(&data))
-                    }
-                    Ok(Message::Close(frame)) => {
-                        code = frame.map(|f| u16::from(f.code)).unwrap_or(1005);
-                    }
-                    Ok(_) => {}
-                    Err(_) => break,
-                }
-            }
-            let Some(session) = weak.upgrade() else {
-                return;
-            };
-            if session.state.lock().state != State::Ended {
-                session.fail(&format!(
-                    "The transcriber closed the connection (code {code})."
-                ));
-            }
-            session.resolve_start(false);
-        });
+        let _ = running.go.send(());
 
         tokio::select! {
             ready = ready_rx => ready.unwrap_or(false),

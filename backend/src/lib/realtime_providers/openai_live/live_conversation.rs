@@ -1,0 +1,386 @@
+//! A voice call on the Live API: call audio in, agent speech out, and the agent's tools run
+//! for the model's backend.
+//!
+//! The model takes its own turns and yields the floor by itself, so this holds no response
+//! policy, gate or barge-in. What it keeps is what the model cannot see: the room's
+//! speaker and roster readings, the tool runs, and the counters the service reports.
+
+use std::sync::{Arc, Weak};
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use parking_lot::Mutex;
+use serde_json::json;
+
+use crate::lib::realtime_providers::model_audio::ModelAudio;
+use crate::lib::realtime_providers::openai_live::live_session::{
+    LiveSession, LiveSessionEvent, LiveSessionOptions,
+};
+use crate::lib::realtime_providers::openai_realtime::openai_endpoint::RealtimeEndpoint;
+use crate::lib::realtime_providers::openai_realtime::realtime_session::RealtimeFunctionCall;
+use crate::lib::realtime_providers::room_readings::RoomReadings;
+use crate::lib::realtime_providers::voice_session::{
+    EffectiveMode, RecordingSegment, StopWithTextRequest, VoiceSession, VoiceSessionOptions,
+    VoiceSessionStats,
+};
+use crate::lib::realtime_providers::voice_tools::{CallOutcome, VoiceTools};
+use crate::services::computer::agent_computer::ModelChannel;
+use crate::services::meeting::audio_playback::AudioPlayback;
+use crate::services::meeting::meeting_provider_interface::SpeakerReading;
+use crate::services::meeting::transcript_log::{self, format_transcript};
+use crate::{log_info, log_warn};
+
+/// The one playback item a Live session's speech is queued under: the audio is one
+/// continuous stream, with no items to tell apart.
+const SPEECH_ITEM: &str = "live";
+
+/// What `speak_now` tells the model.
+const SPEAK_NOW: &str = "Act on what you were just told, out loud, now.";
+
+/// What `stop_speaking` tells the model.
+const STOP_SPEAKING: &str =
+    "Stop speaking now. Your user has taken the floor; wait for them to speak.";
+
+/// Who is talking now: the room, or the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Floor {
+    #[default]
+    Nobody,
+    Room,
+    Agent,
+}
+
+#[derive(Default)]
+struct ConversationState {
+    responses: i64,
+    tool_calls: i64,
+    interruptions: i64,
+    /// Stretches of the room's speech between two of the agent's.
+    utterances: i64,
+    attributed_utterances: i64,
+    unattributed_utterances: i64,
+    floor: Floor,
+    /// The room's words since the agent last spoke, for the transcript log.
+    heard: String,
+    /// Who the answer being spoken is for — see `answering_speaker`.
+    answering: Option<SpeakerReading>,
+    room: RoomReadings,
+    stopped: bool,
+}
+
+pub struct LiveConversation {
+    options: VoiceSessionOptions,
+    session: Arc<LiveSession>,
+    tools: Arc<VoiceTools>,
+    playback: AudioPlayback,
+    audio: ModelAudio,
+    state: Mutex<ConversationState>,
+    this: Weak<LiveConversation>,
+}
+
+impl LiveConversation {
+    /// Build the session and playback, and wire them together. Fails for a rate
+    /// `ModelAudio` refuses.
+    pub fn new(
+        options: VoiceSessionOptions,
+        endpoint_override: Option<RealtimeEndpoint>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let audio = ModelAudio::new(options.sample_rate)?;
+        let tools = VoiceTools::new(options.tools.clone(), options.spend.clone());
+        let session = LiveSession::new(LiveSessionOptions {
+            instructions: options.instructions_with_catalog(),
+            tools: tools.declared().as_ref().clone(),
+            voice: options.voice.clone(),
+            opening_context: options.opening_context.clone(),
+            endpoint_override,
+            spend: options.spend.clone(),
+        });
+        let playback = AudioPlayback::new(options.sink.clone(), options.sample_rate);
+        let conversation = Arc::new_cyclic(|this| LiveConversation {
+            session,
+            tools,
+            playback,
+            audio,
+            state: Mutex::new(ConversationState::default()),
+            this: this.clone(),
+            options,
+        });
+        let weak = conversation.this.clone();
+        conversation.session.on(Arc::new(move |event| {
+            if let Some(conversation) = weak.upgrade() {
+                conversation.on_session_event(event);
+            }
+        }));
+        Ok(conversation)
+    }
+
+    fn on_session_event(&self, event: &LiveSessionEvent) {
+        match event {
+            LiveSessionEvent::Audio(pcm) => {
+                self.playback
+                    .enqueue(Bytes::from(self.audio.from_model(pcm)), SPEECH_ITEM);
+            }
+            LiveSessionEvent::Heard(text) => self.on_heard(text),
+            LiveSessionEvent::Said(_) => self.on_said(),
+            LiveSessionEvent::FunctionCall(call) => self.on_function_call(call),
+            LiveSessionEvent::ResponseDone => {
+                self.state.lock().responses += 1;
+                if let Some(finished) = self.options.on_response_finished.clone() {
+                    self.tools.after_running(finished);
+                }
+            }
+            LiveSessionEvent::ApiError { message } => {
+                log_warn!("[Meeting] Live API reported: {}", message);
+            }
+            LiveSessionEvent::Closed { reason } => {
+                log_info!("[Meeting] Live session closed: {}", reason);
+                // A close nobody asked for ends the agent's part in the call.
+                if !self.state.lock().stopped
+                    && let Some(lost) = &self.options.on_session_lost
+                {
+                    lost(reason.clone());
+                }
+            }
+        }
+    }
+
+    /// The room speaks. The first words after the agent's open an utterance, whose speaker
+    /// the platform's reading names when it can.
+    fn on_heard(&self, text: &str) {
+        let attributed = self.current_speaker().is_some();
+        let mut state = self.state.lock();
+        if state.floor != Floor::Room {
+            state.floor = Floor::Room;
+            state.utterances += 1;
+            if attributed {
+                state.attributed_utterances += 1;
+            } else {
+                state.unattributed_utterances += 1;
+            }
+        }
+        state.heard.push_str(text);
+    }
+
+    /// The agent speaks. Its first words after the room's pin who it is answering, and
+    /// close the room's utterance for the log.
+    fn on_said(&self) {
+        let speaker = self.current_speaker();
+        let heard = {
+            let mut state = self.state.lock();
+            if state.floor == Floor::Agent {
+                return;
+            }
+            state.floor = Floor::Agent;
+            state.answering = speaker;
+            std::mem::take(&mut state.heard)
+        };
+        let sentence = format_transcript(&heard);
+        if transcript_log::full() && !sentence.is_empty() {
+            log_info!("[Meeting:Heard] {}", sentence);
+        }
+    }
+
+    fn on_function_call(&self, call: &RealtimeFunctionCall) {
+        let Some(this) = self.this.upgrade() else {
+            return;
+        };
+        {
+            let mut state = self.state.lock();
+            if state.stopped {
+                return;
+            }
+            state.tool_calls += 1;
+        }
+        let call_id = call.call_id.clone();
+        self.tools.start(
+            call.name.clone(),
+            call.arguments_json.clone(),
+            move |outcome| this.answer_call(&call_id, outcome),
+        );
+    }
+
+    /// Hand a call's output back. Declarations a `load_tools` call changed are sent first,
+    /// so the response the output continues can call what loaded.
+    fn answer_call(&self, call_id: &str, outcome: CallOutcome) {
+        if self.state.lock().stopped {
+            return;
+        }
+        if let Some(declarations) = outcome.changed_tools {
+            self.session.set_tools(declarations.as_ref().clone());
+        }
+        self.session.send_function_output(call_id, &outcome.output);
+    }
+
+    fn is_live(&self) -> bool {
+        !self.state.lock().stopped && self.session.is_open()
+    }
+
+    fn silence(&self) {
+        self.state.lock().stopped = true;
+        self.playback.dispose();
+    }
+}
+
+#[async_trait]
+impl VoiceSession for LiveConversation {
+    /// Open the Live session; the opening context is its first message.
+    async fn start(&self) -> anyhow::Result<()> {
+        self.session.connect().await
+    }
+
+    fn push_audio(&self, pcm: &[u8]) {
+        if !self.is_live() {
+            return;
+        }
+        self.session.send_audio(&self.audio.to_model(pcm));
+    }
+
+    /// Hand the recording's pictures to the backend and ask it to answer. The voice model
+    /// hears audio as it happens, so the narration is not replayed.
+    fn show_recording(&self, segments: &[RecordingSegment], note: &str) -> bool {
+        if !self.is_live() {
+            return false;
+        }
+        let mut content = vec![json!({ "type": "input_text", "text": note })];
+        for segment in segments {
+            content.push(json!({ "type": "input_text", "text": format!("At {}:", segment.label) }));
+            content.extend(
+                segment
+                    .images
+                    .iter()
+                    .map(|image| json!({ "type": "input_image", "image_url": image })),
+            );
+        }
+        self.session.send_backend_message(content);
+        self.session.request_response();
+        true
+    }
+
+    /// Drop the speech not yet played and tell the model to yield the floor.
+    fn stop_speaking(&self) {
+        if !self.is_live() {
+            return;
+        }
+        self.playback.flush();
+        self.session.send_instruction(STOP_SPEAKING);
+        self.state.lock().interruptions += 1;
+    }
+
+    fn speak_now(&self) {
+        if !self.is_live() {
+            return;
+        }
+        self.session.send_instruction(SPEAK_NOW);
+    }
+
+    /// The model hears the room and takes its own turns, so the count changes nothing.
+    fn set_participant_count(&self, _count: Option<i64>) {}
+
+    /// The model takes its own turns, so whether the room hears it changes nothing.
+    fn set_audible(&self, _audible: bool) {}
+
+    fn set_current_speaker(&self, reading: Option<SpeakerReading>) {
+        let mut state = self.state.lock();
+        if state.stopped {
+            return;
+        }
+        state.room.set_current_speaker(reading);
+    }
+
+    fn current_speaker(&self) -> Option<SpeakerReading> {
+        self.state.lock().room.current_speaker()
+    }
+
+    /// Who was speaking when the agent began its current answer.
+    fn answering_speaker(&self) -> Option<SpeakerReading> {
+        self.state.lock().answering.clone()
+    }
+
+    fn roster(&self) -> Vec<String> {
+        self.state.lock().room.roster()
+    }
+
+    /// Tell the model who is in the call when that changes.
+    fn set_participant_names(&self, names: &[String]) {
+        let change = {
+            let mut state = self.state.lock();
+            if state.stopped {
+                return;
+            }
+            state
+                .room
+                .set_participant_names(&self.options.agent_name, names)
+        };
+        if let Some(change) = change {
+            self.notify(&change.note);
+        }
+    }
+
+    /// `None`: the model takes its own turns.
+    fn response_mode(&self) -> Option<EffectiveMode> {
+        None
+    }
+
+    fn statistics(&self) -> VoiceSessionStats {
+        let state = self.state.lock();
+        VoiceSessionStats {
+            responses: state.responses,
+            tool_calls: state.tool_calls,
+            interruptions: state.interruptions,
+            utterances: state.utterances,
+            attributed_utterances: state.attributed_utterances,
+            unattributed_utterances: state.unattributed_utterances,
+            ..VoiceSessionStats::default()
+        }
+    }
+
+    /// `silence()` sets `stopped` before the socket closes, so the `Closed` event that
+    /// follows does not fire `on_session_lost`.
+    fn stop(&self) {
+        if self.state.lock().stopped {
+            return;
+        }
+        self.silence();
+        self.session.close();
+    }
+
+    /// Silence the call, ask the backend one text question about it, then close. The
+    /// answer's own speech goes nowhere, because playback is already gone.
+    async fn stop_with_text(&self, request: StopWithTextRequest) -> Option<String> {
+        if self.state.lock().stopped {
+            return None;
+        }
+        self.silence();
+        let answer = self
+            .session
+            .request_text(&request.instructions, request.deadline_ms)
+            .await;
+        self.session.close();
+        answer
+    }
+}
+
+impl ModelChannel for LiveConversation {
+    /// Tell the model something that happened rather than was said.
+    fn notify(&self, text: &str) {
+        if self.state.lock().stopped {
+            return;
+        }
+        self.session.send_context(text);
+    }
+
+    /// Show the backend a picture. Returns whether it was sent.
+    fn show_image(&self, image_url: &str, note: &str) -> bool {
+        if !self.is_live() {
+            return false;
+        }
+        self.session.send_backend_message(vec![
+            json!({ "type": "input_text", "text": note }),
+            json!({ "type": "input_image", "image_url": image_url }),
+        ]);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

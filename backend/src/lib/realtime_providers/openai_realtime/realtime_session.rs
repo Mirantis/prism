@@ -38,7 +38,6 @@ use std::time::Duration;
 
 use base64::Engine;
 use bytes::Bytes;
-use futures::{SinkExt, StreamExt};
 use indexmap::IndexMap;
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value, json};
@@ -52,8 +51,8 @@ use crate::config::CONFIG;
 use crate::lib::inference_gate::INFERENCE_GATE;
 use crate::lib::log_redaction::err_json;
 use crate::lib::realtime_providers::openai_realtime::openai_endpoint::{
-    RealtimeEndpoint, build_realtime_socket_options, connect_realtime_socket, handshake_status,
-    resolve_realtime_endpoint, url_host,
+    RealtimeEndpoint, SocketRead, build_realtime_socket_options, connect_realtime_socket,
+    handshake_status, resolve_realtime_endpoint, run_realtime_socket, url_host,
 };
 use crate::lib::realtime_providers::voice_session::{RealtimeFunctionTool, RecordingSegment};
 use crate::services::meeting::audio_playback::{PlaybackSnapshot, clock_ms};
@@ -569,53 +568,22 @@ impl RealtimeSession {
             }
         };
 
-        let (mut sink, mut stream) = socket.split();
-        let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
-        tokio::spawn(async move {
-            while let Some(message) = rx.recv().await {
-                let closing = matches!(message, Message::Close(_));
-                if sink.send(message).await.is_err() || closing {
-                    break;
-                }
-            }
-        });
-
-        let weak = Arc::downgrade(self);
-        // The reader starts once the state below holds its handle, so a socket that closes
-        // at once is still reported.
-        let (started_tx, started_rx) = oneshot::channel::<()>();
-        let reader = tokio::spawn(async move {
-            let _ = started_rx.await;
-            let mut close: Option<(u16, String)> = None;
-            while let Some(item) = stream.next().await {
-                let Some(session) = weak.upgrade() else {
-                    return;
+        let read_weak = Arc::downgrade(self);
+        let end_weak = Arc::downgrade(self);
+        let running = run_realtime_socket(
+            socket,
+            move |read| {
+                let Some(session) = read_weak.upgrade() else {
+                    return false;
                 };
-                match item {
-                    Ok(Message::Text(text)) => {
-                        session.handle_message(text.as_str());
+                match read {
+                    SocketRead::Text(text) => {
+                        session.handle_message(text);
                         #[cfg(test)]
                         session.count_handled_frame();
                     }
-                    Ok(Message::Binary(data)) => {
-                        session.handle_message(&String::from_utf8_lossy(&data));
-                        #[cfg(test)]
-                        session.count_handled_frame();
-                    }
-                    Ok(Message::Close(frame)) => {
-                        close = Some(
-                            frame
-                                .map(|f| (u16::from(f.code), f.reason.as_str().to_string()))
-                                .unwrap_or((1005, String::new())),
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(tokio_tungstenite::tungstenite::Error::Protocol(
-                        tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
-                    )) => break,
-                    Err(err) => {
+                    SocketRead::Failed(err) => {
                         // Post-handshake socket errors: report, then let the close handler run.
-                        let err = anyhow::Error::new(err);
                         log_error!(
                             json!({ "err": err_json(&err) }),
                             "[Meeting] Realtime socket error"
@@ -623,24 +591,26 @@ impl RealtimeSession {
                         session.emit_event(RealtimeSessionEvent::ApiError {
                             message: err.to_string(),
                         });
-                        break;
                     }
                 }
-            }
-            let Some(session) = weak.upgrade() else {
-                return;
-            };
-            // Whoever takes the reader handle reports the close, so it is reported once.
-            if session.state.lock().reader.take().is_none() {
-                return;
-            }
-            let (code, reason) = close.unwrap_or((1006, String::new()));
-            session.socket_closed(code, reason);
-        });
+                true
+            },
+            move |code, reason| {
+                let Some(session) = end_weak.upgrade() else {
+                    return;
+                };
+                // Whoever takes the reader handle reports the close, so it is reported once.
+                if session.state.lock().reader.take().is_none() {
+                    return;
+                }
+                session.socket_closed(code, reason);
+            },
+        );
+        let tx = running.outbound;
 
         let closed_meanwhile = {
             let mut state = self.state.lock();
-            state.reader = Some(reader.abort_handle());
+            state.reader = Some(running.reader);
             if state.closed {
                 true
             } else {
@@ -649,7 +619,9 @@ impl RealtimeSession {
                 false
             }
         };
-        let _ = started_tx.send(());
+        // The reader starts once the state holds its handle, so a socket that closes at once
+        // is still reported.
+        let _ = running.go.send(());
         // A `close()` that landed while the socket was opening has nothing to close yet;
         // this socket is the one it meant.
         if closed_meanwhile {

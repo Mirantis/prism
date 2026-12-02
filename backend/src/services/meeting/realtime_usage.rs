@@ -1,5 +1,6 @@
-//! Records the tokens a Realtime session reports: on every `response.done`, and on
-//! every finished input transcription.
+//! Records the tokens a voice session reports: on every Realtime `response.done`, on
+//! every finished input transcription, and on every response a Live session's backend
+//! completes.
 
 use serde_json::Value;
 
@@ -64,15 +65,18 @@ impl RealtimeSpend {
     }
 }
 
-/// The token columns of a Realtime event's `usage` object, with the audio and the
-/// cached parts kept apart so each is priced at its own rate. A duration-billed
+/// The token columns of a Realtime event's or a Responses `usage` object, with the audio
+/// and the cached parts kept apart so each is priced at its own rate. A duration-billed
 /// transcription reports seconds, not tokens, and has none.
 fn tokens_of(usage: Option<&Value>) -> Option<CallTokens> {
     let usage = usage?;
     let count = |value: Option<&Value>| value.and_then(Value::as_f64).map(|n| n as i64);
     let input = count(usage.get("input_tokens"))?;
     let output = count(usage.get("output_tokens")).unwrap_or(0);
-    let details = usage.get("input_token_details");
+    // Realtime spells it `input_token_details`, Responses `input_tokens_details`.
+    let details = usage
+        .get("input_token_details")
+        .or_else(|| usage.get("input_tokens_details"));
     let cached = count(details.and_then(|d| d.get("cached_tokens"))).unwrap_or(0);
     let audio = count(details.and_then(|d| d.get("audio_tokens"))).unwrap_or(0);
     let cached_audio = count(
@@ -113,6 +117,28 @@ fn usage_input(spend: &RealtimeSpend, model: &str, usage: Option<&Value>) -> Rec
 /// Record one Realtime call of `model`. A call that reported no tokens is a row with no cost.
 pub fn record_realtime_usage(spend: &RealtimeSpend, model: &str, usage: Option<&Value>) {
     LLM_CALL_SERVICE.record_tokens(usage_input(spend, model, usage));
+}
+
+fn seconds_input(
+    spend: &RealtimeSpend,
+    model: &str,
+    seconds: i64,
+    usd_per_minute: f64,
+) -> RecordTokensInput {
+    RecordTokensInput {
+        reported_cost_usd: Some(seconds as f64 * usd_per_minute / 60.0),
+        ..usage_input(spend, model, None)
+    }
+}
+
+/// Record `seconds` of a voice `model` billed by the minute, at `usd_per_minute`.
+pub fn record_realtime_seconds(
+    spend: &RealtimeSpend,
+    model: &str,
+    seconds: i64,
+    usd_per_minute: f64,
+) {
+    LLM_CALL_SERVICE.record_tokens(seconds_input(spend, model, seconds, usd_per_minute));
 }
 
 #[cfg(test)]
@@ -162,6 +188,45 @@ mod tests {
                 audio_output_tokens: Some(250),
             })
         );
+    }
+
+    #[test]
+    fn reads_the_cached_tokens_of_a_live_backend_response() {
+        let spend = RealtimeSpend {
+            purpose: RealtimePurpose::VoiceChat,
+            request_id: "call-1".into(),
+            thread_id: None,
+        };
+        // The `usage` of a `response.completed` a gpt-live-1.1 session forwarded.
+        let usage = json!({
+            "input_tokens": 817,
+            "input_tokens_details": { "cached_tokens": 512, "cache_write_tokens": 0 },
+            "output_tokens": 12,
+            "output_tokens_details": { "reasoning_tokens": 0 },
+            "total_tokens": 829,
+        });
+        let tokens = usage_input(&spend, "gpt-6-luna", Some(&usage))
+            .tokens
+            .unwrap();
+        assert_eq!(tokens.input_tokens, 817);
+        assert_eq!(tokens.cache_read_tokens, 512);
+        assert_eq!(tokens.no_cache_tokens, 305);
+        assert_eq!(tokens.output_tokens, 12);
+        assert_eq!(tokens.audio_input_tokens, Some(0));
+    }
+
+    #[test]
+    fn prices_voice_billed_by_the_minute_from_its_seconds() {
+        let spend = RealtimeSpend {
+            purpose: RealtimePurpose::Meeting,
+            request_id: "call-1".into(),
+            thread_id: None,
+        };
+        let input = seconds_input(&spend, "gpt-live-1.1", 30, 0.05);
+        assert_eq!(input.purpose, LlmCallPurpose::Meeting);
+        assert_eq!(input.request_id.as_deref(), Some("call-1"));
+        assert_eq!(input.tokens, None);
+        assert_eq!(input.reported_cost_usd, Some(0.025));
     }
 
     #[test]

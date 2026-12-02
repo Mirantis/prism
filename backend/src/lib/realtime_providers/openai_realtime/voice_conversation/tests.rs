@@ -3,16 +3,19 @@
 
 use std::time::Duration;
 
+use futures::FutureExt;
 use serde_json::{Value, json};
 
 use super::*;
 use crate::lib::realtime_providers::openai_realtime::realtime_session::tests::{
     MockServer, eventually, settle, sync,
 };
+use crate::lib::realtime_providers::voice_session::RealtimeFunctionTool;
 use crate::lib::realtime_providers::voice_session::ResponseMode;
 use crate::services::meeting::audio_playback::PlaybackSink;
 use crate::services::meeting::meeting_provider_interface::SpeakerDetails;
 use crate::services::meeting::realtime_usage::{RealtimePurpose, RealtimeSpend};
+use crate::services::meeting::resampler::{MEETING_SAMPLE_RATE, REALTIME_SAMPLE_RATE};
 use crate::services::meeting::transcript_log;
 use crate::services::voice::realtime_tools::PreparedTools;
 

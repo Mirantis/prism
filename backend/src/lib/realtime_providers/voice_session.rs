@@ -92,6 +92,19 @@ pub struct VoiceSessionOptions {
     pub on_session_lost: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
+impl VoiceSessionOptions {
+    /// The instructions, with the tools' `# Tool Catalog` after a blank line when tools
+    /// are deferred.
+    pub fn instructions_with_catalog(&self) -> String {
+        match &self.tools.catalog {
+            Some(catalog) if !catalog.is_empty() => {
+                format!("{}\n\n{}", self.instructions, catalog)
+            }
+            _ => self.instructions.clone(),
+        }
+    }
+}
+
 /// Counters the service reports as telemetry when the meeting ends.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
