@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use base64::Engine;
+
 use futures::FutureExt;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -10,6 +12,7 @@ use crate::lib::realtime_providers::openai_realtime::realtime_session::tests::{
     MockServer, eventually,
 };
 use crate::lib::realtime_providers::voice_session::{RealtimeFunctionTool, ResponseMode};
+use crate::lib::realtime_providers::voice_tools::HELD_FOR_SIGN_IN;
 use crate::services::meeting::audio_playback::PlaybackSink;
 use crate::services::meeting::meeting_provider_interface::SpeakerDetails;
 use crate::services::meeting::resampler::REALTIME_SAMPLE_RATE;
@@ -23,8 +26,12 @@ impl PlaybackSink for NullSink {
     }
 }
 
-/// One tool, `get_time`, that records its calls and answers `14:05`.
-fn clock_tool(calls: Arc<Mutex<Vec<String>>>) -> PreparedTools {
+/// One tool, `get_time`, that records its calls and answers `14:05`, once `release` is
+/// notified when there is one.
+fn clock_tool(
+    calls: Arc<Mutex<Vec<String>>>,
+    release: Option<Arc<tokio::sync::Notify>>,
+) -> PreparedTools {
     let declarations = Arc::new(vec![RealtimeFunctionTool {
         name: "get_time".into(),
         description: "The time.".into(),
@@ -35,7 +42,14 @@ fn clock_tool(calls: Arc<Mutex<Vec<String>>>) -> PreparedTools {
         count: 1,
         execute: Arc::new(move |name: String, _args: String| {
             calls.lock().push(name);
-            async { "14:05".to_string() }.boxed()
+            let release = release.clone();
+            async move {
+                if let Some(release) = release {
+                    release.notified().await;
+                }
+                "14:05".to_string()
+            }
+            .boxed()
         }),
         catalog: None,
     }
@@ -66,6 +80,10 @@ impl Harness {
 }
 
 async fn harness() -> Harness {
+    harness_with(None).await
+}
+
+async fn harness_with(release: Option<Arc<tokio::sync::Notify>>) -> Harness {
     let server = MockServer::start().await;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let lost = Arc::new(Mutex::new(Vec::new()));
@@ -75,7 +93,7 @@ async fn harness() -> Harness {
             on_response_finished: None,
             instructions: "You are Emma.".into(),
             opening_context: None,
-            tools: clock_tool(calls.clone()),
+            tools: clock_tool(calls.clone(), release),
             sink: Arc::new(NullSink),
             sample_rate: REALTIME_SAMPLE_RATE,
             response_mode: ResponseMode::Auto,
@@ -98,6 +116,33 @@ async fn harness() -> Harness {
         server,
         calls,
         lost,
+    }
+}
+
+fn call(server: &MockServer, delegation: &str, call_id: &str) {
+    server.emit(json!({
+        "type": "response.event",
+        "delegation_id": delegation,
+        "event": {
+            "type": "response.output_item.done",
+            "item": { "type": "function_call", "call_id": call_id, "name": "get_time", "arguments": "{}" },
+        },
+    }));
+}
+
+fn complete(server: &MockServer, delegation: &str) {
+    server.emit(json!({
+        "type": "response.event",
+        "delegation_id": delegation,
+        "event": { "type": "response.completed", "response": { "status": "completed" } },
+    }));
+}
+
+fn segment(audio: &[u8]) -> RecordingSegment {
+    RecordingSegment {
+        label: "0:00".into(),
+        images: vec!["data:image/png;base64,AAAA".into()],
+        audio: Bytes::copy_from_slice(audio),
     }
 }
 
@@ -243,4 +288,157 @@ async fn reports_the_session_lost_when_the_server_ends_it() {
     let h = harness().await;
     h.server.drop_from_server();
     eventually("the loss", || !h.lost.lock().is_empty()).await;
+}
+
+/// The gate is the process's, so the test hands the held state in rather than holding it
+/// under the tests running beside this one.
+#[tokio::test]
+async fn refuses_the_backends_calls_and_hears_silence_during_a_secure_sign_in() {
+    let h = harness().await;
+    let (answered, answer) = tokio::sync::oneshot::channel();
+    h.conversation
+        .tools
+        .start_unless_held(true, "get_time".into(), "{}".into(), move |outcome| {
+            let _ = answered.send(outcome.output);
+        });
+    h.conversation.hear(&[7; 960], true);
+    assert_eq!(answer.await.unwrap(), HELD_FOR_SIGN_IN);
+    assert!(h.calls.lock().is_empty());
+    eventually("the audio", || {
+        !h.of_type("session.input_audio.append").is_empty()
+    })
+    .await;
+    assert_eq!(
+        h.of_type("session.input_audio.append")[0]["audio"],
+        json!(base64::engine::general_purpose::STANDARD.encode([0u8; 960]))
+    );
+}
+
+#[tokio::test]
+async fn plays_a_recordings_narration_to_the_voice_model_after_the_pictures() {
+    let h = harness().await;
+    assert!(
+        h.conversation
+            .show_recording(&[segment(&[3; 480])], "The user recorded their screen.")
+    );
+    eventually("the narration", || {
+        !h.of_type("session.input_audio.append").is_empty()
+    })
+    .await;
+    let kinds: Vec<String> = h
+        .server
+        .sent()
+        .iter()
+        .map(|f| f["type"].as_str().unwrap().to_string())
+        .filter(|kind| kind != "session.start")
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "response.item.create",
+            "session.thinking.append",
+            "session.input_audio.append"
+        ]
+    );
+    assert_eq!(
+        h.of_type("response.item.create")[0]["item"]["content"][2]["type"],
+        "input_image"
+    );
+    assert_eq!(
+        h.of_type("session.thinking.append")[0]["content"],
+        NARRATION_NOTE
+    );
+}
+
+#[tokio::test]
+async fn asks_about_a_silent_recording_once_the_running_call_is_answered() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let h = harness_with(Some(release.clone())).await;
+    call(&h.server, "d1", "call_a");
+    complete(&h.server, "d1");
+    h.handled(3).await;
+    eventually("the call to run", || h.calls.lock().len() == 1).await;
+
+    assert!(
+        h.conversation
+            .show_recording(&[segment(&[])], "The user recorded their screen.")
+    );
+    assert!(h.of_type("response.create").is_empty());
+    assert!(h.of_type("response.item.create").is_empty());
+
+    release.notify_one();
+    eventually("the continuation", || {
+        h.of_type("response.create").len() == 1
+    })
+    .await;
+    let items: Vec<String> = h
+        .of_type("response.item.create")
+        .iter()
+        .map(|f| f["item"]["type"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(items, ["function_call_output", "message"]);
+}
+
+#[tokio::test]
+async fn pins_who_the_agent_answers_when_its_backend_calls_a_tool_first() {
+    let h = harness().await;
+    h.conversation.set_current_speaker(Some(reading("Sam")));
+    h.server
+        .emit(json!({ "type": "session.input_transcript.delta", "delta": " Who am I?", "start_ms": 0, "end_ms": 200 }));
+    call(&h.server, "d1", "call_a");
+    h.handled(3).await;
+    h.conversation.set_current_speaker(Some(reading("Ana")));
+    h.server
+        .emit(json!({ "type": "session.output_transcript.delta", "delta": " You are", "start_ms": 900, "end_ms": 1100 }));
+    h.handled(4).await;
+    assert_eq!(h.conversation.answering_speaker(), Some(reading("Sam")));
+}
+
+#[tokio::test]
+async fn ends_a_running_call_before_asking_for_the_summary() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let h = harness_with(Some(release.clone())).await;
+    call(&h.server, "d1", "call_a");
+    h.handled(2).await;
+    eventually("the call to run", || h.calls.lock().len() == 1).await;
+    let ending = {
+        let conversation = h.conversation.clone();
+        tokio::spawn(async move {
+            conversation
+                .stop_with_text(StopWithTextRequest {
+                    instructions: "Summarize the call.".into(),
+                    deadline_ms: 5_000,
+                    ..StopWithTextRequest::default()
+                })
+                .await
+        })
+    };
+    eventually("the request", || !h.of_type("response.create").is_empty()).await;
+    assert_eq!(
+        h.of_type("response.item.create")[0]["item"],
+        json!({ "type": "function_call_output", "call_id": "call_a", "output": CALL_ENDED })
+    );
+    assert_eq!(
+        h.of_type("session.update")[0]["session"]["delegation"]["responses"]["tools"],
+        json!([])
+    );
+    // The tool finishing late sends nothing.
+    release.notify_one();
+    let event_id = h.of_type("response.create")[0]["event_id"].clone();
+    h.server.emit(json!({
+        "type": "session.delegation.created",
+        "client_event_id": event_id,
+        "delegation": { "id": "d-text", "type": "delegation", "target": "responses" },
+    }));
+    h.server.emit(json!({
+        "type": "response.event",
+        "delegation_id": "d-text",
+        "event": { "type": "response.output_item.done", "item": { "type": "message", "content": [{ "type": "output_text", "text": "We checked the time." }] } },
+    }));
+    complete(&h.server, "d-text");
+    assert_eq!(
+        ending.await.unwrap().as_deref(),
+        Some("We checked the time.")
+    );
+    assert_eq!(h.of_type("response.item.create").len(), 2);
 }

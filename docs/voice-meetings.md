@@ -397,7 +397,7 @@ variable empty sends no level at all and takes whatever the API defaults to.
 
 Realtime audio is billed per audio token, in both directions, and a meeting bot
 hears everything — a quiet hour still costs. Expect roughly **$0.10–0.30 per
-minute** with the default `gpt-realtime-2.1`. Two levers:
+minute** with the default `gpt-realtime-2.1`. Three levers:
 
 - `OPENAI_REALTIME_MODEL=gpt-realtime-mini` is materially cheaper.
 - `REALTIME_PROVIDER=openai-live` bills the voice per minute of the call instead of

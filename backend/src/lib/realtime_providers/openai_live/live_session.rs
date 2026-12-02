@@ -23,6 +23,7 @@ use bytes::Bytes;
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::AbortHandle;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -53,6 +54,9 @@ const CLOSE_TIMEOUT_MS: u64 = 5_000;
 /// active (https://developers.openai.com/api/docs/pricing). models.dev lists no price for
 /// it, and the catalog prices tokens only.
 const VOICE_USD_PER_MINUTE: f64 = 0.05;
+
+/// The size of each `session.input_audio.append` a replay sends: 100 ms at 24 kHz.
+const REPLAY_CHUNK_BYTES: usize = 4_800;
 
 /// The event id prefix of a text request's `response.create`.
 const TEXT_REQUEST_PREFIX: &str = "prism-text-";
@@ -124,6 +128,8 @@ struct TextRequest {
 
 struct SessionState {
     outbound: Option<mpsc::UnboundedSender<Message>>,
+    /// Aborted when the server leaves a close unanswered.
+    reader: Option<AbortHandle>,
     open: bool,
     closed: bool,
     /// Settled by `session.started`, or by an error or close that comes first.
@@ -200,6 +206,7 @@ impl LiveSession {
             listeners: RwLock::new(Vec::new()),
             state: Mutex::new(SessionState {
                 outbound: None,
+                reader: None,
                 open: false,
                 closed: false,
                 started: None,
@@ -286,6 +293,7 @@ impl LiveSession {
         {
             let mut state = self.state.lock();
             state.outbound = Some(running.outbound);
+            state.reader = Some(running.reader);
             state.open = true;
             state.started = Some(started_tx);
             state.send(self.start_frame(&state.tools));
@@ -313,10 +321,10 @@ impl LiveSession {
         let mut session = Map::new();
         session.insert(
             "model".into(),
-            Value::from(CONFIG.openai_realtime_model.clone()),
+            Value::from(CONFIG.openai_live_model.clone()),
         );
-        let instructions = voice_instructions(&self.options.instructions);
-        if instructions.len() < self.options.instructions.len() {
+        let (instructions, cut) = voice_instructions(&self.options.instructions);
+        if cut {
             log_warn!(
                 json!({ "bytes": self.options.instructions.len() }),
                 "[Meeting] The agent's instructions are too long for the Live voice; it gets their start and end"
@@ -461,7 +469,7 @@ impl LiveSession {
         if unrecorded > 0 {
             record_realtime_seconds(
                 &self.options.spend,
-                &CONFIG.openai_realtime_model,
+                &CONFIG.openai_live_model,
                 unrecorded,
                 VOICE_USD_PER_MINUTE,
             );
@@ -606,14 +614,27 @@ impl LiveSession {
     }
 
     /// Add a user message to the backend's input. Held while a function call waits for
-    /// its output, and handed over right after the outputs.
-    pub fn send_backend_message(&self, content: Vec<Value>) {
+    /// its output, and handed over right after the outputs, before the response continues.
+    /// Answers whether it was sent now.
+    pub fn send_backend_message(&self, content: Vec<Value>) -> bool {
         let item = json!({ "type": "message", "role": "user", "content": content });
         let mut state = self.state.lock();
-        if state.call_delegations.is_empty() {
-            state.send(json!({ "type": "response.item.create", "item": item }));
-        } else {
+        if !state.call_delegations.is_empty() {
             state.held_items.push(item);
+            return false;
+        }
+        state.send(json!({ "type": "response.item.create", "item": item }));
+        true
+    }
+
+    /// Play recorded audio to the voice model, which hears it as if it were said now.
+    pub fn replay_audio(&self, pcm24k: &[u8]) {
+        let state = self.state.lock();
+        for chunk in pcm24k.chunks(REPLAY_CHUNK_BYTES) {
+            state.send(json!({
+                "type": "session.input_audio.append",
+                "audio": base64::engine::general_purpose::STANDARD.encode(chunk),
+            }));
         }
     }
 
@@ -639,15 +660,40 @@ impl LiveSession {
         state.continue_when_answered(&delegation_id);
     }
 
-    /// Ask the backend one text question about the call. `None` when the session is closed
-    /// or the answer does not arrive by the deadline.
-    pub async fn request_text(&self, instructions: &str, deadline_ms: u64) -> Option<String> {
+    /// Ask the backend one last text question about the call. `None` when the session is
+    /// closed or the answer does not arrive by the deadline.
+    ///
+    /// Each call still running gets `unanswered` as its output and the held items follow,
+    /// since the question cannot sit between a call and its output. The backend then loses
+    /// its tools, so the answer is text: `response.create` takes no per-response settings.
+    pub async fn request_text(
+        &self,
+        instructions: &str,
+        unanswered: &str,
+        deadline_ms: u64,
+    ) -> Option<String> {
         let (settle, answer) = oneshot::channel();
         {
             let mut state = self.state.lock();
             if !state.open || state.closed {
                 return None;
             }
+            let pending: Vec<String> = state.call_delegations.drain().map(|(id, _)| id).collect();
+            for call_id in pending {
+                state.send(json!({
+                    "type": "response.item.create",
+                    "item": { "type": "function_call_output", "call_id": call_id, "output": unanswered },
+                }));
+            }
+            state.delegations.clear();
+            for item in std::mem::take(&mut state.held_items) {
+                state.send(json!({ "type": "response.item.create", "item": item }));
+            }
+            state.send(json!({
+                "type": "session.update",
+                "session": { "delegation": { "type": "responses", "responses": { "tools": [] } } },
+            }));
+            state.tools.clear();
             let event_id = state.next_event_id(TEXT_REQUEST_PREFIX);
             state.send(json!({
                 "type": "response.item.create",
@@ -695,12 +741,25 @@ impl LiveSession {
             return;
         };
         tokio::spawn(async move {
-            let deadline = tokio::time::Instant::now() + Duration::from_millis(CLOSE_TIMEOUT_MS);
-            while session.is_open() && tokio::time::Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
+            session.wait_closed(CLOSE_TIMEOUT_MS).await;
             session.drop_socket();
+            // A server that never answers the WebSocket close is dropped too, and the close
+            // is reported then, as `RealtimeSession::close` does.
+            session.wait_closed(CLOSE_TIMEOUT_MS).await;
+            let Some(reader) = session.state.lock().reader.take() else {
+                return;
+            };
+            reader.abort();
+            session.socket_closed(1006, String::new());
         });
+    }
+
+    /// Wait up to `ms` for the socket to close.
+    async fn wait_closed(&self, ms: u64) {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
+        while self.is_open() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     fn drop_socket(&self) {
@@ -719,6 +778,7 @@ impl LiveSession {
             state.closed = true;
             state.open = false;
             state.outbound = None;
+            state.reader = None;
             if let Some(started) = state.started.take() {
                 let _ = started.send(Err(format!("the socket closed (code {code})")));
             }
@@ -745,16 +805,17 @@ impl LiveSession {
     }
 }
 
-/// The voice model's instructions: the agent's, then `DELEGATION_RULE`. Over the budget,
-/// the middle is cut on whole lines, keeping the start, where the agent's identity is, and
-/// the end, where the call's own instructions are. The backend always has the whole text.
-fn voice_instructions(instructions: &str) -> String {
+/// The voice model's instructions: the agent's, then `DELEGATION_RULE`, and whether they
+/// were cut. Over the budget, the middle is cut on whole lines, keeping the start, where
+/// the agent's identity is, and the end, where the call's own instructions are. The
+/// backend always has the whole text.
+fn voice_instructions(instructions: &str) -> (String, bool) {
     let budget = VOICE_INSTRUCTIONS_MAX_BYTES
         - DELEGATION_RULE.len()
         - VOICE_INSTRUCTIONS_CUT.len()
         - "\n\n\n\n".len();
     if instructions.len() <= budget {
-        return format!("{instructions}\n\n{DELEGATION_RULE}");
+        return (format!("{instructions}\n\n{DELEGATION_RULE}"), false);
     }
     // Newline offsets are always character boundaries.
     let bytes = instructions.as_bytes();
@@ -767,11 +828,12 @@ fn voice_instructions(instructions: &str) -> String {
         .iter()
         .position(|&b| b == b'\n')
         .map_or(bytes.len(), |at| tail_from + at + 1);
-    format!(
+    let cut = format!(
         "{}\n{VOICE_INSTRUCTIONS_CUT}\n{}\n\n{DELEGATION_RULE}",
         &instructions[..head_end],
         &instructions[tail_start..]
-    )
+    );
+    (cut, true)
 }
 
 fn tools_config(tools: &[RealtimeFunctionTool]) -> Value {
