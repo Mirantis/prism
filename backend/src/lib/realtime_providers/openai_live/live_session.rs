@@ -1,0 +1,798 @@
+//! The OpenAI Live API session (`/v1/live/sessions`): a full-duplex voice model that
+//! decides its own turns.
+//!
+//! The voice model hears the call and speaks. It hands each request that needs reasoning
+//! or a tool to a Responses backend model (`delegation.responses`), whose function calls
+//! come back here to run as the agent's real tools. Wire protocol notes:
+//! - `session.start` is the first frame and `session.started` its answer. The model is
+//!   named there, not in the URL.
+//! - Output audio streams in real time, silence included, and the model stops speaking
+//!   by itself when someone talks over it, so there is no response to cancel or truncate.
+//! - Context reaches the voice model as `session.thinking.append` (known, not said) and
+//!   `session.instructions.append` (acted on now). Items and images reach the backend as
+//!   `response.item.create`, and `response.create` starts or continues a backend response.
+//! - The voice is billed per second, reported in `session.usage.updated`; the backend's
+//!   tokens arrive with each forwarded `response.completed`.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use base64::Engine;
+use bytes::Bytes;
+use parking_lot::{Mutex, RwLock};
+use serde_json::{Map, Value, json};
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+use crate::config::CONFIG;
+use crate::lib::log_redaction::err_json;
+use crate::lib::realtime_providers::openai_realtime::openai_endpoint::{
+    RealtimeEndpoint, SocketRead, build_realtime_socket_options, connect_realtime_socket,
+    handshake_status, resolve_live_endpoint, run_realtime_socket, url_host,
+};
+use crate::lib::realtime_providers::openai_realtime::realtime_session::RealtimeFunctionCall;
+use crate::lib::realtime_providers::voice_session::RealtimeFunctionTool;
+use crate::services::meeting::realtime_usage::{
+    RealtimeSpend, record_realtime_seconds, record_realtime_usage,
+};
+use crate::services::meeting::resampler::REALTIME_SAMPLE_RATE;
+use crate::support::js::decode_base64_lenient;
+use crate::{log_error, log_info, log_warn};
+
+/// How long the server has to answer `session.start`.
+const START_TIMEOUT_MS: u64 = 10_000;
+
+/// How long a close we asked for may wait for `session.closed` before the socket is
+/// dropped anyway.
+const CLOSE_TIMEOUT_MS: u64 = 5_000;
+
+/// What OpenAI charges for a minute of a GPT-Live WebSocket session, which is always
+/// active (https://developers.openai.com/api/docs/pricing). models.dev lists no price for
+/// it, and the catalog prices tokens only.
+const VOICE_USD_PER_MINUTE: f64 = 0.05;
+
+/// The event id prefix of a text request's `response.create`.
+const TEXT_REQUEST_PREFIX: &str = "prism-text-";
+
+/// Appended to the voice model's instructions. The agent's tools are declared to the
+/// backend alone, and a voice model left to judge for itself answered "I'll remember
+/// that" without handing the request over.
+const DELEGATION_RULE: &str = "You act through your backend, which holds every tool named above. Hand it any request that needs a tool — remembering something, running a command, looking something up, changing a setting — instead of answering it yourself. Never say you have done something until the backend has done it.";
+
+/// The longest the voice model's instructions may be, in bytes. The Live API refuses more
+/// than 16,384 tokens and fails the session; three bytes a token keeps the estimate under it.
+const VOICE_INSTRUCTIONS_MAX_BYTES: usize = 16_384 * 3;
+
+/// Stands where instructions over the budget are cut.
+const VOICE_INSTRUCTIONS_CUT: &str =
+    "[Part of your instructions is left out here. Your backend holds them in full.]";
+
+#[derive(Debug, Clone)]
+pub struct LiveSessionOptions {
+    /// The agent's system prompt, for the voice model and its backend alike.
+    pub instructions: String,
+    pub tools: Vec<RealtimeFunctionTool>,
+    pub voice: Option<String>,
+    /// Sent in `session.start` as the session's first user message.
+    pub opening_context: Option<String>,
+    /// Injected in tests so they can point at a local mock server.
+    pub endpoint_override: Option<RealtimeEndpoint>,
+    pub spend: RealtimeSpend,
+}
+
+#[derive(Debug, Clone)]
+pub enum LiveSessionEvent {
+    /// Model speech, pcm16 mono at 24 kHz.
+    Audio(Bytes),
+    /// A piece of what the call said, as the model heard it.
+    Heard(String),
+    /// A piece of what the agent said.
+    Said(String),
+    FunctionCall(RealtimeFunctionCall),
+    /// A backend response ended with nothing left to run.
+    ResponseDone,
+    /// A protocol-level error from the API; the session stays open.
+    ApiError {
+        message: String,
+    },
+    Closed {
+        reason: String,
+    },
+}
+
+pub type LiveSessionListener = Arc<dyn Fn(&LiveSessionEvent) + Send + Sync>;
+
+/// One backend response's function calls.
+#[derive(Default)]
+struct Delegation {
+    /// Calls without an output yet.
+    pending: HashSet<String>,
+    /// The response completed and waits for its outputs.
+    completed: bool,
+}
+
+/// A text answer `request_text` waits for.
+struct TextRequest {
+    event_id: String,
+    delegation_id: Option<String>,
+    text: String,
+    settle: oneshot::Sender<Option<String>>,
+}
+
+struct SessionState {
+    outbound: Option<mpsc::UnboundedSender<Message>>,
+    open: bool,
+    closed: bool,
+    /// Settled by `session.started`, or by an error or close that comes first.
+    started: Option<oneshot::Sender<Result<(), String>>>,
+    delegations: HashMap<String, Delegation>,
+    /// The delegation each pending call belongs to.
+    call_delegations: HashMap<String, String>,
+    /// Backend items held until the open function calls have their outputs, since an
+    /// item between a call and its output breaks the backend's input.
+    held_items: Vec<Value>,
+    text_request: Option<TextRequest>,
+    counter: u64,
+    tools: Vec<RealtimeFunctionTool>,
+    /// The session's billed seconds so far.
+    seconds: i64,
+    #[cfg(test)]
+    frames_sent: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    frames_handled: std::sync::atomic::AtomicUsize,
+}
+
+impl SessionState {
+    fn send(&self, payload: Value) {
+        if !self.open || self.closed {
+            return;
+        }
+        let Some(outbound) = &self.outbound else {
+            return;
+        };
+        if outbound.send(Message::text(payload.to_string())).is_ok() {
+            #[cfg(test)]
+            self.frames_sent
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn next_event_id(&mut self, prefix: &str) -> String {
+        self.counter += 1;
+        format!("{prefix}{}", self.counter)
+    }
+
+    /// Continue the backend response that waits on `delegation_id` once every call it made
+    /// has its output, handing over the items held until then.
+    fn continue_when_answered(&mut self, delegation_id: &str) {
+        let answered = self
+            .delegations
+            .get(delegation_id)
+            .is_some_and(|d| d.completed && d.pending.is_empty());
+        if !answered {
+            return;
+        }
+        self.delegations.remove(delegation_id);
+        if self.call_delegations.is_empty() {
+            for item in std::mem::take(&mut self.held_items) {
+                self.send(json!({ "type": "response.item.create", "item": item }));
+            }
+        }
+        self.send(json!({ "type": "response.create" }));
+    }
+}
+
+pub struct LiveSession {
+    options: LiveSessionOptions,
+    listeners: RwLock<Vec<LiveSessionListener>>,
+    state: Mutex<SessionState>,
+    this: Weak<LiveSession>,
+}
+
+impl LiveSession {
+    pub fn new(options: LiveSessionOptions) -> Arc<Self> {
+        let tools = options.tools.clone();
+        Arc::new_cyclic(|this| Self {
+            options,
+            listeners: RwLock::new(Vec::new()),
+            state: Mutex::new(SessionState {
+                outbound: None,
+                open: false,
+                closed: false,
+                started: None,
+                delegations: HashMap::new(),
+                call_delegations: HashMap::new(),
+                held_items: Vec::new(),
+                text_request: None,
+                counter: 0,
+                tools,
+                seconds: 0,
+                #[cfg(test)]
+                frames_sent: Default::default(),
+                #[cfg(test)]
+                frames_handled: Default::default(),
+            }),
+            this: this.clone(),
+        })
+    }
+
+    pub fn on(&self, listener: LiveSessionListener) {
+        self.listeners.write().push(listener);
+    }
+
+    fn emit_event(&self, event: LiveSessionEvent) {
+        let listeners = self.listeners.read().clone();
+        for listener in listeners {
+            listener(&event);
+        }
+    }
+
+    /// Open the socket and start the session. Resolves once the server started it.
+    pub async fn connect(self: &Arc<Self>) -> anyhow::Result<()> {
+        let endpoint = match &self.options.endpoint_override {
+            Some(endpoint) => endpoint.clone(),
+            None => resolve_live_endpoint()?,
+        };
+        let socket_options = build_realtime_socket_options(&endpoint);
+        let socket = match connect_realtime_socket(&endpoint.url, &socket_options).await {
+            Ok(socket) => socket,
+            Err(err) => {
+                let message = err.to_string();
+                let host = url::Url::parse(&endpoint.url)
+                    .map(|url| url_host(&url))
+                    .unwrap_or_default();
+                log_warn!(
+                    json!({
+                        "host": host,
+                        "source": CONFIG.realtime_source.as_str(),
+                        "status": handshake_status(&message),
+                    }),
+                    "[Meeting] Live handshake failed"
+                );
+                anyhow::bail!("Live connection failed: {message}");
+            }
+        };
+
+        let read_weak = Arc::downgrade(self);
+        let end_weak = Arc::downgrade(self);
+        let running = run_realtime_socket(
+            socket,
+            move |read| {
+                let Some(session) = read_weak.upgrade() else {
+                    return false;
+                };
+                match read {
+                    SocketRead::Text(text) => session.handle_message(text),
+                    SocketRead::Failed(err) => {
+                        log_error!(
+                            json!({ "err": err_json(&err) }),
+                            "[Meeting] Live socket error"
+                        );
+                    }
+                }
+                true
+            },
+            move |code, reason| {
+                if let Some(session) = end_weak.upgrade() {
+                    session.socket_closed(code, reason);
+                }
+            },
+        );
+
+        let (started_tx, started_rx) = oneshot::channel();
+        {
+            let mut state = self.state.lock();
+            state.outbound = Some(running.outbound);
+            state.open = true;
+            state.started = Some(started_tx);
+            state.send(self.start_frame(&state.tools));
+        }
+        let _ = running.go.send(());
+
+        let outcome =
+            tokio::time::timeout(Duration::from_millis(START_TIMEOUT_MS), started_rx).await;
+        let failure = match outcome {
+            Ok(Ok(Ok(()))) => return Ok(()),
+            Ok(Ok(Err(message))) => message,
+            Ok(Err(_)) => "the session closed before it started".to_string(),
+            Err(_) => "the session did not start in time".to_string(),
+        };
+        self.close();
+        anyhow::bail!("Live session failed to start: {failure}")
+    }
+
+    /// The `session.start` frame: the voice model, its backend and the agent's tools.
+    fn start_frame(&self, tools: &[RealtimeFunctionTool]) -> Value {
+        let mut output = Map::new();
+        if let Some(voice) = self.options.voice.as_deref().filter(|v| !v.is_empty()) {
+            output.insert("voice".into(), Value::from(voice));
+        }
+        let mut session = Map::new();
+        session.insert(
+            "model".into(),
+            Value::from(CONFIG.openai_realtime_model.clone()),
+        );
+        let instructions = voice_instructions(&self.options.instructions);
+        if instructions.len() < self.options.instructions.len() {
+            log_warn!(
+                json!({ "bytes": self.options.instructions.len() }),
+                "[Meeting] The agent's instructions are too long for the Live voice; it gets their start and end"
+            );
+        }
+        session.insert("instructions".into(), Value::from(instructions));
+        session.insert(
+            "audio".into(),
+            json!({
+                "format": { "type": "audio/pcm", "rate": REALTIME_SAMPLE_RATE },
+                "output": Value::Object(output),
+            }),
+        );
+        session.insert(
+            "delegation".into(),
+            json!({ "type": "responses", "responses": self.backend_config(tools) }),
+        );
+        if let Some(opening) = self
+            .options
+            .opening_context
+            .as_deref()
+            .filter(|o| !o.is_empty())
+        {
+            session.insert(
+                "input".into(),
+                json!([{ "role": "user", "content": [{ "type": "input_text", "text": opening }] }]),
+            );
+        }
+        json!({ "type": "session.start", "session": Value::Object(session) })
+    }
+
+    /// `delegation.responses`: the backend model, the agent's instructions and tools, and
+    /// the deployment's reasoning effort.
+    fn backend_config(&self, tools: &[RealtimeFunctionTool]) -> Value {
+        let mut responses = Map::new();
+        responses.insert(
+            "model".into(),
+            Value::from(CONFIG.openai_live_backend_model.clone()),
+        );
+        responses.insert(
+            "instructions".into(),
+            Value::from(self.options.instructions.clone()),
+        );
+        responses.insert("tools".into(), tools_config(tools));
+        if let Some(effort) = CONFIG.openai_realtime_reasoning_effort {
+            responses.insert("reasoning".into(), json!({ "effort": effort.as_str() }));
+        }
+        Value::Object(responses)
+    }
+
+    /// Replace the tools the backend can call, mid-call.
+    pub fn set_tools(&self, tools: Vec<RealtimeFunctionTool>) {
+        let mut state = self.state.lock();
+        state.send(json!({
+            "type": "session.update",
+            "session": {
+                "delegation": { "type": "responses", "responses": { "tools": tools_config(&tools) } },
+            },
+        }));
+        state.tools = tools;
+    }
+
+    fn handle_message(&self, data: &str) {
+        let Ok(event) = serde_json::from_str::<Value>(data) else {
+            log_warn!("[Meeting] Live sent a frame that is not JSON");
+            return;
+        };
+        let events = self.apply_event(&event);
+        for event in events {
+            self.emit_event(event);
+        }
+        #[cfg(test)]
+        self.state
+            .lock()
+            .frames_handled
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn apply_event(&self, event: &Value) -> Vec<LiveSessionEvent> {
+        let kind = str_field(event, "type").unwrap_or_default();
+        match kind {
+            "session.output_audio.delta" => str_field(event, "delta")
+                .map(|delta| {
+                    vec![LiveSessionEvent::Audio(Bytes::from(decode_base64_lenient(
+                        delta,
+                    )))]
+                })
+                .unwrap_or_default(),
+            "session.input_transcript.delta" => str_field(event, "delta")
+                .map(|delta| vec![LiveSessionEvent::Heard(delta.to_string())])
+                .unwrap_or_default(),
+            "session.output_transcript.delta" => str_field(event, "delta")
+                .map(|delta| vec![LiveSessionEvent::Said(delta.to_string())])
+                .unwrap_or_default(),
+            "session.started" => {
+                if let Some(started) = self.state.lock().started.take() {
+                    let _ = started.send(Ok(()));
+                }
+                Vec::new()
+            }
+            "session.delegation.created" => {
+                self.note_delegation(event);
+                Vec::new()
+            }
+            "response.event" => self.apply_response_event(event),
+            "session.usage.updated" => {
+                self.record_seconds(event);
+                Vec::new()
+            }
+            "session.closed" => {
+                self.record_seconds(event);
+                self.drop_socket();
+                Vec::new()
+            }
+            "error" => {
+                let message = event
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown error")
+                    .to_string();
+                if let Some(started) = self.state.lock().started.take() {
+                    let _ = started.send(Err(message.clone()));
+                }
+                vec![LiveSessionEvent::ApiError { message }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Record the seconds billed since the last report. The server reports the session's
+    /// total, so a crash loses at most the seconds since the last report.
+    fn record_seconds(&self, event: &Value) {
+        let Some(total) = event.pointer("/usage/seconds").and_then(Value::as_i64) else {
+            return;
+        };
+        let unrecorded = {
+            let mut state = self.state.lock();
+            let unrecorded = total - state.seconds;
+            state.seconds = state.seconds.max(total);
+            unrecorded
+        };
+        if unrecorded > 0 {
+            record_realtime_seconds(
+                &self.options.spend,
+                &CONFIG.openai_realtime_model,
+                unrecorded,
+                VOICE_USD_PER_MINUTE,
+            );
+        }
+    }
+
+    /// Tie a text request to the delegation its `response.create` opened.
+    fn note_delegation(&self, event: &Value) {
+        let (Some(client_event_id), Some(delegation_id)) = (
+            str_field(event, "client_event_id"),
+            event.pointer("/delegation/id").and_then(Value::as_str),
+        ) else {
+            return;
+        };
+        let mut state = self.state.lock();
+        if let Some(request) = state
+            .text_request
+            .as_mut()
+            .filter(|r| r.event_id == client_event_id)
+        {
+            request.delegation_id = Some(delegation_id.to_string());
+        }
+    }
+
+    fn apply_response_event(&self, event: &Value) -> Vec<LiveSessionEvent> {
+        let delegation_id = str_field(event, "delegation_id")
+            .unwrap_or_default()
+            .to_string();
+        let Some(inner) = event.get("event") else {
+            return Vec::new();
+        };
+        match str_field(inner, "type").unwrap_or_default() {
+            "response.output_item.done" => {
+                let item = inner.get("item").unwrap_or(&Value::Null);
+                match str_field(item, "type").unwrap_or_default() {
+                    "function_call" => self.note_function_call(&delegation_id, item),
+                    "message" => {
+                        self.note_message(&delegation_id, item);
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            "response.completed" | "response.failed" | "response.incomplete" => {
+                record_realtime_usage(
+                    &self.options.spend,
+                    &CONFIG.openai_live_backend_model,
+                    inner.pointer("/response/usage"),
+                );
+                self.response_ended(&delegation_id)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn note_function_call(&self, delegation_id: &str, item: &Value) -> Vec<LiveSessionEvent> {
+        let Some(call_id) = str_field(item, "call_id") else {
+            return Vec::new();
+        };
+        let mut state = self.state.lock();
+        state
+            .delegations
+            .entry(delegation_id.to_string())
+            .or_default()
+            .pending
+            .insert(call_id.to_string());
+        state
+            .call_delegations
+            .insert(call_id.to_string(), delegation_id.to_string());
+        vec![LiveSessionEvent::FunctionCall(RealtimeFunctionCall {
+            call_id: call_id.to_string(),
+            name: str_field(item, "name").unwrap_or_default().to_string(),
+            arguments_json: str_field(item, "arguments").unwrap_or_default().to_string(),
+        })]
+    }
+
+    fn note_message(&self, delegation_id: &str, item: &Value) {
+        let mut state = self.state.lock();
+        let Some(request) = state
+            .text_request
+            .as_mut()
+            .filter(|r| r.delegation_id.as_deref() == Some(delegation_id))
+        else {
+            return;
+        };
+        for part in item
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(text) = str_field(part, "text") {
+                request.text.push_str(text);
+            }
+        }
+    }
+
+    fn response_ended(&self, delegation_id: &str) -> Vec<LiveSessionEvent> {
+        let mut state = self.state.lock();
+        if state
+            .text_request
+            .as_ref()
+            .is_some_and(|r| r.delegation_id.as_deref() == Some(delegation_id))
+            && let Some(request) = state.text_request.take()
+        {
+            let _ = request.settle.send(Some(request.text));
+        }
+        let Some(delegation) = state.delegations.get_mut(delegation_id) else {
+            return vec![LiveSessionEvent::ResponseDone];
+        };
+        delegation.completed = true;
+        state.continue_when_answered(delegation_id);
+        Vec::new()
+    }
+
+    pub fn send_audio(&self, pcm24k: &[u8]) {
+        if pcm24k.is_empty() {
+            return;
+        }
+        self.state.lock().send(json!({
+            "type": "session.input_audio.append",
+            "audio": base64::engine::general_purpose::STANDARD.encode(pcm24k),
+        }));
+    }
+
+    /// Something the voice model knows from now on, without saying it.
+    pub fn send_context(&self, text: &str) {
+        self.append("session.thinking.append", text);
+    }
+
+    /// Something the voice model acts on now; it can cut the current speech short.
+    pub fn send_instruction(&self, text: &str) {
+        self.append("session.instructions.append", text);
+    }
+
+    fn append(&self, kind: &str, text: &str) {
+        self.state.lock().send(json!({
+            "type": kind,
+            "delegation_id": Value::Null,
+            "content": text,
+        }));
+    }
+
+    /// Add a user message to the backend's input. Held while a function call waits for
+    /// its output, and handed over right after the outputs.
+    pub fn send_backend_message(&self, content: Vec<Value>) {
+        let item = json!({ "type": "message", "role": "user", "content": content });
+        let mut state = self.state.lock();
+        if state.call_delegations.is_empty() {
+            state.send(json!({ "type": "response.item.create", "item": item }));
+        } else {
+            state.held_items.push(item);
+        }
+    }
+
+    /// Start a backend response on what it has been given.
+    pub fn request_response(&self) {
+        self.state.lock().send(json!({ "type": "response.create" }));
+    }
+
+    /// Hand a function call's output back; the backend continues once its response's
+    /// calls all have one.
+    pub fn send_function_output(&self, call_id: &str, output: &str) {
+        let mut state = self.state.lock();
+        let Some(delegation_id) = state.call_delegations.remove(call_id) else {
+            return;
+        };
+        state.send(json!({
+            "type": "response.item.create",
+            "item": { "type": "function_call_output", "call_id": call_id, "output": output },
+        }));
+        if let Some(delegation) = state.delegations.get_mut(&delegation_id) {
+            delegation.pending.remove(call_id);
+        }
+        state.continue_when_answered(&delegation_id);
+    }
+
+    /// Ask the backend one text question about the call. `None` when the session is closed
+    /// or the answer does not arrive by the deadline.
+    pub async fn request_text(&self, instructions: &str, deadline_ms: u64) -> Option<String> {
+        let (settle, answer) = oneshot::channel();
+        {
+            let mut state = self.state.lock();
+            if !state.open || state.closed {
+                return None;
+            }
+            let event_id = state.next_event_id(TEXT_REQUEST_PREFIX);
+            state.send(json!({
+                "type": "response.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": instructions }],
+                },
+            }));
+            state.send(json!({ "type": "response.create", "event_id": event_id }));
+            state.text_request = Some(TextRequest {
+                event_id,
+                delegation_id: None,
+                text: String::new(),
+                settle,
+            });
+        }
+        let answer = tokio::time::timeout(Duration::from_millis(deadline_ms), answer).await;
+        self.state.lock().text_request = None;
+        answer.ok().and_then(Result::ok).flatten()
+    }
+
+    /// The seconds the voice model has been billed for so far.
+    pub fn seconds(&self) -> i64 {
+        self.state.lock().seconds
+    }
+
+    pub fn is_open(&self) -> bool {
+        let state = self.state.lock();
+        state.open && !state.closed
+    }
+
+    /// End the session: ask the server to close it, and drop the socket once it has or the
+    /// wait runs out. The session stays alive until then, so the close and the billed
+    /// seconds are read even when its owner lets go at once.
+    pub fn close(&self) {
+        {
+            let state = self.state.lock();
+            if !state.open || state.closed {
+                return;
+            }
+            state.send(json!({ "type": "session.close" }));
+        }
+        let Some(session) = self.this.upgrade() else {
+            return;
+        };
+        tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(CLOSE_TIMEOUT_MS);
+            while session.is_open() && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            session.drop_socket();
+        });
+    }
+
+    fn drop_socket(&self) {
+        let state = self.state.lock();
+        if let Some(outbound) = &state.outbound {
+            let _ = outbound.send(Message::Close(Some(CloseFrame {
+                code: CloseCode::Normal,
+                reason: "session ended".into(),
+            })));
+        }
+    }
+
+    fn socket_closed(&self, code: u16, reason: String) {
+        let seconds = {
+            let mut state = self.state.lock();
+            state.closed = true;
+            state.open = false;
+            state.outbound = None;
+            if let Some(started) = state.started.take() {
+                let _ = started.send(Err(format!("the socket closed (code {code})")));
+            }
+            state.text_request = None;
+            state.seconds
+        };
+        log_info!("[Meeting] Live session closed after {}s of voice", seconds);
+        let reason = if reason.is_empty() {
+            format!("code {code}")
+        } else {
+            reason
+        };
+        self.emit_event(LiveSessionEvent::Closed { reason });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_counts(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering;
+        let state = self.state.lock();
+        (
+            state.frames_sent.load(Ordering::SeqCst),
+            state.frames_handled.load(Ordering::SeqCst),
+        )
+    }
+}
+
+/// The voice model's instructions: the agent's, then `DELEGATION_RULE`. Over the budget,
+/// the middle is cut on whole lines, keeping the start, where the agent's identity is, and
+/// the end, where the call's own instructions are. The backend always has the whole text.
+fn voice_instructions(instructions: &str) -> String {
+    let budget = VOICE_INSTRUCTIONS_MAX_BYTES
+        - DELEGATION_RULE.len()
+        - VOICE_INSTRUCTIONS_CUT.len()
+        - "\n\n\n\n".len();
+    if instructions.len() <= budget {
+        return format!("{instructions}\n\n{DELEGATION_RULE}");
+    }
+    // Newline offsets are always character boundaries.
+    let bytes = instructions.as_bytes();
+    let head_end = bytes[..budget / 3]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .unwrap_or(0);
+    let tail_from = bytes.len() - (budget - head_end);
+    let tail_start = bytes[tail_from..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(bytes.len(), |at| tail_from + at + 1);
+    format!(
+        "{}\n{VOICE_INSTRUCTIONS_CUT}\n{}\n\n{DELEGATION_RULE}",
+        &instructions[..head_end],
+        &instructions[tail_start..]
+    )
+}
+
+fn tools_config(tools: &[RealtimeFunctionTool]) -> Value {
+    Value::Array(
+        tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

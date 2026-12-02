@@ -78,6 +78,9 @@ part of reaches it without the name being repeated. Expect two things: the agent
 stays quiet for long stretches, which is it working, and each answer starts about
 a second later than in a conversation.
 
+With `REALTIME_PROVIDER=openai-live`, the GPT-Live model decides for itself when to
+speak, in a conversation and in a room alike.
+
 ## What it can do, and its authority
 
 The agent brings the tools it has in a call: its shell, its memory, its

@@ -8,11 +8,15 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine;
+use futures::{SinkExt, StreamExt};
 use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::AbortHandle;
+use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -22,6 +26,8 @@ use crate::support::js::encode_uri_component;
 use crate::{log_info, log_warn};
 
 const REALTIME_HOST: &str = "wss://api.openai.com/v1/realtime";
+
+const LIVE_HOST: &str = "wss://api.openai.com/v1/live/sessions";
 
 /// The only hosts a plaintext `ws://` override may name.
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
@@ -94,7 +100,8 @@ pub struct RealtimeEndpoint {
 struct EndpointSettings<'a> {
     api_key: Option<&'a str>,
     unavailable_reason: Option<&'a str>,
-    model: &'a str,
+    /// Sent as the `model` query parameter; the Live API takes the model in `session.start`.
+    model: Option<&'a str>,
     url: Option<&'a str>,
     proxy_url: Option<String>,
 }
@@ -108,10 +115,39 @@ pub(super) fn resolve_realtime_endpoint() -> anyhow::Result<RealtimeEndpoint> {
     resolve_endpoint_from(&EndpointSettings {
         api_key: CONFIG.openai_realtime_api_key.as_deref(),
         unavailable_reason: CONFIG.realtime_unavailable_reason.as_deref(),
-        model: &CONFIG.openai_realtime_model,
+        model: Some(&CONFIG.openai_realtime_model),
         url: CONFIG.openai_realtime_url.as_deref(),
         proxy_url: explicit_https_proxy(),
     })
+}
+
+/// Resolve the Live API endpoint (`/v1/live/sessions`) beside the Realtime one, on the
+/// same host and credential, or fail when no key is configured.
+pub(crate) fn resolve_live_endpoint() -> anyhow::Result<RealtimeEndpoint> {
+    let url = live_url_from(CONFIG.openai_realtime_url.as_deref());
+    resolve_endpoint_from(&EndpointSettings {
+        api_key: CONFIG.openai_realtime_api_key.as_deref(),
+        unavailable_reason: CONFIG.realtime_unavailable_reason.as_deref(),
+        model: None,
+        url: Some(&url),
+        proxy_url: explicit_https_proxy(),
+    })
+}
+
+/// The Live URL for a configured Realtime URL: a final `/realtime` path segment becomes
+/// `/live/sessions`, so a managed mount serves both. Any other URL is taken as a Live one.
+fn live_url_from(realtime_url: Option<&str>) -> String {
+    let Some(configured) = realtime_url.filter(|url| !url.is_empty()) else {
+        return LIVE_HOST.to_string();
+    };
+    let Ok(mut url) = url::Url::parse(configured) else {
+        return configured.to_string();
+    };
+    if let Some(base) = url.path().strip_suffix("/realtime") {
+        let path = format!("{base}/live/sessions");
+        url.set_path(&path);
+    }
+    url.to_string()
 }
 
 /// `HTTPS_PROXY`, else `https_proxy`; an empty value counts as unset.
@@ -143,12 +179,14 @@ fn resolve_endpoint_from(settings: &EndpointSettings<'_>) -> anyhow::Result<Real
     let mut target = url::Url::parse(&resolve_realtime_base_from(settings.url)?)?;
     // Appended rather than written through a query builder, which would keep the model
     // name but rewrite a space as `+`, and it holds a query the override already carries.
-    let model_param = format!("model={}", encode_uri_component(settings.model));
-    let query = match target.query().filter(|q| !q.is_empty()) {
-        Some(existing) => format!("{existing}&{model_param}"),
-        None => model_param,
-    };
-    target.set_query(Some(&query));
+    if let Some(model) = settings.model {
+        let model_param = format!("model={}", encode_uri_component(model));
+        let query = match target.query().filter(|q| !q.is_empty()) {
+            Some(existing) => format!("{existing}&{model_param}"),
+            None => model_param,
+        };
+        target.set_query(Some(&query));
+    }
     let url = target.to_string();
 
     // Realtime went GA in August 2025; the `OpenAI-Beta: realtime=v1` header the
@@ -267,6 +305,86 @@ pub async fn connect_realtime_socket(
     result.map_err(|err| anyhow::anyhow!("{}", describe_ws_error(&err)))
 }
 
+/// What the reader of a running socket hands its owner.
+pub(crate) enum SocketRead<'a> {
+    /// A text frame, or a binary one read as UTF-8.
+    Text(&'a str),
+    /// The socket failed after the handshake. The reader ends after it.
+    Failed(anyhow::Error),
+}
+
+/// A socket split into its two tasks. Frames sent on `outbound` are written in order,
+/// and nothing after a `Close`. The reader reads nothing until `go` is sent or dropped,
+/// so the owner can first keep what its callbacks read.
+pub(crate) struct RunningSocket {
+    pub outbound: mpsc::UnboundedSender<Message>,
+    pub reader: AbortHandle,
+    pub go: oneshot::Sender<()>,
+}
+
+/// Run `socket`: the reader hands each frame to `on_read`, which answers `false` once its
+/// owner is gone and so ends the reader quietly. Otherwise the reader ends with
+/// `on_end(code, reason)`, from the close frame, 1005 when it named no code, or 1006 when
+/// the socket went without one.
+pub(crate) fn run_realtime_socket(
+    socket: RealtimeSocket,
+    mut on_read: impl FnMut(SocketRead<'_>) -> bool + Send + 'static,
+    on_end: impl FnOnce(u16, String) + Send + 'static,
+) -> RunningSocket {
+    let (mut sink, mut stream) = socket.split();
+    let (outbound, mut rx) = mpsc::unbounded_channel::<Message>();
+    tokio::spawn(async move {
+        while let Some(message) = rx.recv().await {
+            let closing = matches!(message, Message::Close(_));
+            if sink.send(message).await.is_err() || closing {
+                break;
+            }
+        }
+    });
+
+    let (go, wait) = oneshot::channel::<()>();
+    let reader = tokio::spawn(async move {
+        let _ = wait.await;
+        let mut close: Option<(u16, String)> = None;
+        while let Some(item) = stream.next().await {
+            let read = match item {
+                Ok(Message::Text(text)) => on_read(SocketRead::Text(text.as_str())),
+                Ok(Message::Binary(data)) => {
+                    on_read(SocketRead::Text(&String::from_utf8_lossy(&data)))
+                }
+                Ok(Message::Close(frame)) => {
+                    close = Some(
+                        frame
+                            .map(|f| (u16::from(f.code), f.reason.as_str().to_string()))
+                            .unwrap_or((1005, String::new())),
+                    );
+                    true
+                }
+                Ok(_) => true,
+                Err(tokio_tungstenite::tungstenite::Error::Protocol(
+                    tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+                )) => break,
+                Err(err) => {
+                    if !on_read(SocketRead::Failed(anyhow::Error::new(err))) {
+                        return;
+                    }
+                    break;
+                }
+            };
+            if !read {
+                return;
+            }
+        }
+        let (code, reason) = close.unwrap_or((1006, String::new()));
+        on_end(code, reason);
+    });
+    RunningSocket {
+        outbound,
+        reader: reader.abort_handle(),
+        go,
+    }
+}
+
 /// A handshake failure in the words a WebSocket client uses for it.
 fn describe_ws_error(err: &tokio_tungstenite::tungstenite::Error) -> String {
     use tokio_tungstenite::tungstenite::Error;
@@ -333,10 +451,39 @@ mod tests {
         EndpointSettings {
             api_key,
             unavailable_reason: None,
-            model: "gpt-realtime",
+            model: Some("gpt-realtime"),
             url,
             proxy_url: None,
         }
+    }
+
+    #[test]
+    fn puts_the_live_api_beside_the_configured_realtime_path() {
+        assert_eq!(live_url_from(None), "wss://api.openai.com/v1/live/sessions");
+        assert_eq!(
+            live_url_from(Some(
+                "wss://lens.example/prefix/v1/projects/p/llm/openai/v1/realtime"
+            )),
+            "wss://lens.example/prefix/v1/projects/p/llm/openai/v1/live/sessions"
+        );
+        assert_eq!(
+            live_url_from(Some("wss://voice.internal/v1/realtime?tenant=alpha")),
+            "wss://voice.internal/v1/live/sessions?tenant=alpha"
+        );
+        assert_eq!(
+            live_url_from(Some("ws://127.0.0.1:3103/live")),
+            "ws://127.0.0.1:3103/live"
+        );
+    }
+
+    #[test]
+    fn sends_no_model_parameter_to_the_live_api() {
+        let mut s = settings(Some("wss://api.openai.com/v1/live/sessions"), Some("k"));
+        s.model = None;
+        assert_eq!(
+            resolve_endpoint_from(&s).unwrap().url,
+            "wss://api.openai.com/v1/live/sessions"
+        );
     }
 
     fn resolve(url: Option<&str>) -> anyhow::Result<RealtimeEndpoint> {
@@ -467,7 +614,7 @@ mod tests {
     #[test]
     fn honours_the_configured_model() {
         let mut s = settings(None, Some("k"));
-        s.model = "gpt-realtime-mini";
+        s.model = Some("gpt-realtime-mini");
         assert!(
             resolve_endpoint_from(&s)
                 .unwrap()
@@ -479,7 +626,7 @@ mod tests {
     #[test]
     fn url_encodes_the_model_name() {
         let mut s = settings(None, Some("k"));
-        s.model = "weird/model name";
+        s.model = Some("weird/model name");
         let endpoint = resolve_endpoint_from(&s).unwrap();
         assert!(endpoint.url.contains("model=weird%2Fmodel%20name"));
     }

@@ -152,14 +152,20 @@ impl EmbeddingProviderName {
 pub enum RealtimeProviderName {
     #[serde(rename = "openai-realtime")]
     OpenaiRealtime,
+    #[serde(rename = "openai-live")]
+    OpenaiLive,
 }
 
-pub const REALTIME_PROVIDERS: [RealtimeProviderName; 1] = [RealtimeProviderName::OpenaiRealtime];
+pub const REALTIME_PROVIDERS: [RealtimeProviderName; 2] = [
+    RealtimeProviderName::OpenaiRealtime,
+    RealtimeProviderName::OpenaiLive,
+];
 
 impl RealtimeProviderName {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::OpenaiRealtime => "openai-realtime",
+            Self::OpenaiLive => "openai-live",
         }
     }
 
@@ -786,7 +792,11 @@ pub struct Config {
     /// `openai_realtime_api_key` is set and the container has the browser and
     /// audio toolchain.
     pub openai_api_key: Option<String>,
+    /// The voice model: `gpt-realtime-2.1` by default, `gpt-live-1.1` for `openai-live`.
     pub openai_realtime_model: String,
+    /// OPENAI_LIVE_BACKEND_MODEL, default `gpt-6-sol`: the Responses model an
+    /// `openai-live` session runs the agent's tools and reasoning on.
+    pub openai_live_backend_model: String,
     /// Explicit voice override, else capability-based managed discovery or
     /// direct voice.
     pub openai_realtime_url: Option<String>,
@@ -1385,7 +1395,14 @@ impl Config {
 
         // Pinned to a snapshot rather than the `gpt-realtime` alias, which follows
         // OpenAI's current snapshot and shifts turn-taking under a live deployment.
-        let openai_realtime_model = e.or_default("OPENAI_REALTIME_MODEL", "gpt-realtime-2.1");
+        let openai_realtime_model = e.or_default(
+            "OPENAI_REALTIME_MODEL",
+            match realtime_provider {
+                RealtimeProviderName::OpenaiRealtime => "gpt-realtime-2.1",
+                RealtimeProviderName::OpenaiLive => "gpt-live-1.1",
+            },
+        );
+        let openai_live_backend_model = e.or_default("OPENAI_LIVE_BACKEND_MODEL", "gpt-6-sol");
         // One resolver owns managed discovery and explicit/direct voice.
         let realtime_configuration = resolve_realtime_configuration(env)?;
         // `auto`, the default, has the voice follow the agent's name: `cedar` for a
@@ -1872,6 +1889,7 @@ impl Config {
             chat_cache_ttl,
             openai_api_key,
             openai_realtime_model,
+            openai_live_backend_model,
             openai_realtime_url: realtime_configuration.url,
             openai_realtime_api_key: realtime_configuration.api_key,
             realtime_source: realtime_configuration.source,

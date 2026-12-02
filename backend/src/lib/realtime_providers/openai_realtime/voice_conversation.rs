@@ -37,18 +37,14 @@
 //! spliced into one garbled utterance. Hence `commit_if_pending()` ahead of the
 //! enqueue rather than after.
 
-use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::FutureExt;
-use futures::future::{BoxFuture, Shared};
 use parking_lot::Mutex;
-use unicode_normalization::UnicodeNormalization;
 
 use crate::config::CONFIG;
+use crate::lib::realtime_providers::model_audio::ModelAudio;
 use crate::lib::realtime_providers::openai_realtime::addressed_audio_gate::{
     ADDRESSED_DEADLINE_MS, JudgeAddressedInput, judge_addressed,
 };
@@ -61,39 +57,18 @@ use crate::lib::realtime_providers::openai_realtime::realtime_session::{
 use crate::lib::realtime_providers::openai_realtime::response_policy::{
     ResponsePolicy, ResponsePolicyOptions, TurnDecision,
 };
+use crate::lib::realtime_providers::room_readings::RoomReadings;
 use crate::lib::realtime_providers::voice_session::{
-    EffectiveMode, RealtimeFunctionTool, RecordingSegment, StopWithTextRequest, VoiceSession,
-    VoiceSessionOptions, VoiceSessionStats,
+    EffectiveMode, RecordingSegment, StopWithTextRequest, VoiceSession, VoiceSessionOptions,
+    VoiceSessionStats,
 };
-use crate::lib::spend_context::with_spend_context;
+use crate::lib::realtime_providers::voice_tools::{CallOutcome, VoiceTools};
 use crate::services::computer::agent_computer::ModelChannel;
 use crate::services::meeting::audio_playback::{AudioPlayback, clock_ms};
 use crate::services::meeting::meeting_provider_interface::SpeakerReading;
-use crate::services::meeting::resampler::{
-    Downsampler, MEETING_SAMPLE_RATE, REALTIME_SAMPLE_RATE, Upsampler,
-};
 use crate::services::meeting::transcript_log::format_transcript;
 use crate::support::js::round as js_round;
-use crate::{log_debug, log_info, log_warn};
-
-/// How long a speaker reading stays worth believing.
-///
-/// The poll adds up to a second and a gate verdict about 1.3 more, so a reading is already
-/// a couple of seconds old when an utterance's words arrive — that part is expected and
-/// fine. What this bounds is the other end: the meters go still when nobody has spoken for
-/// a while, and a read then names nobody at all. Holding the last name indefinitely would
-/// keep naming somebody who stopped talking a minute ago.
-///
-/// Six seconds is comfortably past the lag and well short of a conversational pause.
-const SPEAKER_FRESHNESS_MS: i64 = 6_000;
-
-/// Most names handed to the transcriber at once.
-///
-/// These are decoding hints, and a long list is not free: every name biases the
-/// recognizer toward hearing it, so a thirty-person roster would make near-misses on
-/// *all* of them likelier — including the agent's own name, where a false hit is the
-/// failure this feature exists to prevent.
-const KEYWORD_LIMIT: usize = 12;
+use crate::{log_info, log_warn};
 
 /// The conversation's own counters and readings, behind one lock.
 #[derive(Default)]
@@ -116,11 +91,6 @@ struct ConversationState {
     newest_item_id: Option<String>,
     attributed_utterances: i64,
     unattributed_utterances: i64,
-    /// The last speaker Meet showed, and when it was read (ms).
-    ///
-    /// Kept rather than replaced on a failed or empty read, and aged out by
-    /// `SPEAKER_FRESHNESS_MS` instead — see `set_current_speaker`.
-    speaker: Option<(SpeakerReading, i64)>,
     /// Who the answer being spoken is for — see `answering_speaker`.
     answering: Option<SpeakerReading>,
     current_item_id: Option<String>,
@@ -134,41 +104,21 @@ struct ConversationState {
     silence_since: Option<i64>,
     /// When a response was asked for, and what decided it.
     pending_answer: Option<(i64, String)>,
-    /// Last keyword list sent, so the poll doesn't resend an unchanged roster.
-    keyword_signature: Option<String>,
-    /// Everyone else the room currently holds, agent excluded.
-    ///
-    /// Handed to the gate on every judgement, because "Prism, ask Emma about the
-    /// cluster" and "Emma, ask Prism about the cluster" are the same words in a
-    /// different order and only one of them is the agent's to answer. Empty until the
-    /// first successful roster read, which the gate is told about rather than left to
-    /// infer from an empty list.
-    ///
-    /// Read by `meeting_speaker` too, through `roster`, so the model can answer "who is
-    /// in this call?" from the same list the gate is judged against.
-    roster_names: Vec<String>,
+    /// Who is speaking and who is in the room. The roster is handed to the gate on every
+    /// judgement and read by `meeting_speaker`, so the model answers "who is in this
+    /// call?" from the same list the gate is judged against.
+    room: RoomReadings,
     stopped: bool,
-    /// The declarations the session has; a `load_tools` call replaces them.
-    declared_tools: Arc<Vec<RealtimeFunctionTool>>,
-    /// Tool calls still running, by a counter, so a finished response can wait for them.
-    tool_runs: HashMap<u64, Shared<BoxFuture<'static, ()>>>,
-    next_tool_run: u64,
 }
 
 pub struct VoiceConversation {
     options: VoiceSessionOptions,
     session: Arc<RealtimeSession>,
+    tools: Arc<VoiceTools>,
     playback: AudioPlayback,
     barge_in: BargeInPolicy,
     response_policy: Mutex<ResponsePolicy>,
-    downsampler: Mutex<Downsampler>,
-    upsampler: Mutex<Upsampler>,
-    /// Identity in both directions when the transport already speaks the model's rate.
-    ///
-    /// Only `MEETING_SAMPLE_RATE` and `REALTIME_SAMPLE_RATE` are accepted: the resampler
-    /// is a fixed 2:1 decimation, so any other rate would need a converter that is not
-    /// here, and silently accepting it would change pitch rather than fail.
-    passthrough: bool,
+    audio: ModelAudio,
     state: Mutex<ConversationState>,
     this: Weak<VoiceConversation>,
 }
@@ -183,24 +133,11 @@ impl VoiceConversation {
         endpoint_override: Option<RealtimeEndpoint>,
     ) -> anyhow::Result<Arc<Self>> {
         let rate = options.sample_rate;
-        if rate != MEETING_SAMPLE_RATE && rate != REALTIME_SAMPLE_RATE {
-            anyhow::bail!(
-                "A voice conversation speaks {} or {} Hz, not {}",
-                MEETING_SAMPLE_RATE,
-                REALTIME_SAMPLE_RATE,
-                rate
-            );
-        }
-        let declared_tools = options.tools.declarations();
-        let instructions = match &options.tools.catalog {
-            Some(catalog) if !catalog.is_empty() => {
-                format!("{}\n\n{}", options.instructions, catalog)
-            }
-            _ => options.instructions.clone(),
-        };
+        let audio = ModelAudio::new(rate)?;
+        let tools = VoiceTools::new(options.tools.clone(), options.spend.clone());
         let session = RealtimeSession::new(RealtimeSessionOptions {
-            instructions,
-            tools: declared_tools.as_ref().clone(),
+            instructions: options.instructions_with_catalog(),
+            tools: tools.declared().as_ref().clone(),
             voice: options.voice.clone(),
             agent_name: Some(options.agent_name.clone()),
             endpoint_override,
@@ -235,17 +172,13 @@ impl VoiceConversation {
                 },
             });
             VoiceConversation {
-                passthrough: rate == REALTIME_SAMPLE_RATE,
+                audio,
                 session,
+                tools,
                 playback,
                 barge_in,
                 response_policy: Mutex::new(response_policy),
-                downsampler: Mutex::new(Downsampler::new()),
-                upsampler: Mutex::new(Upsampler::new()),
-                state: Mutex::new(ConversationState {
-                    declared_tools,
-                    ..ConversationState::default()
-                }),
+                state: Mutex::new(ConversationState::default()),
                 this: this.clone(),
                 options,
             }
@@ -293,7 +226,7 @@ impl VoiceConversation {
                 self.barge_in.on_speech_stopped();
             }
             RealtimeSessionEvent::ResponseDone => {
-                let runs: Vec<Shared<BoxFuture<'static, ()>>> = {
+                {
                     let mut state = self.state.lock();
                     state.responses += 1;
                     // The measurement belongs to one response. Left set, a response that
@@ -301,13 +234,9 @@ impl VoiceConversation {
                     // an API error — would hand its marker to whatever spoke next, including
                     // the greeting, which deliberately measures nothing.
                     state.pending_answer = None;
-                    state.tool_runs.values().cloned().collect()
-                };
+                }
                 if let Some(finished) = self.options.on_response_finished.clone() {
-                    tokio::spawn(async move {
-                        futures::future::join_all(runs).await;
-                        finished();
-                    });
+                    self.tools.after_running(finished);
                 }
             }
             RealtimeSessionEvent::ResponseFailed { .. } => {
@@ -399,7 +328,7 @@ impl VoiceConversation {
             self.state.lock().current_item_id = Some(item_id.to_string());
         }
         self.playback
-            .enqueue(Bytes::from(self.from_model(pcm24k)), item_id);
+            .enqueue(Bytes::from(self.audio.from_model(pcm24k)), item_id);
     }
 
     fn on_function_call(&self, call: &RealtimeFunctionCall) {
@@ -407,28 +336,19 @@ impl VoiceConversation {
         let Some(this) = self.this.upgrade() else {
             return;
         };
-        let mut state = self.state.lock();
-        if state.stopped {
-            return;
-        }
-        state.tool_calls += 1;
-        let call = call.clone();
-        let run: Shared<BoxFuture<'static, ()>> = async move {
-            this.run_tool(call.call_id, call.name, call.arguments_json)
-                .await
-        }
-        .boxed()
-        .shared();
-        state.next_tool_run += 1;
-        let id = state.next_tool_run;
-        state.tool_runs.insert(id, run.clone());
-        let weak = self.this.clone();
-        tokio::spawn(async move {
-            run.await;
-            if let Some(conversation) = weak.upgrade() {
-                conversation.state.lock().tool_runs.remove(&id);
+        {
+            let mut state = self.state.lock();
+            if state.stopped {
+                return;
             }
-        });
+            state.tool_calls += 1;
+        }
+        let call_id = call.call_id.clone();
+        self.tools.start(
+            call.name.clone(),
+            call.arguments_json.clone(),
+            move |outcome| this.answer_call(&call_id, outcome),
+        );
     }
 
     fn on_utterance_committed(&self, item_id: &str) {
@@ -476,7 +396,7 @@ impl VoiceConversation {
         let roster = {
             let mut state = self.state.lock();
             state.gate_calls += 1;
-            state.roster_names.clone()
+            state.room.roster()
         };
 
         let verdict = judge_addressed(
@@ -574,55 +494,16 @@ impl VoiceConversation {
         self.session.request_response();
     }
 
-    /// Run one tool call, then hand its output back. Declarations a `load_tools` call
-    /// changed are sent first, so the response the output asks for can call what loaded.
-    async fn run_tool(&self, call_id: String, name: String, arguments_json: String) {
-        // The session's spend context, so the model calls a tool makes (a coding-agent
-        // task, a subagent) are spent on this call rather than on no request.
-        let output = with_spend_context(
-            self.options.spend.context(),
-            self.options.tools.execute(&name, &arguments_json),
-        )
-        .await;
-        let changed = {
-            let mut state = self.state.lock();
-            if state.stopped {
-                return;
-            }
-            // Declared before the result, so the response it asks for can call what loaded.
-            let declarations = self.options.tools.declarations();
-            if Arc::ptr_eq(&declarations, &state.declared_tools) {
-                None
-            } else {
-                state.declared_tools = declarations.clone();
-                Some(declarations)
-            }
-        };
-        if let Some(declarations) = changed {
+    /// Hand a call's output back. Declarations a `load_tools` call changed are sent first,
+    /// so the response the output asks for can call what loaded.
+    fn answer_call(&self, call_id: &str, outcome: CallOutcome) {
+        if self.state.lock().stopped {
+            return;
+        }
+        if let Some(declarations) = outcome.changed_tools {
             self.session.set_tools(declarations.as_ref().clone());
         }
-        self.session.send_function_output(&call_id, &output);
-    }
-
-    /// Model speech on its way to playback: identity, or 24 kHz up to 48 kHz.
-    #[allow(clippy::wrong_self_convention)] // TypeScript's `fromModel`.
-    fn from_model(&self, pcm24k: &[u8]) -> Vec<u8> {
-        if self.passthrough {
-            pcm24k.to_vec()
-        } else {
-            self.upsampler.lock().process(pcm24k)
-        }
-    }
-
-    /// Whether the last reading is recent enough to act on, whoever it named.
-    ///
-    /// Separate from `current_speaker` because staleness and identity are different
-    /// questions, and only this one is about the clock.
-    fn has_speaker_reading(state: &ConversationState) -> bool {
-        match &state.speaker {
-            None => false,
-            Some((_, at)) => clock_ms() - at <= SPEAKER_FRESHNESS_MS,
-        }
+        self.session.send_function_output(call_id, &outcome.output);
     }
 
     fn silence(&self) {
@@ -651,12 +532,7 @@ impl VoiceSession for VoiceConversation {
         if self.state.lock().stopped || !self.session.is_open() {
             return;
         }
-        if self.passthrough {
-            self.session.send_audio(pcm);
-        } else {
-            let converted = self.downsampler.lock().process(pcm);
-            self.session.send_audio(&converted);
-        }
+        self.session.send_audio(&self.audio.to_model(pcm));
     }
 
     /// Show the model a recording of the user's own screen, with the narration over it.
@@ -721,36 +597,20 @@ impl VoiceSession for VoiceConversation {
     }
 
     /// Report who the meeting platform last showed as speaking.
-    ///
-    /// `None` means "could not tell", which covers the panel not being open, nobody talking,
-    /// two people talking at once, and the read having failed. All of them leave the last
-    /// known speaker in place to age out rather than clearing it: a read that failed is not
-    /// evidence that the person who was talking has stopped, and a moment of quiet is usually
-    /// a pause.
     fn set_current_speaker(&self, reading: Option<SpeakerReading>) {
         let mut state = self.state.lock();
         if state.stopped {
             return;
         }
-        let Some(reading) = reading else { return };
-        state.speaker = Some((reading, clock_ms()));
+        state.room.set_current_speaker(reading);
     }
 
     /// The human who currently has the floor, or `None`.
     ///
-    /// `None` for all three of "nobody has been identified", "the reading is too old to
-    /// believe" and "that was the agent's own voice". A caller wanting the agent's own turns
-    /// wants `AudioPlayback`, which knows for certain rather than by scrape.
-    ///
     /// The whole reading rather than the name, because a name cannot say whether it belongs
     /// to a person or to a room full of them sharing one microphone.
     fn current_speaker(&self) -> Option<SpeakerReading> {
-        let state = self.state.lock();
-        if !Self::has_speaker_reading(&state) {
-            return None;
-        }
-        let reading = state.speaker.as_ref().map(|(reading, _)| reading.clone())?;
-        if reading.is_self { None } else { Some(reading) }
+        self.state.lock().room.current_speaker()
     }
 
     /// Who said the utterance the agent is answering, or `None` when it could not be told.
@@ -764,7 +624,7 @@ impl VoiceSession for VoiceConversation {
 
     /// The other people the platform last listed, agent excluded. Empty until the first read.
     fn roster(&self) -> Vec<String> {
-        self.state.lock().roster_names.clone()
+        self.state.lock().room.roster()
     }
 
     /// Report whether the room can hear the agent.
@@ -780,91 +640,35 @@ impl VoiceSession for VoiceConversation {
         self.response_policy.lock().set_audible(audible);
     }
 
-    /// Tell the transcriber how the room's names are spelled.
+    /// Tell the transcriber how the room's names are spelled, and the model who is there.
     ///
     /// Names are the words a meeting transcript gets wrong most often and the ones this
     /// feature leans on hardest: one call produced "Mees" for Miska, "Mark" for Max, and
     /// a third participant rendered in Japanese characters. The gate's clearest refusals
     /// read "the speaker addresses Isaac" — reasoning that only holds while Isaac
-    /// survives transcription.
-    ///
-    /// The agent's own name always leads and is never displaced by the cap: it is the
-    /// one word the gate cannot do without, while a participant's name only sharpens a
-    /// judgement that already works without it.
-    ///
-    /// The other names are those not equal to the agent's name case-insensitively, sorted
-    /// by their lowercase forms with `localeCompare`. Meet reorders participant tiles by
-    /// who is speaking and virtualizes the grid, so the *same* people arrive from the
-    /// scrape in a different order poll after poll; keyed on arrival order, that read as a
-    /// roster change every ten seconds. None left is a failed read, not an empty room
-    /// (`[Meeting] Participant names came back empty — leaving the roster as it was` at
-    /// debug). The keywords are the agent's name then the others, cut to `KEYWORD_LIMIT`,
-    /// and nothing happens unless their `\u{0}`-joined signature changed. The roster the
-    /// gate reads is the others uncapped. Logs
-    /// `[Meeting] Transcriber now expects {n} name(s) in the room` and notifies the model:
-    /// `The people in the call with you are now: {names joined by ", "}. The audio is still
-    /// one mixed channel, so you cannot hear which of them is speaking — call
-    /// \`meeting_speaker\` when you need to know who you are answering or who just spoke.
-    /// Never guess at a name.`
+    /// survives transcription. Logs `[Meeting] Transcriber now expects {n} name(s) in the
+    /// room` on a change (`RoomReadings::set_participant_names`).
     fn set_participant_names(&self, names: &[String]) {
-        if self.state.lock().stopped {
-            return;
-        }
-
-        // Sorted before anything else is derived from it. Meet reorders participant tiles
-        // by who is speaking and virtualizes the grid, so the *same* people arrive from the
-        // scrape in a different order poll after poll.
-        let agent = self.options.agent_name.to_lowercase();
-        let mut others: Vec<String> = names
-            .iter()
-            .filter(|name| name.to_lowercase() != agent)
-            .cloned()
-            .collect();
-        others.sort_by(|a, b| locale_compare(&a.to_lowercase(), &b.to_lowercase()));
-
-        // A scrape that found nobody but the agent is a failed read, not an empty room:
-        // tiles render late, and the grid drops off-screen participants. Saying "you appear
-        // to be alone" on that evidence is a false statement the model may act on.
-        if others.is_empty() {
-            log_debug!(
-                "[Meeting] Participant names came back empty — leaving the roster as it was"
-            );
-            return;
-        }
-
-        let keywords: Vec<String> = std::iter::once(self.options.agent_name.clone())
-            .chain(others.iter().cloned())
-            .take(KEYWORD_LIMIT)
-            .collect();
-
-        // Only on a change. This runs on the participant poll, and re-sending the same list
-        // every ten seconds would mutate a live session for no reason.
-        let signature = keywords.join("\u{0}");
-        {
+        let change = {
             let mut state = self.state.lock();
-            if state.keyword_signature.as_deref() == Some(signature.as_str()) {
+            if state.stopped {
                 return;
             }
-            state.keyword_signature = Some(signature);
-            // The gate is given the names uncapped: the cap exists because every keyword
-            // biases the transcriber toward hearing it, and a prompt has no such cost.
-            state.roster_names = others.clone();
-        }
-
-        self.session.set_transcription_keywords(&keywords);
+            state
+                .room
+                .set_participant_names(&self.options.agent_name, names)
+        };
+        let Some(change) = change else {
+            return;
+        };
+        self.session.set_transcription_keywords(&change.keywords);
         log_info!(
             "[Meeting] Transcriber now expects {} name(s) in the room",
-            keywords.len()
+            change.keywords.len()
         );
-
-        // The model is told too, not just the transcriber. It has no other way to know who
-        // is present: the room arrives as one mixed audio channel with no speaker labels.
         // Sent as context rather than folded into the system prompt, because the prompt is
         // fixed when the session is created and the roster is not.
-        self.notify(&format!(
-            "The people in the call with you are now: {}. The audio is still one mixed channel, so you cannot hear which of them is speaking — call `meeting_speaker` when you need to know who you are answering or who just spoke. Never guess at a name.",
-            others.join(", ")
-        ));
+        self.notify(&change.note);
     }
 
     /// What the policy is doing right now — reported by `meeting_status`.
@@ -956,17 +760,6 @@ impl ModelChannel for VoiceConversation {
         self.session.send_image(image_url, note);
         true
     }
-}
-
-/// `localeCompare` in the root locale, close enough for display names: letters compare
-/// without their accents first, then as written.
-fn locale_compare(a: &str, b: &str) -> Ordering {
-    fn base(text: &str) -> String {
-        text.nfd()
-            .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
-            .collect()
-    }
-    base(a).cmp(&base(b)).then_with(|| a.cmp(b))
 }
 
 #[cfg(test)]

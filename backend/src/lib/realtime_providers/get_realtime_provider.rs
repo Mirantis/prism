@@ -4,6 +4,7 @@
 use std::sync::LazyLock;
 
 use crate::config::{CONFIG, RealtimeProviderName};
+use crate::lib::realtime_providers::openai_live::openai_live_provider::OpenAiLiveProvider;
 use crate::lib::realtime_providers::openai_realtime::openai_realtime_provider::OpenAiRealtimeProvider;
 use crate::lib::realtime_providers::realtime_provider::RealtimeProvider;
 
@@ -17,5 +18,6 @@ pub fn get_realtime_provider() -> &'static dyn RealtimeProvider {
 fn create(name: RealtimeProviderName) -> Box<dyn RealtimeProvider> {
     match name {
         RealtimeProviderName::OpenaiRealtime => Box::new(OpenAiRealtimeProvider),
+        RealtimeProviderName::OpenaiLive => Box::new(OpenAiLiveProvider),
     }
 }
