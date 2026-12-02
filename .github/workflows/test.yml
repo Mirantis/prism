@@ -102,8 +102,27 @@ jobs:
       - if: runner.os != 'Windows'
         run: npm install -g npm@11.12.1 && npm ci
 
+      # PROBE (to be removed): compare a full, non-incremental macOS test build
+      # with the current debug info against one with no debug info, on one runner.
+      - name: Probe macOS compile time
+        if: runner.os == 'macOS'
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: |
+          sysctl hw.ncpu machdep.cpu.brand_string
+          start=$(date +%s)
+          cargo test --manifest-path backend/Cargo.toml --locked --all-features --no-run
+          echo "PROBE A (debug=line-tables-only) took $(( $(date +%s) - start ))s"
+          start=$(date +%s)
+          CARGO_PROFILE_TEST_DEBUG=none cargo test --manifest-path backend/Cargo.toml --locked --all-features --no-run
+          echo "PROBE B (debug=none) took $(( $(date +%s) - start ))s"
+          start=$(date +%s)
+          cargo test --manifest-path backend/Cargo.toml --locked --all-features --no-run
+          echo "PROBE A2 (debug=line-tables-only, again) took $(( $(date +%s) - start ))s"
+
       - name: Run tests
-        if: runner.os != 'Windows'
+        # PROBE: skipped on macOS while the probe runs, so the log is readable sooner.
+        if: runner.os == 'Linux'
         run: cargo test --manifest-path backend/Cargo.toml --locked --all-features
 
       # Windows ships the standalone binary; the tests lean on Unix tools, so this
