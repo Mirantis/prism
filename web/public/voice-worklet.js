@@ -47,6 +47,14 @@ const PREROLL_DEADLINE_S = 0.2;
 const SPEAKING_HANGOVER_S = 0.3;
 
 /**
+ * The level a played sample must pass to count as the agent speaking: about -60 dBFS.
+ *
+ * Some providers stream their voice in real time, silence included, so voice frames
+ * arriving says nothing on its own. Silence is still played, which keeps the timing.
+ */
+const SPEAKING_LEVEL = 32 / 0x80_00;
+
+/**
  * The computer's sound is live and never stops, so a clock drift only ever grows its
  * queue. Past this much backlog it is cut back to the target.
  */
@@ -110,7 +118,10 @@ class StreamQueue {
     }
   }
 
-  /** Add up to `output.length` frames into `output`. Returns how many were added. */
+  /**
+   * Add up to `output.length` frames into `output`. Returns how many of them were above
+   * `SPEAKING_LEVEL`.
+   */
   mixInto(output) {
     if (this.frames === 0) return 0;
     if (this.prerolling) {
@@ -121,10 +132,15 @@ class StreamQueue {
       this.prerolling = false;
     }
     let filled = 0;
+    let audible = 0;
     while (filled < output.length && this.chunks.length > 0) {
       const head = this.chunks[0];
       const n = Math.min(output.length - filled, head.length - this.headOffset);
-      for (let i = 0; i < n; i++) output[filled + i] += head[this.headOffset + i] / 0x80_00;
+      for (let i = 0; i < n; i++) {
+        const sample = head[this.headOffset + i] / 0x80_00;
+        output[filled + i] += sample;
+        if (sample > SPEAKING_LEVEL || sample < -SPEAKING_LEVEL) audible++;
+      }
       filled += n;
       this.headOffset += n;
       this.frames -= n;
@@ -133,7 +149,7 @@ class StreamQueue {
         this.headOffset = 0;
       }
     }
-    return filled;
+    return audible;
   }
 }
 
@@ -184,7 +200,7 @@ class VoiceIoProcessor extends AudioWorkletProcessor {
     if (!output) return true;
 
     output.fill(0);
-    const voiceFrames = this.voice.mixInto(output);
+    const audibleVoice = this.voice.mixInto(output);
     this.computer.mixInto(output);
     for (let i = 0; i < output.length; i++) {
       if (output[i] > 1) output[i] = 1;
@@ -193,8 +209,8 @@ class VoiceIoProcessor extends AudioWorkletProcessor {
 
     // Reported on what was played, not on what is left queued: a whole burst can arrive
     // and drain inside one block, and that is the agent speaking. Only its own voice
-    // counts, never the sound of its computer.
-    if (voiceFrames > 0) {
+    // counts, never the sound of its computer, and only above the speaking level.
+    if (audibleVoice > 0) {
       this.silence = 0;
       this.setSpeaking(true);
     } else {
