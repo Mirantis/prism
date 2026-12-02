@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use base64::Engine;
+
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -156,7 +158,7 @@ async fn starts_the_session_with_the_voice_model_its_backend_and_the_agents_tool
     })
     .await;
     let start = &h.of_type("session.start")[0]["session"];
-    assert_eq!(start["model"], CONFIG.openai_realtime_model.as_str());
+    assert_eq!(start["model"], CONFIG.openai_live_model.as_str());
     assert_eq!(
         start["instructions"],
         format!("You are Emma.\n\n{DELEGATION_RULE}")
@@ -286,9 +288,9 @@ async fn hands_a_picture_to_the_backend_after_the_outputs_its_call_waits_for() {
     h.complete("d1");
     h.handled(3).await;
 
-    h.session.send_backend_message(vec![
+    assert!(!h.session.send_backend_message(vec![
         json!({ "type": "input_image", "image_url": "data:image/png;base64,AAAA" }),
-    ]);
+    ]));
     h.session
         .send_function_output("call_a", "Captured the screen.");
     eventually("the continuation", || {
@@ -312,7 +314,11 @@ async fn answers_a_text_request_from_the_delegation_its_request_opened() {
     let h = harness().await;
     let asking = {
         let session = h.session.clone();
-        tokio::spawn(async move { session.request_text("Summarize the call.", 5_000).await })
+        tokio::spawn(async move {
+            session
+                .request_text("Summarize the call.", "The call ended.", 5_000)
+                .await
+        })
     };
     eventually("the request", || !h.of_type("response.create").is_empty()).await;
     let event_id = h.of_type("response.create")[0]["event_id"]
@@ -340,6 +346,79 @@ async fn answers_a_text_request_from_the_delegation_its_request_opened() {
     );
     h.complete("d-text");
     assert_eq!(asking.await.unwrap().as_deref(), Some("Sam was greeted."));
+}
+
+#[tokio::test]
+async fn settles_the_running_calls_and_drops_the_tools_before_the_last_question() {
+    let h = harness().await;
+    h.call("d1", "call_a", "shell_exec");
+    h.handled(2).await;
+    h.session
+        .send_backend_message(vec![json!({ "type": "input_text", "text": "A picture." })]);
+    let asking = {
+        let session = h.session.clone();
+        tokio::spawn(async move {
+            session
+                .request_text("Summarize the call.", "The call ended.", 5_000)
+                .await
+        })
+    };
+    eventually("the request", || !h.of_type("response.create").is_empty()).await;
+    let sent: Vec<Value> = h
+        .server
+        .sent()
+        .into_iter()
+        .filter(|f| f["type"] != "session.start")
+        .collect();
+    assert_eq!(
+        sent[0]["item"],
+        json!({ "type": "function_call_output", "call_id": "call_a", "output": "The call ended." })
+    );
+    assert_eq!(sent[1]["item"]["content"][0]["text"], "A picture.");
+    assert_eq!(
+        sent[2],
+        json!({ "type": "session.update", "session": { "delegation": { "type": "responses", "responses": { "tools": [] } } } })
+    );
+    assert_eq!(sent[3]["item"]["content"][0]["text"], "Summarize the call.");
+    assert_eq!(sent[4]["type"], "response.create");
+    assert_eq!(sent.len(), 5);
+
+    // The response that made the call ends without continuing it.
+    h.complete("d1");
+    h.session.send_function_output("call_a", "done");
+    h.server.emit(json!({
+        "type": "session.delegation.created",
+        "client_event_id": sent[4]["event_id"],
+        "delegation": { "id": "d-text", "type": "delegation", "target": "responses" },
+    }));
+    h.backend(
+        "d-text",
+        json!({ "type": "response.output_item.done", "item": { "type": "message", "content": [{ "type": "output_text", "text": "We ran a command." }] } }),
+    );
+    h.complete("d-text");
+    assert_eq!(asking.await.unwrap().as_deref(), Some("We ran a command."));
+    assert_eq!(h.of_type("response.create").len(), 1);
+}
+
+#[tokio::test]
+async fn plays_recorded_audio_to_the_voice_model_in_short_frames() {
+    let h = harness().await;
+    h.session.replay_audio(&[1; REPLAY_CHUNK_BYTES * 2 + 10]);
+    eventually("the frames", || {
+        h.of_type("session.input_audio.append").len() == 3
+    })
+    .await;
+    let lengths: Vec<usize> = h
+        .of_type("session.input_audio.append")
+        .iter()
+        .map(|f| {
+            base64::engine::general_purpose::STANDARD
+                .decode(f["audio"].as_str().unwrap())
+                .unwrap()
+                .len()
+        })
+        .collect();
+    assert_eq!(lengths, [REPLAY_CHUNK_BYTES, REPLAY_CHUNK_BYTES, 10]);
 }
 
 #[tokio::test]
@@ -404,11 +483,26 @@ async fn asks_the_server_to_close_the_session_and_reads_the_billed_seconds() {
 fn gives_the_voice_the_start_and_end_of_instructions_over_its_limit() {
     let middle = "Prefer the staging cluster — ä rule.\n".repeat(5_000);
     let long = format!("You are Emma.\n{middle}Speak in short sentences.");
-    let voice = voice_instructions(&long);
+    let (voice, cut) = voice_instructions(&long);
+    assert!(cut);
     assert!(voice.len() <= VOICE_INSTRUCTIONS_MAX_BYTES);
     assert!(voice.starts_with("You are Emma.\n"));
     assert!(voice.contains(VOICE_INSTRUCTIONS_CUT));
     assert!(voice.ends_with(&format!("Speak in short sentences.\n\n{DELEGATION_RULE}")));
+}
+
+#[test]
+fn reports_a_cut_of_instructions_just_over_the_budget() {
+    assert!(!voice_instructions("You are Emma.").1);
+    let budget = VOICE_INSTRUCTIONS_MAX_BYTES
+        - DELEGATION_RULE.len()
+        - VOICE_INSTRUCTIONS_CUT.len()
+        - "\n\n\n\n".len();
+    // Cut, yet longer than the input once the cut note and the delegation rule are in.
+    let just_over = "Be brief.\n".repeat(budget / 10 + 1);
+    let (voice, cut) = voice_instructions(&just_over);
+    assert!(cut);
+    assert!(voice.len() > just_over.len());
 }
 
 mod spending {
@@ -466,7 +560,7 @@ mod spending {
             .iter()
             .map(|r| (r.model.as_str(), r.cost_micro_usd, r.cost_source.as_deref()))
             .collect();
-        let model = CONFIG.openai_realtime_model.as_str();
+        let model = CONFIG.openai_live_model.as_str();
         assert_eq!(
             shown,
             [

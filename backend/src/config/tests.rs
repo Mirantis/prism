@@ -1725,15 +1725,19 @@ fn pins_the_realtime_model() {
 fn selects_gpt_live_and_its_backend_for_the_live_provider() {
     let cfg = load(&[("REALTIME_PROVIDER", "openai-live")]);
     assert_eq!(cfg.realtime_provider, RealtimeProviderName::OpenaiLive);
-    assert_eq!(cfg.openai_realtime_model, "gpt-live-1.1");
+    assert_eq!(cfg.openai_live_model, "gpt-live-1.1");
     assert_eq!(cfg.openai_live_backend_model, "gpt-6-sol");
+    // Dictation stays on the Realtime transcriber, so its model does not follow the provider.
+    assert_eq!(cfg.openai_realtime_model, "gpt-realtime-2.1");
 
     let cfg = load(&[
         ("REALTIME_PROVIDER", "openai-live"),
-        ("OPENAI_REALTIME_MODEL", "gpt-live-1"),
+        ("OPENAI_REALTIME_MODEL", "gpt-realtime-mini"),
+        ("OPENAI_LIVE_MODEL", "gpt-live-1"),
         ("OPENAI_LIVE_BACKEND_MODEL", "gpt-6-luna"),
     ]);
-    assert_eq!(cfg.openai_realtime_model, "gpt-live-1");
+    assert_eq!(cfg.openai_realtime_model, "gpt-realtime-mini");
+    assert_eq!(cfg.openai_live_model, "gpt-live-1");
     assert_eq!(cfg.openai_live_backend_model, "gpt-6-luna");
 }
 

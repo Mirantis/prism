@@ -8,10 +8,15 @@ use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
 use parking_lot::Mutex;
 
+use crate::lib::inference_gate::INFERENCE_GATE;
 use crate::lib::realtime_providers::voice_session::RealtimeFunctionTool;
 use crate::lib::spend_context::with_spend_context;
 use crate::services::meeting::realtime_usage::RealtimeSpend;
 use crate::services::voice::realtime_tools::PreparedTools;
+
+/// What a call answers while the computer is held for a secure sign-in.
+pub(crate) const HELD_FOR_SIGN_IN: &str =
+    "The computer is held for a secure sign-in, so no tool runs now. Try again after it.";
 
 /// What a call answers: its output, and the declarations a `load_tools` call changed,
 /// which the session declares before it hands the output back.
@@ -52,14 +57,34 @@ impl VoiceTools {
 
     /// Run one call on a task of its own, then hand its outcome to `answer`. The session's
     /// spend context covers the model calls a tool makes, such as a coding-agent task.
+    /// While a secure takeover of the computer holds the inference gate, the agent acts on
+    /// nothing, so the call is refused instead of run.
     pub fn start(
         self: &Arc<Self>,
         name: String,
         arguments_json: String,
         answer: impl FnOnce(CallOutcome) + Send + 'static,
     ) {
+        self.start_unless_held(INFERENCE_GATE.held(), name, arguments_json, answer);
+    }
+
+    /// `start`, with the gate read by the caller.
+    pub(crate) fn start_unless_held(
+        self: &Arc<Self>,
+        held: bool,
+        name: String,
+        arguments_json: String,
+        answer: impl FnOnce(CallOutcome) + Send + 'static,
+    ) {
         let this = self.clone();
         let run: Shared<BoxFuture<'static, ()>> = async move {
+            if held {
+                answer(CallOutcome {
+                    output: HELD_FOR_SIGN_IN.to_string(),
+                    changed_tools: None,
+                });
+                return;
+            }
             let output = with_spend_context(
                 this.spend.context(),
                 this.tools.execute(&name, &arguments_json),

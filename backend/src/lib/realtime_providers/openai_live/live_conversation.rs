@@ -12,6 +12,7 @@ use bytes::Bytes;
 use parking_lot::Mutex;
 use serde_json::json;
 
+use crate::lib::inference_gate::INFERENCE_GATE;
 use crate::lib::realtime_providers::model_audio::ModelAudio;
 use crate::lib::realtime_providers::openai_live::live_session::{
     LiveSession, LiveSessionEvent, LiveSessionOptions,
@@ -36,6 +37,12 @@ const SPEECH_ITEM: &str = "live";
 
 /// What `speak_now` tells the model.
 const SPEAK_NOW: &str = "Act on what you were just told, out loud, now.";
+
+/// The output of a call still running when the call ends.
+const CALL_ENDED: &str = "The call ended before this finished.";
+
+/// What the voice model is told before it hears a recording's narration.
+const NARRATION_NOTE: &str = "What follows is what your user said while they recorded their screen, played back now. Your backend has the pictures.";
 
 /// What `stop_speaking` tells the model.
 const STOP_SPEAKING: &str =
@@ -161,9 +168,14 @@ impl LiveConversation {
         state.heard.push_str(text);
     }
 
-    /// The agent speaks. Its first words after the room's pin who it is answering, and
-    /// close the room's utterance for the log.
     fn on_said(&self) {
+        self.take_turn();
+    }
+
+    /// The agent takes its turn, by speaking or by a call its backend makes, whichever comes
+    /// first. That pins who it is answering, so a tool such as `meeting_speaker` reads the
+    /// speaker of this turn, and closes the room's utterance for the log.
+    fn take_turn(&self) {
         let speaker = self.current_speaker();
         let heard = {
             let mut state = self.state.lock();
@@ -184,13 +196,11 @@ impl LiveConversation {
         let Some(this) = self.this.upgrade() else {
             return;
         };
-        {
-            let mut state = self.state.lock();
-            if state.stopped {
-                return;
-            }
-            state.tool_calls += 1;
+        if self.state.lock().stopped {
+            return;
         }
+        self.take_turn();
+        self.state.lock().tool_calls += 1;
         let call_id = call.call_id.clone();
         self.tools.start(
             call.name.clone(),
@@ -211,6 +221,19 @@ impl LiveConversation {
         self.session.send_function_output(call_id, &outcome.output);
     }
 
+    /// `push_audio`, with the gate read by the caller.
+    fn hear(&self, pcm: &[u8], held: bool) {
+        if !self.is_live() {
+            return;
+        }
+        let audio = self.audio.to_model(pcm);
+        if held {
+            self.session.send_audio(&vec![0; audio.len()]);
+            return;
+        }
+        self.session.send_audio(&audio);
+    }
+
     fn is_live(&self) -> bool {
         !self.state.lock().stopped && self.session.is_open()
     }
@@ -228,15 +251,16 @@ impl VoiceSession for LiveConversation {
         self.session.connect().await
     }
 
+    /// While a secure takeover of the computer holds the inference gate, the model hears
+    /// silence in place of the call, so it takes no turn on what is said then.
     fn push_audio(&self, pcm: &[u8]) {
-        if !self.is_live() {
-            return;
-        }
-        self.session.send_audio(&self.audio.to_model(pcm));
+        self.hear(pcm, INFERENCE_GATE.held());
     }
 
-    /// Hand the recording's pictures to the backend and ask it to answer. The voice model
-    /// hears audio as it happens, so the narration is not replayed.
+    /// Hand the recording's pictures to the backend, then play the narration to the voice
+    /// model, which hands the request over itself. The backend takes no audio, so a recording
+    /// without narration asks the backend to answer instead. That request waits for the
+    /// outputs a running call owes, which send the held pictures and continue the backend.
     fn show_recording(&self, segments: &[RecordingSegment], note: &str) -> bool {
         if !self.is_live() {
             return false;
@@ -251,8 +275,20 @@ impl VoiceSession for LiveConversation {
                     .map(|image| json!({ "type": "input_image", "image_url": image })),
             );
         }
-        self.session.send_backend_message(content);
-        self.session.request_response();
+        let sent = self.session.send_backend_message(content);
+        if INFERENCE_GATE.held() {
+            return true;
+        }
+        let narration: Vec<u8> = segments
+            .iter()
+            .flat_map(|segment| segment.audio.iter().copied())
+            .collect();
+        if !narration.is_empty() {
+            self.session.send_context(NARRATION_NOTE);
+            self.session.replay_audio(&narration);
+        } else if sent {
+            self.session.request_response();
+        }
         true
     }
 
@@ -345,7 +381,8 @@ impl VoiceSession for LiveConversation {
     }
 
     /// Silence the call, ask the backend one text question about it, then close. The
-    /// answer's own speech goes nowhere, because playback is already gone.
+    /// answer's own speech goes nowhere, because playback is already gone. The API takes no
+    /// per-response settings, so the request's effort and token limit are not sent.
     async fn stop_with_text(&self, request: StopWithTextRequest) -> Option<String> {
         if self.state.lock().stopped {
             return None;
@@ -353,7 +390,7 @@ impl VoiceSession for LiveConversation {
         self.silence();
         let answer = self
             .session
-            .request_text(&request.instructions, request.deadline_ms)
+            .request_text(&request.instructions, CALL_ENDED, request.deadline_ms)
             .await;
         self.session.close();
         answer
