@@ -52,8 +52,13 @@ const SPEECH_WINDOW_BYTES: usize = 960;
 /// quiet microphone and below a quiet voice.
 const SPEECH_LEVEL: f64 = 200.0;
 
-/// How many such windows make a narration someone spoke: 200 ms, longer than a click.
+/// How many such windows in one stretch make a narration someone spoke: 200 ms, longer than
+/// a click or a keystroke.
 const SPEECH_WINDOWS: usize = 10;
+
+/// How many quiet windows a stretch of speech can hold and still be one stretch: 40 ms, the
+/// dip between two syllables, shorter than the time between two keystrokes.
+const SPEECH_GAP_WINDOWS: usize = 2;
 
 /// What `stop_speaking` tells the model.
 const STOP_SPEAKING: &str =
@@ -256,18 +261,30 @@ impl LiveConversation {
 }
 
 /// Whether a recording's narration, pcm16 at 24 kHz, has someone speaking in it rather
-/// than only the microphone's own quiet.
+/// than only the microphone's own quiet. Speech is one stretch of loud windows; clicks and
+/// keystrokes spread over the recording don't add up to it.
 fn holds_speech(pcm: &[u8]) -> bool {
-    pcm.chunks_exact(SPEECH_WINDOW_BYTES)
-        .filter(|window| {
-            let squares: f64 = window
-                .chunks_exact(2)
-                .map(|pair| f64::from(i16::from_le_bytes([pair[0], pair[1]])).powi(2))
-                .sum();
-            (squares / (window.len() / 2) as f64).sqrt() > SPEECH_LEVEL
-        })
-        .count()
-        >= SPEECH_WINDOWS
+    let mut loud_in_stretch = 0;
+    let mut quiet_in_a_row = 0;
+    for window in pcm.chunks_exact(SPEECH_WINDOW_BYTES) {
+        let squares: f64 = window
+            .chunks_exact(2)
+            .map(|pair| f64::from(i16::from_le_bytes([pair[0], pair[1]])).powi(2))
+            .sum();
+        if (squares / (window.len() / 2) as f64).sqrt() > SPEECH_LEVEL {
+            loud_in_stretch += 1;
+            quiet_in_a_row = 0;
+            if loud_in_stretch >= SPEECH_WINDOWS {
+                return true;
+            }
+        } else {
+            quiet_in_a_row += 1;
+            if quiet_in_a_row > SPEECH_GAP_WINDOWS {
+                loud_in_stretch = 0;
+            }
+        }
+    }
+    false
 }
 
 #[async_trait]

@@ -380,7 +380,34 @@ fn hears_speech_only_above_the_microphones_quiet() {
     assert!(!holds_speech(&[]));
     assert!(!holds_speech(&tone(10_000, 100)));
     assert!(!holds_speech(&tone(180, 5000)));
+    assert!(!holds_speech(&tone(100, 8000)));
     assert!(holds_speech(&tone(220, 500)));
+    assert!(holds_speech(&tone(300, 2000)));
+}
+
+#[test]
+fn hears_clicks_spread_over_a_recording_as_no_speech() {
+    // A dozen keystrokes and clicks, 40 ms each, 200 ms apart over a hissing microphone:
+    // 24 loud windows in all, but never 200 ms of them together.
+    let mut audio = Vec::new();
+    for _ in 0..12 {
+        audio.extend(tone(40, 8000));
+        audio.extend(tone(200, 30));
+    }
+    assert!(!holds_speech(&audio));
+}
+
+#[test]
+fn hears_speech_across_the_dips_between_syllables() {
+    // Six 40 ms syllables with 20 ms and 40 ms dips between them: 240 ms of speaking.
+    let mut audio = tone(500, 30);
+    for gap in [20, 40, 20, 40, 20] {
+        audio.extend(tone(40, 3000));
+        audio.extend(tone(gap, 30));
+    }
+    audio.extend(tone(40, 3000));
+    audio.extend(tone(500, 30));
+    assert!(holds_speech(&audio));
 }
 
 #[tokio::test]
