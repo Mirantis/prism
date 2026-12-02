@@ -4,31 +4,64 @@
 # Base: node:26.12.1-trixie-slim (glibc). The runtime (`prism-server`) and the
 # terminal UI (`prism`) are Rust binaries; Node stays for the coding agents' CLIs.
 
-# Stage 1: the Rust binaries. Built on the same Debian release as the runner, so
-# they link against the same glibc. The database migrations are compiled in.
-FROM rust:1.94.0-trixie AS runtime-builder
+# Stage 1: the Rust binaries, one stage each so the two build at the same time.
+# Built on the same Debian release as the runner, so they link against the same
+# glibc.
+#
+# Each crate's dependencies are built first, against stub sources, into a layer
+# that only a manifest or lockfile change invalidates. The crate's own build then
+# touches the stubs' paths, because cargo would otherwise take a source file older
+# than the stub build as already compiled, and removes its target directory, so the
+# layer holds the binary alone. Each stage has a registry cache of its own, since two
+# cargo processes unpacking into one fail on the same crate.
+FROM rust:1.94.0-trixie AS rust-base
 
 WORKDIR /build
 
 RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
 
+# The runtime. The database migrations are compiled in.
+FROM rust-base AS server-builder
+
+COPY backend/Cargo.toml backend/Cargo.lock ./backend/
+
+RUN --mount=type=cache,id=cargo-registry-server,target=/usr/local/cargo/registry \
+    cd backend \
+ && mkdir src \
+ && echo 'fn main() {}' > src/main.rs \
+ && touch src/crate_root.rs \
+ && cargo build --release --locked --bin prism-server
+
 COPY prisma/sqlite/migrations ./prisma/sqlite/migrations
 COPY extensions/wit ./extensions/wit
 COPY backend ./backend
 
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/build/backend/target \
+RUN --mount=type=cache,id=cargo-registry-server,target=/usr/local/cargo/registry \
     cd backend \
+ && touch src/main.rs src/crate_root.rs \
  && cargo build --release --locked --bin prism-server \
- && cp target/release/prism-server /build/prism-server
+ && cp target/release/prism-server /build/prism-server \
+ && rm -rf target
+
+# The terminal UI.
+FROM rust-base AS tui-builder
+
+COPY cli/Cargo.toml cli/Cargo.lock ./cli/
+
+RUN --mount=type=cache,id=cargo-registry-tui,target=/usr/local/cargo/registry \
+    cd cli \
+ && mkdir src \
+ && echo 'fn main() {}' > src/main.rs \
+ && cargo build --release --locked --bin prism
 
 COPY cli ./cli
 
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/build/cli/target \
+RUN --mount=type=cache,id=cargo-registry-tui,target=/usr/local/cargo/registry \
     cd cli \
+ && touch src/main.rs \
  && cargo build --release --locked --bin prism \
- && cp target/release/prism /build/prism
+ && cp target/release/prism /build/prism \
+ && rm -rf target
 
 # Stage 2: the web UI.
 FROM node:26.12.1-trixie-slim AS builder
@@ -138,14 +171,6 @@ RUN awk '/BEGIN CERTIFICATE/{c=1;b="";next} /END CERTIFICATE/{c=0;print b;next} 
       /etc/ssl/certs/ca-certificates.crt > /app/.ca-certificates.base \
  && [ -s /app/.ca-certificates.base ]
 
-# Install only the root's production dependencies. The web workspace's
-# node_modules isn't needed at runtime (we only ship its built dist/), so skip
-# it to keep the image smaller.
-COPY package.json package-lock.json ./
-COPY web/package.json ./web/
-
-RUN npm ci --workspaces=false --omit=dev --ignore-scripts
-
 # Coding-agent CLIs inherit credentials from the runtime environment.
 RUN npm install -g @anthropic-ai/claude-code @openai/codex
 
@@ -253,7 +278,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
  && chmod -R a+rX /usr/local/share/mise /etc/mise
 
 # The runtime, which migrates the database itself at boot.
-COPY --from=runtime-builder /build/prism-server ./prism-server
+COPY --from=server-builder /build/prism-server ./prism-server
 
 # The built Web UI bundle, which the runtime serves for non-API routes.
 COPY --from=builder /app/web/dist ./web/dist
@@ -262,7 +287,7 @@ ENV PRISM_WEB_DIR=/app/web/dist
 # The terminal UI for talking to this runtime, so an operator can
 # `docker exec -it <container> prism` and connect over the in-container default
 # (http://localhost:3003).
-COPY --from=runtime-builder /build/prism /usr/local/bin/prism
+COPY --from=tui-builder /build/prism /usr/local/bin/prism
 
 # License, attribution and third-party notices, at the application working
 # directory so `docker run <image> cat /app/LICENSE` finds them.
