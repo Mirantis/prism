@@ -26,7 +26,8 @@ reads and which of them are not set. Set them where you set Prism's own
 variables; Prism reads them when it starts. An extension cannot read Prism's own
 credentials, such as a chat platform's tokens. Enabling allows the hosts and
 variables the list shows you; when the extension declares others by then, Prism
-refuses and shows the new ones.
+refuses and shows the new ones. `prism extension enable` shows them and asks
+before it enables; with no terminal to ask on, it enables only with `--yes`.
 
 ## Use what an extension provides
 
