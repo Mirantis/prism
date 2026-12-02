@@ -222,8 +222,9 @@ List, create, edit, and delete the agent's cron-driven runs.
 - **Edit** (the pencil on a task) opens the same form with the task's name,
   schedule, instruction and delivery. A task that
   [runs when something new appears](scheduled-tasks.md#run-when-something-new-appears)
-  shows its check in the list, and its form has a check interval in place of a
-  schedule.
+  reads **Event-triggered task** and its check in the list. Its form shows the
+  check, when it checks next and when it last ran, and has a check interval in
+  place of a schedule.
 - **Pause** and **Resume** stop a task and start it again.
 - **Delete** removes a task after a confirmation.
 

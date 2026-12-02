@@ -97,6 +97,7 @@ export function ScheduledTaskDialog({ task, onClose }: ScheduledTaskDialogProps)
         checkInterval={
           isEvent
             ? {
+                task,
                 value: checkInterval,
                 onChange: (value) => {
                   setCheckInterval(value);

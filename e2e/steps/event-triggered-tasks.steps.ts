@@ -49,8 +49,7 @@ Then(
 
 Then('the task {string} shows the check command {string}', async ({ page }, name: string, command: string) => {
   const row = new ScheduledTasksPage(page).taskRow(name);
-  await expect(row.getByTestId('event-check-source')).toContainText(command);
-  await expect(row).toContainText('Runs on new items');
+  await expect(row.getByTestId('event-trigger')).toHaveText(`Event-triggered task:${command}`);
 });
 
 When('I pause and resume the task {string}', async ({ page }, name: string) => {
