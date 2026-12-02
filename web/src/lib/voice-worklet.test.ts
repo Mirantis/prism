@@ -145,6 +145,18 @@ describe('voice-worklet', () => {
       expect(io.port.posted).toContainEqual({ type: 'speaking', value: true });
     });
 
+    it('plays streamed silence without reporting the agent as speaking', () => {
+      // A provider that streams its voice in real time sends its silences too. They are
+      // played, so the timing holds, but the agent is not speaking.
+      const preroll = SAMPLE_RATE * 0.04;
+      io.port.onmessage!({ data: voice(Array.from({ length: preroll }, (_, i) => (i % 2 ? 20 : -20))) });
+      const out = output(preroll);
+      io.process([], out);
+
+      expect(out[0]![0]![0]).toBe(-20 / 32_768);
+      expect(io.port.posted).toEqual([]);
+    });
+
     it('pads with silence when nothing is queued', () => {
       const out = output();
       io.process([], out);

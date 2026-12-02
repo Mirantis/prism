@@ -146,6 +146,13 @@ fn segment(audio: &[u8]) -> RecordingSegment {
     }
 }
 
+/// `ms` of pcm16 at 24 kHz, every sample at `level` with alternating sign.
+fn tone(ms: usize, level: i16) -> Vec<u8> {
+    (0..ms * 24)
+        .flat_map(|i| (if i % 2 == 0 { level } else { -level }).to_le_bytes())
+        .collect()
+}
+
 fn reading(name: &str) -> SpeakerReading {
     SpeakerReading {
         id: format!("devices/{name}"),
@@ -317,21 +324,23 @@ async fn refuses_the_backends_calls_and_hears_silence_during_a_secure_sign_in() 
 #[tokio::test]
 async fn plays_a_recordings_narration_to_the_voice_model_after_the_pictures() {
     let h = harness().await;
-    assert!(
-        h.conversation
-            .show_recording(&[segment(&[3; 480])], "The user recorded their screen.")
-    );
+    assert!(h.conversation.show_recording(
+        &[segment(&tone(500, 3000))],
+        "The user recorded their screen."
+    ));
+    // Half a second, replayed in 100 ms appends.
     eventually("the narration", || {
-        !h.of_type("session.input_audio.append").is_empty()
+        h.of_type("session.input_audio.append").len() == 5
     })
     .await;
-    let kinds: Vec<String> = h
+    let mut kinds: Vec<String> = h
         .server
         .sent()
         .iter()
         .map(|f| f["type"].as_str().unwrap().to_string())
         .filter(|kind| kind != "session.start")
         .collect();
+    kinds.dedup();
     assert_eq!(
         kinds,
         [
@@ -348,6 +357,30 @@ async fn plays_a_recordings_narration_to_the_voice_model_after_the_pictures() {
         h.of_type("session.thinking.append")[0]["content"],
         NARRATION_NOTE
     );
+}
+
+#[tokio::test]
+async fn asks_the_backend_about_a_recording_nobody_spoke_over() {
+    let h = harness().await;
+    // The microphone is recorded the whole time, so a silent recording still has audio:
+    // a long quiet hiss and a click.
+    let mut audio = tone(5_000, 30);
+    audio.extend(tone(100, 8000));
+    assert!(
+        h.conversation
+            .show_recording(&[segment(&audio)], "The user recorded their screen.")
+    );
+    eventually("the request", || !h.of_type("response.create").is_empty()).await;
+    assert!(h.of_type("session.thinking.append").is_empty());
+    assert!(h.of_type("session.input_audio.append").is_empty());
+}
+
+#[test]
+fn hears_speech_only_above_the_microphones_quiet() {
+    assert!(!holds_speech(&[]));
+    assert!(!holds_speech(&tone(10_000, 100)));
+    assert!(!holds_speech(&tone(180, 5000)));
+    assert!(holds_speech(&tone(220, 500)));
 }
 
 #[tokio::test]

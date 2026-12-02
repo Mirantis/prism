@@ -44,6 +44,17 @@ const CALL_ENDED: &str = "The call ended before this finished.";
 /// What the voice model is told before it hears a recording's narration.
 const NARRATION_NOTE: &str = "What follows is what your user said while they recorded their screen, played back now. Your backend has the pictures.";
 
+/// The stretch of a recording's narration its loudness is measured over: 20 ms of pcm16 at
+/// 24 kHz.
+const SPEECH_WINDOW_BYTES: usize = 960;
+
+/// The RMS level a window must pass to count as speech: about -44 dBFS, above the hiss of a
+/// quiet microphone and below a quiet voice.
+const SPEECH_LEVEL: f64 = 200.0;
+
+/// How many such windows make a narration someone spoke: 200 ms, longer than a click.
+const SPEECH_WINDOWS: usize = 10;
+
 /// What `stop_speaking` tells the model.
 const STOP_SPEAKING: &str =
     "Stop speaking now. Your user has taken the floor; wait for them to speak.";
@@ -244,6 +255,21 @@ impl LiveConversation {
     }
 }
 
+/// Whether a recording's narration, pcm16 at 24 kHz, has someone speaking in it rather
+/// than only the microphone's own quiet.
+fn holds_speech(pcm: &[u8]) -> bool {
+    pcm.chunks_exact(SPEECH_WINDOW_BYTES)
+        .filter(|window| {
+            let squares: f64 = window
+                .chunks_exact(2)
+                .map(|pair| f64::from(i16::from_le_bytes([pair[0], pair[1]])).powi(2))
+                .sum();
+            (squares / (window.len() / 2) as f64).sqrt() > SPEECH_LEVEL
+        })
+        .count()
+        >= SPEECH_WINDOWS
+}
+
 #[async_trait]
 impl VoiceSession for LiveConversation {
     /// Open the Live session; the opening context is its first message.
@@ -259,8 +285,10 @@ impl VoiceSession for LiveConversation {
 
     /// Hand the recording's pictures to the backend, then play the narration to the voice
     /// model, which hands the request over itself. The backend takes no audio, so a recording
-    /// without narration asks the backend to answer instead. That request waits for the
-    /// outputs a running call owes, which send the held pictures and continue the backend.
+    /// nobody spoke over asks the backend to answer instead: the microphone is recorded the
+    /// whole time, so its audio is there either way and only its loudness tells. That request
+    /// waits for the outputs a running call owes, which send the held pictures and continue
+    /// the backend.
     fn show_recording(&self, segments: &[RecordingSegment], note: &str) -> bool {
         if !self.is_live() {
             return false;
@@ -283,7 +311,7 @@ impl VoiceSession for LiveConversation {
             .iter()
             .flat_map(|segment| segment.audio.iter().copied())
             .collect();
-        if !narration.is_empty() {
+        if holds_speech(&narration) {
             self.session.send_context(NARRATION_NOTE);
             self.session.replay_audio(&narration);
         } else if sent {
