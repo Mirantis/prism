@@ -121,6 +121,14 @@ pub async fn check_allowed(server: &str, tool: &str) -> Result<(), String> {
     }
 }
 
+/// Whether the agent's tool `name` is an MCP tool its server marks read-only.
+pub async fn marked_read_only(name: &str) -> bool {
+    match resolve(name).await {
+        Some(found) => check_allowed(&found.server, &found.tool).await.is_ok(),
+        None => false,
+    }
+}
+
 fn not_available(server: &str, tool: &str) -> String {
     format!("The MCP tool \"{tool}\" of \"{server}\" is not available")
 }
