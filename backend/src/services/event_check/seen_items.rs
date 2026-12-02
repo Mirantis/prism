@@ -31,13 +31,20 @@ pub async fn record_check(task_id: &str, items: Vec<CheckItem>) -> anyhow::Resul
 pub async fn record_baseline(task_id: &str, items: Vec<CheckItem>) -> anyhow::Result<()> {
     let task_id = task_id.to_string();
     crate::db::run(move |conn| {
-        conn.immediate_transaction(|conn| {
-            diesel::delete(ti::cron_task_items.filter(ti::task_id.eq(&task_id))).execute(conn)?;
-            record_in(conn, &task_id, &items, false)?;
-            Ok(())
-        })
+        conn.immediate_transaction(|conn| record_baseline_in(conn, &task_id, &items))
     })
     .await
+}
+
+/// `record_baseline` inside the caller's transaction, which also writes the task.
+pub(crate) fn record_baseline_in(
+    conn: &mut SqliteConnection,
+    task_id: &str,
+    items: &[CheckItem],
+) -> anyhow::Result<()> {
+    diesel::delete(ti::cron_task_items.filter(ti::task_id.eq(task_id))).execute(conn)?;
+    record_in(conn, task_id, items, false)?;
+    Ok(())
 }
 
 fn record_in(
@@ -95,7 +102,9 @@ fn record_in(
     Ok(if keep_new { new } else { 0 })
 }
 
-/// The new items no run has handled, oldest first.
+/// The new items no run has handled, oldest first, at most `MAX_CHECK_ITEMS`: one
+/// run's batch. Checks go on while a run works, so more can be pending; the rest
+/// wait for the run after it.
 pub async fn pending(task_id: &str) -> anyhow::Result<Vec<CheckItem>> {
     let task_id = task_id.to_string();
     let rows: Vec<CronTaskItem> = crate::db::read(move |conn| {
@@ -103,6 +112,7 @@ pub async fn pending(task_id: &str) -> anyhow::Result<Vec<CheckItem>> {
             .filter(ti::task_id.eq(&task_id))
             .filter(ti::pending_data.is_not_null())
             .order((ti::seen_at.asc(), ti::item_id.asc()))
+            .limit(MAX_CHECK_ITEMS as i64)
             .select(CronTaskItem::as_select())
             .load(conn)?)
     })

@@ -10,10 +10,13 @@
 //! - `prism-server generate-model-limits` regenerates the bundled model catalog
 //!   from models.dev (`npm run generate:model-limits`).
 //! - `prism-server eval` serves the prompt eval set (`evals/`) over stdin and stdout.
+//! - `prism-server jq-filter <expression>` runs an event check's jq expression on
+//!   the JSON on stdin, in a process its timeout can kill.
 
 use prism_runtime::lib::coding_agents::terminal::EXEC_SUBCOMMAND;
 use prism_runtime::lib::environment::is_sea;
 use prism_runtime::scripts::coding_agent_exec;
+use prism_runtime::services::event_check::jq_filter;
 
 fn main() {
     // A terminal that resumes programs (OSC 7577) gives the first process of a pane
@@ -57,6 +60,9 @@ fn main() {
                 Default::default(),
             ));
             std::process::exit(code);
+        }
+        Some(jq_filter::JQ_SUBCOMMAND) => {
+            std::process::exit(jq_filter::run_subcommand(&args[1..]));
         }
         Some("eval") => {
             std::sync::LazyLock::force(&prism_runtime::lib::environment::DOTENV_LOAD_INFO);

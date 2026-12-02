@@ -976,7 +976,7 @@ pub struct CronTask {
     /// The conversations the task's runs may search, kept from the run that
     /// created it (see `SearchScope::stored`); NULL = every conversation.
     pub search_scope: Option<String>,
-    /// `scheduled` or `event` (`TaskTrigger`).
+    /// `SCHEDULED_TRIGGER` or `EVENT_TRIGGER` (`services::event_check`).
     pub trigger: String,
     /// An event task's check, as JSON (`EventCheck`).
     pub event_check: Option<String>,

@@ -6,6 +6,8 @@ use chrono::{DateTime, Duration, Utc};
 pub const SHORTEST_WAIT_MINUTES: i64 = 5;
 /// The longest wait the doubling reaches.
 const LONGEST_WAIT_MINUTES: i64 = 60;
+/// The longest fixed interval: a week.
+pub(crate) const LONGEST_INTERVAL_MINUTES: i64 = 7 * 24 * 60;
 /// Failed checks in a row that pause the task.
 const MAX_FAILED_CHECKS: i64 = 5;
 /// How long checks may keep failing before the task pauses.

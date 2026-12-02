@@ -183,6 +183,21 @@ impl SchedulesPanel {
         {
             return;
         }
+        // An empty interval goes back to the default wait; anything else must be whole minutes.
+        let interval = match schedule.as_str() {
+            _ if !event => None,
+            "" => None,
+            text => match text.parse::<i64>() {
+                Ok(minutes) => Some(minutes),
+                Err(_) => {
+                    self.error = Some(
+                        "The check interval must be a whole number of minutes, or empty for automatic"
+                            .to_string(),
+                    );
+                    return;
+                }
+            },
+        };
         self.submitting = true;
         self.error = None;
         let editing = self.editing.clone();
@@ -196,8 +211,6 @@ impl SchedulesPanel {
                         changes.insert("name".into(), json!(name));
                     }
                     if event {
-                        // An empty interval goes back to the default wait.
-                        let interval = schedule.parse::<i64>().ok();
                         if interval != task.check_interval_minutes {
                             changes.insert("checkIntervalMinutes".into(), json!(interval));
                         }

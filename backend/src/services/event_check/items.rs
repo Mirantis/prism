@@ -2,8 +2,10 @@
 
 use serde_json::Value;
 
-/// The most items one check may report.
+/// The most items one check may report, and one run handles.
 pub const MAX_CHECK_ITEMS: usize = 100;
+/// The longest item id, in UTF-16 units: the run's message names each item by it.
+const MAX_ITEM_ID_CHARS: usize = 200;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckItem {
@@ -34,6 +36,12 @@ pub fn items_from_values(values: Vec<Value>) -> Result<Vec<CheckItem>, String> {
                     ));
                 }
             };
+            if crate::support::js::len16(&id) > MAX_ITEM_ID_CHARS {
+                return Err(format!(
+                    "An item's \"id\" may be at most {MAX_ITEM_ID_CHARS} characters; got {}…",
+                    crate::support::js::slice16(&id, 0, 50)
+                ));
+            }
             Ok(CheckItem { id, data })
         })
         .collect()
@@ -94,6 +102,12 @@ mod tests {
                 .contains("\"id\"")
         );
         assert!(items_from_values(vec![json!(5)]).is_err());
+        let long_id = "x".repeat(MAX_ITEM_ID_CHARS + 1);
+        assert!(
+            items_from_values(vec![json!({ "id": long_id })])
+                .unwrap_err()
+                .contains("at most 200 characters")
+        );
     }
 
     #[test]
