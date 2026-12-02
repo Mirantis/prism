@@ -8,6 +8,7 @@ pub mod command_check;
 pub mod items;
 pub mod jq_filter;
 pub mod mcp_tool_check;
+pub mod outside_actions;
 pub mod seen_items;
 
 use serde::{Deserialize, Serialize};

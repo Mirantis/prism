@@ -111,9 +111,14 @@ check finds items it has not seen, with those items.
   the longest a week.
 - What the check finds when the task is created counts as seen.
 - A run handles at most 100 new items; any more wait for the next run.
-- A run that fails (a model error, or the spending limit) and posted nothing
-  keeps its items, and the run after the next check tries them again. After 3
-  failed runs in a row the items are dropped.
+- A run that fails (a model error, or the spending limit) and only read keeps
+  its items, and the run after the next check tries them again. After 3 failed
+  runs in a row the items are dropped. A run that did anything a second run
+  would repeat, such as a message, a shell command or an MCP tool its server
+  doesn't mark read-only, drops its items even when it fails, so nothing is
+  posted twice.
+- Pausing, editing or deleting the task stops a check command that is still
+  running.
 - A check that fails 5 times in a row, or for a whole day, pauses the task and
   posts one message with the error. Fix the check, or ask the agent to, then
   resume the task.

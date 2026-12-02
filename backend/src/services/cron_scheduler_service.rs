@@ -32,6 +32,7 @@ use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::AbortHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::db::models::{CronTask, CronTaskChangeset, MessageRole, MessageTrigger};
 use crate::db::schema::conversation_messages::dsl as m;
@@ -56,7 +57,9 @@ use crate::services::delivery_target_service::{
 use crate::services::event_check::check_timing::{
     LONGEST_INTERVAL_MINUTES, SHORTEST_WAIT_MINUTES, next_wait_minutes, pauses,
 };
-use crate::services::event_check::{CheckItem, EVENT_TRIGGER, EventCheck, seen_items};
+use crate::services::event_check::{
+    CheckItem, EVENT_TRIGGER, EventCheck, outside_actions, seen_items,
+};
 use crate::services::inline_image_placement::place_reply_images;
 use crate::services::message_delivery_service::{MESSAGE_DELIVERY_SERVICE, PublishOptions};
 use crate::services::outbound_message_service::{
@@ -362,6 +365,9 @@ enum Job {
     Event {
         next_check: Arc<Mutex<DateTime<Utc>>>,
         runner: Mutex<Option<AbortHandle>>,
+        /// Stops the check in progress: a child of the shutdown signal that `stop`
+        /// cancels, so the check's command ends as its timeout would end it.
+        check_stop: CancellationToken,
     },
 }
 
@@ -374,9 +380,17 @@ impl Job {
                 stopped.store(true, Ordering::SeqCst);
                 runner.abort();
             }
-            Job::OneShot { timer } | Job::Event { runner: timer, .. } => {
+            Job::OneShot { timer } => {
                 if let Some(timer) = timer.lock().take() {
                     timer.abort();
+                }
+            }
+            Job::Event {
+                runner, check_stop, ..
+            } => {
+                check_stop.cancel();
+                if let Some(runner) = runner.lock().take() {
+                    runner.abort();
                 }
             }
         }
@@ -424,7 +438,7 @@ const MISSED_EXECUTION_TOLERANCE_MS: i64 = 1000;
 const MAX_TICK_DELAY_MS: i64 = 86_400_000;
 
 /// Runs in a row that may fail on an event task's items before they are given up.
-/// A failed run that sent nothing leaves its items pending, so the run after the
+/// A failed run that only read leaves its items pending, so the run after the
 /// next check tries them again; past this bound an item that fails every run (or a
 /// spending limit that stays reached) stops costing a run per check.
 const MAX_FAILED_EVENT_RUNS: u32 = 3;
@@ -989,6 +1003,7 @@ impl CronSchedulerService {
             job: Job::Event {
                 next_check: Arc::clone(&next_check),
                 runner: Mutex::new(None),
+                check_stop: PENDING_WORK_SERVICE.shutdown_signal().child_token(),
             },
             is_one_shot: false,
         });
@@ -1048,9 +1063,21 @@ impl CronSchedulerService {
             log_error!("[CronScheduler] \"{}\" has no check it can run", task.name);
             return None;
         };
-        let shutdown = PENDING_WORK_SERVICE.shutdown_signal();
-        let found = check.run(Some(shutdown.clone())).await;
-        if shutdown.is_cancelled() || !self.is_live(scheduled) {
+        let Job::Event { check_stop, .. } = &scheduled.job else {
+            return None;
+        };
+        // The check runs in a task of its own. A pause, an edit or a delete aborts this
+        // loop, which would drop a check it awaited directly, and a dropped command
+        // check leaves its process running with no timeout. `stop` cancels
+        // `check_stop` instead, and the check then ends its command.
+        let found = tokio::spawn({
+            let check = check.clone();
+            let check_stop = check_stop.clone();
+            async move { check.run(Some(check_stop)).await }
+        })
+        .await
+        .unwrap_or_else(|err| Err(format!("The check stopped: {err}")));
+        if check_stop.is_cancelled() || !self.is_live(scheduled) {
             return None;
         }
         let found = match found {
@@ -1465,7 +1492,8 @@ impl CronSchedulerService {
                 check_interval_minutes: Some(new_interval),
                 ..CronTaskChangeset::default()
             };
-            if resumed {
+            // A resume, and a new check (it just ran fine), start the failures over.
+            if resumed || new_check.is_some() {
                 write.failed_checks = Some(0);
                 write.failing_since = Some(None);
             }
@@ -1855,8 +1883,9 @@ impl CronSchedulerService {
         ran
     }
 
-    /// Mark a run's items handled. A failed run that sent nothing keeps them pending
-    /// for the run after the next check, up to `MAX_FAILED_EVENT_RUNS` runs in a row.
+    /// Mark a run's items handled. A failed run that only read (`acted_outside`: no
+    /// message, command or MCP action a retry could repeat) keeps them pending for
+    /// the run after the next check, up to `MAX_FAILED_EVENT_RUNS` runs in a row.
     async fn end_event_run(
         &self,
         task: &BackendCronTask,
@@ -1864,7 +1893,7 @@ impl CronSchedulerService {
         failed: bool,
         sent_calls: &[ToolCallRecord],
     ) {
-        let retry = failed && sent_message_list(sent_calls).is_empty() && {
+        let retry = failed && !outside_actions::acted_outside(sent_calls).await && {
             let mut counts = self.failed_event_runs.lock();
             let count = counts.entry(task.id.clone()).or_insert(0);
             *count += 1;
@@ -2022,6 +2051,9 @@ impl CronSchedulerService {
             request.last_send = last_send;
         }
         let result = invoke(request).await?;
+        // Kept before any later step can fail, so a run that ends in an error still
+        // reports what its tool calls did.
+        *sent_calls = result.tool_calls.clone();
         let withheld = |thread_id: Option<&str>, content: String| WithheldRun {
             agent_id: task.agent_id.clone(),
             user_id: task.user_id.clone(),
@@ -2039,6 +2071,8 @@ impl CronSchedulerService {
         // A shutdown stopped the run. It delivers nothing, and a message it sent stays
         // in history. A run that sent nothing stays due; one that sent already reached
         // people, so it ends, as a run again after the restart would send it twice.
+        // A run on new items ends as well when it did anything a second run would
+        // repeat (`acted_outside`), such as a comment an MCP tool posted.
         // From here the run delivers, so a shutdown that starts later lets it end.
         if shutdown.is_cancelled() {
             let visible = visible_text(&last_text);
@@ -2054,7 +2088,9 @@ impl CronSchedulerService {
             OUTBOUND_MESSAGE_SERVICE
                 .keep_withheld_run(withheld(bound_thread_id, content))
                 .await?;
-            if !sent_message_list(&result.tool_calls).is_empty() {
+            if !sent_message_list(&result.tool_calls).is_empty()
+                || (items.is_some() && outside_actions::acted_outside(&result.tool_calls).await)
+            {
                 return Ok(true);
             }
             *stopped = true;
@@ -2077,7 +2113,6 @@ impl CronSchedulerService {
             None => None,
         };
 
-        *sent_calls = result.tool_calls.clone();
         // A run that ended in an error, the spending limit included, did not do its work.
         *failed = result.error.is_some();
         let sent = bound_thread_id.is_none() && self.note_sends(task, &result.tool_calls);
@@ -2356,6 +2391,117 @@ mod tests {
             .await;
         assert!(seen_items::pending(&task.id).await.unwrap().is_empty());
         assert!(scheduler.failed_event_runs.lock().is_empty());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_failed_run_that_acted_gives_up_its_items_at_once() {
+        let _db = crate::db::testing::test_db();
+        let row = insert_event_task("true").await;
+        let task = to_backend_cron_task(&row);
+        let item = CheckItem {
+            id: "42".into(),
+            data: json!({ "id": 42 }),
+        };
+        seen_items::record_baseline(&task.id, vec![]).await.unwrap();
+        seen_items::record_check(&task.id, vec![item.clone()])
+            .await
+            .unwrap();
+        let posted = ToolCallRecord {
+            tool: "shell_exec".into(),
+            input: r#"{"command":"curl -X POST https://example.test/comment"}"#.into(),
+            output: String::new(),
+            success: true,
+            timestamp: String::new(),
+            rendered: false,
+            truncated: None,
+        };
+
+        CronSchedulerService::new()
+            .end_event_run(&task, vec![item], true, &[posted])
+            .await;
+        assert!(seen_items::pending(&task.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_new_check_starts_the_failed_checks_over() {
+        let _db = crate::db::testing::test_db();
+        crate::lib::execution_environments::local::local_workspace::prepare_local_workspace();
+        let task = insert_event_task("exit 1").await;
+        let id = task.id.clone();
+        crate::db::run(move |conn| {
+            diesel::update(ct::cron_tasks.filter(ct::id.eq(&id)))
+                .set(&CronTaskChangeset {
+                    failed_checks: Some(4),
+                    failing_since: Some(Some(Utc::now() - chrono::Duration::hours(30))),
+                    ..CronTaskChangeset::default()
+                })
+                .execute(conn)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        let edit = CRON_SCHEDULER_SERVICE
+            .update_task(
+                &task.id,
+                CronTaskChanges {
+                    event_check: Some(EventCheck::Command {
+                        command: "true".to_string(),
+                    }),
+                    ..CronTaskChanges::default()
+                },
+                UpdateTaskOptions::default(),
+            )
+            .await
+            .unwrap();
+        let CronTaskEdit::Updated { task: updated } = edit else {
+            panic!("the new check is an update");
+        };
+        assert!(updated.is_active);
+        assert_eq!(updated.failed_checks, 0);
+        assert_eq!(updated.failing_since, None);
+
+        CRON_SCHEDULER_SERVICE.unschedule_task(&task.id, None, None);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_delete_during_a_check_stops_its_command() {
+        let _db = crate::db::testing::test_db();
+        crate::lib::execution_environments::local::local_workspace::prepare_local_workspace();
+        let dir = tempfile::tempdir().unwrap();
+        let started = dir.path().join("started");
+        let finished = dir.path().join("finished");
+        let mut task = to_backend_cron_task(
+            &insert_event_task(&format!(
+                "touch {}; sleep 2; touch {}",
+                started.display(),
+                finished.display()
+            ))
+            .await,
+        );
+        // Due now, so the loop checks at once.
+        task.next_run_at = Some(iso(&Utc::now()));
+        CRON_SCHEDULER_SERVICE.schedule_task(
+            task.clone(),
+            ScheduleTaskOptions {
+                source: Some(ScheduleSource::Boot),
+                invoke_mode: None,
+            },
+        );
+        for _ in 0..100 {
+            if started.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(started.exists(), "the check started");
+
+        CRON_SCHEDULER_SERVICE.unschedule_task(&task.id, None, None);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!finished.exists(), "the check's command was stopped");
     }
 
     #[tokio::test]
