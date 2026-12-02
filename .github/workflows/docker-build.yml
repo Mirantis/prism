@@ -100,6 +100,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4
+        with:
+          # The runner is discarded after the job, so removing the builder only
+          # adds a minute.
+          cleanup: false
 
       - name: Prepare build secrets
         run: |
@@ -124,13 +128,10 @@ jobs:
             github_token=${{ runner.temp }}/.gh-token-secret
           build-args: |
             SERVICE_VERSION=${{ needs.tag.outputs.image_tag }}
-          # Reads the release scope too, so a PR's first build warms from main
-          # instead of starting cold. Writes only the PR scope, so a PR can
-          # never poison the release cache.
-          cache-from: |
-            type=gha,scope=pr-prism-${{ matrix.platform }}
-            type=gha,scope=release-prism-${{ matrix.platform }}
-          cache-to: type=gha,scope=pr-prism-${{ matrix.platform }},mode=max
+          # Reads the cache the release build of main writes and writes none: a
+          # PR's layers would take minutes to upload and push main's out of the
+          # repository's Actions cache, which is full.
+          cache-from: type=gha,scope=release-prism-${{ matrix.platform }}
 
       - if: always()
         run: rm -f "$RUNNER_TEMP/.gh-token-secret"
@@ -183,6 +184,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4
+        with:
+          # The runner is discarded after the job, so removing the builder only
+          # adds a minute.
+          cleanup: false
 
       - name: Prepare build secrets
         run: |
@@ -200,10 +205,8 @@ jobs:
           outputs: ${{ needs.tag.outputs.push == 'true' && 'type=image,name=ghcr.io/mirantis/prism-exec,push-by-digest=true,name-canonical=true,push=true' || 'type=cacheonly' }}
           secret-files: |
             github_token=${{ runner.temp }}/.gh-token-secret
-          cache-from: |
-            type=gha,scope=pr-exec-${{ matrix.platform }}
-            type=gha,scope=release-exec-${{ matrix.platform }}
-          cache-to: type=gha,scope=pr-exec-${{ matrix.platform }},mode=max
+          # Main's cache only, as for the runtime image.
+          cache-from: type=gha,scope=release-exec-${{ matrix.platform }}
 
       - if: always()
         run: rm -f "$RUNNER_TEMP/.gh-token-secret"

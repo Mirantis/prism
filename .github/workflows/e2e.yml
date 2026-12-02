@@ -326,8 +326,8 @@ jobs:
       # Built here and loaded into the runner's engine under a tag used by
       # nothing else, and the runtime under test is given that tag as its
       # version. A version tag is not refreshed on boot, so the scenario runs
-      # against this PR's image and not whatever `latest` holds. Reuses the
-      # layer cache the publishing build fills.
+      # against this PR's image and not whatever `latest` holds. Reads the
+      # layer cache that Release Canary and Release Production write.
       - name: Build the exec image
         uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7
         with:
@@ -337,9 +337,7 @@ jobs:
           tags: ghcr.io/mirantis/prism-exec:e2e-${{ github.sha }}
           secret-files: |
             github_token=${{ runner.temp }}/.gh-token-secret
-          cache-from: |
-            type=gha,scope=pr-exec-linux/amd64
-            type=gha,scope=release-exec-linux/amd64
+          cache-from: type=gha,scope=release-exec-linux/amd64
 
       - if: always()
         run: rm -f "$RUNNER_TEMP/.gh-token-secret"
