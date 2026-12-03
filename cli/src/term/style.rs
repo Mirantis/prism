@@ -27,13 +27,6 @@ pub enum Color {
     Palette(u8),
 }
 
-impl Color {
-    /// `#rrggbb`.
-    pub const fn hex(value: u32) -> Color {
-        Color::Rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {
     pub fg: Option<Color>,

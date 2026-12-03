@@ -19,6 +19,7 @@ use crate::images::kitty::{placeholder_lines, transmit};
 use crate::markdown::{MessagePart, render_markdown, render_message_parts};
 use crate::protocol::AttachmentMeta;
 use crate::term::text::Line;
+use crate::term::theme::revision;
 
 /// Four pictures at the largest decoded size.
 const CACHE_BYTES: usize = 4 * 2048 * 2048 * 4;
@@ -162,16 +163,17 @@ impl ImageStore {
 }
 
 /// One message's rendered markdown per message id, with the content and width it was rendered from.
-type Rendered<T> = RefCell<HashMap<String, (String, usize, Rc<T>)>>;
+type Rendered<T> = RefCell<HashMap<String, (String, usize, u64, Rc<T>)>>;
 
-/// Rendered markdown, kept per message while its content and the width stay the same.
+/// Rendered markdown, kept per message while its content, the width and the theme
+/// stay the same.
 #[derive(Default)]
 pub struct MarkdownCache {
     lines: Rendered<Vec<Line>>,
     parts: Rendered<Vec<MessagePart>>,
 }
 
-/// The cached rendering of `content` at `width`, or a new one.
+/// The cached rendering of `content` at `width` in the active theme, or a new one.
 fn cached<T>(
     map: &Rendered<T>,
     id: &str,
@@ -179,10 +181,12 @@ fn cached<T>(
     width: usize,
     render: impl FnOnce() -> T,
 ) -> Rc<T> {
+    let theme = revision();
     let mut map = map.borrow_mut();
-    if let Some((c, w, rendered)) = map.get(id)
+    if let Some((c, w, t, rendered)) = map.get(id)
         && c == content
         && *w == width
+        && *t == theme
     {
         return rendered.clone();
     }
@@ -192,7 +196,7 @@ fn cached<T>(
     }
     map.insert(
         id.to_string(),
-        (content.to_string(), width, rendered.clone()),
+        (content.to_string(), width, theme, rendered.clone()),
     );
     rendered
 }

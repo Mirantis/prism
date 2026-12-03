@@ -123,6 +123,7 @@ complete the selection, then **Enter** to run. The available commands:
 | `/schedules` | Open the scheduled-tasks panel |
 | `/webhooks` | Open the webhooks panel |
 | `/config` | Open the identity/config viewer panel |
+| `/theme` | Choose the colour theme — see [Themes](#themes) |
 | `/exit` | Shut down the TUI |
 
 ### `/heartbeat`
@@ -223,6 +224,29 @@ else `vi` — as a temporary markdown file. Save and quit and the CLI stores the
 document; quit without saving, or abort (`:cq` in vi), and it stays as it was.
 The agent has no tool that writes this document, so this and the Web UI's
 **Agent** tab are the only ways it changes.
+
+## Themes
+
+`/theme` lists the themes in place of the composer. The highlighted theme shows
+at once across the whole screen and in a sample diff beside the list. **Enter**
+keeps it, and **Esc** goes back to the theme you had.
+
+The default, **Auto**, shows a light theme on a light terminal and a dark theme on
+a dark one, and changes when your terminal does. Press **l** or **d** on a theme to
+make it Auto's light or dark theme. A named theme, such as Dracula or Solarized,
+also sets the terminal's background while the TUI runs.
+
+**New custom theme…** at the end of the list asks for a name, a base theme and a
+colour for each part of the screen, and saves `~/.prism/themes/<name>.json`.
+Press **e** on a custom theme to edit it. You can also write the file yourself, and
+the TUI shows a change within a second:
+
+```json
+{ "name": "Dusk", "base": "tokyo-night", "overrides": { "accent": "#bd93f9", "err": "#ff5555" } }
+```
+
+The [CLI reference](cli-reference.md#themes) lists the themes, the colours a
+custom theme can set and the colour formats.
 
 ## Status bar
 

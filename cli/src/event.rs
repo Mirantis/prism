@@ -49,6 +49,10 @@ pub enum AppEvent {
     /// Send a message to the agent, as the user.
     SendMessage(String),
     OpenPanel(PanelId),
+    /// Open the `/theme` picker in the composer's place.
+    OpenThemePicker,
+    /// A file in `~/.prism/themes/` was added, changed or removed.
+    ThemesChanged,
     /// The commands of the loaded, enabled extensions, read when the command popup opens.
     ExtensionCommands(Vec<ExtensionCommand>),
     /// The extension commands read for a submitted slash draft no command matched, or why they could not be read.
