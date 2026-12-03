@@ -709,6 +709,7 @@ impl App {
                     out.push_str(&self.themes.suspend());
                 }
                 terminal::write(&out);
+                terminal_colors::mark_painted(false);
                 if let Some(r) = &self.reader {
                     r.pause();
                 }
@@ -723,6 +724,7 @@ impl App {
                 terminal::write(terminal::HIDE_CURSOR);
                 if self.term_colors {
                     terminal::write(&self.themes.resume());
+                    terminal_colors::mark_painted(self.themes.painted());
                 }
                 self.suspended = false;
                 let _ = ack.send(());
@@ -1069,6 +1071,7 @@ impl App {
             out.push_str(&program_status_sequence(&ProgramStatus::Clear));
         }
         terminal::write(&out);
+        terminal_colors::mark_painted(false);
         self.adapter.disconnect();
         // Stdin is free for a question after the session.
         if let Some(reader) = &self.reader {

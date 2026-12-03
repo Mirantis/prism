@@ -122,7 +122,7 @@ fn parse_config(raw: &str, path: &str) -> PrismConfig {
 }
 
 /// Set `values` in the settings file and keep every other key as it is. The file is
-/// replaced through a temporary file, so a reader never sees half of it.
+/// replaced whole, so a reader never sees half of it.
 pub fn write_settings(values: &[(&str, Value)]) -> std::io::Result<()> {
     let path = config_file_path();
     let mut obj = match std::fs::read_to_string(&path) {
@@ -143,11 +143,9 @@ pub fn write_settings(values: &[(&str, Value)]) -> std::io::Result<()> {
     }
     let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let temp = dir.join(".settings.json.tmp");
     let mut text = serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default();
     text.push('\n');
-    std::fs::write(&temp, text)?;
-    std::fs::rename(&temp, &path)
+    crate::replace_file::replace_file(&path, &text)
 }
 
 /// The HTTP client for the runtime's REST API. It connects directly, as the chat

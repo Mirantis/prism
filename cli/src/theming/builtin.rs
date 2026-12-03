@@ -30,6 +30,19 @@ pub struct Builtin {
     kind: Kind,
 }
 
+/// Two built-in themes are the same theme when their slugs are.
+impl PartialEq for Builtin {
+    fn eq(&self, other: &Builtin) -> bool {
+        self.slug == other.slug
+    }
+}
+
+impl std::fmt::Debug for Builtin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.slug)
+    }
+}
+
 const fn theme(slug: &'static str, name: &'static str, light: bool, kind: Kind) -> Builtin {
     Builtin {
         slug,
@@ -50,25 +63,25 @@ pub const BUILTINS: &[Builtin] = &[
     theme("light", "Light mode", true, Kind::Standard),
     theme(
         "dark-colorblind",
-        "Dark mode (colorblind-friendly)",
+        "Dark mode (colour-blind friendly)",
         false,
         Kind::Colorblind,
     ),
     theme(
         "light-colorblind",
-        "Light mode (colorblind-friendly)",
+        "Light mode (colour-blind friendly)",
         true,
         Kind::Colorblind,
     ),
     theme(
         "dark-ansi",
-        "Dark mode (ANSI colors only)",
+        "Dark mode (ANSI colours only)",
         false,
         Kind::Ansi,
     ),
     theme(
         "light-ansi",
-        "Light mode (ANSI colors only)",
+        "Light mode (ANSI colours only)",
         true,
         Kind::Ansi,
     ),
@@ -170,6 +183,9 @@ pub const BUILTINS: &[Builtin] = &[
     ),
 ];
 
+/// Dark mode, the Prism colours on a dark background.
+pub const DARK: &Builtin = &BUILTINS[1];
+
 pub fn find(slug: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| b.slug == slug)
 }
@@ -248,7 +264,8 @@ fn from_palette(bg: Rgb, fg: Rgb, ansi: &[Rgb; 16], tints: bool) -> Theme {
 fn ansi(light: bool) -> Theme {
     let c = Color::Basic;
     let (accent, ok, err, warn, info, code, dim, faint) = if light {
-        (c(5), c(2), c(1), c(3), c(4), c(6), c(8), c(7))
+        // ANSI 7 is near white, so faint takes ANSI 8 as dim does.
+        (c(5), c(2), c(1), c(3), c(4), c(6), c(8), c(8))
     } else {
         (c(13), c(10), c(9), c(11), c(12), c(14), c(7), c(8))
     };
@@ -397,6 +414,11 @@ mod tests {
         let theme = find("dark-colorblind").unwrap().build(None, true);
         assert_eq!(theme.ok, Color::Rgb(0x56, 0xb4, 0xe9));
         assert_eq!(theme.err, Color::Rgb(0xe6, 0x9f, 0x00));
+    }
+
+    #[test]
+    fn dark_is_dark_mode() {
+        assert_eq!(DARK.slug, "dark");
     }
 
     #[test]

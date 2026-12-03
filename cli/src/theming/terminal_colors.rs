@@ -1,4 +1,4 @@
-//! What the session says to the terminal about colours, and what it hears back.
+//! The sequences the session writes to the terminal about colours, and the replies it reads.
 //!
 //! A named theme sets the terminal's default background and foreground (OSC 11 and
 //! OSC 10) while it is active, and Prism resets them (OSC 111 and OSC 110) when
@@ -18,14 +18,13 @@ pub const QUERY_BACKGROUND: &str = "\x1b]11;?\x1b\\";
 const RESET_COLORS: &str = "\x1b]111\x1b\\\x1b]110\x1b\\";
 
 /// Whether the terminal shows a theme's colours and makes reports, for the exit path
-/// that has no session to ask.
+/// that has no session to ask. Each flag is set where its bytes are written.
 static PAINTED: AtomicBool = AtomicBool::new(false);
 static REPORTING: AtomicBool = AtomicBool::new(false);
 
 /// The sequence that takes the terminal from the colours `from` to `to`, where
 /// `None` is the terminal's own.
 pub fn repaint(from: Option<Canvas>, to: Option<Canvas>) -> String {
-    PAINTED.store(to.is_some(), Ordering::Relaxed);
     match to {
         _ if from == to => String::new(),
         Some(c) => format!(
@@ -35,6 +34,12 @@ pub fn repaint(from: Option<Canvas>, to: Option<Canvas>) -> String {
         ),
         None => RESET_COLORS.into(),
     }
+}
+
+/// Record whether the terminal now shows a theme's colours, once the bytes that set
+/// or reset them are written.
+pub fn mark_painted(painted: bool) {
+    PAINTED.store(painted, Ordering::Relaxed);
 }
 
 pub fn reports_on() -> &'static str {

@@ -22,6 +22,7 @@ mod protocol;
 #[cfg(test)]
 mod protocol_contract;
 mod relative_time;
+mod replace_file;
 mod shell_command;
 mod status_report;
 mod term;

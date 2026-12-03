@@ -9,8 +9,8 @@ use crate::config::write_settings;
 use crate::term::input::KeyEvent;
 use crate::term::terminal;
 use crate::theming::choice::{Choice, ThemeSettings};
-use crate::theming::custom::{self, new_slug, themes_dir};
-use crate::theming::terminal_colors::Reply;
+use crate::theming::custom::{self, new_slug, parse_color, themes_dir};
+use crate::theming::terminal_colors::{self, Reply};
 use crate::ui::theme_editor::{EditorAction, ThemeEditor};
 use crate::ui::theme_picker::{PickerAction, ThemePicker};
 
@@ -34,11 +34,12 @@ impl App {
         self.write_terminal_colors(&colors);
     }
 
-    /// Colour sequences reach the terminal only when it is one, and not while another
-    /// program has it.
+    /// Colour sequences are written to the terminal only when it is one, and not while
+    /// another program has it.
     pub(super) fn write_terminal_colors(&self, bytes: &str) {
         if self.term_colors && !self.suspended && !bytes.is_empty() {
             terminal::write(bytes);
+            terminal_colors::mark_painted(self.themes.painted());
         }
     }
 
@@ -139,6 +140,14 @@ impl App {
         let mut draft = editor.draft();
         if draft.name.is_empty() {
             editor.error = Some("Name the theme first.".into());
+            return;
+        }
+        if let Some((token, value)) = draft
+            .overrides
+            .iter()
+            .find(|(_, v)| parse_color(v).is_none())
+        {
+            editor.error = Some(format!("{token}: {value} is not a colour."));
             return;
         }
         let dir = themes_dir();

@@ -197,16 +197,16 @@ Use these names for `theme`, `lightTheme`, `darkTheme` and a custom theme's `bas
 |-------|------|---------|
 | Terminal (native shell colours) | `terminal` | Your terminal's own colours |
 | Dark mode / Light mode | `dark` / `light` | Prism |
-| Dark / Light mode (colorblind-friendly) | `dark-colorblind` / `light-colorblind` | Prism, with blue and orange for success and failure |
-| Dark / Light mode (ANSI colors only) | `dark-ansi` / `light-ansi` | Your terminal's 16 colours |
-| Tokyo Night / Tokyo Night Day | `tokyo-night` / `tokyo-night-day` | [tokyonight.nvim](https://github.com/folke/tokyonight.nvim) by Folke Lemaitre |
-| Solarized Dark / Solarized Light | `solarized-dark` / `solarized-light` | [Solarized](https://github.com/altercation/solarized) by Ethan Schoonover |
-| Apprentice / Apprentice Light | `apprentice` / `apprentice-light` | [Apprentice](https://github.com/romainl/Apprentice) by Romain Lafourcade |
+| Dark / Light mode (colour-blind friendly) | `dark-colorblind` / `light-colorblind` | Prism, with blue and orange for success and failure |
+| Dark / Light mode (ANSI colours only) | `dark-ansi` / `light-ansi` | Your terminal's 16 colours |
+| Tokyo Night / Tokyo Night Day | `tokyo-night` / `tokyo-night-day` | [tokyonight.nvim](https://github.com/folke/tokyonight.nvim) |
+| Solarized Dark / Solarized Light | `solarized-dark` / `solarized-light` | [Solarized](https://github.com/altercation/solarized) |
+| Apprentice / Apprentice Light | `apprentice` / `apprentice-light` | [Apprentice](https://github.com/romainl/Apprentice) |
 | Catppuccin Mocha / Catppuccin Latte | `catppuccin-mocha` / `catppuccin-latte` | [Catppuccin](https://github.com/catppuccin/catppuccin) |
-| Tomorrow Night / Tomorrow | `tomorrow-night` / `tomorrow` | [Tomorrow Theme](https://github.com/chriskempson/tomorrow-theme) by Chris Kempson |
-| seoul256 Dark / seoul256 Light | `seoul256-dark` / `seoul256-light` | [seoul256.vim](https://github.com/junegunn/seoul256.vim) by Junegunn Choi |
-| Posterpole / Posterpole Light | `posterpole` / `posterpole-light` | [posterpole.nvim](https://github.com/ilof2/posterpole.nvim) by Ilya |
-| Dracula / Alucard (Dracula light) | `dracula` / `alucard` | [Dracula](https://draculatheme.com) by Zeno Rocha and Lucas de França |
+| Tomorrow Night / Tomorrow | `tomorrow-night` / `tomorrow` | [Tomorrow Theme](https://github.com/chriskempson/tomorrow-theme) |
+| seoul256 Dark / seoul256 Light | `seoul256-dark` / `seoul256-light` | [seoul256.vim](https://github.com/junegunn/seoul256.vim) |
+| Posterpole / Posterpole Light | `posterpole` / `posterpole-light` | [posterpole.nvim](https://github.com/ilof2/posterpole.nvim) |
+| Dracula / Alucard (Dracula light) | `dracula` / `alucard` | [Dracula](https://draculatheme.com) |
 
 A custom theme in `~/.prism/themes/<name>.json` holds `name`, `base` (default
 `dark`) and `overrides`. Each override sets one colour: `accent`, `other`, `ok`,
