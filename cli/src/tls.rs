@@ -12,6 +12,13 @@ pub fn install_provider() {
     let _ = provider().install_default();
 }
 
+/// Installs the provider and returns a reqwest client builder. reqwest panics when it builds a
+/// client with no process default.
+pub fn http_client_builder() -> reqwest::ClientBuilder {
+    install_provider();
+    reqwest::Client::builder()
+}
+
 #[cfg(test)]
 mod tests {
     use rustls::NamedGroup;
@@ -26,7 +33,8 @@ mod tests {
         assert!(groups.contains(&NamedGroup::X25519));
     }
 
-    /// The only test that sets the process default, so no other test changes what it reads.
+    /// rustls has only this provider in the CLI build, so test order does not change the process
+    /// default.
     #[test]
     fn installs_the_post_quantum_provider_as_process_default() {
         install_provider();
