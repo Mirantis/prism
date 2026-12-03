@@ -25,6 +25,7 @@ mod relative_time;
 mod shell_command;
 mod status_report;
 mod term;
+mod tls;
 mod transcript;
 mod ui;
 mod update_cli;
@@ -97,7 +98,7 @@ fn main() {
         println!("{HELP}");
         return;
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    tls::install_provider();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
