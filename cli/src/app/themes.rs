@@ -169,13 +169,18 @@ impl App {
         self.save_theme_settings(settings);
     }
 
-    /// Use `settings` from now on, and write them to `settings.json`.
+    /// Use `settings` from now on, and write them to `settings.json`: the chosen theme,
+    /// and Auto's light and dark themes only where they changed, so a change that
+    /// another session made to those is kept.
     fn save_theme_settings(&mut self, settings: ThemeSettings) {
-        let values = [
-            ("theme", Value::String(settings.theme.key())),
-            ("lightTheme", Value::String(settings.light.key())),
-            ("darkTheme", Value::String(settings.dark.key())),
-        ];
+        let current = &self.themes.settings;
+        let mut values = vec![("theme", Value::String(settings.theme.key()))];
+        if settings.light != current.light {
+            values.push(("lightTheme", Value::String(settings.light.key())));
+        }
+        if settings.dark != current.dark {
+            values.push(("darkTheme", Value::String(settings.dark.key())));
+        }
         if let Err(e) = write_settings(&values) {
             self.append_system(&format!(
                 "The theme applies to this session, but it was not saved: {e}"

@@ -15,6 +15,8 @@ use crate::term::theme::{Canvas, Rgb};
 pub const REPORTS_ON: &str = "\x1b[?2031h\x1b[?1004h\x1b[?2031$p";
 const REPORTS_OFF: &str = "\x1b[?2031l\x1b[?1004l";
 pub const QUERY_BACKGROUND: &str = "\x1b]11;?\x1b\\";
+/// Ask whether the terminal is light or dark; it answers as an appearance report.
+pub const QUERY_APPEARANCE: &str = "\x1b[?996n";
 const RESET_COLORS: &str = "\x1b]111\x1b\\\x1b]110\x1b\\";
 
 /// Whether the terminal shows a theme's colours and makes reports, for the exit path

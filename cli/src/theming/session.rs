@@ -7,7 +7,9 @@ use std::collections::HashSet;
 use super::builtin;
 use super::choice::{Choice, ThemeSettings};
 use super::custom::{CustomTheme, Loaded};
-use super::terminal_colors::{QUERY_BACKGROUND, Reply, repaint, reports_off, reports_on};
+use super::terminal_colors::{
+    QUERY_APPEARANCE, QUERY_BACKGROUND, Reply, repaint, reports_off, reports_on,
+};
 use crate::term::theme::{self, Canvas, Rgb, Theme, is_light, tints};
 
 pub struct ThemeSession {
@@ -236,9 +238,14 @@ impl ThemeSession {
         out
     }
 
-    /// The bytes that take the terminal back from another program.
+    /// The bytes that take the terminal back from another program. A terminal that makes
+    /// appearance reports is asked for its appearance, since it may have turned light
+    /// or dark while the reports were off.
     pub fn resume(&self) -> String {
         let mut out = reports_on().to_string();
+        if self.appearance_reports {
+            out.push_str(QUERY_APPEARANCE);
+        }
         out.push_str(&repaint(None, self.canvas));
         out
     }
@@ -332,9 +339,18 @@ mod tests {
     fn regaining_focus_keeps_the_theme_on_a_terminal_that_never_named_its_background() {
         let mut session = ThemeSession::new(ThemeSettings::default(), None);
         let tokyo = builtin::find("tokyo-night").unwrap().build(None, true);
-        session.show(tokyo);
+        // Not `show`, which sets the process-wide theme that parallel tests draw with.
+        session.canvas = tokyo.canvas;
         assert_eq!(session.on_reply(Reply::FocusIn), ReplyEffect::default());
         assert!(session.painted());
+    }
+
+    #[test]
+    fn taking_the_terminal_back_asks_for_its_appearance_only_if_it_reports_one() {
+        let mut session = ThemeSession::new(ThemeSettings::default(), None);
+        assert!(!session.resume().contains(QUERY_APPEARANCE));
+        session.on_reply(Reply::Reports(true));
+        assert!(session.resume().contains(QUERY_APPEARANCE));
     }
 
     #[test]
