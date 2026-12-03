@@ -6,7 +6,7 @@ fn provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::aws_lc_rs::default_provider()
 }
 
-/// Installs the provider as the process default. Call it before the first connection.
+/// Installs the provider as the process default. Call it before the first TLS client is built.
 /// The first call wins.
 pub fn install_provider() {
     let _ = provider().install_default();
