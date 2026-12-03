@@ -243,12 +243,14 @@ impl App {
             self.columns,
         )]));
         let card_width = self.columns.saturating_sub(1);
+        // The card's rows: the screen less the spinner row, the rule and the status bar.
+        let card_height = self.rows.saturating_sub(3);
         let card = if let Some(e) = &self.theme_editor {
             Some(e.view(card_width, &theme::theme()))
         } else {
             self.theme_picker
                 .as_ref()
-                .map(|p| p.view(card_width, &|c| self.themes.label(c)))
+                .map(|p| p.view(card_width, card_height, &|c| self.themes.label(c)))
         };
         if let Some(mut lines) = card {
             lines.push(rule(self.columns, None));

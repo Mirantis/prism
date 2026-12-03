@@ -1,6 +1,6 @@
-//! The session's theme: the settings, the custom themes, and what the terminal says
-//! about its background. It decides which theme draws, makes it the active one, and
-//! hands back what the terminal has to be told.
+//! The session's theme: the settings, the custom themes, and the terminal's replies
+//! about its background. `ThemeSession` chooses the theme to draw with, makes it the
+//! active one, and returns the bytes to write to the terminal.
 
 use std::collections::HashSet;
 
@@ -209,8 +209,9 @@ impl ThemeSession {
                 ReplyEffect::default()
             }
             // A terminal without appearance reports is asked again when it regains focus,
-            // with its own colours back so its answer is its own background.
-            Reply::FocusIn if !self.appearance_reports => {
+            // with its own colours back so its answer is its own background. Only a
+            // terminal that answered before is asked, since the reply puts the theme back.
+            Reply::FocusIn if !self.appearance_reports && self.background.is_some() => {
                 let mut write = repaint(self.canvas, None);
                 self.canvas = None;
                 write.push_str(QUERY_BACKGROUND);
@@ -221,6 +222,11 @@ impl ThemeSession {
             }
             Reply::FocusIn => ReplyEffect::default(),
         }
+    }
+
+    /// The terminal shows the active theme's colours, not its own.
+    pub fn painted(&self) -> bool {
+        self.canvas.is_some()
     }
 
     /// The bytes that hand the terminal to another program: its own colours, no reports.
@@ -247,7 +253,7 @@ mod tests {
         CustomTheme {
             slug: slug.into(),
             name: slug.into(),
-            base: base.into(),
+            base: builtin::find(base).unwrap(),
             overrides: vec![("accent".into(), "#010203".into())],
         }
     }
@@ -311,7 +317,7 @@ mod tests {
 
     #[test]
     fn regaining_focus_asks_only_a_terminal_without_appearance_reports() {
-        let mut session = ThemeSession::new(ThemeSettings::default(), None);
+        let mut session = ThemeSession::new(ThemeSettings::default(), Some((0, 0, 0)));
         assert!(
             session
                 .on_reply(Reply::FocusIn)
@@ -320,6 +326,15 @@ mod tests {
         );
         session.on_reply(Reply::Reports(true));
         assert_eq!(session.on_reply(Reply::FocusIn), ReplyEffect::default());
+    }
+
+    #[test]
+    fn regaining_focus_keeps_the_theme_on_a_terminal_that_never_named_its_background() {
+        let mut session = ThemeSession::new(ThemeSettings::default(), None);
+        let tokyo = builtin::find("tokyo-night").unwrap().build(None, true);
+        session.show(tokyo);
+        assert_eq!(session.on_reply(Reply::FocusIn), ReplyEffect::default());
+        assert!(session.painted());
     }
 
     #[test]

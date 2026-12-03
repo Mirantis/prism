@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use super::builtin;
+use super::builtin::{self, Builtin};
 use crate::config::home_dir;
 use crate::term::style::Color;
 use crate::term::theme::{Rgb, Theme};
@@ -21,14 +21,13 @@ pub const TOKENS: &[&str] = &[
 ];
 
 /// The base when a file names none, or one Prism does not ship.
-pub const DEFAULT_BASE: &str = "dark";
+pub const DEFAULT_BASE: &Builtin = builtin::DARK;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomTheme {
     pub slug: String,
     pub name: String,
-    /// The slug of a built-in theme.
-    pub base: String,
+    pub base: &'static Builtin,
     /// Each token the file sets, and its value as written.
     pub overrides: Vec<(String, String)>,
 }
@@ -95,9 +94,7 @@ pub fn parse(slug: &str, raw: &str) -> Result<CustomTheme, String> {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
     };
-    let base = text("base")
-        .filter(|b| builtin::find(b).is_some())
-        .unwrap_or(DEFAULT_BASE);
+    let base = text("base").and_then(builtin::find).unwrap_or(DEFAULT_BASE);
     let overrides = obj
         .get("overrides")
         .and_then(Value::as_object)
@@ -110,7 +107,7 @@ pub fn parse(slug: &str, raw: &str) -> Result<CustomTheme, String> {
     Ok(CustomTheme {
         slug: slug.to_string(),
         name: text("name").unwrap_or(slug).to_string(),
-        base: base.to_string(),
+        base,
         overrides,
     })
 }
@@ -157,11 +154,7 @@ fn parse_hex(hex: &str) -> Option<Rgb> {
 impl CustomTheme {
     /// The base theme with this theme's colours in place of its own.
     pub fn build(&self, background: Option<Rgb>, tints: bool) -> Theme {
-        let base = builtin::find(&self.base).or_else(|| builtin::find(DEFAULT_BASE));
-        let mut theme = base.map_or_else(
-            || Theme::for_background(background, tints),
-            |b| b.build(background, tints),
-        );
+        let mut theme = self.base.build(background, tints);
         for (token, value) in &self.overrides {
             if let Some(color) = parse_color(value) {
                 set_token(&mut theme, token, color);
@@ -177,7 +170,7 @@ impl CustomTheme {
         }
         let mut obj = Map::new();
         obj.insert("name".into(), Value::String(self.name.clone()));
-        obj.insert("base".into(), Value::String(self.base.clone()));
+        obj.insert("base".into(), Value::String(self.base.slug.into()));
         obj.insert("overrides".into(), Value::Object(overrides));
         let mut text = serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default();
         text.push('\n');
@@ -223,13 +216,11 @@ pub fn token_color(theme: &Theme, token: &str) -> Option<Color> {
     }
 }
 
-/// Write `theme` to its file in `dir`, through a temporary file so a reader never sees half of it.
+/// Write `theme` to its file in `dir`, replaced whole so a reader never sees half of it.
 pub fn save(dir: &Path, theme: &CustomTheme) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.json", theme.slug));
-    let temp = dir.join(format!(".{}.json.tmp", theme.slug));
-    std::fs::write(&temp, theme.to_json())?;
-    std::fs::rename(&temp, &path)
+    crate::replace_file::replace_file(&path, &theme.to_json())
 }
 
 /// A file name for a new theme called `name`: its letters and digits, joined by
@@ -289,7 +280,7 @@ mod tests {
     #[test]
     fn a_missing_or_unknown_base_is_dark() {
         let theme = parse("x", r#"{"base":"auto"}"#).unwrap();
-        assert_eq!((theme.base.as_str(), theme.name.as_str()), ("dark", "x"));
+        assert_eq!((theme.base.slug, theme.name.as_str()), ("dark", "x"));
         assert!(parse("x", "{oops").is_err());
         assert!(parse("x", "[]").is_err());
     }
@@ -313,7 +304,7 @@ mod tests {
         let theme = CustomTheme {
             slug: "dusk".into(),
             name: "Dusk".into(),
-            base: "tokyo-night".into(),
+            base: builtin::find("tokyo-night").unwrap(),
             overrides: vec![("accent".into(), "#bd93f9".into())],
         };
         save(dir.path(), &theme).unwrap();

@@ -181,12 +181,19 @@ impl ThemePicker {
         hints
     }
 
-    /// The picker at `width` columns, with `label` naming a theme.
-    pub fn view(&self, width: usize, label: &dyn Fn(&Choice) -> String) -> Vec<Line> {
+    /// The picker at `width` columns and at most `height` rows, with `label` naming a
+    /// theme. A list under the title shows the sample below it only when both fit.
+    pub fn view(
+        &self,
+        width: usize,
+        height: usize,
+        label: &dyn Fn(&Choice) -> String,
+    ) -> Vec<Line> {
         let inner = width.saturating_sub(4);
         let beside = inner >= SIDE_BY_SIDE;
         let list_width = if beside { LIST_WIDTH } else { inner };
-        let list = self.list_lines(list_width, label);
+        let below_title = height.saturating_sub(1).max(1);
+        let list = self.list_lines(list_width, VISIBLE.min(below_title), label);
         let sample_width = if beside {
             inner - LIST_WIDTH - 2
         } else {
@@ -195,7 +202,7 @@ impl ThemePicker {
         let sample = sample_lines(sample_width);
         let mut body = vec![(Line::styled("Theme", theme::accent().bold()), false)];
         if beside {
-            for i in 0..list.len().max(sample.len()) {
+            for i in 0..list.len().max(sample.len()).min(below_title) {
                 let mut line = list.get(i).cloned().unwrap_or_default();
                 line.pad_to(LIST_WIDTH + 2);
                 if let Some(s) = sample.get(i) {
@@ -204,24 +211,33 @@ impl ThemePicker {
                 body.push((line, false));
             }
         } else {
+            let sample_fits = list.len() + 1 + sample.len() <= below_title;
             body.extend(list.into_iter().map(|l| (l, false)));
-            body.push((Line::new(), false));
-            body.extend(sample.into_iter().map(|l| (l, false)));
+            if sample_fits {
+                body.push((Line::new(), false));
+                body.extend(sample.into_iter().map(|l| (l, false)));
+            }
         }
         card(body, width)
     }
 
-    fn list_lines(&self, width: usize, label: &dyn Fn(&Choice) -> String) -> Vec<Line> {
+    /// The `visible` rows of the list around the highlight.
+    fn list_lines(
+        &self,
+        width: usize,
+        visible: usize,
+        label: &dyn Fn(&Choice) -> String,
+    ) -> Vec<Line> {
         let start = self
             .cursor
-            .saturating_sub(VISIBLE - 1)
-            .min(self.rows.len().saturating_sub(VISIBLE));
+            .saturating_sub(visible - 1)
+            .min(self.rows.len().saturating_sub(visible));
         let selected_bg = theme().selected;
         self.rows
             .iter()
             .enumerate()
             .skip(start)
-            .take(VISIBLE)
+            .take(visible)
             .map(|(i, row)| {
                 let on = i == self.cursor;
                 let active = row.choice().as_ref() == Some(&self.opened.theme);
@@ -294,7 +310,7 @@ mod tests {
         let customs = vec![CustomTheme {
             slug: "dusk".into(),
             name: "Dusk".into(),
-            base: "dark".into(),
+            base: crate::theming::builtin::DARK,
             overrides: Vec::new(),
         }];
         ThemePicker::open(&ThemeSettings::default(), &customs)
@@ -344,11 +360,27 @@ mod tests {
     fn shows_the_sample_beside_a_wide_list_and_under_a_narrow_one() {
         let p = picker();
         let label = |c: &Choice| c.key();
-        let wide = p.view(120, &label);
+        let wide = p.view(120, 40, &label);
         assert!(wide[1].text().contains("auto · light light · dark dark"));
         assert!(wide[1].text().contains("Renamed"));
-        let narrow = p.view(60, &label);
+        let narrow = p.view(60, 40, &label);
         assert!(!narrow[1].text().contains("Renamed"));
         assert!(narrow.iter().any(|l| l.text().contains("build failed")));
+    }
+
+    #[test]
+    fn a_short_terminal_keeps_the_highlight_on_screen() {
+        let mut p = picker();
+        let label = |c: &Choice| c.key();
+        // 80×24 leaves 21 rows above the spinner row, the rule and the status bar.
+        let stacked = p.view(79, 21, &label);
+        assert!(stacked.len() <= 21);
+        assert!(stacked[1].text().contains("› "));
+        assert!(!stacked.iter().any(|l| l.text().contains("build failed")));
+        p.handle_key(&key("\x1b[F"));
+        let tiny = p.view(79, 5, &label);
+        assert_eq!(tiny.len(), 5);
+        assert!(tiny[4].text().contains("New custom theme"));
+        assert!(p.view(120, 8, &label).len() <= 8);
     }
 }

@@ -64,7 +64,7 @@ impl ThemeEditor {
         ThemeEditor {
             slug: Some(theme.slug.clone()),
             name: TextInput::new(&theme.name),
-            base: base_index(&theme.base),
+            base: base_index(theme.base.slug),
             values: TOKENS.iter().map(|t| TextInput::new(value(t))).collect(),
             row: FIRST_TOKEN,
             error: None,
@@ -76,7 +76,7 @@ impl ThemeEditor {
         CustomTheme {
             slug: self.slug.clone().unwrap_or_default(),
             name: self.name.value.trim().to_string(),
-            base: BUILTINS[self.base].slug.to_string(),
+            base: &BUILTINS[self.base],
             overrides: TOKENS
                 .iter()
                 .zip(&self.values)
@@ -191,7 +191,7 @@ impl ThemeEditor {
 }
 
 fn base_index(slug: &str) -> usize {
-    let slug = find(slug).map_or(DEFAULT_BASE, |b| b.slug);
+    let slug = find(slug).map_or(DEFAULT_BASE.slug, |b| b.slug);
     BUILTINS.iter().position(|b| b.slug == slug).unwrap_or(0)
 }
 
@@ -214,7 +214,7 @@ mod tests {
         assert_eq!(e.handle_key(&key("#bd93f9")), EditorAction::Preview);
         let draft = e.draft();
         assert_eq!(draft.name, "Dusk");
-        assert_eq!(draft.base, "light");
+        assert_eq!(draft.base.slug, "light");
         assert_eq!(
             draft.overrides,
             vec![("accent".to_string(), "#bd93f9".to_string())]
@@ -227,7 +227,7 @@ mod tests {
         let theme = CustomTheme {
             slug: "dusk".into(),
             name: "Dusk".into(),
-            base: "tokyo-night".into(),
+            base: find("tokyo-night").unwrap(),
             overrides: vec![("err".into(), "#ff5555".into())],
         };
         let e = ThemeEditor::edit(&theme);
