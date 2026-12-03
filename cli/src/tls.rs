@@ -15,6 +15,7 @@ pub fn install_provider() {
 #[cfg(test)]
 mod tests {
     use rustls::NamedGroup;
+    use rustls::crypto::CryptoProvider;
 
     use super::*;
 
@@ -23,5 +24,13 @@ mod tests {
         let groups: Vec<NamedGroup> = provider().kx_groups.iter().map(|g| g.name()).collect();
         assert_eq!(groups.first(), Some(&NamedGroup::X25519MLKEM768));
         assert!(groups.contains(&NamedGroup::X25519));
+    }
+
+    /// The only test that sets the process default, so no other test changes what it reads.
+    #[test]
+    fn installs_the_post_quantum_provider_as_process_default() {
+        install_provider();
+        let installed = CryptoProvider::get_default().expect("a process default provider");
+        assert_eq!(installed.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
     }
 }
