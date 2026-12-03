@@ -908,6 +908,7 @@ dependencies = [
 name = "prism-cli"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.22.1",
  "chrono",
  "crossterm",
@@ -919,7 +920,6 @@ dependencies = [
  "rand 0.8.8",
  "regex",
  "reqwest",
- "ring",
  "rustls",
  "serde",
  "serde_json",
