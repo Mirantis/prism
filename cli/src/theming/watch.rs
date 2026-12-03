@@ -17,7 +17,8 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Option<SystemTime>, u64)> {
     let mut files: Vec<_> = entries
         .flatten()
         .filter_map(|e| {
-            let meta = e.metadata().ok()?;
+            // Through a symlink, so an edit to a linked theme file is seen too.
+            let meta = std::fs::metadata(e.path()).ok()?;
             Some((e.path(), meta.modified().ok(), meta.len()))
         })
         .collect();
@@ -41,4 +42,21 @@ pub fn watch(dir: PathBuf, tx: AppTx) {
             }
         }
     });
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_to_a_linked_theme_file_changes_the_snapshot() {
+        let dotfiles = tempfile::tempdir().unwrap();
+        let themes = tempfile::tempdir().unwrap();
+        let target = dotfiles.path().join("mine.json");
+        std::fs::write(&target, "{}").unwrap();
+        std::os::unix::fs::symlink(&target, themes.path().join("mine.json")).unwrap();
+        let before = snapshot(themes.path());
+        std::fs::write(&target, "{\"name\": \"Mine\"}").unwrap();
+        assert_ne!(snapshot(themes.path()), before);
+    }
 }
