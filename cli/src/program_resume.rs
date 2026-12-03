@@ -79,7 +79,10 @@ fn command_sequence(
 
 /// The body with its `mac`: SHA-256 of the body, `:` and the token. The token itself is never written.
 fn signed_sequence(body: &str, token: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, format!("{body}:{token}").as_bytes());
+    let digest = aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        format!("{body}:{token}").as_bytes(),
+    );
     let mac: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
     format!("\x1b]7577;{body}:mac={mac}\x1b\\")
 }
@@ -153,8 +156,10 @@ mod tests {
             "tok",
         );
         let (signed, mac) = pairs(&sequence);
-        let expected =
-            ring::digest::digest(&ring::digest::SHA256, format!("{signed}:tok").as_bytes());
+        let expected = aws_lc_rs::digest::digest(
+            &aws_lc_rs::digest::SHA256,
+            format!("{signed}:tok").as_bytes(),
+        );
         let expected: String = expected
             .as_ref()
             .iter()
