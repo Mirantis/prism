@@ -114,7 +114,7 @@ fn parse_config(raw: &str, path: &str) -> PrismConfig {
 /// socket does and as the Node CLI's `fetch` did: an `HTTP_PROXY` meant for the
 /// internet would otherwise take the calls to a local runtime.
 pub fn runtime_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::tls::http_client_builder()
         .no_proxy()
         .build()
         .unwrap_or_default()

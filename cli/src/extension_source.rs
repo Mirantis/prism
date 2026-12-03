@@ -68,7 +68,7 @@ async fn read_file(path: &Path) -> Result<Vec<u8>, String> {
 async fn download(url: &str) -> Result<Vec<u8>, String> {
     let failed = |e: reqwest::Error| format!("Could not download {url}: {e}");
     // https only, a redirect included, for the reason `parse_source` refuses http.
-    let client = reqwest::Client::builder()
+    let client = crate::tls::http_client_builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(30))
         .timeout(DOWNLOAD_TIMEOUT)
