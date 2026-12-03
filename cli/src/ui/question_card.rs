@@ -9,7 +9,8 @@ use crate::api::{opt_s, s};
 use crate::term::input::KeyEvent;
 use crate::term::style::Style;
 use crate::term::text::{Line, Span, hang, js_len, js_slice_to, str_width, wrap_lines};
-use crate::term::theme::{self, theme};
+use crate::term::theme;
+use crate::ui::card::card;
 use crate::ui::text_input::{Edit, TextInput};
 use crate::ui::tool_call::fit;
 
@@ -360,7 +361,6 @@ impl QuestionPanel {
     /// row wraps inside the card, under its text.
     pub fn view(&self, agent_name: &str, width: usize) -> Vec<Line> {
         let q = self.current();
-        let t = theme();
         let n = self.card.questions.len();
         let inner = width.saturating_sub(4);
         let mut body: Vec<(Line, bool)> = Vec::new();
@@ -443,22 +443,7 @@ impl QuestionPanel {
             body.push((Line::new(), false));
             body.push((Line::styled("Sending your answers…", theme::dim()), false));
         }
-        body.into_iter()
-            .map(|(l, selected)| {
-                let mut line =
-                    Line::from_spans(vec![Span::new("▌", theme::accent()), Span::plain(" ")]);
-                line.append(l);
-                let pad = width.saturating_sub(line.width());
-                line.push(Span::plain(" ".repeat(pad)));
-                let bg = if selected { t.selected } else { t.card };
-                if let Some(bg) = bg {
-                    for span in &mut line.spans {
-                        span.style.bg = Some(bg);
-                    }
-                }
-                line
-            })
-            .collect()
+        card(body, width)
     }
 
     /// The keys the footer names while the panel has the keyboard.

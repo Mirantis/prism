@@ -147,6 +147,12 @@ impl App {
 
     /// The keys that matter now, most important first.
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
+        if let Some(e) = &self.theme_editor {
+            return e.hints();
+        }
+        if let Some(p) = &self.theme_picker {
+            return p.hints();
+        }
         if let Some(q) = &self.question {
             return q.hints();
         }
@@ -236,6 +242,19 @@ impl App {
             self.spinner_frame,
             self.columns,
         )]));
+        let card_width = self.columns.saturating_sub(1);
+        let card = if let Some(e) = &self.theme_editor {
+            Some(e.view(card_width, &theme::theme()))
+        } else {
+            self.theme_picker
+                .as_ref()
+                .map(|p| p.view(card_width, &|c| self.themes.label(c)))
+        };
+        if let Some(mut lines) = card {
+            lines.push(rule(self.columns, None));
+            out.push(El::Raw(lines));
+            return out;
+        }
         if let Some(q) = &self.question {
             let mut lines = q.view(self.agent_name(), self.columns.saturating_sub(1));
             lines.push(rule(self.columns, None));

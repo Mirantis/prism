@@ -7,6 +7,7 @@
 
 pub mod adapter;
 mod keys;
+mod themes;
 mod view;
 
 use std::cell::RefCell;
@@ -42,6 +43,10 @@ use crate::status_report::{ProgramStatus, program_status_sequence};
 use crate::term::input::InputParser;
 use crate::term::renderer::Renderer;
 use crate::term::terminal::{self, Reader, TermInput};
+use crate::theming::choice::ThemeSettings;
+use crate::theming::custom::{self, themes_dir};
+use crate::theming::session::ThemeSession;
+use crate::theming::terminal_colors;
 use crate::transcript::{ChatEntry, append_local, mark_failed, upsert_message, with_history};
 use crate::ui::command_popup::PopupItem;
 use crate::ui::logo::LogoImage;
@@ -51,6 +56,8 @@ use crate::ui::render_cache::{ImageStore, MarkdownCache};
 use crate::ui::spinner::{INTERVAL_MS, clock};
 use crate::ui::status_bar::prettify_model_id;
 use crate::ui::text_input::TextInput;
+use crate::ui::theme_editor::ThemeEditor;
+use crate::ui::theme_picker::ThemePicker;
 use crate::ui::tool_call::count;
 
 /// What the agent's model reads as while Auto mode picks one per turn.
@@ -147,6 +154,15 @@ pub struct App {
     ui_focus: Option<(String, usize)>,
     /// The generated UIs pressed here, whose pressed state has not arrived yet.
     pressed_uis: std::collections::HashSet<String>,
+    themes: ThemeSession,
+    /// The `/theme` picker, in the composer's place while it is open.
+    theme_picker: Option<ThemePicker>,
+    /// The custom theme editor, opened from the picker.
+    theme_editor: Option<ThemeEditor>,
+    /// The terminal is a TTY both ways, so it answers colour queries and takes colour sequences.
+    term_colors: bool,
+    /// What the theme settings and files said at start-up, for the first frames.
+    theme_notices: Vec<String>,
 
     logo: LogoImage,
     /// The working folder as the welcome card names it, read once.
@@ -216,9 +232,17 @@ impl App {
             open_panel: Arc::default(),
         };
         let (columns, rows) = terminal::size();
+        let (settings, mut theme_notices) = ThemeSettings::from_config(&opts.cfg);
+        let mut themes = ThemeSession::new(settings, opts.graphics.background);
+        theme_notices.extend(themes.set_customs(custom::load(&themes_dir())));
         let mut adapter = Adapter::new(api, tx);
         adapter.connect(ws_url_from_http_url(&opts.cfg.http_url), &opts.version);
         App {
+            themes,
+            theme_picker: None,
+            theme_editor: None,
+            term_colors: opts.interactive && terminal::stdout_is_tty(),
+            theme_notices,
             cfg: opts.cfg,
             graphics: opts.graphics,
             ctx,
@@ -286,6 +310,11 @@ impl App {
     }
 
     fn start(&mut self, typed_early: &str) {
+        if self.term_colors {
+            terminal::write(terminal_colors::reports_on());
+        }
+        self.apply_theme();
+        crate::theming::watch::watch(themes_dir(), self.ctx.tx.clone());
         // A thread the launch named is shown as the picker shows a picked one.
         if let Some(opened) = self.launch_thread.take() {
             self.open(opened);
@@ -311,6 +340,9 @@ impl App {
             }
         });
         self.refresh_life();
+        for notice in std::mem::take(&mut self.theme_notices) {
+            self.append_system(&notice);
+        }
         if !typed_early.is_empty() {
             self.on_text(typed_early);
         }
@@ -635,6 +667,8 @@ impl App {
                 self.refresh_life();
             }
             AppEvent::SendMessage(text) => self.send_message(text, Vec::new()),
+            AppEvent::OpenThemePicker => self.open_theme_picker(),
+            AppEvent::ThemesChanged => self.on_themes_changed(),
             AppEvent::OpenPanel(id) => {
                 self.ctx.open_panel.fetch_add(1, Ordering::Relaxed);
                 self.panel = Some(match id {
@@ -671,6 +705,9 @@ impl App {
                 let mut out = String::new();
                 self.renderer.clear(&mut out);
                 out.push_str(terminal::SHOW_CURSOR);
+                if self.term_colors {
+                    out.push_str(&self.themes.suspend());
+                }
                 terminal::write(&out);
                 if let Some(r) = &self.reader {
                     r.pause();
@@ -684,6 +721,9 @@ impl App {
                     r.resume();
                 }
                 terminal::write(terminal::HIDE_CURSOR);
+                if self.term_colors {
+                    terminal::write(&self.themes.resume());
+                }
                 self.suspended = false;
                 let _ = ack.send(());
             }
@@ -1022,6 +1062,9 @@ impl App {
         let mut out = String::new();
         self.renderer.release(&mut out);
         out.push_str(terminal::SHOW_CURSOR);
+        if self.term_colors {
+            out.push_str(&self.themes.suspend());
+        }
         if terminal::stdout_is_tty() {
             out.push_str(&program_status_sequence(&ProgramStatus::Clear));
         }

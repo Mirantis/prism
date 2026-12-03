@@ -70,6 +70,7 @@ or **Enter** to complete the selection, then **Enter** to run.
 | `/webhooks` | — | Open the webhooks panel. |
 | `/config` | — | Open the identity/config viewer panel. |
 | `/agent-guide` | — | Edit the agent guide in `$EDITOR` (the agent cannot write it). |
+| `/theme` | — | Choose the colour theme, with a live preview ([themes](#themes)). |
 | `/exit` | — | Shut down the TUI. |
 
 ## Keyboard shortcuts
@@ -135,6 +136,19 @@ or **Enter** to complete the selection, then **Enter** to run.
 | `Page Up` / `Page Down` | Page through content. |
 | `Esc` | Close the panel. |
 
+### Theme picker (`/theme`)
+
+| Key | Action |
+|-----|--------|
+| `Up` / `Down`, `Page Up` / `Page Down`, `Home` / `End` | Move the highlight; the screen shows the highlighted theme. |
+| `Enter` | Keep the highlighted theme, or open the editor on **New custom theme…**. |
+| `l` / `d` | Make the highlighted theme Auto's light or dark theme. |
+| `e` | Edit the highlighted custom theme. |
+| `Esc` | Close the picker and go back to the theme you had. |
+
+In the custom theme editor, `Up` / `Down` move between the rows, `Left` / `Right`
+change the base theme, `Enter` saves and `Esc` goes back to the picker.
+
 ## Settings file
 
 `~/.prism/settings.json` configures the TUI. All keys are optional; missing keys
@@ -148,7 +162,10 @@ fall back to defaults, and a malformed file is ignored.
   "cronModelId": "global.anthropic.claude-sonnet-4-6",
   "httpUrl": "http://localhost:3003",
   "hideCursor": false,
-  "hideStatusBar": false
+  "hideStatusBar": false,
+  "theme": "auto",
+  "lightTheme": "light",
+  "darkTheme": "dark"
 }
 ```
 
@@ -161,6 +178,9 @@ fall back to defaults, and a malformed file is ignored.
 | `httpUrl` | Runtime base URL | `http://localhost:3003` |
 | `hideCursor` | Hide the input cursor (accessibility) | `false` |
 | `hideStatusBar` | Hide the bottom status bar (accessibility) | `false` |
+| `theme` | The colour theme: `auto`, a theme name from [Themes](#themes), or `custom:<name>` for `~/.prism/themes/<name>.json` | `auto` |
+| `lightTheme` | The theme `auto` shows on a light terminal | `light` |
+| `darkTheme` | The theme `auto` shows on a dark terminal | `dark` |
 
 `PRISM_HTTP_URL` overrides `httpUrl` when set. A terminal that resumes `prism`
 after a restart does so only when `PRISM_HTTP_URL` is unset or names the same
@@ -168,3 +188,30 @@ address as `httpUrl`. The runtime
 (sharing `~/.prism/`) reads `modelId`, `heartbeatModelId`, and `cronModelId`
 from this file only when it **first creates an agent** — see
 [Configuration → Bootstrap model defaults](configuration.md#bootstrap-model-defaults-prismsettingsjson).
+
+## Themes
+
+Use these names for `theme`, `lightTheme`, `darkTheme` and a custom theme's `base`.
+
+| Theme | Name | Palette |
+|-------|------|---------|
+| Terminal (native shell colours) | `terminal` | Your terminal's own colours |
+| Dark mode / Light mode | `dark` / `light` | Prism |
+| Dark / Light mode (colorblind-friendly) | `dark-colorblind` / `light-colorblind` | Prism, with blue and orange for success and failure |
+| Dark / Light mode (ANSI colors only) | `dark-ansi` / `light-ansi` | Your terminal's 16 colours |
+| Tokyo Night / Tokyo Night Day | `tokyo-night` / `tokyo-night-day` | [tokyonight.nvim](https://github.com/folke/tokyonight.nvim) by Folke Lemaitre |
+| Solarized Dark / Solarized Light | `solarized-dark` / `solarized-light` | [Solarized](https://github.com/altercation/solarized) by Ethan Schoonover |
+| Apprentice / Apprentice Light | `apprentice` / `apprentice-light` | [Apprentice](https://github.com/romainl/Apprentice) by Romain Lafourcade |
+| Catppuccin Mocha / Catppuccin Latte | `catppuccin-mocha` / `catppuccin-latte` | [Catppuccin](https://github.com/catppuccin/catppuccin) |
+| Tomorrow Night / Tomorrow | `tomorrow-night` / `tomorrow` | [Tomorrow Theme](https://github.com/chriskempson/tomorrow-theme) by Chris Kempson |
+| seoul256 Dark / seoul256 Light | `seoul256-dark` / `seoul256-light` | [seoul256.vim](https://github.com/junegunn/seoul256.vim) by Junegunn Choi |
+| Posterpole / Posterpole Light | `posterpole` / `posterpole-light` | [posterpole.nvim](https://github.com/ilof2/posterpole.nvim) by Ilya |
+| Dracula / Alucard (Dracula light) | `dracula` / `alucard` | [Dracula](https://draculatheme.com) by Zeno Rocha and Lucas de França |
+
+A custom theme in `~/.prism/themes/<name>.json` holds `name`, `base` (default
+`dark`) and `overrides`. Each override sets one colour: `accent`, `other`, `ok`,
+`err`, `warn`, `info`, `code`, `dim`, `faint`, or the backgrounds `band` (your
+messages), `card` and `selected`. A colour is `#rrggbb`, `#rgb`, `ansi256(n)` or
+`ansi:<name>`, one of the 16 terminal colours such as `ansi:red` or
+`ansi:cyanBright`. The TUI skips an unknown name or value and uses the rest of the
+file, and names a file it cannot read in the conversation.

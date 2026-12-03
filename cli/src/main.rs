@@ -25,6 +25,7 @@ mod relative_time;
 mod shell_command;
 mod status_report;
 mod term;
+mod theming;
 mod tls;
 mod transcript;
 mod ui;
@@ -142,6 +143,7 @@ fn current_dir() -> String {
 fn restore_terminal() {
     terminal::disable_raw();
     terminal::write(terminal::SHOW_CURSOR);
+    terminal::write(&theming::terminal_colors::restore());
 }
 
 /// Run a launch step that can wait for the runtime. It runs in cooked mode, where
@@ -210,7 +212,6 @@ async fn chat(
     } else {
         (TerminalGraphics::TEXT, String::new())
     };
-    term::theme::init(graphics.background);
 
     let api = ApiClient::new(&cfg.http_url);
     let on_wait = || eprintln!("Waiting for the Prism runtime at {}…", cfg.http_url);

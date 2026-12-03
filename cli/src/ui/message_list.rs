@@ -61,6 +61,8 @@ struct RowKey {
     width: usize,
     label: String,
     focus: Option<usize>,
+    /// The theme the rows were drawn in.
+    theme: u64,
 }
 
 /// Laid-out message rows, kept while nothing they show changes, so a frame that only
@@ -558,6 +560,7 @@ pub fn message_list(p: MessageListProps<'_>, screen: &Screen<'_>, width: usize) 
                 width,
                 label: label.clone(),
                 focus,
+                theme: theme::revision(),
             };
             match screen.rows_cache.get(&key) {
                 Some(lines) => lines,

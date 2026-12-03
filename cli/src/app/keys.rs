@@ -1,5 +1,6 @@
 //! What each key does: Ctrl+C everywhere, the screen that has the keyboard, and
-//! the composer with its popup and history.
+//! the composer with its popup and history. A colour reply from the terminal goes to
+//! the theme before any key is read.
 
 use super::{App, Panel, last_message_content};
 use crate::attachments::latest_turn_attachments;
@@ -13,6 +14,7 @@ use crate::protocol::{MAX_MESSAGE_CHARS, TurnState};
 use crate::shell_command::{format_shell_record, run_shell_command, shell_command_of};
 use crate::term::input::{KeyEvent, key_event};
 use crate::term::text::js_len;
+use crate::theming::terminal_colors::parse_reply;
 use crate::ui::cursor_motion::Vertical;
 use crate::ui::message_list::TURN_END;
 use crate::ui::question_card::PanelKey;
@@ -20,6 +22,12 @@ use crate::ui::text_input::Edit;
 
 impl App {
     pub(super) fn on_input_event(&mut self, event: &str) {
+        if let Some(reply) = parse_reply(event) {
+            if !self.suspended {
+                self.on_terminal_reply(reply);
+            }
+            return;
+        }
         let Some(ev) = key_event(event) else { return };
         if self.suspended || self.shutting_down {
             return;
@@ -60,6 +68,14 @@ impl App {
             if action == PanelAction::Close {
                 self.close_panel();
             }
+            return;
+        }
+        if self.theme_editor.is_some() {
+            self.on_theme_editor_key(&ev);
+            return;
+        }
+        if self.theme_picker.is_some() {
+            self.on_theme_picker_key(&ev);
             return;
         }
         if self.question.is_some() {

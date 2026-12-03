@@ -40,6 +40,7 @@ pub enum CommandId {
     Attach,
     Detach,
     Save,
+    Theme,
     Update,
     Help,
     Exit,
@@ -215,6 +216,13 @@ pub const COMMANDS: &[SlashCommand] = &[
         group: Group::Files,
     },
     SlashCommand {
+        id: CommandId::Theme,
+        name: "/theme",
+        description: "Choose the colour theme, with a live preview",
+        args: "",
+        group: Group::App,
+    },
+    SlashCommand {
         id: CommandId::Update,
         name: "/update",
         description: "Check for a newer Prism release and install it",
@@ -325,6 +333,10 @@ pub async fn run(id: CommandId, c: CommandContext) -> String {
         CommandId::Attach => files::attach(&c).await,
         CommandId::Detach => files::detach(&c).await,
         CommandId::Save => files::save(&c).await,
+        CommandId::Theme => {
+            c.ctx.send(AppEvent::OpenThemePicker);
+            String::new()
+        }
         CommandId::Update => session::update(&c).await,
         CommandId::Help => COMMANDS
             .iter()

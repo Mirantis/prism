@@ -77,6 +77,18 @@ pub struct ProbeReplies {
     pub rest: String,
 }
 
+/// The colour in the terminal's background reply (OSC 11) within `input`.
+pub fn parse_background(input: &str) -> Option<(u8, u8, u8)> {
+    let c = BACKGROUND_REPLY.captures(input)?;
+    // A channel of 1 to 4 hex digits, scaled to 8 bits.
+    let channel = |m: &str| {
+        let max = (1u32 << (4 * m.len())) - 1;
+        let value = u32::from_str_radix(m, 16).ok()?;
+        Some(((value * 255 + max / 2) / max) as u8)
+    };
+    Some((channel(&c[1])?, channel(&c[2])?, channel(&c[3])?))
+}
+
 pub fn parse_probe_replies(input: &str) -> ProbeReplies {
     let (mut graphics, mut placeholders) = (false, false);
     let query = format!("i={QUERY_ID}");
@@ -102,15 +114,7 @@ pub fn parse_probe_replies(input: &str) -> ProbeReplies {
         (width > 0 && height > 0).then_some(Cell { width, height })
     });
     let terminal = VERSION_REPLY.captures(input).map(|c| c[1].to_string());
-    let background = BACKGROUND_REPLY.captures(input).and_then(|c| {
-        // A channel of 1 to 4 hex digits, scaled to 8 bits.
-        let channel = |m: &str| {
-            let max = (1u32 << (4 * m.len())) - 1;
-            let value = u32::from_str_radix(m, 16).ok()?;
-            Some(((value * 255 + max / 2) / max) as u8)
-        };
-        Some((channel(&c[1])?, channel(&c[2])?, channel(&c[3])?))
-    });
+    let background = parse_background(input);
     let complete = ATTRIBUTES_REPLY.is_match(input);
     let rest = GRAPHICS_REPLY.replace_all(input, "");
     let rest = CELL_REPLY.replace_all(&rest, "");

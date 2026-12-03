@@ -1,0 +1,150 @@
+//! The palettes of the named themes, as each upstream project publishes them:
+//! the terminal's background and foreground, then its 16 ANSI colours (black, red,
+//! green, yellow, blue, magenta, cyan, white, then the bright eight).
+//!
+//! `THIRD_PARTY_NOTICES` names each project, its author and its licence.
+
+pub struct Palette {
+    pub bg: u32,
+    pub fg: u32,
+    pub ansi: [u32; 16],
+}
+
+/// folke/tokyonight.nvim, `night`.
+pub const TOKYO_NIGHT: Palette = Palette {
+    bg: 0x1a1b26,
+    fg: 0xc0caf5,
+    ansi: [
+        0x15161e, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xa9b1d6, 0x414868,
+        0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xc0caf5,
+    ],
+};
+
+/// folke/tokyonight.nvim, `day`.
+pub const TOKYO_NIGHT_DAY: Palette = Palette {
+    bg: 0xe1e2e7,
+    fg: 0x3760bf,
+    ansi: [
+        0xb4b5b9, 0xf52a65, 0x587539, 0x8c6c3e, 0x2e7de9, 0x9854f1, 0x007197, 0x6172b0, 0xa1a6c5,
+        0xf52a65, 0x587539, 0x8c6c3e, 0x2e7de9, 0x9854f1, 0x007197, 0x3760bf,
+    ],
+};
+
+/// altercation/solarized, dark.
+pub const SOLARIZED_DARK: Palette = Palette {
+    bg: 0x002b36,
+    fg: 0x839496,
+    ansi: SOLARIZED_ANSI,
+};
+
+/// altercation/solarized, light.
+pub const SOLARIZED_LIGHT: Palette = Palette {
+    bg: 0xfdf6e3,
+    fg: 0x657b83,
+    ansi: SOLARIZED_ANSI,
+};
+
+const SOLARIZED_ANSI: [u32; 16] = [
+    0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5, 0x002b36,
+    0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
+];
+
+/// romainl/Apprentice.
+pub const APPRENTICE: Palette = Palette {
+    bg: 0x262626,
+    fg: 0xbcbcbc,
+    ansi: [
+        0x1c1c1c, 0xaf5f5f, 0x5f875f, 0x87875f, 0x5f87af, 0x5f5f87, 0x5f8787, 0x6c6c6c, 0x444444,
+        0xff8700, 0x87af87, 0xffffaf, 0x87afd7, 0x8787af, 0x5fafaf, 0xffffff,
+    ],
+};
+
+/// catppuccin/catppuccin, Mocha.
+pub const CATPPUCCIN_MOCHA: Palette = Palette {
+    bg: 0x1e1e2e,
+    fg: 0xcdd6f4,
+    ansi: [
+        0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8, 0x585b70,
+        0xf37799, 0x89d88b, 0xebd391, 0x74a8fc, 0xf2aede, 0x6bd7ca, 0xbac2de,
+    ],
+};
+
+/// catppuccin/catppuccin, Latte.
+pub const CATPPUCCIN_LATTE: Palette = Palette {
+    bg: 0xeff1f5,
+    fg: 0x4c4f69,
+    ansi: [
+        0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xacb0be, 0x6c6f85,
+        0xde293e, 0x49af3d, 0xeea02d, 0x456eff, 0xfe85d8, 0x2d9fa8, 0xbcc0cc,
+    ],
+};
+
+/// chriskempson/tomorrow-theme, Tomorrow Night.
+pub const TOMORROW_NIGHT: Palette = Palette {
+    bg: 0x1d1f21,
+    fg: 0xc5c8c6,
+    ansi: [
+        0x000000, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xffffff, 0x000000,
+        0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xffffff,
+    ],
+};
+
+/// chriskempson/tomorrow-theme, Tomorrow.
+pub const TOMORROW: Palette = Palette {
+    bg: 0xffffff,
+    fg: 0x4d4d4c,
+    ansi: [
+        0x000000, 0xc82829, 0x718c00, 0xeab700, 0x4271ae, 0x8959a8, 0x3e999f, 0xffffff, 0x000000,
+        0xc82829, 0x718c00, 0xeab700, 0x4271ae, 0x8959a8, 0x3e999f, 0xffffff,
+    ],
+};
+
+/// junegunn/seoul256.vim, dark.
+pub const SEOUL256_DARK: Palette = Palette {
+    bg: 0x3a3a3a,
+    fg: 0xd0d0d0,
+    ansi: [
+        0x4e4e4e, 0xd68787, 0x5f865f, 0xd8af5f, 0x85add4, 0xd7afaf, 0x87afaf, 0xd0d0d0, 0x626262,
+        0xd75f87, 0x87af87, 0xffd787, 0xadd4fb, 0xffafaf, 0x87d7d7, 0xe4e4e4,
+    ],
+};
+
+/// junegunn/seoul256.vim, light.
+pub const SEOUL256_LIGHT: Palette = Palette {
+    bg: 0xdadada,
+    fg: 0x4e4e4e,
+    ansi: [
+        0x4e4e4e, 0xaf5f5f, 0x5f885f, 0xaf8760, 0x5f87ae, 0x875f87, 0x5f8787, 0xe4e4e4, 0x3a3a3a,
+        0x870100, 0x005f00, 0xd8865f, 0x0087af, 0x87025f, 0x008787, 0xeeeeee,
+    ],
+};
+
+/// ilof2/posterpole.nvim.
+pub const POSTERPOLE: Palette = Palette {
+    bg: 0x25222a,
+    fg: 0xc6c0b9,
+    ansi: [
+        0x2c2c30, 0xa97070, 0x778c73, 0xcc9166, 0x6c7f93, 0xb894af, 0x8ea4a2, 0xafa79d, 0xa5a59c,
+        0xbc8f8f, 0x92a38f, 0xd9ac8c, 0x8a99a8, 0xccb3c6, 0xaabbba, 0xc6c0b9,
+    ],
+};
+
+/// The Dracula specification, Dracula Classic.
+pub const DRACULA: Palette = Palette {
+    bg: 0x282a36,
+    fg: 0xf8f8f2,
+    ansi: [
+        0x21222c, 0xff5555, 0x50fa7b, 0xf1fa8c, 0xbd93f9, 0xff79c6, 0x8be9fd, 0xf8f8f2, 0x6272a4,
+        0xff6e6e, 0x69ff94, 0xffffa5, 0xd6acff, 0xff92df, 0xa4ffff, 0xffffff,
+    ],
+};
+
+/// The Dracula specification, Alucard Classic.
+pub const ALUCARD: Palette = Palette {
+    bg: 0xfffbeb,
+    fg: 0x1f1f1f,
+    ansi: [
+        0xfffbeb, 0xcb3a2a, 0x14710a, 0x846e15, 0x644ac9, 0xa3144d, 0x036a96, 0x1f1f1f, 0x6c664b,
+        0xd74c3d, 0x198d0c, 0x9e841a, 0x7862d0, 0xbf185a, 0x047fb4, 0x2c2b31,
+    ],
+};
