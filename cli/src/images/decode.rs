@@ -1,5 +1,5 @@
-//! Decoding an inline image to pixels. PNG, JPEG, GIF and WebP are the types the
-//! runtime shows inline; an animated GIF or WebP shows its first frame.
+//! Decoding an inline image to pixels: PNG, JPEG, GIF and WebP. An animated GIF or
+//! WebP shows its first frame.
 
 use super::bitmap::{Bitmap, resize};
 
@@ -54,15 +54,24 @@ pub fn declared_size(bytes: &[u8], media_type: &str) -> Option<(u32, u32)> {
     }
 }
 
+fn format_of(media_type: &str) -> Option<image::ImageFormat> {
+    match media_type {
+        "image/png" => Some(image::ImageFormat::Png),
+        "image/jpeg" => Some(image::ImageFormat::Jpeg),
+        "image/gif" => Some(image::ImageFormat::Gif),
+        "image/webp" => Some(image::ImageFormat::WebP),
+        _ => None,
+    }
+}
+
+/// True for a media type `decode_image` can decode.
+pub fn can_decode(media_type: &str) -> bool {
+    format_of(media_type).is_some()
+}
+
 /// Decode `bytes` of `media_type` to RGBA pixels, at most `MAX_SIDE` on the longer side.
 pub fn decode_image(bytes: &[u8], media_type: &str) -> Result<Bitmap, String> {
-    let format = match media_type {
-        "image/png" => image::ImageFormat::Png,
-        "image/jpeg" => image::ImageFormat::Jpeg,
-        "image/gif" => image::ImageFormat::Gif,
-        "image/webp" => image::ImageFormat::WebP,
-        other => return Err(format!("no decoder for {other}")),
-    };
+    let format = format_of(media_type).ok_or_else(|| format!("no decoder for {media_type}"))?;
     if media_type != "image/jpeg" {
         let (w, h) = declared_size(bytes, media_type)
             .ok_or_else(|| format!("unreadable {media_type} header"))?;
