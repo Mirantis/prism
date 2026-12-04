@@ -14,6 +14,7 @@
 import { createBdd } from 'playwright-bdd';
 import { expect } from '@playwright/test';
 import {
+  pollUntil,
   waitForBotReply,
   uploadFileToChannel,
   waitForBotFileInThread,
@@ -108,4 +109,26 @@ Then('the shared file should contain {string}', async ({}, expected: string) => 
   expect(sharedFile, 'no shared file captured — run the share step first').toBeTruthy();
   const text = await downloadSlackFileText(sharedFile!, process.env.SLACK_E2E_USER_TOKEN!);
   expect(text).toContain(expected);
+});
+
+Then("the bot's reply should show {string} with no image block", async ({}, description: string) => {
+  const slack = getSlackState();
+  const reply = await pollUntil(
+    async () => {
+      const result = await slack.userClient!.conversations.replies({
+        channel: slack.channelId,
+        ts: slack.messageTs,
+        limit: 50,
+      });
+      return (
+        result.messages?.find(
+          (m) => m.user === slack.botUserId && m.ts !== slack.messageTs && m.text?.includes(description),
+        ) ?? null
+      );
+    },
+    { timeoutMs: 30_000, intervalMs: 2_000, label: `bot reply showing ${description}` },
+  );
+  expect(reply, `no bot reply in the thread shows "${description}"`).toBeTruthy();
+  const types = (reply!.blocks ?? []).map((block) => block.type);
+  expect(types, 'the reply has an image block').not.toContain('image');
 });
