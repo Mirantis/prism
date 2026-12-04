@@ -66,6 +66,10 @@ Voice can pass your instructions to an active chat task. See
 A voice chat is either a conversation or a room, and the client says which when
 the call starts. Changing it means ending the call and starting another.
 
+With the default provider, `openai-live`, the GPT-Live model decides for itself when to
+speak, in a conversation and in a room alike. The rules below apply with
+`REALTIME_PROVIDER=openai-realtime`.
+
 **A conversation** is the default: one person is talking to the agent, so
 everything the microphone hears is meant for it, and the agent answers each
 utterance as soon as you stop speaking. This is a phone held to your ear.
@@ -77,10 +81,6 @@ yesterday" — does not summon it, and a follow-up inside an exchange it is alre
 part of reaches it without the name being repeated. Expect two things: the agent
 stays quiet for long stretches, which is it working, and each answer starts about
 a second later than in a conversation.
-
-With the default provider, `openai-live`, the GPT-Live model decides for itself when to
-speak, in a conversation and in a room alike. With `REALTIME_PROVIDER=openai-realtime`,
-the agent answers as described above.
 
 ## What it can do, and its authority
 
