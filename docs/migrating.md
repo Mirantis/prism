@@ -32,8 +32,10 @@ assistants do not both answer your messages.
 | Operating rules you added to `AGENTS.md` and `TOOLS.md` | The Agent Guide, for the rules you agree to keep |
 
 A document you have already edited in Prism Agent stays as it is unless you
-agree to replace it. Every replaced document keeps its earlier version in its
-history.
+agree to replace it, and so do a name and a heartbeat interval you have already
+set. Every replaced document keeps its earlier version in its history. A rule
+from `AGENTS.md` that lets the agent do more is shown to you on its own, since
+the Agent Guide is also the policy of Prism Agent's safety checks.
 
 Credentials are not copied. Set up again the channels and the MCP servers you
 need: the agent lists them for you at the end. OpenClaw and its data stay where

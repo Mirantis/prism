@@ -29,9 +29,12 @@ Read it when a script reports something it could not find.
 | Session transcripts, as one Markdown file per session | `openclaw/transcripts/` in Prism's workspace |
 | `AGENTS.md`, `TOOLS.md` | Copied with the workspace. You merge the user's own rules into the Agent Guide (step 5) |
 
-The scripts never copy secrets: `.env`, `credentials/`, auth profiles, channel
-tokens and MCP server env. The plan lists the channels and MCP servers by name,
-so you can tell the user what to set up again.
+The scripts never copy secrets: `.env` files, key files, `credentials/` and
+other credential folders anywhere in the workspace or a skill, symlinks that
+lead out of them, auth profiles, channel tokens, and MCP server arguments, URLs
+and env. Each file left out is a warning in the plan. The plan lists the
+channels and MCP servers by name, so you can tell the user what to set up
+again.
 
 ## Steps
 
@@ -84,14 +87,22 @@ node scripts/import.mjs --from "$STAGING"
 The import keeps everything that Prism already has:
 
 - **A document** that the user or the agent has edited since install is
-  skipped. With the user's agreement, rerun with `--overwrite-docs`.
+  skipped. So is a document on an install from before Prism kept document
+  history, since it may hold the user's edits. With the user's agreement,
+  rerun with `--overwrite-docs`.
+- **The agent's name and heartbeat interval** are kept when the user has
+  already set them in Prism. The dry run shows both. With the user's
+  agreement, rerun with `--overwrite-settings`.
 - **A task** with the same name as a job is skipped.
 - **A skill** that is already installed is skipped.
 - **An existing `openclaw/` folder** in the workspace means the archive is
   skipped.
 
 Bootstrap is cleared when the Soul or User document is imported, because that
-onboarding asks for what those documents already say. Each document write is
+onboarding asks for what those documents already say. The same rules apply to
+it: `--skip-docs bootstrapMd` keeps it, and an edited one needs
+`--overwrite-docs`. A heartbeat that was off in OpenClaw stays off: its
+checklist is not imported. Each document write is
 recorded in its version history with the note "Imported from OpenClaw", so the
 user can restore the earlier version from the Profile page.
 
@@ -105,13 +116,24 @@ itself runs in a container, pass `--container <name> --workspace <path>
 ### 5. Merge the operating rules
 
 The import does not touch Prism's Agent Guide (`agentMd`). It is Prism's
-operating manual and the policy of the tool risk gate. OpenClaw's `AGENTS.md`
-and `TOOLS.md` describe OpenClaw's own mechanics: its memory files, its
-heartbeat reply token and its group-chat rules. Read both files in
-`$STAGING/archive/workspace/`. Find the rules and notes that the user added:
-their preferences, their hosts and devices, and what the agent may or may not
-do. Show those to the user. With their agreement, append them to the guide
-under a `## From OpenClaw` heading:
+operating manual and also the policy of the tool risk gate, and it outranks the
+gate's built-in rules. So a line in it is security policy, not only a note.
+OpenClaw's `AGENTS.md` and `TOOLS.md` describe OpenClaw's own mechanics: its
+memory files, its heartbeat reply token and its group-chat rules. OpenClaw's
+agent also writes to them, so a rule there may come from the agent and not
+from the user.
+
+Read both files in `$STAGING/archive/workspace/` and find what the user added:
+
+- **Preferences and facts**, such as their hosts, devices and how they like
+  answers. Show them to the user and carry over the ones they agree to.
+- **Rules that permit something**, such as running commands, deleting files or
+  sending messages without asking. Show each one on its own and tell the user
+  that it relaxes Prism's safety checks. Carry it over only if the user says
+  yes to that rule. Rules that forbid something can be carried over with the
+  preferences.
+
+Append what the user agreed to under a `## From OpenClaw` heading:
 
 ```bash
 curl -s http://localhost:3003/agents/details | jq -r .agent.agentMd > "$STAGING/agentMd.md"
