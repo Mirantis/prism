@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::images::bitmap::{Bitmap, image_cells, resize};
+use crate::images::decode::can_decode;
 use crate::images::graphics::Cell;
 use crate::images::kitty::{placeholder_lines, transmit};
 use crate::markdown::{MessagePart, render_markdown, render_message_parts};
@@ -105,7 +106,8 @@ impl ImageStore {
 
 impl ImageStore {
     /// The placeholder lines of `attachment` drawn in at most `max_cols` × `max_rows`
-    /// cells, or `None` until its picture is ready.
+    /// cells, or `None` until its picture is ready. A picture of a type with no decoder
+    /// is never downloaded, and draws as text.
     pub fn placeholder(
         &self,
         attachment: &AttachmentMeta,
@@ -113,6 +115,9 @@ impl ImageStore {
         max_cols: u32,
         max_rows: u32,
     ) -> Option<Vec<Line>> {
+        if !can_decode(&attachment.media_type) {
+            return None;
+        }
         let mut s = self.state.borrow_mut();
         let want = |s: &mut ImageState| {
             let id = &attachment.id;
@@ -243,6 +248,27 @@ mod tests {
         // The newest message is still cached.
         let last = format!("m{}", CACHED_MESSAGES * 3 - 1);
         assert!(cache.lines.borrow().contains_key(&last));
+    }
+
+    #[test]
+    fn queues_no_download_for_a_picture_with_no_decoder() {
+        let store = ImageStore::new();
+        let cell = Cell {
+            width: 10,
+            height: 20,
+        };
+        let svg = AttachmentMeta {
+            media_type: "image/svg+xml".into(),
+            ..attachment("chart")
+        };
+        assert!(store.placeholder(&svg, cell, 4, 2).is_none());
+        assert!(store.take_wanted().is_empty());
+        assert!(
+            store
+                .placeholder(&attachment("photo"), cell, 4, 2)
+                .is_none()
+        );
+        assert_eq!(store.take_wanted().len(), 1);
     }
 
     #[test]
