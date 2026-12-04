@@ -163,6 +163,7 @@ fn reading(name: &str) -> SpeakerReading {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn runs_the_agents_tool_for_the_backend_and_continues_it() {
     let h = harness().await;
     h.server.emit(json!({
@@ -232,19 +233,24 @@ async fn counts_the_rooms_utterances_and_pins_who_the_agent_answers() {
 }
 
 #[tokio::test]
-async fn counts_a_failed_backend_response() {
+async fn counts_a_failed_or_incomplete_backend_response() {
     let h = harness().await;
     h.server.emit(json!({
         "type": "response.event",
         "delegation_id": "d1",
         "event": { "type": "response.failed", "response": { "status": "failed", "error": { "code": "server_error" } } },
     }));
+    h.server.emit(json!({
+        "type": "response.event",
+        "delegation_id": "d3",
+        "event": { "type": "response.incomplete", "response": { "status": "incomplete", "incomplete_details": { "reason": "max_output_tokens" } } },
+    }));
     complete(&h.server, "d2");
-    h.handled(3).await;
+    h.handled(4).await;
 
     let stats = h.conversation.statistics();
-    assert_eq!(stats.responses, 2);
-    assert_eq!(stats.responses_failed, 1);
+    assert_eq!(stats.responses, 3);
+    assert_eq!(stats.responses_failed, 2);
 }
 
 #[tokio::test]
@@ -269,6 +275,24 @@ async fn logs_what_the_room_said_after_the_agents_last_turn_when_the_call_ends()
             r#"transcript=" What time is it?""#,
             r#"transcript=" Thanks, bye.""#
         ]
+    );
+}
+
+#[tokio::test]
+async fn logs_nothing_more_when_the_call_ends_right_after_the_agent_spoke() {
+    transcript_log::set_full_for_test(Some(true));
+    let h = harness().await;
+    h.server
+        .emit(json!({ "type": "session.input_transcript.delta", "delta": " What time is it?", "start_ms": 0, "end_ms": 200 }));
+    h.server
+        .emit(json!({ "type": "session.output_transcript.delta", "delta": " It's two.", "start_ms": 900, "end_ms": 1100 }));
+    h.handled(3).await;
+    h.conversation.stop();
+    transcript_log::set_full_for_test(None);
+
+    assert_eq!(
+        h.conversation.state.lock().heard_lines,
+        [r#"transcript=" What time is it?""#]
     );
 }
 
@@ -453,6 +477,7 @@ fn hears_speech_across_the_dips_between_syllables() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn asks_about_a_silent_recording_once_the_running_call_is_answered() {
     let release = Arc::new(tokio::sync::Notify::new());
     let h = harness_with(Some(release.clone())).await;
@@ -497,6 +522,7 @@ async fn pins_who_the_agent_answers_when_its_backend_calls_a_tool_first() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn ends_a_running_call_before_asking_for_the_summary() {
     let release = Arc::new(tokio::sync::Notify::new());
     let h = harness_with(Some(release.clone())).await;

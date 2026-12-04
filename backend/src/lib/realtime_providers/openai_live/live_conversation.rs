@@ -212,10 +212,10 @@ impl LiveConversation {
 
     /// Write the room's words since the agent last spoke, when the log may hold them.
     fn log_heard(&self, heard: &str) {
-        let sentence = format_transcript(heard);
-        if !transcript_log::full() || sentence.is_empty() {
+        if heard.trim().is_empty() || !transcript_log::full() {
             return;
         }
+        let sentence = format_transcript(heard);
         log_info!("[Meeting:Heard] {}", sentence);
         #[cfg(test)]
         self.state.lock().heard_lines.push(sentence);
