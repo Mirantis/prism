@@ -20,8 +20,9 @@ A Realtime credential, from managed OpenAI/Azure or `OPENAI_REALTIME_API_KEY` /
 or custom `OPENAI_BASE_URL`), shared with voice meetings — see
 [Configuration](configuration.md#voice-chat).
 
-The default voice service, GPT-Live, connects to `/live/sessions` on the voice host. An
-endpoint that serves only `/realtime` needs `REALTIME_PROVIDER=openai-realtime`.
+The default voice service, GPT-Live, connects to the voice endpoint with its final
+`/realtime` replaced by `/live/sessions`. An endpoint that serves only `/realtime` needs
+`REALTIME_PROVIDER=openai-realtime`.
 
 If outbound traffic is filtered, allow the resolved voice endpoint: Mirantis Agent Platform for
 managed voice, or `api.openai.com` for direct voice.
