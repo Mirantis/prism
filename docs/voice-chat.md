@@ -20,6 +20,10 @@ A Realtime credential, from managed OpenAI/Azure or `OPENAI_REALTIME_API_KEY` /
 or custom `OPENAI_BASE_URL`), shared with voice meetings — see
 [Configuration](configuration.md#voice-chat).
 
+The default voice service, GPT-Live, connects to the voice endpoint with its final
+`/realtime` replaced by `/live/sessions`. An endpoint that serves only `/realtime` needs
+`REALTIME_PROVIDER=openai-realtime`.
+
 If outbound traffic is filtered, allow the resolved voice endpoint: Mirantis Agent Platform for
 managed voice, or `api.openai.com` for direct voice.
 
@@ -66,6 +70,10 @@ Voice can pass your instructions to an active chat task. See
 A voice chat is either a conversation or a room, and the client says which when
 the call starts. Changing it means ending the call and starting another.
 
+With the default provider, `openai-live`, the GPT-Live model decides for itself when to
+speak, in a conversation and in a room alike. The rules below apply with
+`REALTIME_PROVIDER=openai-realtime`.
+
 **A conversation** is the default: one person is talking to the agent, so
 everything the microphone hears is meant for it, and the agent answers each
 utterance as soon as you stop speaking. This is a phone held to your ear.
@@ -77,9 +85,6 @@ yesterday" — does not summon it, and a follow-up inside an exchange it is alre
 part of reaches it without the name being repeated. Expect two things: the agent
 stays quiet for long stretches, which is it working, and each answer starts about
 a second later than in a conversation.
-
-With `REALTIME_PROVIDER=openai-live`, the GPT-Live model decides for itself when to
-speak, in a conversation and in a room alike.
 
 ## What it can do, and its authority
 
@@ -106,8 +111,8 @@ turn on every channel, not just for the length of the call.
 
 Instructions are a strong default, not enforcement. Treat access to a voice chat
 as handing over the agent's own authority, its own configuration included. Waiting
-to be addressed narrows what the agent *responds* to, not what it can be asked to
-do. For a real restriction, start the agent with a narrower tool surface.
+to be addressed, with `openai-realtime`, narrows what the agent *responds* to, not
+what it can be asked to do. For a real restriction, start the agent with a narrower tool surface.
 
 ## When it doesn't work
 

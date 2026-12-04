@@ -162,6 +162,7 @@ fn prompt_texts_match_the_typescript() {
                     agent_name: "Prism".into(),
                     platform: "Google Meet".into(),
                     response_mode: mode,
+                    model_takes_turns: false,
                 },
             )),
         );
@@ -177,6 +178,7 @@ fn prompt_texts_match_the_typescript() {
                 agent_name: "Ada \"A\"".into(),
                 platform: "Microsoft Teams".into(),
                 response_mode: ResponseMode::Open,
+                model_takes_turns: false,
             },
         )),
     );
@@ -226,6 +228,7 @@ fn prompt_texts_match_the_typescript() {
         s(get_voice_chat_instructions(&VoiceChatInstructionsInput {
             agent_name: "Prism".into(),
             response_mode,
+            model_takes_turns: false,
             computer,
             user_screen,
             conversation,

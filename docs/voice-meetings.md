@@ -183,9 +183,10 @@ a meeting returns an error rather than dropping the first.
 
 ## In the call
 
-With `REALTIME_PROVIDER=openai-live`, the GPT-Live model hears the room and decides for
-itself when to speak and when to yield the floor. The rest of this section describes
-the default, `openai-realtime`.
+With the default provider, `openai-live`, the GPT-Live model hears the whole room and
+decides for itself when to speak and when to yield the floor. In a call with several
+people it can speak without being named, and the join tool's response mode has no
+effect. The rest of this section describes `REALTIME_PROVIDER=openai-realtime`.
 
 **It reads the room before it speaks.** The audio it hears is the whole room, and the
 words alone never say who they were aimed at — it is one mixed channel with no speaker
@@ -368,9 +369,9 @@ not just for the duration of the call.
 Instructions are a strong default, not enforcement. So treat a meeting link as
 handing over the agent's own authority — over itself included: **share it only with
 people you'd trust with the agent's shell and its configuration.** Note that waiting
-to be addressed narrows what it *responds* to, not what it can be asked to do —
-anyone who says its name has its full toolset. For a real restriction, start the
-agent with a narrower tool surface.
+to be addressed, with `openai-realtime`, narrows what it *responds* to, not what it
+can be asked to do — anyone who says its name has its full toolset. For a real
+restriction, start the agent with a narrower tool surface.
 
 It also leaves on request — "you can drop off now" works, and it hangs up.
 
@@ -395,15 +396,20 @@ variable empty sends no level at all and takes whatever the API defaults to.
 
 ## Cost
 
-Realtime audio is billed per audio token, in both directions, and a meeting bot
-hears everything — a quiet hour still costs. Expect roughly **$0.10–0.30 per
-minute** with the default `gpt-realtime-2.1`. Three levers:
+The default provider, `openai-live`, bills the voice per minute, plus the tokens of
+`OPENAI_LIVE_BACKEND_MODEL`. The minutes start when the agent begins to join, before a
+host admits it, so a join nobody admits is billed until it gives up after
+`MEETING_ADMISSION_TIMEOUT_SECONDS`.
+
+With `REALTIME_PROVIDER=openai-realtime`, audio is billed per audio token, in both
+directions, and a meeting bot hears everything, so a quiet hour still costs. Expect
+roughly **$0.10–0.30 per minute** with `gpt-realtime-2.1`. Levers:
 
 - `OPENAI_REALTIME_MODEL=gpt-realtime-mini` is materially cheaper.
-- `REALTIME_PROVIDER=openai-live` bills the voice per minute of the call instead of
-  per token, plus the tokens of `OPENAI_LIVE_BACKEND_MODEL`.
-- `OPENAI_REALTIME_REASONING_EFFORT` moves the bill too: thinking is output tokens,
-  so a lower level spends less per answer as well as answering sooner. See
+- `OPENAI_REALTIME_REASONING_EFFORT`, with either provider, moves the bill too:
+  thinking is output tokens, so a lower level spends less per answer as well as
+  answering sooner. With `openai-live`, use `low` or higher: the default backend
+  model does not support `minimal`. See
   [Reasoning effort](#reasoning-effort) for what it costs in accuracy.
 - In a call with several people, staying quiet unless addressed cuts the expensive
   half — spoken responses — down to the turns actually meant for the agent. That
@@ -454,11 +460,11 @@ is the same thing to tell them about as the agent's presence.
 |----------|---------|---------|
 | `OPENAI_API_KEY` | Legacy direct-voice fallback; shared with OpenAI chat. Managed voice resolves its own credential. | — |
 | `OPENAI_REALTIME_API_KEY` | Credential for an explicit voice endpoint or direct fallback. | selected managed key, else eligible direct key |
-| `OPENAI_REALTIME_MODEL` | Realtime model for the in-meeting voice. | `gpt-realtime-2.1` |
+| `OPENAI_REALTIME_MODEL` | With `REALTIME_PROVIDER=openai-realtime`, the Realtime model for the in-meeting voice. | `gpt-realtime-2.1` |
 | `OPENAI_REALTIME_VOICE` | `auto` has the voice follow the agent's name ([The agent's voice](voice-chat.md#the-agents-voice)); any other value is the voice of every call. | `auto` |
 | `OPENAI_REALTIME_REASONING_EFFORT` | How hard the model thinks before answering or picking a tool: `minimal`, `low`, `medium`, `high`, `xhigh`. Defaults higher than the API's own `low` — see [Reasoning effort](#reasoning-effort). Empty takes the API default. | `high` |
-| `OPENAI_TRANSCRIPTION_MODEL` | Transcriber used only so a call can be read back in the log — never fed to the model, and nothing waits on it. Only requested when `MEETING_TRANSCRIPT_LOGGING=full`, since it bills per audio minute and by default the words are dropped. The default accepts name hints, which is what keeps names legible in the log — see [What ends up in the log](#what-ends-up-in-the-log). | `gpt-live-transcribe` |
-| `OPENAI_NOISE_REDUCTION` | Server-side noise reduction over the meeting audio before turn detection and transcription see it: `off`, `near_field`, `far_field`. Off by default on purpose — what arrives is Meet's already-cleaned mix, and reducing it again cost a live agent most of what a quieter person in the room said. | `off` |
+| `OPENAI_TRANSCRIPTION_MODEL` | With `REALTIME_PROVIDER=openai-realtime`, the transcriber used only so a call can be read back in the log — never fed to the model, and nothing waits on it. Only requested when `MEETING_TRANSCRIPT_LOGGING=full`, since it bills per audio minute and by default the words are dropped. The default accepts name hints, which is what keeps names legible in the log — see [What ends up in the log](#what-ends-up-in-the-log). | `gpt-live-transcribe` |
+| `OPENAI_NOISE_REDUCTION` | With `REALTIME_PROVIDER=openai-realtime`, server-side noise reduction over the meeting audio before turn detection and transcription see it: `off`, `near_field`, `far_field`. Off by default on purpose — what arrives is Meet's already-cleaned mix, and reducing it again cost a live agent most of what a quieter person in the room said. | `off` |
 | `MEETING_TRANSCRIPT_LOGGING` | Whether what was said may appear in the runtime's log: `off` or `full`. See [What ends up in the log](#what-ends-up-in-the-log). | `off` |
 | `MEETING_TIMEOUT_MINUTES` | Hard cap on one call. | `60` |
 | `MEETING_ADMISSION_TIMEOUT_SECONDS` | How long to wait in the waiting room, counted from when the join request goes in. | `300` |
@@ -534,8 +540,9 @@ read things that can break on their own — a Google UI change, a quirk in the c
 audio — and treating either as proof would turn a cosmetic change into an agent that
 refuses every meeting.
 
-While it cannot confirm it is audible, the agent answers only when somebody says its
-name, even in a one-to-one call where it would normally answer everything. Answering
+With `openai-realtime`, while it cannot confirm it is audible, the agent answers only
+when somebody says its name, even in a one-to-one call where it would normally answer
+everything. Answering
 every sentence into a void costs exactly what answering it aloud costs.
 
 **You can ask it to mute.** It mutes, and it stays muted until you ask it to turn the
@@ -606,8 +613,8 @@ registered when the toolchain and the key are both present — check the startup
 for `Voice meetings available` or `Voice meetings unavailable`, and confirm
 a Realtime credential is configured and you're running the container image.
 
-**It isn't answering to its name.** In a call with more than one other person the
-agent answers only when it is spoken to. Each decision is logged — look for
+**It isn't answering to its name.** With `openai-realtime`, in a call with more than
+one other person the agent answers only when it is spoken to. Each decision is logged — look for
 `[Meeting:Gate]`. The line says what was decided, for which utterance, and how long
 it took; by default it does not say what was decided *on*, which is enough to
 separate three different problems and not enough to say why. A decision that says

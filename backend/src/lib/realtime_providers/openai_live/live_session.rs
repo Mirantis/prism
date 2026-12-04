@@ -29,6 +29,7 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::config::CONFIG;
+use crate::lib::inference_gate::INFERENCE_GATE;
 use crate::lib::log_redaction::err_json;
 use crate::lib::realtime_providers::openai_realtime::openai_endpoint::{
     RealtimeEndpoint, SocketRead, build_realtime_socket_options, connect_realtime_socket,
@@ -98,6 +99,8 @@ pub enum LiveSessionEvent {
     FunctionCall(RealtimeFunctionCall),
     /// A backend response ended with nothing left to run.
     ResponseDone,
+    /// A backend response failed or stopped incomplete, so its answer is missing or cut short.
+    ResponseFailed,
     /// A protocol-level error from the API; the session stays open.
     ApiError {
         message: String,
@@ -172,8 +175,9 @@ impl SessionState {
     }
 
     /// Continue the backend response that waits on `delegation_id` once every call it made
-    /// has its output, handing over the items held until then.
-    fn continue_when_answered(&mut self, delegation_id: &str) {
+    /// has its output, handing over the items held until then. While a secure takeover of
+    /// the computer holds the inference gate (`held`), the backend runs no further turn.
+    fn continue_when_answered(&mut self, delegation_id: &str, held: bool) {
         let answered = self
             .delegations
             .get(delegation_id)
@@ -186,6 +190,10 @@ impl SessionState {
             for item in std::mem::take(&mut self.held_items) {
                 self.send(json!({ "type": "response.item.create", "item": item }));
             }
+        }
+        if held {
+            log_info!("[Meeting:Resp] Not continuing — the computer is held for a secure sign-in");
+            return;
         }
         self.send(json!({ "type": "response.create" }));
     }
@@ -513,13 +521,26 @@ impl LiveSession {
                     _ => Vec::new(),
                 }
             }
-            "response.completed" | "response.failed" | "response.incomplete" => {
+            kind @ ("response.completed" | "response.failed" | "response.incomplete") => {
                 record_realtime_usage(
                     &self.options.spend,
                     &CONFIG.openai_live_backend_model,
                     inner.pointer("/response/usage"),
                 );
-                self.response_ended(&delegation_id)
+                let mut events = self.response_ended(&delegation_id);
+                // Every status but `completed`, as the Realtime session counts it.
+                if kind != "response.completed" {
+                    log_warn!(
+                        json!({
+                            "status": kind,
+                            "error": inner.pointer("/response/error").cloned(),
+                            "details": inner.pointer("/response/incomplete_details").cloned(),
+                        }),
+                        "[Meeting:Resp] Backend response did not complete"
+                    );
+                    events.push(LiveSessionEvent::ResponseFailed);
+                }
+                events
             }
             _ => Vec::new(),
         }
@@ -581,7 +602,7 @@ impl LiveSession {
             return vec![LiveSessionEvent::ResponseDone];
         };
         delegation.completed = true;
-        state.continue_when_answered(delegation_id);
+        state.continue_when_answered(delegation_id, INFERENCE_GATE.held());
         Vec::new()
     }
 
@@ -646,6 +667,11 @@ impl LiveSession {
     /// Hand a function call's output back; the backend continues once its response's
     /// calls all have one.
     pub fn send_function_output(&self, call_id: &str, output: &str) {
+        self.send_function_output_unless_held(call_id, output, INFERENCE_GATE.held());
+    }
+
+    /// `send_function_output`, with the gate read by the caller.
+    pub(crate) fn send_function_output_unless_held(&self, call_id: &str, output: &str, held: bool) {
         let mut state = self.state.lock();
         let Some(delegation_id) = state.call_delegations.remove(call_id) else {
             return;
@@ -657,7 +683,7 @@ impl LiveSession {
         if let Some(delegation) = state.delegations.get_mut(&delegation_id) {
             delegation.pending.remove(call_id);
         }
-        state.continue_when_answered(&delegation_id);
+        state.continue_when_answered(&delegation_id, held);
     }
 
     /// Ask the backend one last text question about the call. `None` when the session is

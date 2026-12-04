@@ -16,6 +16,7 @@ use crate::lib::realtime_providers::voice_tools::HELD_FOR_SIGN_IN;
 use crate::services::meeting::audio_playback::PlaybackSink;
 use crate::services::meeting::meeting_provider_interface::SpeakerDetails;
 use crate::services::meeting::resampler::REALTIME_SAMPLE_RATE;
+use crate::services::meeting::transcript_log;
 use crate::services::voice::realtime_tools::PreparedTools;
 
 struct NullSink;
@@ -162,6 +163,7 @@ fn reading(name: &str) -> SpeakerReading {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn runs_the_agents_tool_for_the_backend_and_continues_it() {
     let h = harness().await;
     h.server.emit(json!({
@@ -228,6 +230,70 @@ async fn counts_the_rooms_utterances_and_pins_who_the_agent_answers() {
     assert_eq!(stats.attributed_utterances, 2);
     assert_eq!(h.conversation.answering_speaker(), Some(reading("Sam")));
     assert_eq!(h.conversation.response_mode(), None);
+}
+
+#[tokio::test]
+async fn counts_a_failed_or_incomplete_backend_response() {
+    let h = harness().await;
+    h.server.emit(json!({
+        "type": "response.event",
+        "delegation_id": "d1",
+        "event": { "type": "response.failed", "response": { "status": "failed", "error": { "code": "server_error" } } },
+    }));
+    h.server.emit(json!({
+        "type": "response.event",
+        "delegation_id": "d3",
+        "event": { "type": "response.incomplete", "response": { "status": "incomplete", "incomplete_details": { "reason": "max_output_tokens" } } },
+    }));
+    complete(&h.server, "d2");
+    h.handled(4).await;
+
+    let stats = h.conversation.statistics();
+    assert_eq!(stats.responses, 3);
+    assert_eq!(stats.responses_failed, 2);
+}
+
+#[tokio::test]
+async fn logs_what_the_room_said_after_the_agents_last_turn_when_the_call_ends() {
+    transcript_log::set_full_for_test(Some(true));
+    let h = harness().await;
+    for delta in [" What", " time", " is it?"] {
+        h.server
+            .emit(json!({ "type": "session.input_transcript.delta", "delta": delta, "start_ms": 0, "end_ms": 200 }));
+    }
+    h.server
+        .emit(json!({ "type": "session.output_transcript.delta", "delta": " It's", "start_ms": 900, "end_ms": 1100 }));
+    h.server
+        .emit(json!({ "type": "session.input_transcript.delta", "delta": " Thanks, bye.", "start_ms": 2000, "end_ms": 2200 }));
+    h.handled(6).await;
+    h.conversation.stop();
+    transcript_log::set_full_for_test(None);
+
+    assert_eq!(
+        h.conversation.state.lock().heard_lines,
+        [
+            r#"transcript=" What time is it?""#,
+            r#"transcript=" Thanks, bye.""#
+        ]
+    );
+}
+
+#[tokio::test]
+async fn logs_nothing_more_when_the_call_ends_right_after_the_agent_spoke() {
+    transcript_log::set_full_for_test(Some(true));
+    let h = harness().await;
+    h.server
+        .emit(json!({ "type": "session.input_transcript.delta", "delta": " What time is it?", "start_ms": 0, "end_ms": 200 }));
+    h.server
+        .emit(json!({ "type": "session.output_transcript.delta", "delta": " It's two.", "start_ms": 900, "end_ms": 1100 }));
+    h.handled(3).await;
+    h.conversation.stop();
+    transcript_log::set_full_for_test(None);
+
+    assert_eq!(
+        h.conversation.state.lock().heard_lines,
+        [r#"transcript=" What time is it?""#]
+    );
 }
 
 #[tokio::test]
@@ -411,6 +477,7 @@ fn hears_speech_across_the_dips_between_syllables() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn asks_about_a_silent_recording_once_the_running_call_is_answered() {
     let release = Arc::new(tokio::sync::Notify::new());
     let h = harness_with(Some(release.clone())).await;
@@ -455,6 +522,7 @@ async fn pins_who_the_agent_answers_when_its_backend_calls_a_tool_first() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn ends_a_running_call_before_asking_for_the_summary() {
     let release = Arc::new(tokio::sync::Notify::new());
     let h = harness_with(Some(release.clone())).await;

@@ -810,7 +810,7 @@ pub struct Config {
     /// How long a chat turn asks the provider to keep its prompt cache.
     pub chat_cache_ttl: CacheTtl,
 
-    /// Realtime provider selection (REALTIME_PROVIDER, default `openai-realtime`).
+    /// Realtime provider selection (REALTIME_PROVIDER, default `openai-live`).
     pub realtime_provider: RealtimeProviderName,
     /// The name in `REALTIME_PROVIDER=extension:<name>`: an extension's realtime
     /// provider.
@@ -1435,7 +1435,7 @@ impl Config {
         let realtime_provider_extension = extension_provider(&raw_realtime_provider);
         let parsed_realtime_provider = RealtimeProviderName::parse(&raw_realtime_provider);
         let realtime_provider =
-            parsed_realtime_provider.unwrap_or(RealtimeProviderName::OpenaiRealtime);
+            parsed_realtime_provider.unwrap_or(RealtimeProviderName::OpenaiLive);
         let invalid_realtime_provider =
             unrecognized_provider(&raw_realtime_provider, parsed_realtime_provider.is_some());
 

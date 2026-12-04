@@ -11,6 +11,7 @@
 //! in what they pass and nowhere else.
 
 use crate::db::models::ThreadSource;
+use crate::lib::realtime_providers::get_realtime_provider::model_takes_turns;
 use crate::lib::realtime_providers::voice_session::ResponseMode;
 use crate::prompts::context_builder::{
     ConversationMessage, PromptMode, build_recent_memories, build_system_prompt_parts,
@@ -116,6 +117,7 @@ pub async fn build_voice_instructions(
             agent_name: context.agent_name.clone(),
             platform: platform.clone(),
             response_mode: prompt_mode(input.response_mode),
+            model_takes_turns: model_takes_turns(),
         }),
         VoiceCall::VoiceChat {
             computer,
@@ -131,6 +133,7 @@ pub async fn build_voice_instructions(
             } else {
                 PromptResponseMode::Open
             },
+            model_takes_turns: model_takes_turns(),
             computer: computer.map(|computer| VoiceComputer {
                 desktop: computer.desktop.map(|desktop| PromptDesktopSize {
                     width: desktop.width,

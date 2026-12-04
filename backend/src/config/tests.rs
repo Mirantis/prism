@@ -1136,9 +1136,13 @@ fn falls_back_to_the_derived_embedding_provider_and_keeps_an_invalid_value() {
 }
 
 #[test]
-fn realtime_provider_defaults_to_openai_realtime_and_keeps_an_invalid_value() {
+fn realtime_provider_defaults_to_openai_live_and_keeps_an_invalid_value() {
     let cfg = load(&[]);
-    assert_eq!(cfg.realtime_provider, RealtimeProviderName::OpenaiRealtime);
+    assert_eq!(cfg.realtime_provider, RealtimeProviderName::OpenaiLive);
+    assert_eq!(cfg.invalid_realtime_provider, None);
+
+    let cfg = load(&[("REALTIME_PROVIDER", " ")]);
+    assert_eq!(cfg.realtime_provider, RealtimeProviderName::OpenaiLive);
     assert_eq!(cfg.invalid_realtime_provider, None);
 
     let cfg = load(&[("REALTIME_PROVIDER", " OpenAI-Realtime ")]);
@@ -1146,7 +1150,7 @@ fn realtime_provider_defaults_to_openai_realtime_and_keeps_an_invalid_value() {
     assert_eq!(cfg.invalid_realtime_provider, None);
 
     let cfg = load(&[("REALTIME_PROVIDER", "voice-vendor")]);
-    assert_eq!(cfg.realtime_provider, RealtimeProviderName::OpenaiRealtime);
+    assert_eq!(cfg.realtime_provider, RealtimeProviderName::OpenaiLive);
     assert_eq!(
         cfg.invalid_realtime_provider.as_deref(),
         Some("voice-vendor")

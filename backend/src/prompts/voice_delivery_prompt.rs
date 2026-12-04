@@ -28,6 +28,9 @@ pub fn listening_note(mode: ResponseMode) -> String {
     }
 }
 
+/// What to expect when the model hears everything and takes its own turns.
+pub const OWN_TURNS: &str = "You hear everything said around you, and you decide for yourself when to speak. Speak when someone talks to you or calls you by name.";
+
 /// For a room, where a remark meant for someone else can still reach the model.
 pub const NOT_FOR_YOU: &str = concat!(
     "Most of what you hear is people talking to each other. When what you are prompted with was ",

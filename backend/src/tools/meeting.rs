@@ -16,7 +16,9 @@ use serde_json::{Map, Value, json};
 
 use crate::ai::{Tool, ToolSet, execute_fn, tool, zod_schema};
 use crate::lib::has_binary::missing_binary;
-use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
+use crate::lib::realtime_providers::get_realtime_provider::{
+    get_realtime_provider, model_takes_turns,
+};
 use crate::lib::realtime_providers::voice_session::ResponseMode;
 use crate::log_info;
 use crate::services::meeting::audio_stack::AUDIO_STACK_BINARIES;
@@ -55,6 +57,12 @@ pub const READ_MEETING_CHAT_DESCRIPTION_PARTS: [&str; 6] = [
     ", so you can say that you have only part of it.",
 ];
 pub const MEETING_STATUS_DESCRIPTION: &str = "Check whether you are in a call and how it is going, whichever platform it is on: state, which platform, how long, how many times you have spoken or used a tool, whether you are currently answering everything or only when addressed, and whether the room can hear you. `isMicLive` is true when it can, false when it cannot, and null when the runtime could not read your microphone at all — worth checking before you take silence from the room to mean nobody is there.";
+/// `MEETING_STATUS_DESCRIPTION` for a model that takes its own turns, which has no
+/// response mode to report.
+pub const MEETING_STATUS_OWN_TURNS_DESCRIPTION: &str = "Check whether you are in a call and how it is going, whichever platform it is on: state, which platform, how long, how many times you have spoken or used a tool, and whether the room can hear you. `isMicLive` is true when it can, false when it cannot, and null when the runtime could not read your microphone at all — worth checking before you take silence from the room to mean nobody is there.";
+
+const RESPONSE_MODE_DESCRIPTION: &str = "How much you speak up. \"auto\" (the default, and almost always right) reads the room: with one other person you answer everything, with more you answer only what is said to you. \"open\" always answers every utterance — only for a call you know stays one-to-one. \"addressed\" always answers only what is said to you.";
+const RESPONSE_MODE_OWN_TURNS_DESCRIPTION: &str = "Has no effect with this voice service: you hear everything said in the call and decide for yourself when to speak.";
 
 /// The two that change which call the agent is in, so every autonomous mode can
 /// drop them in one place.
@@ -202,7 +210,13 @@ pub struct SendMeetingChatInput {
     pub text: String,
 }
 
-pub fn join_meeting_input_schema() -> Value {
+/// `model_takes_turns`: the voice model takes its own turns, so `responseMode` has no effect.
+pub fn join_meeting_input_schema(model_takes_turns: bool) -> Value {
+    let response_mode_description = if model_takes_turns {
+        RESPONSE_MODE_OWN_TURNS_DESCRIPTION
+    } else {
+        RESPONSE_MODE_DESCRIPTION
+    };
     json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -212,7 +226,7 @@ pub fn join_meeting_input_schema() -> Value {
                 "description": "The meeting link — a Google Meet URL, e.g. https://meet.google.com/abc-defg-hij"
             },
             "responseMode": {
-                "description": "How much you speak up. \"auto\" (the default, and almost always right) reads the room: with one other person you answer everything, with more you answer only what is said to you. \"open\" always answers every utterance — only for a call you know stays one-to-one. \"addressed\" always answers only what is said to you.",
+                "description": response_mode_description,
                 "type": "string",
                 "enum": ["auto", "open", "addressed"]
             }
@@ -358,6 +372,10 @@ where
 /// stop_screen_share, browse, see_screen, meeting_speaker, send_meeting_chat,
 /// read_meeting_chat, meeting_status.
 pub fn get_meeting_tools(input: MeetingToolsInput) -> ToolSet {
+    meeting_tool_set(input, model_takes_turns())
+}
+
+fn meeting_tool_set(input: MeetingToolsInput, model_takes_turns: bool) -> ToolSet {
     let service: &'static MeetingBotService = &MEETING_BOT_SERVICE;
     let mut tools = ToolSet::new();
 
@@ -366,7 +384,7 @@ pub fn get_meeting_tools(input: MeetingToolsInput) -> ToolSet {
         "join_meeting".to_string(),
         meeting_tool(
             JOIN_MEETING_DESCRIPTION.to_string(),
-            join_meeting_input_schema(),
+            join_meeting_input_schema(model_takes_turns),
             move |value| {
                 let caller = caller.clone();
                 async move {
@@ -530,7 +548,12 @@ pub fn get_meeting_tools(input: MeetingToolsInput) -> ToolSet {
     tools.insert(
         "meeting_status".to_string(),
         meeting_tool(
-            MEETING_STATUS_DESCRIPTION.to_string(),
+            if model_takes_turns {
+                MEETING_STATUS_OWN_TURNS_DESCRIPTION
+            } else {
+                MEETING_STATUS_DESCRIPTION
+            }
+            .to_string(),
             empty_input_schema(),
             move |_| async move {
                 let status = service.status();
@@ -542,6 +565,11 @@ pub fn get_meeting_tools(input: MeetingToolsInput) -> ToolSet {
                 );
                 if let Value::Object(fields) = serde_json::to_value(status)? {
                     answer.extend(fields);
+                }
+                // A model that takes its own turns has no response mode to read.
+                if model_takes_turns {
+                    answer.remove("responseMode");
+                    answer.remove("effectiveResponseMode");
                 }
                 Ok(Value::Object(answer))
             },
@@ -558,14 +586,48 @@ mod tests {
 
     #[test]
     fn declares_the_meeting_tools_as_the_fixture_does() {
-        let tools = get_meeting_tools(MeetingToolsInput {
-            user_id: "user-1".to_string(),
-            agent_id: "agent-1".to_string(),
-            thread_id: None,
-            in_meeting_session: None,
-        });
+        let tools = meeting_tool_set(
+            MeetingToolsInput {
+                user_id: "user-1".to_string(),
+                agent_id: "agent-1".to_string(),
+                thread_id: None,
+                in_meeting_session: None,
+            },
+            false,
+        );
         assert_matches_fixture("meeting:chat", &tools);
         assert_matches_fixture("meeting:meeting", &tools);
+    }
+
+    #[test]
+    fn promises_no_response_mode_when_the_model_takes_its_own_turns() {
+        let tools = meeting_tool_set(MeetingToolsInput::default(), true);
+        assert_eq!(
+            join_meeting_input_schema(true)["properties"]["responseMode"]["description"],
+            json!(RESPONSE_MODE_OWN_TURNS_DESCRIPTION)
+        );
+        assert_eq!(
+            tools["meeting_status"].description.as_deref(),
+            Some(MEETING_STATUS_OWN_TURNS_DESCRIPTION)
+        );
+    }
+
+    #[tokio::test]
+    async fn reports_no_response_mode_when_the_model_takes_its_own_turns() {
+        let status = |model_takes_turns| async move {
+            let tools = meeting_tool_set(MeetingToolsInput::default(), model_takes_turns);
+            let execute = tools["meeting_status"].execute.clone().unwrap();
+            execute(json!({}), crate::ai::ToolExecutionOptions::default())
+                .await
+                .unwrap()
+        };
+        let gated = status(false).await;
+        assert!(gated.get("responseMode").is_some());
+        assert!(gated.get("effectiveResponseMode").is_some());
+        let own = status(true).await;
+        assert!(own.get("responseMode").is_none());
+        assert!(own.get("effectiveResponseMode").is_none());
+        assert_eq!(own["inMeeting"], json!(false));
     }
 
     #[test]

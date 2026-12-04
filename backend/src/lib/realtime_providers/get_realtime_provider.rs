@@ -20,6 +20,13 @@ pub fn get_realtime_provider() -> &'static dyn RealtimeProvider {
     PROVIDER.as_ref()
 }
 
+/// Whether the voice model takes its own turns. Only `openai-realtime` gates the
+/// utterances that reach the model.
+pub fn model_takes_turns() -> bool {
+    CONFIG.realtime_provider_extension.is_some()
+        || CONFIG.realtime_provider != RealtimeProviderName::OpenaiRealtime
+}
+
 fn create(name: RealtimeProviderName) -> Box<dyn RealtimeProvider> {
     match name {
         RealtimeProviderName::OpenaiRealtime => Box::new(OpenAiRealtimeProvider),
