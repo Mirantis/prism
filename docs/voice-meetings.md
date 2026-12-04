@@ -183,9 +183,9 @@ a meeting returns an error rather than dropping the first.
 
 ## In the call
 
-With `REALTIME_PROVIDER=openai-live`, the GPT-Live model hears the room and decides for
-itself when to speak and when to yield the floor. The rest of this section describes
-the default, `openai-realtime`.
+With the default provider, `openai-live`, the GPT-Live model hears the room and decides
+for itself when to speak and when to yield the floor. The rest of this section describes
+`REALTIME_PROVIDER=openai-realtime`.
 
 **It reads the room before it speaks.** The audio it hears is the whole room, and the
 words alone never say who they were aimed at — it is one mixed channel with no speaker
@@ -395,15 +395,17 @@ variable empty sends no level at all and takes whatever the API defaults to.
 
 ## Cost
 
-Realtime audio is billed per audio token, in both directions, and a meeting bot
-hears everything — a quiet hour still costs. Expect roughly **$0.10–0.30 per
-minute** with the default `gpt-realtime-2.1`. Three levers:
+The default provider, `openai-live`, bills the voice per minute of the call, plus the
+tokens of `OPENAI_LIVE_BACKEND_MODEL`.
+
+With `REALTIME_PROVIDER=openai-realtime`, audio is billed per audio token, in both
+directions, and a meeting bot hears everything, so a quiet hour still costs. Expect
+roughly **$0.10–0.30 per minute** with `gpt-realtime-2.1`. Levers:
 
 - `OPENAI_REALTIME_MODEL=gpt-realtime-mini` is materially cheaper.
-- `REALTIME_PROVIDER=openai-live` bills the voice per minute of the call instead of
-  per token, plus the tokens of `OPENAI_LIVE_BACKEND_MODEL`.
-- `OPENAI_REALTIME_REASONING_EFFORT` moves the bill too: thinking is output tokens,
-  so a lower level spends less per answer as well as answering sooner. See
+- `OPENAI_REALTIME_REASONING_EFFORT`, with either provider, moves the bill too:
+  thinking is output tokens, so a lower level spends less per answer as well as
+  answering sooner. See
   [Reasoning effort](#reasoning-effort) for what it costs in accuracy.
 - In a call with several people, staying quiet unless addressed cuts the expensive
   half — spoken responses — down to the turns actually meant for the agent. That
@@ -454,7 +456,7 @@ is the same thing to tell them about as the agent's presence.
 |----------|---------|---------|
 | `OPENAI_API_KEY` | Legacy direct-voice fallback; shared with OpenAI chat. Managed voice resolves its own credential. | — |
 | `OPENAI_REALTIME_API_KEY` | Credential for an explicit voice endpoint or direct fallback. | selected managed key, else eligible direct key |
-| `OPENAI_REALTIME_MODEL` | Realtime model for the in-meeting voice. | `gpt-realtime-2.1` |
+| `OPENAI_REALTIME_MODEL` | With `REALTIME_PROVIDER=openai-realtime`, the Realtime model for the in-meeting voice. | `gpt-realtime-2.1` |
 | `OPENAI_REALTIME_VOICE` | `auto` has the voice follow the agent's name ([The agent's voice](voice-chat.md#the-agents-voice)); any other value is the voice of every call. | `auto` |
 | `OPENAI_REALTIME_REASONING_EFFORT` | How hard the model thinks before answering or picking a tool: `minimal`, `low`, `medium`, `high`, `xhigh`. Defaults higher than the API's own `low` — see [Reasoning effort](#reasoning-effort). Empty takes the API default. | `high` |
 | `OPENAI_TRANSCRIPTION_MODEL` | Transcriber used only so a call can be read back in the log — never fed to the model, and nothing waits on it. Only requested when `MEETING_TRANSCRIPT_LOGGING=full`, since it bills per audio minute and by default the words are dropped. The default accepts name hints, which is what keeps names legible in the log — see [What ends up in the log](#what-ends-up-in-the-log). | `gpt-live-transcribe` |

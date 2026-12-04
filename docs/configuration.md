@@ -787,9 +787,9 @@ once rather than per meeting.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `REALTIME_PROVIDER` | The service that gives the agent its voice in meetings and voice chats, and transcribes dictation: `openai-realtime`, or `openai-live` for GPT-Live, which decides for itself when to speak and runs the agent's tools on `OPENAI_LIVE_BACKEND_MODEL`. Both use the same endpoint and key. `extension:<name>` names an [extension](extensions.md)'s realtime provider. Any other value uses the default and logs a warning at startup. | `openai-realtime` |
+| `REALTIME_PROVIDER` | The service that gives the agent its voice in meetings and voice chats, and transcribes dictation: `openai-live` for GPT-Live, which decides for itself when to speak and runs the agent's tools on `OPENAI_LIVE_BACKEND_MODEL`, or `openai-realtime`. Both use the same endpoint and key. `extension:<name>` names an [extension](extensions.md)'s realtime provider. Any other value uses the default and logs a warning at startup. | `openai-live` |
 | `OPENAI_API_KEY` | Legacy direct-voice credential fallback. The same key drives chat when `LLM_PROVIDER=openai`, and memory embeddings by default when `LLM_PROVIDER=anthropic` — see [Provider selection](#provider-selection). | — (disabled) |
-| `OPENAI_REALTIME_MODEL` | Realtime model for the agent's voice, in a meeting and in a [voice chat](voice-chat.md). Pinned to a snapshot so a new one cannot change behaviour under you; `gpt-realtime-mini` is materially cheaper. | `gpt-realtime-2.1` |
+| `OPENAI_REALTIME_MODEL` | Realtime model for [dictation](dictation.md), and with `REALTIME_PROVIDER=openai-realtime` for the agent's voice in a meeting and in a [voice chat](voice-chat.md). Pinned to a snapshot so a new one cannot change behaviour under you; `gpt-realtime-mini` is materially cheaper. | `gpt-realtime-2.1` |
 | `OPENAI_LIVE_MODEL` | With `REALTIME_PROVIDER=openai-live`, the GPT-Live model for the agent's voice. | `gpt-live-1.1` |
 | `OPENAI_LIVE_BACKEND_MODEL` | With `REALTIME_PROVIDER=openai-live`, the model that reasons and calls the agent's tools for the voice. | `gpt-6-sol` |
 | `OPENAI_REALTIME_URL` | Explicit voice WebSocket endpoint; opts out of managed endpoint and credential discovery. | managed Realtime, else direct OpenAI |
