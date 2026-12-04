@@ -216,6 +216,9 @@ pub struct BackfillResult {
 // only for these (see getBedrockImageFormat in @ai-sdk/amazon-bedrock).
 const IMAGE_MEDIA_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
+/// An image the web chat shows that no model reads: it is never a model image part.
+pub const SVG_MEDIA_TYPE: &str = "image/svg+xml";
+
 // `application/*` media types we still treat as inline-able text/code.
 const TEXT_APPLICATION_TYPES: [&str; 6] = [
     "application/json",
@@ -230,8 +233,8 @@ const TEXT_APPLICATION_TYPES: [&str; 6] = [
 // Code files map to a text/* type so they classify as `text` and get inlined.
 //
 // NOTE: image/pdf extensions are deliberately absent. Those types are only
-// ever assigned from magic bytes (sniff_magic_bytes) — a valid image/PDF always
-// carries its header, so an extension- or mime-based guess would only fire on
+// ever assigned from the content (sniff_magic_bytes, is_svg_document) — a valid
+// image/PDF always carries its header, so an extension- or mime-based guess would only fire on
 // a corrupt/mislabeled file, which would then be emitted as an image/file
 // content part and fail the entire Bedrock turn. See detect_media_type's gate.
 static EXT_MEDIA_TYPES: LazyLock<IndexMap<&'static str, &'static str>> = LazyLock::new(|| {
@@ -279,9 +282,52 @@ static EXT_MEDIA_TYPES: LazyLock<IndexMap<&'static str, &'static str>> = LazyLoc
     ])
 });
 
-/// True for the media types that become Bedrock image/file content parts.
+/// True for the media types that only the file's content may decide.
 fn is_image_or_pdf_type(media_type: &str) -> bool {
-    IMAGE_MEDIA_TYPES.contains(&media_type) || media_type == "application/pdf"
+    classify_media_type(media_type) == AttachmentCategory::Image || media_type == "application/pdf"
+}
+
+/// True for an SVG document: UTF-8 text whose first element is `<svg`, after an
+/// optional byte order mark, XML declaration or processing instructions, comments
+/// and doctype.
+fn is_svg_document(buf: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(buf) else {
+        return false;
+    };
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+    loop {
+        rest = rest.trim_start();
+        let after = if let Some(r) = rest.strip_prefix("<?") {
+            skip_past(r, "?>")
+        } else if let Some(r) = rest.strip_prefix("<!--") {
+            skip_past(r, "-->")
+        } else if let Some(r) = rest.strip_prefix("<!DOCTYPE") {
+            skip_doctype(r)
+        } else {
+            break;
+        };
+        let Some(after) = after else {
+            return false;
+        };
+        rest = after;
+    }
+    rest.strip_prefix("<svg")
+        .and_then(|r| r.chars().next())
+        .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+}
+
+fn skip_past<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+    text.find(marker).map(|at| &text[at + marker.len()..])
+}
+
+/// The text after a doctype, which can hold an internal subset in `[...]`. Each
+/// search stops at what it finds, so a run of doctypes is read once.
+fn skip_doctype(text: &str) -> Option<&str> {
+    let close = text.find('>')?;
+    match text[..close].find('[') {
+        Some(open) => skip_past(skip_past(&text[open..], "]")?, ">"),
+        None => Some(&text[close + 1..]),
+    }
 }
 
 /// Sniff well-known binary headers. Returns `None` when nothing matches.
@@ -319,10 +365,13 @@ fn looks_like_utf8_text(buf: &[u8]) -> bool {
 /// about `Content-Type`), then the extension map, then a UTF-8 text heuristic
 /// so arbitrary code files still inline, else `application/octet-stream`.
 pub fn detect_media_type(buffer: &[u8], filename: &str, declared_mime: Option<&str>) -> String {
-    // Magic bytes are the ONLY source that may yield an image/pdf type — a valid
-    // image/PDF always carries its header in a complete upload.
+    // The content is the ONLY source that may yield an image/pdf type — a valid
+    // image/PDF always carries its header in a complete upload, and an SVG its root.
     if let Some(magic) = sniff_magic_bytes(buffer) {
         return magic.to_string();
+    }
+    if is_svg_document(buffer) {
+        return SVG_MEDIA_TYPE.to_string();
     }
 
     let ext = if filename.contains('.') {
@@ -366,7 +415,7 @@ pub fn is_bedrock_image_type(media_type: &str) -> bool {
 
 /// Map a media type to the four categories the context builder understands.
 pub fn classify_media_type(media_type: &str) -> AttachmentCategory {
-    if IMAGE_MEDIA_TYPES.contains(&media_type) {
+    if IMAGE_MEDIA_TYPES.contains(&media_type) || media_type == SVG_MEDIA_TYPE {
         return AttachmentCategory::Image;
     }
     if media_type == "application/pdf" {
@@ -1294,8 +1343,85 @@ mod tests {
     }
 
     #[test]
-    fn classifies_the_bedrock_safe_image_set_as_image() {
-        for t in ["image/png", "image/jpeg", "image/gif", "image/webp"] {
+    fn detects_an_svg_from_its_root_element() {
+        let svg = |text: &str| detect_media_type(text.as_bytes(), "chart.svg", None);
+        assert_eq!(
+            svg(r#"<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>"#),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            detect_media_type(b"<svg>\n</svg>", "chart", Some("text/plain")),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            svg(concat!(
+                "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                "<?xml-stylesheet href=\"a.css\"?>\n",
+                "<!-- Generator: a plotting tool -->\n",
+                "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" ",
+                "\"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" ",
+                "[\n<!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n]>\n",
+                "<svg version=\"1.1\" xmlns=\"&ns_svg;\"/>"
+            )),
+            "image/svg+xml"
+        );
+    }
+
+    #[test]
+    fn keeps_xml_html_and_text_that_only_mention_svg_as_text() {
+        let detect = |text: &str, name: &str| detect_media_type(text.as_bytes(), name, None);
+        assert_eq!(
+            detect("<?xml version=\"1.0\"?>\n<feed><svg/></feed>", "feed.xml"),
+            "application/xml"
+        );
+        assert_eq!(
+            detect(
+                "<!DOCTYPE html>\n<html><body><svg></svg></body></html>",
+                "page.html"
+            ),
+            "text/html"
+        );
+        assert_eq!(
+            detect("Draw it as <svg> with a <rect>.", "notes.svg"),
+            "text/plain"
+        );
+        assert_eq!(detect("<svgfoo/>", "odd.svg"), "text/plain");
+        assert_eq!(detect("<!-- no end <svg/>", "cut.svg"), "text/plain");
+    }
+
+    #[test]
+    fn reads_a_run_of_ten_megabytes_of_doctypes_once() {
+        let doctypes = "<!DOCTYPE>".repeat(1_000_000);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            detect_media_type(format!("{doctypes}<svg/>").as_bytes(), "a.svg", None),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            detect_media_type(format!("{doctypes}<html/>").as_bytes(), "a.svg", None),
+            "text/plain"
+        );
+        // Reading the rest of the file at each doctype takes minutes here.
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn never_yields_svg_from_a_declared_type_alone() {
+        assert_eq!(
+            detect_media_type(&[0x00, 0xff, 0x01], "x.svg", Some("image/svg+xml")),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn classifies_the_bedrock_safe_image_set_and_svg_as_image() {
+        for t in [
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp",
+            "image/svg+xml",
+        ] {
             assert_eq!(classify_media_type(t), AttachmentCategory::Image);
         }
     }

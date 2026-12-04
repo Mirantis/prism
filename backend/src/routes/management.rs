@@ -73,7 +73,7 @@ use axum::routing::{delete, get, patch, post};
 use bytes::Bytes;
 use diesel::prelude::*;
 use futures::StreamExt;
-use http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
+use http::header::{CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE};
 use indexmap::IndexMap;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Serialize;
@@ -110,7 +110,7 @@ use crate::services::agent_workspace_service::{
 };
 use crate::services::attachment_service::{
     ATTACHMENT_SERVICE, AttachmentCategory, AttachmentSource, CreateAttachmentInput,
-    classify_media_type, detect_media_type,
+    SVG_MEDIA_TYPE, classify_media_type, detect_media_type,
 };
 use crate::services::channel_adapter_interface::is_chat_platform;
 use crate::services::compaction_service::{COMPACTION_SERVICE, IdleInput};
@@ -1067,6 +1067,11 @@ async fn upload_attachment(req: Request) -> Response {
     }
 }
 
+/// No script, no network request and no form: only the document's own styles and
+/// embedded `data:` images.
+const SVG_CONTENT_SECURITY_POLICY: &str =
+    "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox";
+
 /// GET /agents/attachments/{id}
 ///
 /// Stream a stored file's bytes back for download or preview. `inline` lets the
@@ -1089,15 +1094,20 @@ async fn get_attachment(Path(id): Path<String>) -> Response {
         // Metadata row outlives its content (the TTL) — Gone, not Not Found.
         return error_json(410, "Attachment content expired");
     };
-    // Inline only types a browser renders without running script under nosniff; the rest download.
+    // Inline only images and PDFs under nosniff; the rest download. An SVG can hold script, so
+    // its policy allows none, even in a tab of its own.
     let category = classify_media_type(&att.media_type);
     let is_previewable = matches!(
         category,
         AttachmentCategory::Image | AttachmentCategory::Pdf
     );
-    let response = Response::builder()
+    let mut response = Response::builder()
         .status(200)
-        .header("x-content-type-options", "nosniff")
+        .header("x-content-type-options", "nosniff");
+    if att.media_type == SVG_MEDIA_TYPE {
+        response = response.header(CONTENT_SECURITY_POLICY, SVG_CONTENT_SECURITY_POLICY);
+    }
+    let response = response
         .header(
             CONTENT_TYPE,
             if is_previewable {

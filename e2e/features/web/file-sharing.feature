@@ -77,6 +77,14 @@ Feature: Share files with the agent
     When I reload the chat page
     Then the agent's message should show an image between "PRISMBEFORE" and "PRISMAFTER"
 
+  @slow
+  Scenario: The agent shows an SVG image inside its reply
+    When I navigate to the agent chat page
+    And I type "Run this exact shell command: printf '%s' 'PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiBmaWxsPSIjZTAzMjU2Ii8+PC9zdmc+' | base64 -d > chart.svg. Then reply in three lines: the word PRISMBEFORE, then the image chart.svg shown inside your reply, then the word PRISMAFTER." in the chat input
+    And I send the message
+    Then the agent's message should show an image between "PRISMBEFORE" and "PRISMAFTER"
+    And I should not see "chart.svg" as an attachment on the agent's message
+
   # @slow (playwright-bdd → test.slow(), i.e. 3× the configured timeout): the
   # hydrate-first flow costs ~3 inference round-trips (metadata stub →
   # hydrate_attachment → shell read → final text) where auto-inlining cost one.

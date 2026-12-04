@@ -50,7 +50,7 @@ use crate::protocol::chat_protocol::GeneratedUiElement;
 use crate::queues::slack_heartbeat_throttle_queue::get_slack_heartbeat_throttle_queue;
 use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::attachment_service::{
-    ATTACHMENT_SERVICE, AttachmentMeta, AttachmentSource, CreateAttachmentInput,
+    ATTACHMENT_SERVICE, AttachmentMeta, AttachmentSource, CreateAttachmentInput, SVG_MEDIA_TYPE,
     classify_media_type, detect_media_type, thread_scoped_file_id,
 };
 use crate::services::channel_adapter_interface::{
@@ -236,6 +236,12 @@ struct GateMessage {
     username: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<SlackFileMeta>,
+}
+
+/// True for an image the reply text shows that Slack's image block takes. The block
+/// refuses an SVG.
+fn shows_as_image_block(meta: &AttachmentMeta) -> bool {
+    meta.inline == Some(true) && meta.media_type != SVG_MEDIA_TYPE
 }
 
 /// A thread message as the reply gate reads it: its text, then the files it has.
@@ -1631,13 +1637,14 @@ impl SlackAdapterService {
     }
 
     /// Attachment id → Slack file id of each inline image Slack took.
+    /// An image that shows no block follows the reply as a file, and its text keeps the description.
     async fn upload_inline_images(
         &self,
         client: &SlackWebClient,
         attachments: &[AttachmentMeta],
     ) -> HashMap<String, String> {
         let mut images = HashMap::new();
-        for meta in attachments.iter().filter(|a| a.inline == Some(true)) {
+        for meta in attachments.iter().filter(|a| shows_as_image_block(a)) {
             let uploaded: anyhow::Result<Option<String>> = async {
                 let Some(file) = attachment_bytes(meta).await? else {
                     return Ok(None);
