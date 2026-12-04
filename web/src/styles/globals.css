@@ -34,7 +34,8 @@
   --accent-foreground: var(--lds-color-text-accent);
   --destructive: var(--lds-color-critical);
   --border: var(--lds-color-border);
-  --input: var(--lds-color-border);
+  /* Input, checkbox and switch edges, held at 3:1 like --control-border. */
+  --input: var(--control-border);
   --ring: var(--lds-color-border-focus);
   --radius: 0.625rem;
   --strong: var(--lds-color-text-accent);
@@ -75,6 +76,8 @@
   --primary-strong-hover: color-mix(in srgb, var(--lds-color-primary-pressed) 75%, black);
   --primary-soft: color-mix(in srgb, var(--lds-color-primary) 50%, var(--lds-color-text-accent));
   --control-border: color-mix(in srgb, var(--lds-color-text-muted) 80%, var(--lds-color-bg-primary));
+  /* One step darker than LDS, so a tile or a divider still shows on a white card. */
+  --border: color-mix(in srgb, var(--lds-color-border) 80%, var(--lds-color-text-muted));
   /* The status colors are the dark theme's, so text in them takes a deeper step. */
   --success: color-mix(in srgb, var(--lds-color-success) 65%, black);
   --warning: color-mix(in srgb, var(--lds-color-warning) 60%, black);

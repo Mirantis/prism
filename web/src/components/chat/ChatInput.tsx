@@ -295,7 +295,9 @@ export default function ChatInput({
           {/* One card: what is being written on top, and a toolbar under it — attach on
               the left, everything that acts on the message on the right. */}
           <InputGroup
-            className={`h-auto rounded-2xl border-foreground/10 bg-card shadow-xl shadow-black/25 transition-shadow dark:bg-card has-[[data-slot=input-group-control]:focus-visible]:border-primary/50 has-[[data-slot=input-group-control]:focus-visible]:ring-primary/15 ${
+            // The group dims itself when any control in it is disabled. Here that is the send
+            // button on an empty draft, which leaves the rest of the composer usable.
+            className={`h-auto rounded-2xl border-foreground/10 bg-card shadow-xl shadow-black/25 transition-shadow has-disabled:bg-card has-disabled:opacity-100 has-[[data-slot=input-group-control]:focus-visible]:border-primary/50 has-[[data-slot=input-group-control]:focus-visible]:ring-primary/15 ${
               isDragging ? 'ring-2 ring-primary ring-offset-1' : ''
             }`}
           >

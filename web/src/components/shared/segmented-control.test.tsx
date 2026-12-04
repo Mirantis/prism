@@ -81,4 +81,15 @@ describe('SegmentedControl', () => {
     expect(onChange.mock.calls).toEqual([['dark'], ['light'], ['dark'], ['system']]);
     expect(screen.getByRole('radio', { name: 'System' })).toHaveFocus();
   });
+
+  it('chooses the last option on End and the first on Home', () => {
+    const onChange = vi.fn();
+    render(<SegmentedControl {...THEMES} value="light" onChange={onChange} />);
+
+    fireEvent.keyDown(screen.getByRole('radio', { name: 'Light' }), { key: 'End' });
+    fireEvent.keyDown(screen.getByRole('radio', { name: 'Dark' }), { key: 'Home' });
+
+    expect(onChange.mock.calls).toEqual([['dark'], ['system']]);
+    expect(screen.getByRole('radio', { name: 'System' })).toHaveFocus();
+  });
 });

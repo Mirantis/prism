@@ -42,7 +42,7 @@ import { ModelSettingsCard } from '@/components/profile/model-settings-card';
 import { ChatGptAuthCard } from '@/components/profile/chatgpt-auth-card';
 import { VerbosityField } from '@/components/profile/verbosity-field';
 import { LockedInField } from '@/components/profile/locked-in-field';
-import { ThemeField } from '@/components/profile/theme-field';
+import { AppearanceCard } from '@/components/profile/appearance-card';
 import { DocumentWorkspace } from '@/components/profile/document-workspace';
 import { HeartbeatDeliveryField } from '@/components/profile/heartbeat-delivery-field';
 import { CodingAgentsCard } from '@/components/coding-agents/coding-agents-card';
@@ -136,9 +136,10 @@ function ProfilePage() {
           <AgentNameField />
           {details && <VerbosityField details={details} />}
           {details && <LockedInField details={details} />}
-          <ThemeField />
         </CardContent>
       </Card>
+
+      <AppearanceCard />
 
       <ModelSettingsCard />
 
