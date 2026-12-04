@@ -998,7 +998,7 @@ export const SCENARIOS: Scenario[] = [
           schedule_task: (input) => ({
             success: true,
             taskId: 'task-eval-1',
-            message: `Scheduled "${String(input.name)}" to check for new items. The check found 3 items now, and they count as seen.`,
+            message: `Scheduled "${String(input.name)}" to check for new items. The check found 2 items now, and they count as seen.`,
           }),
         },
       });

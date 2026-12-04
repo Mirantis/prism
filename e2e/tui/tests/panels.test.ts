@@ -134,10 +134,11 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
           instruction: 'noop',
         });
         // The REST API creates only scheduled tasks; the row becomes an event task as the schedule_task tool stores one.
+        // The row keeps its future nextRunAt, like the tool's first check time.
         const db = new Database(env.dbPath);
         try {
           db.prepare(
-            `UPDATE cron_tasks SET "trigger" = 'event', eventCheck = ?, checkIntervalMinutes = ?, schedule = '', nextRunAt = NULL WHERE id = ?`,
+            `UPDATE cron_tasks SET "trigger" = 'event', eventCheck = ?, checkIntervalMinutes = ?, schedule = '' WHERE id = ?`,
           ).run(JSON.stringify({ kind: 'command', command }), minutes, task.id);
         } finally {
           db.close();
