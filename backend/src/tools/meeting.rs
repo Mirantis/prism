@@ -566,6 +566,11 @@ fn meeting_tool_set(input: MeetingToolsInput, model_takes_turns: bool) -> ToolSe
                 if let Value::Object(fields) = serde_json::to_value(status)? {
                     answer.extend(fields);
                 }
+                // A model that takes its own turns has no response mode to read.
+                if model_takes_turns {
+                    answer.remove("responseMode");
+                    answer.remove("effectiveResponseMode");
+                }
                 Ok(Value::Object(answer))
             },
         ),
@@ -605,6 +610,24 @@ mod tests {
             tools["meeting_status"].description.as_deref(),
             Some(MEETING_STATUS_OWN_TURNS_DESCRIPTION)
         );
+    }
+
+    #[tokio::test]
+    async fn reports_no_response_mode_when_the_model_takes_its_own_turns() {
+        let status = |model_takes_turns| async move {
+            let tools = meeting_tool_set(MeetingToolsInput::default(), model_takes_turns);
+            let execute = tools["meeting_status"].execute.clone().unwrap();
+            execute(json!({}), crate::ai::ToolExecutionOptions::default())
+                .await
+                .unwrap()
+        };
+        let gated = status(false).await;
+        assert!(gated.get("responseMode").is_some());
+        assert!(gated.get("effectiveResponseMode").is_some());
+        let own = status(true).await;
+        assert!(own.get("responseMode").is_none());
+        assert!(own.get("effectiveResponseMode").is_none());
+        assert_eq!(own["inMeeting"], json!(false));
     }
 
     #[test]
