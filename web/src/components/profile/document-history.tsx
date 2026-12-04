@@ -178,7 +178,7 @@ export function DocumentHistory({
         {restoredId && (
           <p
             role="status"
-            className="mb-4 flex items-center gap-2 rounded-lg bg-emerald-500/10 px-3 py-2.5 text-sm text-emerald-400"
+            className="mb-4 flex items-center gap-2 rounded-lg bg-emerald-500/10 px-3 py-2.5 text-sm text-emerald-400 light:text-emerald-800"
           >
             <Check className="size-4" /> Version restored. Your agent will use
             it on the next turn.
@@ -207,7 +207,7 @@ export function DocumentHistory({
         )}
 
         {history?.drifted && (
-          <div className="mb-4 flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-400/5 p-3 text-amber-200">
+          <div className="mb-4 flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-400/5 p-3 text-amber-200 light:border-amber-500/40 light:bg-amber-400/10 light:text-amber-900">
             <AlertTriangle className="mt-0.5 size-4 shrink-0" />
             <div>
               <p className="text-sm font-medium">
@@ -219,7 +219,7 @@ export function DocumentHistory({
               {selected && (
                 <Button
                   variant="link"
-                  className="h-auto p-0 text-amber-200"
+                  className="h-auto p-0 text-amber-200 light:text-amber-900"
                   onClick={() => pick(null)}
                 >
                   View unrecorded changes

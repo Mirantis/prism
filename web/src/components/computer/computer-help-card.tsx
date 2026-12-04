@@ -44,7 +44,7 @@ export function ComputerHelpCard({
     >
       {showHeader && (
         <div className="flex items-center gap-2 text-sm font-medium">
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-500">
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning/10 text-warning">
             <Monitor className="size-4" />
           </span>
           {current.status === 'waiting'

@@ -296,7 +296,7 @@ export function ChatComputerPanel({
       </button>
 
       <header className="flex shrink-0 items-center gap-2 border-b px-4 py-3">
-        <span className="flex size-8 items-center justify-center rounded-lg bg-amber-500/10 text-amber-500">
+        <span className="flex size-8 items-center justify-center rounded-lg bg-warning/10 text-warning">
           <Monitor className="size-4" />
         </span>
         <div className="min-w-0">

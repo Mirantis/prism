@@ -6,6 +6,16 @@
     <link rel="icon" type="image/svg+xml" href="/prism-logo.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png" />
     <title>Prism Agent</title>
+    <script>
+      // The theme before the first paint, as src/lib/theme.ts resolves it.
+      (function () {
+        var choice = localStorage.getItem('prism.theme');
+        if (choice !== 'light' && choice !== 'dark') {
+          choice = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        }
+        document.documentElement.dataset.theme = choice;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

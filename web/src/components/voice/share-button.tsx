@@ -1,5 +1,6 @@
 import { ScreenShare, ScreenShareOff } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { CONTROL_BUTTON, CONTROL_BUTTON_IDLE } from './control-button-classes';
 
 interface ShareButtonProps {
   sharing: boolean;
@@ -17,8 +18,8 @@ export function ShareButton({ sharing, disabled, onToggle }: ShareButtonProps) {
       disabled={disabled}
       onClick={onToggle}
       className={cn(
-        'flex h-10 items-center justify-center gap-2 rounded-lg border border-white/10 px-3 text-sm font-medium text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-50',
-        sharing ? 'bg-sky-500/20 text-sky-200 hover:bg-sky-500/30' : 'bg-zinc-800 hover:bg-zinc-700',
+        CONTROL_BUTTON,
+        sharing ? 'bg-sky-500/20 text-sky-200 hover:bg-sky-500/30 light:text-sky-900' : CONTROL_BUTTON_IDLE,
       )}
     >
       {sharing ? <ScreenShareOff className="size-4" /> : <ScreenShare className="size-4" />}
