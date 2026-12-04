@@ -405,7 +405,8 @@ roughly **$0.10–0.30 per minute** with `gpt-realtime-2.1`. Levers:
 - `OPENAI_REALTIME_MODEL=gpt-realtime-mini` is materially cheaper.
 - `OPENAI_REALTIME_REASONING_EFFORT`, with either provider, moves the bill too:
   thinking is output tokens, so a lower level spends less per answer as well as
-  answering sooner. See
+  answering sooner. With `openai-live`, use `low` or higher: the default backend
+  model does not support `minimal`. See
   [Reasoning effort](#reasoning-effort) for what it costs in accuracy.
 - In a call with several people, staying quiet unless addressed cuts the expensive
   half — spoken responses — down to the turns actually meant for the agent. That

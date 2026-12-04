@@ -791,7 +791,8 @@ fn log_config_warnings() {
     if let Some(configured) = &CONFIG.invalid_realtime_provider {
         log_warn!(
             json!({ "configuredProvider": configured, "effectiveProvider": CONFIG.realtime_provider.as_str() }),
-            "[Startup] invalid REALTIME_PROVIDER; using openai-live"
+            "[Startup] invalid REALTIME_PROVIDER; using {}",
+            CONFIG.realtime_provider.as_str()
         );
     }
 
