@@ -3,12 +3,14 @@
 //
 // Usage: node import.mjs --from <staging> [--dry-run] [--url <runtime url>]
 //          [--only documents,name,heartbeat,tasks,skills,archive]
-//          [--skip-docs soulMd,userMd] [--overwrite-docs]
+//          [--skip-docs soulMd,userMd] [--overwrite-docs] [--overwrite-settings]
 //          [--data-dir <dir>] [--workspace <dir>] [--skills-dir <dir>] [--container <name>]
 //
-// Every step leaves what Prism already has: a document the user has edited, a skill
-// or a task with the same name, and an existing openclaw/ archive folder. Running it
-// twice changes nothing the second time.
+// Every step leaves what Prism already has: a document the user has edited, a name or
+// heartbeat interval other than the default, a skill or a task with the same name, and
+// an existing openclaw/ archive folder. --overwrite-docs and --overwrite-settings
+// replace the first two, with the user's agreement. Running it twice changes nothing
+// the second time.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -20,6 +22,12 @@ const STEPS = ["documents", "name", "heartbeat", "tasks", "skills", "archive"];
 const MIN_HEARTBEAT_MS = 60_000;
 const MAX_HEARTBEAT_MS = 7 * 24 * 3_600_000;
 const REASON = "Imported from OpenClaw";
+// A new agent's values (prisma/sqlite/schema.prisma, DEFAULT_HEARTBEAT_INTERVAL_MS).
+const DEFAULT_NAME = "Prism Agent";
+const DEFAULT_HEARTBEAT_MS = 28_800_000;
+// SEED_REASON in backend/src/services/document_revision_service.rs. The upgrade
+// baseline is a `seed` revision too, but it holds whatever the user wrote before it.
+const SEED_REASON = "Created with the agent.";
 
 const args = parseArgs(process.argv.slice(2));
 if (!args.from) fail("--from <staging> is required");
@@ -28,6 +36,8 @@ const plan = JSON.parse(fs.readFileSync(path.join(staging, "plan.json"), "utf8")
 const url = (args.url ?? process.env.PRISM_HTTP_URL ?? "http://localhost:3003").replace(/\/$/, "");
 const dryRun = Boolean(args["dry-run"]);
 const steps = args.only ? args.only.split(",") : STEPS;
+const unknown = steps.filter((s) => !STEPS.includes(s));
+if (unknown.length > 0) fail(`unknown step ${unknown.join(", ")}; the steps are ${STEPS.join(", ")}`);
 const skipDocs = new Set(args["skip-docs"] ? args["skip-docs"].split(",") : []);
 const report = { dryRun, done: [], skipped: [], warnings: [] };
 
@@ -36,7 +46,6 @@ const { agent } = await api("GET", "/agents/details");
 const target = resolveFileTarget();
 
 for (const step of steps) {
-  if (!STEPS.includes(step)) fail(`unknown step ${step}`);
   await { documents, name, heartbeat, tasks, skills, archive }[step]();
 }
 console.log(JSON.stringify({ target: target.describe, ...report }, null, 2));
@@ -54,24 +63,21 @@ async function documents() {
     memoryMd: readArchived("MEMORY.md") ?? readArchived("memory.md"),
     heartbeatMd: plan.heartbeat?.checklist ?? readArchived("HEARTBEAT.md"),
   };
+  // A checklist the user turned off in OpenClaw would run on Prism's schedule.
+  if (plan.heartbeat?.everyMs === 0 && hasContent(wanted.heartbeatMd)) {
+    wanted.heartbeatMd = null;
+    report.skipped.push("heartbeatMd: the heartbeat was off in OpenClaw, so its checklist was not imported");
+  }
   let wroteIdentity = false;
   for (const [field, content] of Object.entries(wanted)) {
-    if (!hasContent(content)) continue;
-    if (skipDocs.has(field)) {
-      report.skipped.push(`${field}: skipped by --skip-docs`);
-      continue;
-    }
-    if (!args["overwrite-docs"] && (await editedSinceInstall(field))) {
-      report.skipped.push(`${field}: changed since install; rerun with --overwrite-docs to replace it`);
-      continue;
-    }
+    if (!hasContent(content) || !(await mayReplace(field))) continue;
     await write(`${field}: ${content.length} chars`, () =>
       api("PATCH", `/agents/documents/${field}`, { content, reason: REASON }),
     );
     if (field === "soulMd" || field === "userMd") wroteIdentity = true;
   }
   // The onboarding script asks who the user is. The imported documents answer that.
-  if (wroteIdentity && agent.bootstrapMd?.trim()) {
+  if (wroteIdentity && agent.bootstrapMd?.trim() && (await mayReplace("bootstrapMd"))) {
     await write("bootstrapMd: cleared", () =>
       api("PATCH", "/agents/documents/bootstrapMd", { content: "", reason: REASON }),
     );
@@ -85,14 +91,32 @@ async function documents() {
 async function name() {
   const wanted = plan.agent.name?.trim();
   if (!wanted || wanted === agent.name) return;
+  if (agent.name !== DEFAULT_NAME && !args["overwrite-settings"]) {
+    report.skipped.push(`name: Prism's agent is already named ${agent.name}; rerun with --overwrite-settings to rename it ${wanted}`);
+    return;
+  }
   await write(`name: ${agent.name} -> ${wanted}`, () => api("PATCH", "/agents/name", { name: wanted }));
 }
 
 async function heartbeat() {
-  const everyMs = plan.heartbeat?.everyMs;
-  if (!everyMs) return;
+  const hb = plan.heartbeat;
+  if (!hb) return;
+  const everyMs = hb.everyMs;
+  if (everyMs === 0) {
+    report.warnings.push("the heartbeat was off in OpenClaw; Prism's heartbeat interval was left as it is");
+    return;
+  }
+  if (!everyMs) {
+    if (hb.every) report.warnings.push(`heartbeat interval ${hb.every} could not be read; set it by hand`);
+    return;
+  }
   const intervalMs = Math.min(Math.max(everyMs, MIN_HEARTBEAT_MS), MAX_HEARTBEAT_MS);
-  if (intervalMs === Number(agent.heartbeatIntervalMs)) return;
+  const current = Number(agent.heartbeatIntervalMs);
+  if (intervalMs === current) return;
+  if (current !== DEFAULT_HEARTBEAT_MS && !args["overwrite-settings"]) {
+    report.skipped.push(`heartbeat interval: Prism's is already set to ${current} ms; rerun with --overwrite-settings to use ${intervalMs} ms`);
+    return;
+  }
   if (intervalMs !== everyMs) report.warnings.push(`heartbeat ${plan.heartbeat.every} clamped to ${intervalMs} ms`);
   await write(`heartbeat interval: ${intervalMs} ms`, () =>
     api("PATCH", "/agents/heartbeat/interval", { intervalMs }),
@@ -154,11 +178,11 @@ function toPrismTask(job) {
   const s = job.schedule;
   let schedule;
   if (s.kind === "cron" && s.expr) schedule = s.expr;
-  else if (s.kind === "every" && s.everyMs >= 60_000) {
-    schedule =
-      s.everyMs % 3_600_000 === 0
-        ? `every ${s.everyMs / 3_600_000} hours`
-        : `every ${Math.round(s.everyMs / 60_000)} minutes`;
+  else if (s.kind === "every") {
+    schedule = everySchedule(s.everyMs);
+    if (!schedule) {
+      return { skip: `an interval of ${s.everyMs} ms has no Prism schedule of the same cadence; ask the agent to recreate it` };
+    }
   } else if (s.kind === "at" && s.at) {
     const minutes = Math.ceil((Date.parse(s.at) - Date.now()) / 60_000);
     if (!(minutes > 0)) return { skip: `one-shot time ${s.at} has passed` };
@@ -170,16 +194,45 @@ function toPrismTask(job) {
   return { body: { name: job.name, schedule, instruction, deliverTo: deliverTo(job.delivery) } };
 }
 
+// Prism turns "every N minutes" into `*/N * * * *` and "every N hours" into
+// `0 */N * * *`, so N must divide 60 or 24 to keep the cadence. A day and a week are
+// cron expressions. Any other interval would run on a different cadence.
+function everySchedule(ms) {
+  const minutes = ms / 60_000;
+  const hours = ms / 3_600_000;
+  if (Number.isInteger(hours) && hours > 0 && 24 % hours === 0) return hours === 24 ? "0 0 * * *" : `every ${hours} hours`;
+  if (Number.isInteger(minutes) && minutes > 0 && 60 % minutes === 0) return `every ${minutes} minutes`;
+  if (hours === 7 * 24) return "0 0 * * 0";
+  return null;
+}
+
 function deliverTo(delivery) {
   if (delivery.mode === "none") return "none";
   if (delivery.channel === "slack" || delivery.channel === "teams") return delivery.channel;
   return "all";
 }
 
+// A document may be replaced when the user left it out of --skip-docs, and it is
+// still the one created with the agent or the user agreed with --overwrite-docs.
+async function mayReplace(field) {
+  if (skipDocs.has(field)) {
+    report.skipped.push(`${field}: skipped by --skip-docs`);
+    return false;
+  }
+  if (!args["overwrite-docs"] && (await editedSinceInstall(field))) {
+    report.skipped.push(`${field}: changed since install; rerun with --overwrite-docs to replace it`);
+    return false;
+  }
+  return true;
+}
+
+// Only the revision written when the agent was created counts as unedited. The
+// upgrade baseline, a document written outside the history (`drifted`) and a
+// document with no history may all hold the user's own text.
 async function editedSinceInstall(field) {
   const history = await api("GET", `/agents/documents/${field}/revisions`);
   const newest = history.revisions[0];
-  return Boolean(newest) && newest.method !== "seed";
+  return history.drifted || newest?.method !== "seed" || newest.reason !== SEED_REASON;
 }
 
 // OpenClaw reads a file of only headings, comments and blank lines as empty.

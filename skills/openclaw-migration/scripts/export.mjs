@@ -6,9 +6,12 @@
 //
 // Staging layout:
 //   plan.json             what was found, and the warnings
-//   archive/workspace/    the agent's workspace, node_modules left out
-//   archive/transcripts/  one Markdown file per session, and the raw session files
-//   skills/<name>/        the user's own skills (managed and workspace)
+//   archive/workspace/    the agent's workspace, without node_modules and secrets
+//   archive/transcripts/  one Markdown file per session
+//   skills/<name>/        the user's own skills (managed and workspace), without secrets
+//
+// Secrets stay behind: `.env` files, key files, credential folders and symlinks that
+// lead out of the folder being copied. Each one left out is listed in the warnings.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -19,6 +22,18 @@ import { execFileSync } from "node:child_process";
 
 const args = parseArgs(process.argv.slice(2));
 const warnings = [];
+
+// Names that hold credentials, as files or folders, wherever they are in the tree.
+const SECRET_NAMES = [
+  /^\.env(\..*)?$/,
+  /^\.(envrc|netrc|npmrc|pypirc|pgpass|git-credentials)$/,
+  /^\.(ssh|aws|gnupg|kube|docker)$/,
+  /^(credentials|secrets)$/i,
+  /^credentials\.json$/i,
+  /^auth-profiles\.json$/,
+  /\.(pem|key|p12|pfx|keystore|jks)$/i,
+  /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/,
+];
 
 const home = process.env.OPENCLAW_HOME || os.homedir();
 const stateDir = resolveStateDir();
@@ -66,10 +81,10 @@ const plan = {
   skills,
   transcripts,
   channels: Object.keys(config.data.channels ?? {}),
+  // Name and transport only: arguments, URLs and env can hold credentials.
   mcpServers: Object.entries(config.data.mcp?.servers ?? {}).map(([name, s]) => ({
     name,
-    command: s.command ? [s.command, ...(s.args ?? [])].join(" ") : undefined,
-    url: s.url,
+    transport: s.url ? "http" : "stdio",
   })),
   warnings,
 };
@@ -204,10 +219,33 @@ function copyWorkspace(from, to) {
     warnings.push(`workspace ${from} does not exist`);
     return;
   }
+  copyWithoutSecrets(from, to);
+}
+
+// Copies a folder like `fs.cpSync`, leaving out node_modules, the secret names above
+// and symlinks that point outside `from`. Every left-out secret becomes a warning.
+function copyWithoutSecrets(from, to) {
+  const root = fs.realpathSync(from);
   fs.cpSync(from, to, {
     recursive: true,
     verbatimSymlinks: true,
-    filter: (src) => path.basename(src) !== "node_modules",
+    filter: (src) => {
+      const name = path.basename(src);
+      if (name === "node_modules") return false;
+      if (SECRET_NAMES.some((re) => re.test(name))) {
+        warnings.push(`left out ${src}: it may hold a secret`);
+        return false;
+      }
+      if (fs.lstatSync(src).isSymbolicLink()) {
+        const target = path.resolve(path.dirname(src), fs.readlinkSync(src));
+        const real = fs.existsSync(target) ? fs.realpathSync(target) : target;
+        if (real !== root && !real.startsWith(root + path.sep)) {
+          warnings.push(`left out ${src}: a symlink to ${target}, outside the copied folder`);
+          return false;
+        }
+      }
+      return true;
+    },
   });
 }
 
@@ -250,11 +288,7 @@ function exportSkills(workspace, to) {
       const src = path.join(root, dir);
       if (!fs.existsSync(path.join(src, "SKILL.md"))) continue;
       if (found.some((s) => s.dir === dir)) continue;
-      fs.cpSync(src, path.join(to, dir), {
-        recursive: true,
-        verbatimSymlinks: true,
-        filter: (p) => path.basename(p) !== "node_modules",
-      });
+      copyWithoutSecrets(src, path.join(to, dir));
       found.push({ dir, from: src });
     }
   }
@@ -281,15 +315,12 @@ function jsonlTranscripts(agentId, to) {
       keys.set(entry.sessionId, { key, ...entry });
     }
   }
-  const raw = path.join(to, "raw");
-  fs.mkdirSync(raw, { recursive: true });
   let sessions = 0;
   // `<id>.trajectory.jsonl` beside each transcript is a run trace, not the conversation.
   const transcriptFiles = fs
     .readdirSync(dir)
     .filter((f) => f.endsWith(".jsonl") && !f.endsWith(".trajectory.jsonl"));
   for (const file of transcriptFiles) {
-    fs.copyFileSync(path.join(dir, file), path.join(raw, file));
     const events = fs
       .readFileSync(path.join(dir, file), "utf8")
       .split("\n")
