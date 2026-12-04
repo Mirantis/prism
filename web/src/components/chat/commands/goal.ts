@@ -6,15 +6,15 @@ import type { SlashCommand } from './types';
 /** Reserved single-word /goal subcommands (everything else is an objective). */
 const GOAL_SUBCOMMANDS = new Set(['status', 'list', 'stop', 'clear', 'cancel', 'off', 'pause', 'resume']);
 
-/** Multi-line summary of a goal's current state (mirrors the CLI). */
+/** Markdown list of a goal's current state; a plain newline would collapse in the chat. */
 function formatGoal(g: Goal): string {
   const budget = g.tokenBudget != null ? `${g.tokensUsed}/${g.tokenBudget} tokens` : `${g.tokensUsed} tokens`;
   return [
-    `Goal: ${g.objective}`,
-    `Status: ${g.status}`,
-    `Turns: ${g.turnCount}/${g.maxTurns}`,
-    `Tokens: ${budget}`,
-    ...(g.lastReason ? [`Last: ${g.lastReason}`] : []),
+    `- **Goal:** ${g.objective}`,
+    `- **Status:** ${g.status}`,
+    `- **Turns:** ${g.turnCount}/${g.maxTurns}`,
+    `- **Tokens:** ${budget}`,
+    ...(g.lastReason ? [`- **Last:** ${g.lastReason}`] : []),
   ].join('\n');
 }
 
@@ -32,7 +32,7 @@ export const goalCommand: SlashCommand = {
         const goals = await runtimeApi.listGoals();
         if (goals.length === 0) return 'No goals yet.';
         return goals
-          .map((g) => `${g.status === 'active' ? '▶' : '•'} [${g.status}] ${g.objective} (${g.turnCount}/${g.maxTurns} turns)`)
+          .map((g) => `- ${g.status === 'active' ? '▶ ' : ''}[${g.status}] ${g.objective} (${g.turnCount}/${g.maxTurns} turns)`)
           .join('\n');
       }
 
