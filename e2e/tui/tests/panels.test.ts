@@ -9,6 +9,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { expect } from 'vitest';
 import { loadFeatureFromText, describeFeature } from '@amiceli/vitest-cucumber';
 import { BOOT_FRAME_TIMEOUT_MS, startPrism, KEYS, type TuiSession } from '../harness';
@@ -121,6 +122,32 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
           .toEqual([{ name, instruction }]);
       },
     );
+  });
+
+  Scenario("/schedules shows an event-triggered task's check in its edit form", ({ Given, When }) => {
+    Given(
+      'an event-triggered task {string} runs {string} every {int} minutes',
+      async (_ctx, name: string, command: string, minutes: number) => {
+        const task = await runtimeRequest<{ id: string }>(env.port, 'POST', '/agents/cron-tasks', {
+          name,
+          schedule: '0 5 * * *',
+          instruction: 'noop',
+        });
+        // The REST API creates only scheduled tasks; the row becomes an event task as the schedule_task tool stores one.
+        const db = new Database(env.dbPath);
+        try {
+          db.prepare(
+            `UPDATE cron_tasks SET "trigger" = 'event', eventCheck = ?, checkIntervalMinutes = ?, schedule = '', nextRunAt = NULL WHERE id = ?`,
+          ).run(JSON.stringify({ kind: 'command', command }), minutes, task.id);
+        } finally {
+          db.close();
+        }
+      },
+    );
+    When('I edit the selected event-triggered task', async () => {
+      session.send('e');
+      await session.waitForFrame(/Edit schedule/, 5_000);
+    });
   });
 
   Scenario('/schedules opens the create form', ({ When }) => {

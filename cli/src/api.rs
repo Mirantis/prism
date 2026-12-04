@@ -137,20 +137,59 @@ pub struct CronTask {
     pub is_active: bool,
     /// The next run, or for a task triggered by event the next check.
     pub next_run_at: Option<String>,
-    /// For a task triggered by event: where it looks for new items, as one line.
-    pub check: Option<String>,
+    pub last_run_at: Option<String>,
+    /// For a task triggered by event: where it looks for new items.
+    pub check: Option<EventCheck>,
     pub check_interval_minutes: Option<i64>,
+    pub failed_checks: i64,
+}
+
+/// How a task triggered by event lists its items.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EventCheck {
+    Command {
+        command: String,
+    },
+    McpTool {
+        server: String,
+        tool: String,
+        /// The tool's arguments as JSON text.
+        arguments: String,
+        jq: String,
+    },
+}
+
+impl EventCheck {
+    fn parse(v: &Value) -> EventCheck {
+        match s(v, "kind").as_str() {
+            "command" => EventCheck::Command {
+                command: s(v, "command"),
+            },
+            _ => EventCheck::McpTool {
+                server: s(v, "server"),
+                tool: s(v, "tool"),
+                arguments: v
+                    .get("arguments")
+                    .map(Value::to_string)
+                    .unwrap_or_else(|| "{}".into()),
+                jq: s(v, "jq"),
+            },
+        }
+    }
+
+    /// The check as one line.
+    pub fn summary(&self) -> String {
+        match self {
+            EventCheck::Command { command } => command.clone(),
+            EventCheck::McpTool { server, tool, .. } => format!("{server} · {tool}"),
+        }
+    }
 }
 
 impl CronTask {
     fn parse(v: &Value) -> CronTask {
-        let check = (s(v, "trigger") == "event").then(|| {
-            let check = v.get("check").unwrap_or(&Value::Null);
-            match s(check, "kind").as_str() {
-                "command" => s(check, "command"),
-                _ => format!("{} · {}", s(check, "server"), s(check, "tool")),
-            }
-        });
+        let check = (s(v, "trigger") == "event")
+            .then(|| EventCheck::parse(v.get("check").unwrap_or(&Value::Null)));
         CronTask {
             id: s(v, "id"),
             name: s(v, "name"),
@@ -159,8 +198,10 @@ impl CronTask {
             instruction: opt_s(v, "instruction"),
             is_active: boolean(v, "isActive"),
             next_run_at: opt_s(v, "nextRunAt"),
+            last_run_at: opt_s(v, "lastRunAt"),
             check,
             check_interval_minutes: v.get("checkIntervalMinutes").and_then(Value::as_i64),
+            failed_checks: v.get("failedChecks").and_then(Value::as_i64).unwrap_or(0),
         }
     }
 }
