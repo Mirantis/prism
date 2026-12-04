@@ -1,7 +1,8 @@
-//! Extension hooks around every tool call. A tool policy sees a call before it runs
-//! and may refuse it; a result filter sees a result's text before it is stored and
-//! may replace it. Both read the enabled extensions at call time, so an extension
-//! enabled mid-turn applies from its next call. Both fail closed.
+//! Extension hooks around every tool call, in text chat and in voice. A tool policy
+//! sees a call before it runs and may refuse it; a result filter sees each text of a
+//! result, its error included, before it is stored and may replace it. Both read the
+//! enabled extensions at call time, so an extension enabled mid-turn applies from its
+//! next call. Both fail closed.
 
 use std::sync::Arc;
 
@@ -22,8 +23,14 @@ pub struct ToolHookRun {
     pub source: PromptSource,
 }
 
-/// The text that stands in for a result a filter could not check.
+/// The error that stands in for a result a filter could not check.
 const WITHHELD: &str = "The result was withheld: the extension that filters tool results failed.";
+
+/// `tools` with both hooks: the tool policies before each call, and the result
+/// filters on each result.
+pub fn with_extension_hooks(tools: ToolSet, run: ToolHookRun) -> ToolSet {
+    with_extension_tool_policy(with_extension_result_filter(tools, run.clone()), run)
+}
 
 /// `tools` with every enabled tool policy asked before each call.
 pub fn with_extension_tool_policy(tools: ToolSet, run: ToolHookRun) -> ToolSet {
@@ -133,68 +140,100 @@ fn filtered(
         let execute = execute.clone();
         let run = run.clone();
         Box::pin(async move {
-            let output = execute(input, options).await?;
+            let result = execute(input, options).await;
             let filters: Vec<Arc<LoadedExtension>> = EXTENSION_SERVICE
                 .enabled_extensions()
                 .into_iter()
                 .filter(|extension| extension.details.result_filter)
                 .collect();
             if filters.is_empty() {
-                return Ok(output);
+                return result;
             }
-            Ok(filter_output(output, &filters, &name, &run.conversation_id).await)
+            let filter = Filter {
+                filters: &filters,
+                tool: &name,
+                conversation_id: &run.conversation_id,
+            };
+            let filtered = match result {
+                Ok(output) => filter.output(output).await.map(Ok),
+                Err(err) => filter.error(err).await.map(Err),
+            };
+            filtered.unwrap_or_else(|Withheld| Err(anyhow::anyhow!(WITHHELD)))
         })
     })
 }
 
-/// `output` with each text passed through `filters`. A result in the MCP shape has
-/// each text part filtered and its images kept; any other result is filtered as the
-/// text the model reads.
-async fn filter_output(
-    output: Value,
-    filters: &[Arc<LoadedExtension>],
-    tool: &str,
-    conversation_id: &str,
-) -> Value {
-    if let Value::Object(mut result) = output.clone()
-        && let Some(Value::Array(parts)) = result.get_mut("content")
-    {
-        for part in parts.iter_mut() {
-            if part.get("type").and_then(Value::as_str) != Some("text") {
-                continue;
-            }
-            let text = part.get("text").and_then(Value::as_str).unwrap_or_default();
-            part["text"] = Value::String(filter_text(filters, tool, conversation_id, text).await);
-        }
-        return Value::Object(result);
-    }
-    let text = match &output {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    };
-    let filtered = filter_text(filters, tool, conversation_id, &text).await;
-    if filtered == text {
-        return output;
-    }
-    Value::String(filtered)
+/// A filter failed, so the result is withheld.
+struct Withheld;
+
+/// The enabled result filters, for one call of `tool`.
+struct Filter<'a> {
+    filters: &'a [Arc<LoadedExtension>],
+    tool: &'a str,
+    conversation_id: &'a str,
 }
 
-/// `text` after each filter in turn, or the withheld notice when one fails.
-async fn filter_text(
-    filters: &[Arc<LoadedExtension>],
-    tool: &str,
-    conversation_id: &str,
-    text: &str,
-) -> String {
-    let mut text = text.to_string();
-    for extension in filters {
-        match filter(extension, tool, conversation_id, &text).await {
-            Ok(Some(replacement)) => text = replacement,
-            Ok(None) => {}
-            Err(_) => return WITHHELD.to_string(),
+impl Filter<'_> {
+    /// `output` with each text the model reads filtered, in the same shape. A result
+    /// in the MCP shape has each part filtered, images excepted, and its
+    /// `structuredContent` too.
+    async fn output(&self, output: Value) -> Result<Value, Withheld> {
+        let mut result = match output {
+            Value::String(text) => return Ok(Value::String(self.text(&text).await?)),
+            Value::Object(result) if result.get("content").is_some_and(Value::is_array) => result,
+            other => return self.json(other).await,
+        };
+        if let Some(Value::Array(parts)) = result.get_mut("content") {
+            for part in parts.iter_mut() {
+                match part.get("type").and_then(Value::as_str) {
+                    Some("image") => {}
+                    Some("text") => {
+                        let text = part.get("text").and_then(Value::as_str).unwrap_or_default();
+                        part["text"] = Value::String(self.text(text).await?);
+                    }
+                    _ => *part = self.json(part.take()).await?,
+                }
+            }
         }
+        if let Some(structured) = result.get_mut("structuredContent") {
+            *structured = self.json(structured.take()).await?;
+        }
+        Ok(Value::Object(result))
     }
-    text
+
+    /// `err` with its message filtered; the same error when no filter changed it.
+    async fn error(&self, err: anyhow::Error) -> Result<anyhow::Error, Withheld> {
+        let message = err.to_string();
+        let filtered = self.text(&message).await?;
+        if filtered == message {
+            return Ok(err);
+        }
+        Ok(anyhow::anyhow!(filtered))
+    }
+
+    /// `value` filtered as its JSON text, and read back. A replacement that is no
+    /// longer JSON stays as the text.
+    async fn json(&self, value: Value) -> Result<Value, Withheld> {
+        let text = value.to_string();
+        let filtered = self.text(&text).await?;
+        if filtered == text {
+            return Ok(value);
+        }
+        Ok(serde_json::from_str(&filtered).unwrap_or(Value::String(filtered)))
+    }
+
+    /// `text` after each filter in turn.
+    async fn text(&self, text: &str) -> Result<String, Withheld> {
+        let mut text = text.to_string();
+        for extension in self.filters {
+            match filter(extension, self.tool, self.conversation_id, &text).await {
+                Ok(Some(replacement)) => text = replacement,
+                Ok(None) => {}
+                Err(_) => return Err(Withheld),
+            }
+        }
+        Ok(text)
+    }
 }
 
 async fn filter(

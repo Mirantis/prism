@@ -85,6 +85,23 @@ impl RuntimeStateService {
         .await
     }
 
+    /// Removes every row whose key starts with `prefix`.
+    pub async fn delete_prefix(&self, prefix: &str) -> anyhow::Result<()> {
+        let pattern = format!(
+            "{}%",
+            prefix
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        crate::db::run(move |conn| {
+            diesel::delete(rs::runtime_state.filter(rs::key.like(&pattern).escape('\\')))
+                .execute(conn)?;
+            Ok(())
+        })
+        .await
+    }
+
     /// This install's id: created on the first read and kept for as long as the
     /// database is. `None` when the database cannot be read, so telemetry goes out
     /// without the attribute.

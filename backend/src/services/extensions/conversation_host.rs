@@ -14,17 +14,6 @@ use crate::services::task_notification_service::{
     TASK_NOTIFICATION_SERVICE, TaskNotificationTarget,
 };
 
-/// The owner's web conversation `thread_id`, where a command runs.
-pub fn web_conversation(thread_id: &str) -> TaskNotificationTarget {
-    TaskNotificationTarget {
-        thread_id: thread_id.to_string(),
-        agent_id: crate::config::CONFIG.agent_id().unwrap_or_default(),
-        user_id: crate::config::CONFIG.owner_user_id(),
-        origin_channel: Some(ChannelName::Websocket.as_str().to_string()),
-        origin_channel_id: None,
-    }
-}
-
 /// The longest report an extension may send.
 pub const MAX_REPORT_CHARS: usize = 20_000;
 
@@ -52,24 +41,10 @@ pub async fn notify(
         ));
     }
     let id = format!("extension-report-{}", uuid::Uuid::new_v4());
-    deliver_report(target, &id, &render_extension_report(extension_id, text))
+    TASK_NOTIFICATION_SERVICE
+        .deliver(target, &id, &render_extension_report(extension_id, text))
         .await
         .map_err(|err| error(ErrorCode::Internal, format!("{err:#}")))
-}
-
-/// Stores a rendered report in the target's conversation under `id`, and the agent
-/// answers it. The one path every extension report takes.
-pub async fn deliver_report(
-    target: &TaskNotificationTarget,
-    id: &str,
-    report: &str,
-) -> anyhow::Result<()> {
-    #[cfg(test)]
-    if let Some(reports) = testing::REPORTS.lock().as_mut() {
-        reports.push((target.thread_id.clone(), report.to_string()));
-        return Ok(());
-    }
-    TASK_NOTIFICATION_SERVICE.deliver(target, id, report).await
 }
 
 /// Posts the UI `spec` to the conversation, after the checks the agent's own
@@ -115,13 +90,4 @@ pub async fn show_ui(target: &TaskNotificationTarget, spec: &str) -> Result<(), 
         .await
         .map_err(|err| error(ErrorCode::Internal, format!("{err:#}")))?;
     Ok(())
-}
-
-#[cfg(test)]
-pub(crate) mod testing {
-    use parking_lot::Mutex;
-
-    /// While set, each report is recorded here as `(thread id, text)` instead of
-    /// starting a turn.
-    pub(crate) static REPORTS: Mutex<Option<Vec<(String, String)>>> = Mutex::new(None);
 }

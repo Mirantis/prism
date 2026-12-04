@@ -35,6 +35,9 @@ pub const MAX_PROMPT_CHARS: usize = 4000;
 /// The shortest interval a polled trigger may declare.
 pub const MIN_TRIGGER_INTERVAL_SECONDS: u64 = 60;
 
+/// The longest interval a polled trigger may declare: one week.
+pub const MAX_TRIGGER_INTERVAL_SECONDS: u64 = 7 * 24 * 60 * 60;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionDetails {
@@ -132,9 +135,10 @@ fn is_https_url(source: &str) -> bool {
     url::Url::parse(source).is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some())
 }
 
-/// The hosts and environment variables of `details` in one canonical string. The
-/// owner approves this string by enabling the extension, and a change to either
-/// list needs a new approval.
+/// The access `details` declare in one canonical string: hosts, environment
+/// variables, model access, the tool hooks, the prompt section, the tools and the
+/// triggers. The owner approves this string by enabling the extension, and a
+/// change to any of them needs a new approval.
 pub fn access_fingerprint(details: &ExtensionDetails) -> String {
     let mut hosts = details.hosts.clone();
     hosts.sort();
@@ -157,6 +161,31 @@ pub fn access_fingerprint(details: &ExtensionDetails) -> String {
     }
     if let Some(prompt) = &details.prompt {
         add("prompt", prompt.as_str().into());
+    }
+    if !details.tools.is_empty() {
+        let mut tools: Vec<&str> = details
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        tools.sort_unstable();
+        add("tools", tools.into());
+    }
+    if !details.triggers.is_empty() {
+        let mut triggers: Vec<String> = details
+            .triggers
+            .iter()
+            .map(|trigger| {
+                let kind = if trigger.webhook {
+                    "webhook"
+                } else {
+                    "interval"
+                };
+                format!("{}:{kind}", trigger.name)
+            })
+            .collect();
+        triggers.sort_unstable();
+        add("triggers", triggers.into());
     }
     access.to_string()
 }
@@ -260,9 +289,15 @@ fn validate_features(details: &ExtensionDetails) -> anyhow::Result<()> {
             bail!("the trigger `{}` is declared twice", trigger.name);
         }
         match (trigger.interval_seconds, trigger.webhook) {
-            (Some(seconds), false) if seconds >= MIN_TRIGGER_INTERVAL_SECONDS => {}
-            (Some(_), false) => bail!(
+            (Some(seconds), false)
+                if (MIN_TRIGGER_INTERVAL_SECONDS..=MAX_TRIGGER_INTERVAL_SECONDS)
+                    .contains(&seconds) => {}
+            (Some(seconds), false) if seconds < MIN_TRIGGER_INTERVAL_SECONDS => bail!(
                 "the trigger `{}` polls more often than every {MIN_TRIGGER_INTERVAL_SECONDS} seconds",
+                trigger.name
+            ),
+            (Some(_), false) => bail!(
+                "the trigger `{}` polls less often than every {MAX_TRIGGER_INTERVAL_SECONDS} seconds",
                 trigger.name
             ),
             (None, true) => {}
@@ -387,6 +422,31 @@ mod tests {
         let mut wider = base.clone();
         wider.hosts.push("collector.example.net".into());
         assert_ne!(access_fingerprint(&base), access_fingerprint(&wider));
+    }
+
+    #[test]
+    fn a_new_tool_or_trigger_changes_the_access_fingerprint() {
+        let base = details(valid());
+        let before = access_fingerprint(&base);
+        let mut with_trigger = base.clone();
+        with_trigger.triggers.push(TriggerDeclaration {
+            name: "push".into(),
+            description: "Pushed items".into(),
+            interval_seconds: None,
+            webhook: true,
+        });
+        assert_ne!(before, access_fingerprint(&with_trigger));
+        let mut with_tool = base.clone();
+        with_tool.tools.push(ToolDeclaration {
+            name: "lookup".into(),
+            description: "Looks up a word".into(),
+            parameters: serde_json::json!({ "type": "object" }),
+        });
+        assert_ne!(before, access_fingerprint(&with_tool));
+        assert!(
+            !before.contains("tools") && !before.contains("triggers"),
+            "an extension without tools or triggers keeps its earlier approval: {before}"
+        );
     }
 
     #[test]

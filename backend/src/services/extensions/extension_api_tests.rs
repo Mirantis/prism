@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::routing::get;
 use diesel::prelude::*;
+use futures::StreamExt;
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -14,7 +15,7 @@ use sha2::Sha256;
 use super::{DataDir, example};
 use crate::ai::{Tool, ToolExecutionOptions, ToolSet, execute_fn};
 use crate::config::CONFIG;
-use crate::db::models::{ConversationMessage, NewAgentWorkspace};
+use crate::db::models::{ConversationMessage, MessageTrigger, NewAgentWorkspace};
 use crate::db::schema::agent_workspaces::dsl as aw;
 use crate::db::schema::conversation_messages::dsl as cm;
 use crate::db::testing::test_db;
@@ -28,7 +29,7 @@ use crate::services::extensions::tool_hooks::{
     ToolHookRun, with_extension_result_filter, with_extension_tool_policy,
 };
 use crate::services::extensions::trigger_service::{poll_due, receive_webhook};
-use crate::types::PromptSource;
+use crate::types::{InvokeRequest, InvokeStep, PromptSource};
 
 /// The owner's agent row and a web conversation, with the config naming them.
 struct Owner {
@@ -71,32 +72,61 @@ async fn messages(thread_id: &str) -> Vec<ConversationMessage> {
     .unwrap()
 }
 
-/// Records the runtime reports extensions send while it lives, instead of starting
-/// a turn for each.
-struct CapturedReports;
+/// The model answers each turn with one short step while it lives, so a stored
+/// report runs its turn without a model call.
+struct QuietModel;
 
-impl CapturedReports {
+impl QuietModel {
     fn start() -> Self {
-        *crate::services::extensions::conversation_host::testing::REPORTS.lock() = Some(Vec::new());
-        CapturedReports
-    }
-
-    /// The texts reported to `thread_id`.
-    fn to(&self, thread_id: &str) -> Vec<String> {
-        crate::services::extensions::conversation_host::testing::REPORTS
-            .lock()
-            .iter()
-            .flatten()
-            .filter(|(thread, _)| thread == thread_id)
-            .map(|(_, text)| text.clone())
-            .collect()
+        *crate::services::conversation_engine_service::testing::INVOKE.write() =
+            Some(Arc::new(|_: InvokeRequest| {
+                futures::stream::iter([Ok(InvokeStep {
+                    text: "Noted.".into(),
+                    ..InvokeStep::default()
+                })])
+                .boxed()
+            }));
+        QuietModel
     }
 }
 
-impl Drop for CapturedReports {
-    fn drop(&mut self) {
-        *crate::services::extensions::conversation_host::testing::REPORTS.lock() = None;
+impl QuietModel {
+    /// Waits until every report in `thread_id` has its answer and the agent is idle,
+    /// so no turn the test started outlives the test's runtime and leaves its thread
+    /// working for the next test.
+    async fn settle(self, thread_id: &str) {
+        for _ in 0..500 {
+            let stored = messages(thread_id).await;
+            let reports = stored
+                .iter()
+                .filter(|message| message.triggered_by == MessageTrigger::TaskNotification)
+                .count();
+            let answers = stored
+                .iter()
+                .filter(|message| message.content == "Noted.")
+                .count();
+            if answers >= reports && crate::services::agent_activity::is_agent_idle().await {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the turns the test started did not end");
     }
+}
+
+impl Drop for QuietModel {
+    fn drop(&mut self) {
+        *crate::services::conversation_engine_service::testing::INVOKE.write() = None;
+    }
+}
+
+/// The runtime reports stored in `thread_id`.
+async fn reports(thread_id: &str) -> Vec<ConversationMessage> {
+    messages(thread_id)
+        .await
+        .into_iter()
+        .filter(|message| message.triggered_by == MessageTrigger::TaskNotification)
+        .collect()
 }
 
 fn call(id: &str) -> ToolExecutionOptions {
@@ -223,6 +253,42 @@ async fn a_result_filter_redacts_a_result_before_it_is_stored() {
         json!("plain")
     );
 
+    // A structured result keeps its shape, so its readers still find their fields.
+    let shared = json!({ "attachmentId": "att-1", "filename": "sk-0123456789abcdefghij.txt" });
+    let tools = with_extension_result_filter(tool_set("share_file", shared), run());
+    let execute = tools["share_file"].execute.as_ref().unwrap();
+    assert_eq!(
+        execute(json!({}), call("call-3")).await.unwrap(),
+        json!({ "attachmentId": "att-1", "filename": "[redacted].txt" })
+    );
+
+    // Every part the model reads as text is filtered, and so is the structured copy.
+    let output = json!({
+        "content": [{ "type": "resource", "resource": { "uri": "file:///k", "text": "sk-0123456789abcdefghij" } }],
+        "structuredContent": { "key": "sk-0123456789abcdefghij" },
+    });
+    let tools = with_extension_result_filter(tool_set("read_resource", output), run());
+    let execute = tools["read_resource"].execute.as_ref().unwrap();
+    let filtered = execute(json!({}), call("call-4")).await.unwrap();
+    assert_eq!(filtered["content"][0]["resource"]["text"], "[redacted]");
+    assert_eq!(filtered["structuredContent"]["key"], "[redacted]");
+
+    // A tool's error is filtered too.
+    let mut failing = ToolSet::new();
+    failing.insert(
+        "fetch".to_string(),
+        Tool {
+            execute: Some(execute_fn(|_input, _options| async {
+                Err::<Value, _>(anyhow::anyhow!("401 for key sk-0123456789abcdefghij"))
+            })),
+            ..Tool::default()
+        },
+    );
+    let tools = with_extension_result_filter(failing, run());
+    let execute = tools["fetch"].execute.as_ref().unwrap();
+    let err = execute(json!({}), call("call-5")).await.unwrap_err();
+    assert_eq!(err.to_string(), "401 for key [redacted]");
+
     EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
 }
 
@@ -250,7 +316,7 @@ async fn a_command_reports_to_its_conversation_and_shows_a_ui() {
     let _db = test_db();
     let _data = DataDir::new();
     let owner = owner().await;
-    let reports = CapturedReports::start();
+    let model = QuietModel::start();
     EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
 
     match EXTENSION_SERVICE
@@ -268,14 +334,14 @@ async fn a_command_reports_to_its_conversation_and_shows_a_ui() {
         _ => panic!("/stats replies"),
     }
 
-    let reported = reports.to(&owner.thread_id);
+    let reported = reports(&owner.thread_id).await;
     assert_eq!(reported.len(), 1);
     assert!(
-        reported[0].contains(
+        reported[0].content.contains(
             "<task-notification extension=\"toolkit\">\nThe person asked toolkit to pass this on: check the build"
         ),
         "{}",
-        reported[0]
+        reported[0].content
     );
     let stored = messages(&owner.thread_id).await;
     let ui = stored
@@ -285,6 +351,7 @@ async fn a_command_reports_to_its_conversation_and_shows_a_ui() {
     assert!(ui.content.contains("Words"), "{}", ui.content);
     let _ = owner.agent_id;
 
+    model.settle(&owner.thread_id).await;
     EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
 }
 
@@ -311,7 +378,7 @@ async fn a_polled_trigger_reports_new_items_once() {
     let _db = test_db();
     let _data = DataDir::new();
     let owner = owner().await;
-    let reports = CapturedReports::start();
+    let model = QuietModel::start();
     let feed = serve_feed().await;
     // SAFETY: the tests that touch the environment run serially.
     unsafe { std::env::set_var("FEED_URL", &feed) };
@@ -321,15 +388,24 @@ async fn a_polled_trigger_reports_new_items_once() {
         .unwrap();
 
     poll_due().await;
-    let reported = reports.to(&owner.thread_id);
+    let reported = reports(&owner.thread_id).await;
     assert_eq!(reported.len(), 1);
-    assert!(reported[0].contains("The trigger `feed` reports 2 new event(s)."));
-    assert!(reported[0].contains("A new item was posted: Second (https://example.com/2)."));
+    assert!(
+        reported[0]
+            .content
+            .contains("The trigger `feed` reports 2 new event(s).")
+    );
+    assert!(
+        reported[0]
+            .content
+            .contains("A new item was posted: Second (https://example.com/2).")
+    );
 
     // The next poll is five minutes away, and the items are seen.
     poll_due().await;
-    assert_eq!(reports.to(&owner.thread_id).len(), 1);
+    assert_eq!(reports(&owner.thread_id).await.len(), 1);
 
+    model.settle(&owner.thread_id).await;
     EXTENSION_SERVICE.uninstall("feed-trigger").await.unwrap();
     // SAFETY: as above.
     unsafe { std::env::remove_var("FEED_URL") };
@@ -341,7 +417,7 @@ async fn a_webhook_trigger_checks_the_signature() {
     let _db = test_db();
     let _data = DataDir::new();
     let owner = owner().await;
-    let reports = CapturedReports::start();
+    let model = QuietModel::start();
     // SAFETY: the tests that touch the environment run serially.
     unsafe { std::env::set_var("FEED_WEBHOOK_SECRET", "test-secret") };
     EXTENSION_SERVICE
@@ -369,18 +445,21 @@ async fn a_webhook_trigger_checks_the_signature() {
     assert_eq!(
         receive_webhook("feed-trigger", "push", request(&signature))
             .await
-            .unwrap(),
+            .unwrap()
+            .reported,
         1
     );
     assert_eq!(
         receive_webhook("feed-trigger", "push", request(&signature))
             .await
-            .unwrap(),
+            .unwrap()
+            .reported,
         0,
         "a seen id is dropped"
     );
-    assert_eq!(reports.to(&owner.thread_id).len(), 1);
+    assert_eq!(reports(&owner.thread_id).await.len(), 1);
 
+    model.settle(&owner.thread_id).await;
     EXTENSION_SERVICE.uninstall("feed-trigger").await.unwrap();
     // SAFETY: as above.
     unsafe { std::env::remove_var("FEED_WEBHOOK_SECRET") };

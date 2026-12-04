@@ -4,11 +4,14 @@
 /// The version of the `prism:extension` interface that this SDK builds.
 pub const INTERFACE: &str = "1.1.0";
 
-/// The longest prompt section, in bytes.
-const MAX_PROMPT_BYTES: usize = 4000;
+/// The longest prompt section, in characters.
+const MAX_PROMPT_CHARS: usize = 4000;
 
 /// The shortest poll interval, in seconds.
 const MIN_INTERVAL_SECONDS: u32 = 60;
+
+/// The longest poll interval, in seconds: one week.
+const MAX_INTERVAL_SECONDS: u32 = 7 * 24 * 60 * 60;
 
 pub struct Details<'a> {
     pub id: &'a str,
@@ -93,8 +96,8 @@ impl Details<'_> {
             index += 1;
         }
         assert!(
-            self.prompt.len() <= MAX_PROMPT_BYTES,
-            "the prompt section is longer than 4000 bytes"
+            char_count(self.prompt.as_bytes()) <= MAX_PROMPT_CHARS,
+            "the prompt section is longer than 4000 characters"
         );
         let mut index = 0;
         while index < self.tools.len() {
@@ -120,6 +123,10 @@ impl Details<'_> {
                 assert!(
                     seconds >= MIN_INTERVAL_SECONDS,
                     "a trigger polls at most once every 60 seconds"
+                );
+                assert!(
+                    seconds <= MAX_INTERVAL_SECONDS,
+                    "a trigger polls at least once a week (604800 seconds)"
                 );
             }
             index += 1;
@@ -214,6 +221,20 @@ impl Details<'_> {
         json.raw(b"}");
         json.len
     }
+}
+
+/// The number of characters in UTF-8 `bytes`: every byte that does not continue
+/// a character.
+const fn char_count(bytes: &[u8]) -> usize {
+    let mut count = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] & 0xC0 != 0x80 {
+            count += 1;
+        }
+        index += 1;
+    }
+    count
 }
 
 const fn contains(list: &[&str], wanted: &[u8]) -> bool {
@@ -596,11 +617,36 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the prompt section is longer than 4000 bytes")]
+    #[should_panic(expected = "the prompt section is longer than 4000 characters")]
     fn refuses_a_long_prompt() {
         let prompt = "a".repeat(4001);
         Details {
             prompt: &prompt,
+            ..details()
+        }
+        .check();
+    }
+
+    #[test]
+    fn counts_the_prompt_in_characters() {
+        let prompt = "ä".repeat(4000);
+        Details {
+            prompt: &prompt,
+            ..details()
+        }
+        .check();
+    }
+
+    #[test]
+    #[should_panic(expected = "a trigger polls at least once a week (604800 seconds)")]
+    fn refuses_a_long_interval() {
+        let triggers = [TriggerSpec {
+            name: "feed",
+            description: "",
+            schedule: Schedule::Every(604_801),
+        }];
+        Details {
+            triggers: &triggers,
             ..details()
         }
         .check();

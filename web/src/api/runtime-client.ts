@@ -465,7 +465,7 @@ export const runtimeApi = {
       headers: { 'content-type': 'application/wasm' },
       body: file,
     }),
-  /** `access` is the summary's, so the runtime refuses with 409 when the hosts or env changed since. */
+  /** `access` is the summary's, so the runtime refuses with 409 when the declared access changed since. */
   enableExtension: (id: string, access: string) =>
     request<ExtensionSummary>(`/agents/extensions/${encodeURIComponent(id)}/enable`, {
       method: 'POST',
