@@ -13,7 +13,7 @@
 //! reaches the user's chat after the call.
 
 use crate::prompts::voice_delivery_prompt::{
-    NOT_FOR_YOU, ResponseMode, listening_note, speaking_section, tool_use_section,
+    NOT_FOR_YOU, OWN_TURNS, ResponseMode, listening_note, speaking_section, tool_use_section,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub struct MeetingInstructionsInput {
     pub platform: String,
     /// What the client-side gate does; it, not this prompt, decides which utterances get a response.
     pub response_mode: ResponseMode,
+    /// The model hears everything and takes its own turns, so `response_mode` has no effect.
+    pub model_takes_turns: bool,
 }
 
 pub fn get_meeting_instructions(input: &MeetingInstructionsInput) -> String {
@@ -31,12 +33,16 @@ pub fn get_meeting_instructions(input: &MeetingInstructionsInput) -> String {
     let speaking = speaking_section(
         "When the answer is a command, a path or a long list, say what it does and post the one line that matters in the call's chat.",
     );
-    let not_for_you = if input.response_mode == ResponseMode::Open {
+    let not_for_you = if input.response_mode == ResponseMode::Open && !input.model_takes_turns {
         String::new()
     } else {
         format!("- {NOT_FOR_YOU}\n")
     };
-    let listening = listening_note(input.response_mode);
+    let listening = if input.model_takes_turns {
+        OWN_TURNS.to_string()
+    } else {
+        listening_note(input.response_mode)
+    };
     let tool_use = tool_use_section(
         "`meeting_speaker` is the exception: it answers at once, and \"let me check who that was\" before you answer someone sounds broken, so call it without a line.",
     );
@@ -78,4 +84,31 @@ All your other tools work here, including the destructive ones. But a call is no
 "#
     );
     text.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn promises_no_gate_when_the_model_takes_its_own_turns() {
+        for mode in [
+            ResponseMode::Auto,
+            ResponseMode::Open,
+            ResponseMode::Addressed,
+        ] {
+            let input = |model_takes_turns| MeetingInstructionsInput {
+                agent_name: "Prism".into(),
+                platform: "Google Meet".into(),
+                response_mode: mode,
+                model_takes_turns,
+            };
+            let gated = get_meeting_instructions(&input(false));
+            assert!(gated.contains(&listening_note(mode)));
+            let own = get_meeting_instructions(&input(true));
+            assert!(own.contains(OWN_TURNS));
+            assert!(own.contains(NOT_FOR_YOU));
+            assert!(!own.contains(&listening_note(mode)));
+        }
+    }
 }

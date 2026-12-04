@@ -20,6 +20,9 @@ A Realtime credential, from managed OpenAI/Azure or `OPENAI_REALTIME_API_KEY` /
 or custom `OPENAI_BASE_URL`), shared with voice meetings — see
 [Configuration](configuration.md#voice-chat).
 
+The default voice service, GPT-Live, connects to `/live/sessions` on the voice host. An
+endpoint that serves only `/realtime` needs `REALTIME_PROVIDER=openai-realtime`.
+
 If outbound traffic is filtered, allow the resolved voice endpoint: Mirantis Agent Platform for
 managed voice, or `api.openai.com` for direct voice.
 
@@ -107,8 +110,8 @@ turn on every channel, not just for the length of the call.
 
 Instructions are a strong default, not enforcement. Treat access to a voice chat
 as handing over the agent's own authority, its own configuration included. Waiting
-to be addressed narrows what the agent *responds* to, not what it can be asked to
-do. For a real restriction, start the agent with a narrower tool surface.
+to be addressed, with `openai-realtime`, narrows what the agent *responds* to, not
+what it can be asked to do. For a real restriction, start the agent with a narrower tool surface.
 
 ## When it doesn't work
 

@@ -321,9 +321,11 @@ The agent can join a Google Meet call and take part by voice — see
 [Voice meetings](voice-meetings.md). It asks to join, a host admits it, and from
 then on it listens and speaks in the room.
 
-How much it speaks up follows the room: on a one-to-one call it answers everything,
-and once anyone else is present it waits to be called by name — every time, including
-follow-ups. That switches as people come and go, so there is nothing to set — see
+With the default provider, `openai-live`, the agent hears the whole room and decides
+for itself when to speak. With `REALTIME_PROVIDER=openai-realtime`, how much it speaks
+up follows the room: on a one-to-one call it answers everything, and once anyone else
+is present it waits to be called by name, every time, including follow-ups. That
+switches as people come and go, so there is nothing to set. See
 [Voice meetings](voice-meetings.md#in-the-call) to override it for a given call.
 
 Inside the call it keeps **every tool above except `share_file` and the message
