@@ -34,4 +34,4 @@ Feature: Slack file sharing
     When I send a message mentioning the bot "Run this exact shell command: printf '%s' 'PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiBmaWxsPSIjZTAzMjU2Ii8+PC9zdmc+' | base64 -d > chart.svg. Then reply in three lines: the word PRISMBEFORE, then the image chart.svg shown inside your reply with the description PRISMCHART, then the word PRISMAFTER."
     Then the bot should share a file named "chart.svg" in the thread within 120 seconds
     And the shared file should contain "http://www.w3.org/2000/svg"
-    And the bot's reply should show "PRISMCHART" with no image block
+    And the bot's reply between "PRISMBEFORE" and "PRISMAFTER" should show "PRISMCHART" with no image block
