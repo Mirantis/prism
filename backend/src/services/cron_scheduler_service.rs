@@ -68,6 +68,7 @@ use crate::services::outbound_message_service::{
 use crate::services::pending_work_service::{
     MAX_RESUME_ATTEMPTS, PENDING_WORK_SERVICE, PendingWorkItem, PendingWorkKind,
 };
+use crate::services::workflow::{RunProgress, StepKind, Workflow};
 use crate::support::js::round as js_round;
 use crate::support::{from_ms, iso, js, now_ms, parse_iso};
 use crate::types::{
@@ -75,6 +76,8 @@ use crate::types::{
     stored_tool_calls,
 };
 use crate::{log_error, log_info, log_warn};
+
+mod workflow_run;
 
 // ============================================================================
 // Types
@@ -116,6 +119,9 @@ pub struct BackendCronTask {
     /// A fixed wait between checks, in minutes.
     #[serde(default)]
     pub check_interval_minutes: Option<i64>,
+    /// The stored workflow (`Workflow`), or `None` for one agent step on the instruction.
+    #[serde(default)]
+    pub workflow: Option<String>,
 }
 
 fn scheduled_trigger() -> String {
@@ -126,6 +132,45 @@ impl BackendCronTask {
     pub fn is_event(&self) -> bool {
         self.trigger == EVENT_TRIGGER
     }
+}
+
+/// How one agent turn of a run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TurnEnd {
+    /// False when a shutdown stopped the turn before it reached anyone, so the run stays due.
+    ran: bool,
+    /// `cron.result` of a turn that ran to an outcome.
+    result: Option<&'static str>,
+    /// The turn's final text, as people would read it.
+    text: String,
+}
+
+impl TurnEnd {
+    fn ended(result: &'static str, text: String) -> TurnEnd {
+        TurnEnd {
+            ran: true,
+            result: Some(result),
+            text,
+        }
+    }
+
+    /// A turn that ended with no outcome to count, such as one a shutdown stopped after it posted.
+    fn skipped() -> TurnEnd {
+        TurnEnd {
+            ran: true,
+            result: None,
+            text: String::new(),
+        }
+    }
+}
+
+/// The steps one run ran, for `cron task executed`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct StepsRun {
+    code: u32,
+    agent: u32,
+    /// The kind of the step that failed the run.
+    failed: Option<StepKind>,
 }
 
 /// A stored task in the scheduler's shape, its dates as ISO strings.
@@ -151,6 +196,7 @@ pub fn to_backend_cron_task(row: &CronTask) -> BackendCronTask {
         trigger: row.trigger.clone(),
         event_check: row.event_check.clone(),
         check_interval_minutes: row.check_interval_minutes,
+        workflow: row.workflow.clone(),
     }
 }
 
@@ -171,6 +217,8 @@ pub struct CronTaskChanges {
     pub event_check: Option<EventCheck>,
     /// A fixed wait between checks; `Some(None)` goes back to the doubling wait.
     pub check_interval_minutes: Option<Option<i64>>,
+    /// The steps a run goes through, in place of one agent step on the instruction.
+    pub workflow: Option<Workflow>,
 }
 
 /// A task field an edit can be refused over.
@@ -183,6 +231,7 @@ pub enum CronTaskField {
     ChannelIds,
     Check,
     CheckIntervalMinutes,
+    Workflow,
 }
 
 impl CronTaskField {
@@ -194,6 +243,7 @@ impl CronTaskField {
             CronTaskField::ChannelIds => "channelIds",
             CronTaskField::Check => "check",
             CronTaskField::CheckIntervalMinutes => "checkIntervalMinutes",
+            CronTaskField::Workflow => "workflow",
         }
     }
 }
@@ -611,6 +661,8 @@ pub struct CronSchedulerService {
     /// the task, and a one-shot starts only on the job it was armed with, so neither sees the
     /// other halfway.
     task_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Per task, where a workflow run a restart stopped had got to. Its next run continues there.
+    resumed_runs: Mutex<HashMap<String, RunProgress>>,
 }
 
 impl CronSchedulerService {
@@ -624,6 +676,7 @@ impl CronSchedulerService {
             failed_event_runs: Mutex::new(HashMap::new()),
             fired_one_shots: Mutex::new(HashSet::new()),
             task_locks: Mutex::new(HashMap::new()),
+            resumed_runs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -714,9 +767,15 @@ impl CronSchedulerService {
     /// when its task is scheduled. A run the attempt bound gave up does not.
     pub async fn resume(
         &self,
-        _items: Vec<PendingWorkItem>,
+        items: Vec<PendingWorkItem>,
         given_up: Vec<PendingWorkItem>,
     ) -> anyhow::Result<()> {
+        let mut resumed = self.resumed_runs.lock();
+        for item in items {
+            if let Some(progress) = workflow_run::progress_of(&item.payload) {
+                resumed.insert(item.key, progress);
+            }
+        }
         let mut set = self.given_up.lock();
         for item in given_up {
             set.insert(item.key);
@@ -889,6 +948,15 @@ impl CronSchedulerService {
             if let Some(check) = EventCheck::from_stored(task.event_check.as_deref()) {
                 props.insert("cron.check".to_string(), check.kind().to_string());
             }
+            let workflow = Workflow::of_task(task.workflow.as_deref(), &task.instruction);
+            props.insert(
+                "cron.workflow.steps".to_string(),
+                workflow.steps.len().to_string(),
+            );
+            props.insert(
+                "cron.workflow.code_steps".to_string(),
+                workflow.code_steps().to_string(),
+            );
             if let Some(mode) = opts.invoke_mode.as_ref().filter(|mode| !mode.is_empty()) {
                 props.insert("invoke.mode".to_string(), mode.clone());
             }
@@ -1384,6 +1452,14 @@ impl CronSchedulerService {
                     error: "Only a task triggered by event has a check".to_string(),
                 });
             }
+            if changes.workflow.is_some()
+                && task.thread_id.as_deref().is_some_and(|thread| !thread.is_empty())
+            {
+                return Ok(CronTaskEdit::Invalid {
+                    field: CronTaskField::Workflow,
+                    error: "This task continues a conversation, so it runs one agent turn and has no workflow".to_string(),
+                });
+            }
             let current_check = EventCheck::from_stored(task.event_check.as_deref());
             let new_check = changes
                 .event_check
@@ -1462,6 +1538,11 @@ impl CronSchedulerService {
             let new_interval = changes
                 .check_interval_minutes
                 .unwrap_or(task.check_interval_minutes);
+            let new_workflow = changes
+                .workflow
+                .as_ref()
+                .map(Workflow::stored)
+                .or_else(|| task.workflow.clone());
             let unchanged = new_name == task.name
                 && new_instruction == task.instruction
                 && timing.0 == task.schedule
@@ -1471,6 +1552,7 @@ impl CronSchedulerService {
                 && delivery.channel_ids == task.channel_ids
                 && new_active == task.is_active
                 && new_interval == task.check_interval_minutes
+                && new_workflow == task.workflow
                 && baseline.is_none();
             if unchanged {
                 return Ok(CronTaskEdit::Updated { task });
@@ -1490,6 +1572,7 @@ impl CronSchedulerService {
                 ),
                 is_active: Some(new_active),
                 check_interval_minutes: Some(new_interval),
+                workflow: Some(new_workflow.clone()),
                 ..CronTaskChangeset::default()
             };
             // A resume, and a new check (it just ran fine), start the failures over.
@@ -1543,7 +1626,7 @@ impl CronSchedulerService {
             };
             // A new instruction starts with no send record, so no run reads the old one's sends from
             // storage, whether the task has a job now or runs again later.
-            if new_instruction != task.instruction {
+            if new_instruction != task.instruction || new_workflow != task.workflow {
                 self.last_send.lock().insert(task_id.to_string(), None);
             }
             self.schedule_task(
@@ -1821,9 +1904,17 @@ impl CronSchedulerService {
         } else {
             None
         };
+        let workflow = Workflow::from_stored(task.workflow.as_deref());
+        let resumed = workflow
+            .as_ref()
+            .and_then(|_| self.resumed_runs.lock().remove(&task.id));
         // A run that stops the process leaves its row, so the bound counts the boots that run it again.
+        let payload = resumed
+            .as_ref()
+            .map(workflow_run::payload)
+            .unwrap_or_else(|| json!({}));
         if let Err(err) = PENDING_WORK_SERVICE
-            .begin(PendingWorkKind::Cron, &task.id, json!({}))
+            .begin(PendingWorkKind::Cron, &task.id, payload)
             .await
         {
             log_error!(
@@ -1849,24 +1940,49 @@ impl CronSchedulerService {
         let mut sent_calls: Vec<ToolCallRecord> = Vec::new();
         let mut stopped = false;
         let mut failed = false;
-        let ran = self
-            .run_task_body(
-                &task,
-                after_restart,
-                start_time,
-                bound_thread_id.as_deref(),
-                &instruction,
-                items.as_deref(),
-                &mut sent_calls,
-                &mut stopped,
-                &mut failed,
-            )
-            .await;
+        let mut steps = StepsRun::default();
+        let ran = match &workflow {
+            Some(workflow) => {
+                self.run_workflow(
+                    &task,
+                    workflow,
+                    resumed,
+                    after_restart,
+                    start_time,
+                    items.as_deref(),
+                    &mut sent_calls,
+                    &mut stopped,
+                    &mut failed,
+                    &mut steps,
+                )
+                .await
+            }
+            None => {
+                steps.agent = 1;
+                self.run_task_body(
+                    &task,
+                    after_restart,
+                    start_time,
+                    bound_thread_id.as_deref(),
+                    &instruction,
+                    items.as_deref(),
+                    &mut sent_calls,
+                    &mut stopped,
+                    &mut failed,
+                )
+                .await
+            }
+        };
         let ran = match ran {
-            Ok(ran) => ran,
+            Ok(end) => {
+                if let Some(result) = end.result {
+                    self.track_run(&task, result, &sent_calls, start_time, &steps);
+                }
+                end.ran
+            }
             Err(error) => {
                 log_error!("[CronScheduler] \"{}\" failed: {}", task.name, error);
-                self.track_run(&task, "error", &sent_calls, start_time);
+                self.track_run(&task, "error", &sent_calls, start_time, &steps);
                 failed = true;
                 true
             }
@@ -1925,40 +2041,53 @@ impl CronSchedulerService {
         }
     }
 
-    /// `cron task executed`, with the messages the run's tool calls sent.
+    /// `cron task executed`, with the messages the run's tool calls sent and the
+    /// steps it ran.
     fn track_run(
         &self,
         task: &BackendCronTask,
         result: &str,
         sent_calls: &[ToolCallRecord],
         start_time: i64,
+        steps: &StepsRun,
     ) {
-        track_event(
-            "cron task executed",
-            Some(&task.user_id),
-            Some(IndexMap::from([
-                ("agent.id".to_string(), task.agent_id.clone()),
-                ("cron.task.id".to_string(), task.id.clone()),
-                ("cron.result".to_string(), result.to_string()),
-                (
-                    "cron.messages_sent".to_string(),
-                    sent_message_list(sent_calls).len().to_string(),
-                ),
-                (
-                    "cron.continue_in_thread".to_string(),
-                    task.thread_id
-                        .as_deref()
-                        .is_some_and(|thread| !thread.is_empty())
-                        .to_string(),
-                ),
-                ("cron.deliver_to".to_string(), task.deliver_to.clone()),
-                ("cron.trigger".to_string(), task.trigger.clone()),
-                (
-                    "cron.duration_ms".to_string(),
-                    (now_ms() - start_time).to_string(),
-                ),
-            ])),
-        );
+        let mut props = IndexMap::from([
+            ("agent.id".to_string(), task.agent_id.clone()),
+            ("cron.task.id".to_string(), task.id.clone()),
+            ("cron.result".to_string(), result.to_string()),
+            (
+                "cron.messages_sent".to_string(),
+                sent_message_list(sent_calls).len().to_string(),
+            ),
+            (
+                "cron.continue_in_thread".to_string(),
+                task.thread_id
+                    .as_deref()
+                    .is_some_and(|thread| !thread.is_empty())
+                    .to_string(),
+            ),
+            ("cron.deliver_to".to_string(), task.deliver_to.clone()),
+            ("cron.trigger".to_string(), task.trigger.clone()),
+            (
+                "cron.duration_ms".to_string(),
+                (now_ms() - start_time).to_string(),
+            ),
+            (
+                "cron.workflow.code_steps_run".to_string(),
+                steps.code.to_string(),
+            ),
+            (
+                "cron.workflow.agent_steps_run".to_string(),
+                steps.agent.to_string(),
+            ),
+        ]);
+        if let Some(kind) = steps.failed {
+            props.insert(
+                "cron.workflow.failed_step".to_string(),
+                kind.as_str().to_string(),
+            );
+        }
+        track_event("cron task executed", Some(&task.user_id), Some(props));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1973,7 +2102,7 @@ impl CronSchedulerService {
         sent_calls: &mut Vec<ToolCallRecord>,
         stopped: &mut bool,
         failed: &mut bool,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<TurnEnd> {
         let shutdown = PENDING_WORK_SERVICE.shutdown_signal();
         // A thread-bound ("continue in this conversation") task resumes in its
         // originating thread; make sure that thread still exists before invoking —
@@ -1995,7 +2124,7 @@ impl CronSchedulerService {
                     task.name,
                     bound
                 );
-                return Ok(true);
+                return Ok(TurnEnd::skipped());
             }
         }
         // A task that continues a conversation single-thread mode hides reads no history:
@@ -2091,10 +2220,14 @@ impl CronSchedulerService {
             if !sent_message_list(&result.tool_calls).is_empty()
                 || (items.is_some() && outside_actions::acted_outside(&result.tool_calls).await)
             {
-                return Ok(true);
+                return Ok(TurnEnd::skipped());
             }
             *stopped = true;
-            return Ok(false);
+            return Ok(TurnEnd {
+                ran: false,
+                result: None,
+                text: String::new(),
+            });
         }
 
         // Build channel-neutral routing for a bound task once (the origin
@@ -2173,8 +2306,7 @@ impl CronSchedulerService {
                     }
                 }
             }
-            self.track_run(task, "budget_exceeded", sent_calls, start_time);
-            return Ok(true);
+            return Ok(TurnEnd::ended("budget_exceeded", String::new()));
         }
 
         // Use only the last step's text (the final summary), not intermediate step texts
@@ -2227,17 +2359,12 @@ impl CronSchedulerService {
                 task.name,
                 now_ms() - start_time
             );
-            self.track_run(
-                task,
-                if response_text.is_empty() {
-                    "silent"
-                } else {
-                    "posted"
-                },
-                sent_calls,
-                start_time,
-            );
-            return Ok(true);
+            let result = if response_text.is_empty() {
+                "silent"
+            } else {
+                "posted"
+            };
+            return Ok(TurnEnd::ended(result, response_text));
         }
 
         // An unbound run reaches people only through what the agent posted. A run
@@ -2278,19 +2405,14 @@ impl CronSchedulerService {
             task.name,
             now_ms() - start_time
         );
-        self.track_run(
-            task,
-            if failed {
-                "error"
-            } else if sent {
-                "posted"
-            } else {
-                "silent"
-            },
-            sent_calls,
-            start_time,
-        );
-        Ok(true)
+        let result = if failed {
+            "error"
+        } else if sent {
+            "posted"
+        } else {
+            "silent"
+        };
+        Ok(TurnEnd::ended(result, response_text))
     }
 
     pub fn stop_all(&self) {

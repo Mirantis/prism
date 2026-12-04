@@ -23,6 +23,16 @@ Feature: CLI interactive panels
     Then I see "Schedules"
     And the task "E2E Daily Report" is saved with the instruction "noop edited"
 
+  Scenario: /schedules shows the workflow of the selected task
+    Given a cron task "E2E Daily Report" exists
+    When I open the schedules panel
+    Then I see "E2E Daily Report"
+    When I open the workflow of the selected task
+    Then I see "Workflow · E2E Daily Report"
+    And I see "[agent] Instruction"
+    And I see "→ end"
+    And I see "noop"
+
   Scenario: /schedules opens the create form
     When I open the schedules panel
     Then I see "No scheduled tasks"

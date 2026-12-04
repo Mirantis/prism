@@ -123,6 +123,13 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     );
   });
 
+  Scenario('/schedules shows the workflow of the selected task', ({ When }) => {
+    When('I open the workflow of the selected task', () => {
+      // One seeded row → it's selected; a task stored without a workflow shows one agent step.
+      session.send('w');
+    });
+  });
+
   Scenario('/schedules opens the create form', ({ When }) => {
     When('I open the create form', async () => {
       session.send('n');

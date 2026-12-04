@@ -591,6 +591,69 @@
           "checkIntervalMinutes": {
             "type": "integer",
             "description": "With a check: check at this fixed interval, at least 5 minutes. By default the first check is after 5 minutes, and the wait doubles each time nothing is new, up to an hour."
+          },
+          "workflow": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "string",
+                "description": "The id of the first step"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Letters, digits, _ and -"
+                    },
+                    "name": {
+                      "type": "string",
+                      "description": "A short label the user sees"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "code",
+                        "agent"
+                      ]
+                    },
+                    "code": {
+                      "type": "string",
+                      "description": "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; log(...values). No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none."
+                    },
+                    "prompt": {
+                      "type": "string",
+                      "description": "An agent step's instruction. Its turn sees the run's state as data."
+                    },
+                    "outputSchema": {
+                      "type": "object",
+                      "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read"
+                    },
+                    "next": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "The ids of the steps this one may go to; none ends the run. An agent step has one at most; a code step chooses one at run time."
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "start",
+              "steps"
+            ],
+            "additionalProperties": false,
+            "description": "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile."
           }
         },
         "required": [
@@ -599,7 +662,7 @@
         ],
         "additionalProperties": false
       },
-      "description": "Schedule a task to run at a specific time or interval. When the user asks to be reminded or alerted, set it up at once; use it also to check again later on something that is not ready yet. Set continueInThread to resume in this conversation thread instead of reporting as a scheduled task — this is how you \"wait\" for something and pick the conversation back up here. To act when something new appears, such as a new pull request, issue or alert, give a check instead of a schedule: the runtime runs the check every few minutes without you, and runs the instruction only for new items."
+      "description": "Schedule a task to run at a specific time or interval. When the user asks to be reminded or alerted, set it up at once; use it also to check again later on something that is not ready yet. Set continueInThread to resume in this conversation thread instead of reporting as a scheduled task — this is how you \"wait\" for something and pick the conversation back up here. To act when something new appears, such as a new pull request, issue or alert, give a check instead of a schedule: the runtime runs the check every few minutes without you, and runs the instruction only for new items. When the user asks for it, or part of the work needs no judgement (fetch, filter, compare, post), give a workflow: code steps do that part with no model call, and agent steps run where judgement is needed."
     },
     {
       "type": "function",
@@ -680,6 +743,69 @@
             "type": "integer",
             "description": "New fixed interval between checks, at least 5 minutes; 0 goes back to the default wait"
           },
+          "workflow": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "string",
+                "description": "The id of the first step"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Letters, digits, _ and -"
+                    },
+                    "name": {
+                      "type": "string",
+                      "description": "A short label the user sees"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "code",
+                        "agent"
+                      ]
+                    },
+                    "code": {
+                      "type": "string",
+                      "description": "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; log(...values). No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none."
+                    },
+                    "prompt": {
+                      "type": "string",
+                      "description": "An agent step's instruction. Its turn sees the run's state as data."
+                    },
+                    "outputSchema": {
+                      "type": "object",
+                      "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read"
+                    },
+                    "next": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "The ids of the steps this one may go to; none ends the run. An agent step has one at most; a code step chooses one at run time."
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "start",
+              "steps"
+            ],
+            "additionalProperties": false,
+            "description": "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile."
+          },
           "active": {
             "description": "false pauses the task, true resumes it",
             "type": "boolean"
@@ -690,7 +816,7 @@
         ],
         "additionalProperties": false
       },
-      "description": "Change the name, schedule, check, instruction or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value."
+      "description": "Change the name, schedule, check, instruction, workflow or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value."
     },
     {
       "type": "function",
@@ -780,6 +906,69 @@
           "checkIntervalMinutes": {
             "type": "integer",
             "description": "With a check: check at this fixed interval, at least 5 minutes. By default the first check is after 5 minutes, and the wait doubles each time nothing is new, up to an hour."
+          },
+          "workflow": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "string",
+                "description": "The id of the first step"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Letters, digits, _ and -"
+                    },
+                    "name": {
+                      "type": "string",
+                      "description": "A short label the user sees"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "code",
+                        "agent"
+                      ]
+                    },
+                    "code": {
+                      "type": "string",
+                      "description": "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; log(...values). No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none."
+                    },
+                    "prompt": {
+                      "type": "string",
+                      "description": "An agent step's instruction. Its turn sees the run's state as data."
+                    },
+                    "outputSchema": {
+                      "type": "object",
+                      "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read"
+                    },
+                    "next": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "The ids of the steps this one may go to; none ends the run. An agent step has one at most; a code step chooses one at run time."
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "start",
+              "steps"
+            ],
+            "additionalProperties": false,
+            "description": "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile."
           }
         },
         "required": [
@@ -788,7 +977,7 @@
         ],
         "additionalProperties": false
       },
-      "description": "Schedule a task to run at a specific time or interval. When the user asks to be reminded or alerted, set it up at once; use it also to check again later on something that is not ready yet. Set continueInThread to resume in this conversation thread instead of reporting as a scheduled task — this is how you \"wait\" for something and pick the conversation back up here. To act when something new appears, such as a new pull request, issue or alert, give a check instead of a schedule: the runtime runs the check every few minutes without you, and runs the instruction only for new items."
+      "description": "Schedule a task to run at a specific time or interval. When the user asks to be reminded or alerted, set it up at once; use it also to check again later on something that is not ready yet. Set continueInThread to resume in this conversation thread instead of reporting as a scheduled task — this is how you \"wait\" for something and pick the conversation back up here. To act when something new appears, such as a new pull request, issue or alert, give a check instead of a schedule: the runtime runs the check every few minutes without you, and runs the instruction only for new items. When the user asks for it, or part of the work needs no judgement (fetch, filter, compare, post), give a workflow: code steps do that part with no model call, and agent steps run where judgement is needed."
     },
     {
       "type": "function",
@@ -869,6 +1058,69 @@
             "type": "integer",
             "description": "New fixed interval between checks, at least 5 minutes; 0 goes back to the default wait"
           },
+          "workflow": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "string",
+                "description": "The id of the first step"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Letters, digits, _ and -"
+                    },
+                    "name": {
+                      "type": "string",
+                      "description": "A short label the user sees"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "code",
+                        "agent"
+                      ]
+                    },
+                    "code": {
+                      "type": "string",
+                      "description": "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; log(...values). No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none."
+                    },
+                    "prompt": {
+                      "type": "string",
+                      "description": "An agent step's instruction. Its turn sees the run's state as data."
+                    },
+                    "outputSchema": {
+                      "type": "object",
+                      "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read"
+                    },
+                    "next": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "The ids of the steps this one may go to; none ends the run. An agent step has one at most; a code step chooses one at run time."
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "start",
+              "steps"
+            ],
+            "additionalProperties": false,
+            "description": "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile."
+          },
           "active": {
             "description": "false pauses the task, true resumes it",
             "type": "boolean"
@@ -879,7 +1131,7 @@
         ],
         "additionalProperties": false
       },
-      "description": "Change the name, schedule, check, instruction or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value."
+      "description": "Change the name, schedule, check, instruction, workflow or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value."
     },
     {
       "type": "function",

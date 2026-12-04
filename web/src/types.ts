@@ -363,7 +363,26 @@ export interface CronTask {
   lastCheckAt: string | null;
   /** Failed checks in a row. */
   failedChecks: number;
+  /** The steps a run goes through; a task without its own runs its instruction as one agent step. */
+  workflow: Workflow;
 }
+
+/** A graph of steps, run from `start`. */
+export interface Workflow {
+  start: string;
+  steps: WorkflowStep[];
+}
+
+/** One step of a workflow; an empty `next` ends the run. */
+export type WorkflowStep = {
+  id: string;
+  name: string;
+  /** The steps this one may go to. A code step chooses one at run time, or ends the run. */
+  next: string[];
+} & (
+  | { kind: 'code'; code: string }
+  | { kind: 'agent'; prompt: string; outputSchema?: Record<string, unknown> }
+);
 
 /** How a task triggered by event lists its items. */
 export type EventCheck =

@@ -5,6 +5,7 @@
 //! `error` or `detail` text when it has one.
 
 mod extensions;
+mod workflow;
 
 use std::path::Path;
 use std::time::Duration;
@@ -16,6 +17,7 @@ use crate::attachments::{MAX_ATTACHMENT_BYTES, format_file_size};
 use crate::protocol::AttachmentMeta;
 
 pub use extensions::{CommandRun, ExtensionCommand, ExtensionSummary};
+pub use workflow::{StepKind, Workflow};
 
 #[derive(Clone, Debug)]
 pub struct ApiError {
@@ -140,6 +142,7 @@ pub struct CronTask {
     /// For a task triggered by event: where it looks for new items, as one line.
     pub check: Option<String>,
     pub check_interval_minutes: Option<i64>,
+    pub workflow: Workflow,
 }
 
 impl CronTask {
@@ -151,16 +154,19 @@ impl CronTask {
                 _ => format!("{} · {}", s(check, "server"), s(check, "tool")),
             }
         });
+        let instruction = opt_s(v, "instruction");
+        let workflow = Workflow::parse(v, instruction.as_deref());
         CronTask {
             id: s(v, "id"),
             name: s(v, "name"),
             schedule: s(v, "schedule"),
             recurring: boolean(v, "recurring"),
-            instruction: opt_s(v, "instruction"),
+            instruction,
             is_active: boolean(v, "isActive"),
             next_run_at: opt_s(v, "nextRunAt"),
             check,
             check_interval_minutes: v.get("checkIntervalMinutes").and_then(Value::as_i64),
+            workflow,
         }
     }
 }

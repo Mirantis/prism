@@ -31,6 +31,7 @@ use crate::lib::pending_file_writes::PendingFileWrites;
 use crate::services::task_notification_service::TaskNotificationTarget;
 use workspace::resolve_path;
 
+pub const SHELL_EXEC_TOOL_NAME: &str = "shell_exec";
 pub const SHELL_EXEC_DESCRIPTION: &str = "Run a single shell command. Returns { stdout, stderr, exitCode }. Each stream is capped; pass `limit` to read more. Truncated output ends with \"... (truncated; exceeded N bytes)\". Credentials and config files for any integrations connected to this project are injected into your sandbox automatically. When a user asks you to interact with external resources, run the appropriate CLI with this tool — don't refuse based on assumed lack of access. If the CLI isn't on `$PATH`, try installing it via `mise install <tool>@latest` and then re-run. If an integration isn't wired up for a task, the CLI will return a clear error you can relay back. For multi-step workflows or interactive tasks use coding_agent instead.";
 pub const SHELL_READ_FILE_DESCRIPTION: &str =
     "Read a file. Output is line-numbered. Use offset/limit to read specific sections.";
@@ -109,7 +110,7 @@ pub fn get_shell_tools(
     // child process instead of leaving it to run on to its own timeout.
     let exec_workspace = workspace.clone();
     add(
-        "shell_exec",
+        SHELL_EXEC_TOOL_NAME,
         tracking.tracked(
             Tool {
                 description: Some(SHELL_EXEC_DESCRIPTION.to_string()),

@@ -8,6 +8,7 @@ pub mod resume;
 pub mod schedules;
 pub mod sign_in;
 pub mod webhooks;
+pub mod workflow_view;
 
 use std::future::Future;
 use std::sync::atomic::Ordering;

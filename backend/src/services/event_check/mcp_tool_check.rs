@@ -80,7 +80,7 @@ pub async fn resolve(name: &str) -> Option<McpToolRef> {
 }
 
 /// The tool `server` serves as `tool`, if it is connected now.
-async fn find(server: &str, tool: &str) -> Option<Tool> {
+pub async fn find(server: &str, tool: &str) -> Option<Tool> {
     if server == PLATFORM_SERVER {
         return platform_tools().await.get(tool).cloned();
     }
@@ -129,27 +129,44 @@ pub async fn marked_read_only(name: &str) -> bool {
     }
 }
 
-fn not_available(server: &str, tool: &str) -> String {
+pub fn not_available(server: &str, tool: &str) -> String {
     format!("The MCP tool \"{tool}\" of \"{server}\" is not available")
 }
 
-/// The JSON a tool result holds: its `structuredContent`, else its text content parsed.
-fn result_json(result: &Value) -> Result<Value, String> {
+/// The JSON a tool result holds: its `structuredContent`, else its text content
+/// parsed. `Err(None)` is a result with text that is not JSON.
+fn result_value(result: &Value) -> Result<Value, Option<String>> {
     if result.get("isError").and_then(Value::as_bool) == Some(true) {
         let text = text_content(result);
-        return Err(format!(
+        return Err(Some(format!(
             "The tool returned an error: {}",
             crate::support::js::slice16(&text, 0, 500)
-        ));
+        )));
     }
     if let Some(structured) = result.get("structuredContent").filter(|v| !v.is_null()) {
         return Ok(structured.clone());
     }
-    let text = text_content(result);
-    serde_json::from_str(&text).map_err(|_| {
-        "The tool's result is not JSON, so a jq expression cannot read it. Use a command check instead."
-            .to_string()
+    serde_json::from_str(&text_content(result)).map_err(|_| None)
+}
+
+/// [`result_value`] for a check, which a jq expression reads.
+fn result_json(result: &Value) -> Result<Value, String> {
+    result_value(result).map_err(|error| {
+        error.unwrap_or_else(|| {
+            "The tool's result is not JSON, so a jq expression cannot read it. Use a command check instead."
+                .to_string()
+        })
     })
+}
+
+/// [`result_value`] for a script, which reads text as well: the text of a result
+/// that is not JSON.
+pub fn result_or_text(result: &Value) -> Result<Value, String> {
+    match result_value(result) {
+        Ok(value) => Ok(value),
+        Err(Some(error)) => Err(error),
+        Err(None) => Ok(Value::String(text_content(result))),
+    }
 }
 
 fn text_content(result: &Value) -> String {
@@ -167,6 +184,36 @@ fn text_content(result: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// Call `found`, the tool `server` serves as `tool`, once, and answer its raw result.
+pub async fn call(
+    found: &Tool,
+    server: &str,
+    tool: &str,
+    arguments: Value,
+    abort: Option<CancellationToken>,
+) -> Result<Value, String> {
+    let execute = found
+        .execute
+        .clone()
+        .ok_or_else(|| not_available(server, tool))?;
+    let call = execute(
+        arguments,
+        ToolExecutionOptions {
+            tool_call_id: format!("runtime-call-{}", uuid::Uuid::new_v4()),
+            abort_signal: abort,
+            ..ToolExecutionOptions::default()
+        },
+    );
+    match tokio::time::timeout(CALL_TIMEOUT, call).await {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(err)) => Err(format!("The tool call failed: {err}")),
+        Err(_) => Err(format!(
+            "The tool did not answer within {} seconds",
+            CALL_TIMEOUT.as_secs()
+        )),
+    }
+}
+
 /// Call the tool once and run `jq` on its result.
 pub async fn run(
     server: &str,
@@ -181,28 +228,7 @@ pub async fn run(
     if let Some(refusal) = refusal(&found) {
         return Err(refusal);
     }
-    let execute = found
-        .execute
-        .clone()
-        .ok_or_else(|| not_available(server, tool))?;
-    let call = execute(
-        arguments.clone(),
-        ToolExecutionOptions {
-            tool_call_id: format!("event-check-{}", uuid::Uuid::new_v4()),
-            abort_signal: abort,
-            ..ToolExecutionOptions::default()
-        },
-    );
-    let result = match tokio::time::timeout(CALL_TIMEOUT, call).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(err)) => return Err(format!("The tool call failed: {err}")),
-        Err(_) => {
-            return Err(format!(
-                "The tool did not answer within {} seconds",
-                CALL_TIMEOUT.as_secs()
-            ));
-        }
-    };
+    let result = call(&found, server, tool, arguments.clone(), abort).await?;
     let json = result_json(&result)?;
     items_from_values(run_jq(jq, &json).await?)
 }

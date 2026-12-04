@@ -123,6 +123,7 @@ wasmtime = { version = "47", default-features = false, features = ["runtime", "s
 wasmtime-wasi = { version = "47", default-features = false, features = ["p2"] }
 # The version wasmtime itself uses, for reading an extension's details without running it.
 wasmparser = { version = "0.252", default-features = false, features = ["std", "component-model"] }
+rquickjs = { version = "0.15", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.29", features = ["signal", "process", "fs", "user"] }

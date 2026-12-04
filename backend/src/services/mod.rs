@@ -78,6 +78,7 @@ pub mod webhook_service;
 pub mod websocket_adapter_service;
 pub mod websocket_gateway_service;
 pub mod websocket_upgrades;
+pub mod workflow;
 pub mod worktree_service;
 // @generated-modules-end
 pub mod slack_socket_mode;

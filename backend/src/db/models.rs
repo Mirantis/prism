@@ -990,6 +990,9 @@ pub struct CronTask {
     pub failed_checks: i64,
     #[serde(with = "crate::support::serde_iso::option")]
     pub failing_since: Option<DateTime<Utc>>,
+    /// The steps a run goes through, as JSON (`Workflow`); `None` runs one agent
+    /// step on `instruction`.
+    pub workflow: Option<String>,
 }
 
 /// One `CronTask` row to insert. [`Self::new`] takes the fields the schema requires
@@ -1021,6 +1024,7 @@ pub struct NewCronTask {
     pub last_check_at: Option<DateTime<Utc>>,
     pub failed_checks: i64,
     pub failing_since: Option<DateTime<Utc>>,
+    pub workflow: Option<String>,
 }
 
 impl NewCronTask {
@@ -1057,6 +1061,7 @@ impl NewCronTask {
             last_check_at: None,
             failed_checks: 0,
             failing_since: None,
+            workflow: None,
         }
     }
 }
@@ -1090,6 +1095,7 @@ pub struct CronTaskChangeset {
     pub last_check_at: Option<Option<DateTime<Utc>>>,
     pub failed_checks: Option<i64>,
     pub failing_since: Option<Option<DateTime<Utc>>>,
+    pub workflow: Option<Option<String>>,
 }
 
 impl Default for CronTaskChangeset {
@@ -1118,6 +1124,7 @@ impl Default for CronTaskChangeset {
             last_check_at: None,
             failed_checks: None,
             failing_since: None,
+            workflow: None,
         }
     }
 }

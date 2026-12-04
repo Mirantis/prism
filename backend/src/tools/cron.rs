@@ -23,11 +23,12 @@ use crate::services::cron_scheduler_service::{
 use crate::services::delivery_target_service::{DELIVER_TARGETS, parse_comma_list};
 use crate::services::event_check::check_timing::next_wait_minutes;
 use crate::services::event_check::{CheckInput, CheckItem, EVENT_TRIGGER, EventCheck, seen_items};
+use crate::services::workflow::Workflow;
 use crate::support::iso;
 
-pub const SCHEDULE_TASK_DESCRIPTION: &str = "Schedule a task to run at a specific time or interval. When the user asks to be reminded or alerted, set it up at once; use it also to check again later on something that is not ready yet. Set continueInThread to resume in this conversation thread instead of reporting as a scheduled task — this is how you \"wait\" for something and pick the conversation back up here. To act when something new appears, such as a new pull request, issue or alert, give a check instead of a schedule: the runtime runs the check every few minutes without you, and runs the instruction only for new items.";
+pub const SCHEDULE_TASK_DESCRIPTION: &str = "Schedule a task to run at a specific time or interval. When the user asks to be reminded or alerted, set it up at once; use it also to check again later on something that is not ready yet. Set continueInThread to resume in this conversation thread instead of reporting as a scheduled task — this is how you \"wait\" for something and pick the conversation back up here. To act when something new appears, such as a new pull request, issue or alert, give a check instead of a schedule: the runtime runs the check every few minutes without you, and runs the instruction only for new items. When the user asks for it, or part of the work needs no judgement (fetch, filter, compare, post), give a workflow: code steps do that part with no model call, and agent steps run where judgement is needed.";
 pub const LIST_SCHEDULED_TASKS_DESCRIPTION: &str = "List all scheduled tasks.";
-pub const UPDATE_SCHEDULED_TASK_DESCRIPTION: &str = "Change the name, schedule, check, instruction or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value.";
+pub const UPDATE_SCHEDULED_TASK_DESCRIPTION: &str = "Change the name, schedule, check, instruction, workflow or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value.";
 pub const DELETE_SCHEDULED_TASK_DESCRIPTION: &str = "Delete a scheduled task.";
 
 const DELIVER_TO_DESCRIPTION: &str = "Where the result goes: \"all\" (every connected channel), \"chat\" (web chat only), a channel name (its direct conversation, else its main channel), or \"none\" (run without posting). Default \"all\". A task that continues in the thread replies there.";
@@ -36,6 +37,8 @@ const CHANNEL_IDS_DESCRIPTION: &str =
 const SCHEDULE_DESCRIPTION: &str =
     "When to run: \"in 30 seconds\", \"in 2 minutes\", \"every hour\", \"at 3pm\", cron expression";
 const CHECK_DESCRIPTION: &str = "Instead of a schedule: how to list the current items, each a JSON object with an \"id\". Give command, or mcpTool with jq. The check runs once now and what it finds counts as seen; the task then runs for each item with a new id.";
+const WORKFLOW_DESCRIPTION: &str = "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile.";
+const CODE_DESCRIPTION: &str = "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; log(...values). No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none.";
 const CHECK_INTERVAL_DESCRIPTION: &str = "With a check: check at this fixed interval, at least 5 minutes. By default the first check is after 5 minutes, and the wait doubles each time nothing is new, up to an hour.";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -62,6 +65,9 @@ pub struct ScheduleTaskInput {
     pub check: Option<CheckInput>,
     #[serde(default)]
     pub check_interval_minutes: Option<i64>,
+    /// The steps each run goes through (`Workflow`).
+    #[serde(default)]
+    pub workflow: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -84,6 +90,8 @@ pub struct UpdateScheduledTaskInput {
     /// 0 goes back to the default wait.
     #[serde(default)]
     pub check_interval_minutes: Option<i64>,
+    #[serde(default)]
+    pub workflow: Option<Value>,
     #[serde(default)]
     pub active: Option<bool>,
 }
@@ -139,6 +147,62 @@ fn check_param() -> Value {
     })
 }
 
+fn workflow_param() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "start": {
+                "type": "string",
+                "description": "The id of the first step"
+            },
+            "steps": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {
+                            "type": "string",
+                            "description": "Letters, digits, _ and -"
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "A short label the user sees"
+                        },
+                        "kind": {
+                            "type": "string",
+                            "enum": ["code", "agent"]
+                        },
+                        "code": {
+                            "type": "string",
+                            "description": CODE_DESCRIPTION
+                        },
+                        "prompt": {
+                            "type": "string",
+                            "description": "An agent step's instruction. Its turn sees the run's state as data."
+                        },
+                        "outputSchema": {
+                            "type": "object",
+                            "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read"
+                        },
+                        "next": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "The ids of the steps this one may go to; none ends the run. An agent step has one at most; a code step chooses one at run time."
+                        }
+                    },
+                    "required": ["id", "name", "kind"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["start", "steps"],
+        "additionalProperties": false,
+        "description": WORKFLOW_DESCRIPTION
+    })
+}
+
 fn check_interval_param(description: &str) -> Value {
     json!({
         "type": "integer",
@@ -170,7 +234,8 @@ pub fn schedule_task_input_schema() -> Value {
             "deliverTo": deliver_to_param(),
             "channelIds": channel_ids_param(),
             "check": check_param(),
-            "checkIntervalMinutes": check_interval_param(CHECK_INTERVAL_DESCRIPTION)
+            "checkIntervalMinutes": check_interval_param(CHECK_INTERVAL_DESCRIPTION),
+            "workflow": workflow_param()
         },
         "required": ["name", "instruction"],
         "additionalProperties": false
@@ -211,6 +276,7 @@ pub fn update_scheduled_task_input_schema() -> Value {
             "channelIds": channel_ids_param(),
             "check": check_param(),
             "checkIntervalMinutes": check_interval_param("New fixed interval between checks, at least 5 minutes; 0 goes back to the default wait"),
+            "workflow": workflow_param(),
             "active": {
                 "description": "false pauses the task, true resumes it",
                 "type": "boolean"
@@ -325,6 +391,7 @@ async fn run_schedule_task(ctx: CronToolContext, input: Value) -> anyhow::Result
         channel_ids,
         check,
         check_interval_minutes,
+        workflow,
     } = serde_json::from_value(input)?;
 
     // Thread continuation is only meaningful for a one-off "wait then resume"
@@ -373,6 +440,18 @@ async fn run_schedule_task(ctx: CronToolContext, input: Value) -> anyhow::Result
                 Err(reason) => return refusal(format!("The check failed: {reason}")),
             }
         }
+    };
+    let workflow = match workflow {
+        Some(_) if bind_to_thread => {
+            return refusal(
+                "A task that continues this conversation runs one agent turn, so it takes no workflow.",
+            );
+        }
+        Some(workflow) => match Workflow::from_input(workflow) {
+            Ok(workflow) => Some(workflow),
+            Err(error) => return refusal(error),
+        },
+        None => None,
     };
     if bind_to_thread && ctx.thread_id.is_none() {
         return Ok(json!({
@@ -426,6 +505,7 @@ async fn run_schedule_task(ctx: CronToolContext, input: Value) -> anyhow::Result
     }
     row.deliver_to = delivery.deliver_to;
     row.channel_ids = delivery.channel_ids;
+    row.workflow = workflow.as_ref().map(Workflow::stored);
     // The task's runs search no further than this run may: an unbound task has no
     // thread or origin of its own to scope it by.
     row.search_scope = ctx.search_scope.stored();
@@ -521,6 +601,9 @@ async fn run_list_scheduled_tasks(ctx: CronToolContext) -> anyhow::Result<Value>
                 listed["lastCheckAt"] = json!(t.last_check_at.as_ref().map(iso));
                 listed["failedChecks"] = json!(t.failed_checks);
             }
+            if let Some(workflow) = Workflow::from_stored(t.workflow.as_deref()) {
+                listed["workflow"] = json!(workflow);
+            }
             listed
         })
         .collect();
@@ -537,8 +620,14 @@ async fn run_update_scheduled_task(ctx: CronToolContext, input: Value) -> anyhow
         channel_ids,
         check,
         check_interval_minutes,
+        workflow,
         active,
     } = serde_json::from_value(input)?;
+    let workflow = match workflow.map(Workflow::from_input) {
+        Some(Ok(workflow)) => Some(workflow),
+        Some(Err(error)) => return refusal(error),
+        None => None,
+    };
     let event_check = match check {
         Some(check) => match EventCheck::from_input(check).await {
             Ok(check) => Some(check),
@@ -559,6 +648,7 @@ async fn run_update_scheduled_task(ctx: CronToolContext, input: Value) -> anyhow
                 event_check,
                 check_interval_minutes: check_interval_minutes
                     .map(|minutes| (minutes != 0).then_some(minutes)),
+                workflow,
             },
             UpdateTaskOptions {
                 owner: Some(TaskOwner {

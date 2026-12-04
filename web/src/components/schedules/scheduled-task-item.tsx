@@ -1,4 +1,4 @@
-import { Clock, Pause, Pencil, Play, Trash2, Zap } from 'lucide-react';
+import { Clock, Pause, Pencil, Play, Trash2, Workflow, Zap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { IconTile } from '@/components/shared/icon-tile';
 import { describeSchedule } from '@/lib/cron-presets';
@@ -16,12 +16,14 @@ function checkSummary(check: EventCheck): string {
 /** One scheduled task: what it does, when or on what it runs, and whether it is running at all. */
 export function ScheduledTaskItem({
   task,
+  onViewWorkflow,
   onEdit,
   onDelete,
   onToggleActive,
   isToggling = false,
 }: {
   task: CronTask;
+  onViewWorkflow: () => void;
   onEdit: () => void;
   onDelete: () => void;
   onToggleActive: () => void;
@@ -113,6 +115,16 @@ export function ScheduledTaskItem({
           onClick={onToggleActive}
         >
           {task.isActive ? <Pause className="size-4" /> : <Play className="size-4" />}
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          title="View workflow"
+          aria-label="View workflow"
+          className="text-muted-foreground"
+          onClick={onViewWorkflow}
+        >
+          <Workflow className="size-4" />
         </Button>
         <Button
           variant="ghost"

@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     Column, ListPanel, Load, PanelAction, PanelMsg, error_text, format_local_time, load_error_view,
-    loading_view, spawn_request,
+    loading_view, spawn_request, workflow_view::WorkflowView,
 };
 use crate::api::CronTask;
 use crate::event::Ctx;
@@ -57,6 +57,8 @@ pub struct SchedulesPanel {
     fields: [TextInput; 3],
     focused: usize,
     submitting: bool,
+    /// The workflow of the selected task, while it is open.
+    workflow: Option<WorkflowView>,
 }
 
 fn next_run(iso: Option<&str>) -> String {
@@ -81,6 +83,7 @@ impl SchedulesPanel {
             fields: Default::default(),
             focused: 0,
             submitting: false,
+            workflow: None,
         };
         panel.reload(ctx);
         panel
@@ -286,6 +289,12 @@ impl SchedulesPanel {
         if self.load == Load::Loading {
             return PanelAction::None;
         }
+        if let Some(view) = &mut self.workflow {
+            if view.handle_key(ev) == PanelAction::Close {
+                self.workflow = None;
+            }
+            return PanelAction::None;
+        }
         match self.mode {
             Mode::List => {
                 if k.escape {
@@ -307,6 +316,8 @@ impl SchedulesPanel {
                     self.toggle_active(ctx);
                 } else if ev.input == "d" && !self.tasks.is_empty() {
                     self.mode = Mode::ConfirmDelete;
+                } else if ev.input == "w" {
+                    self.workflow = self.tasks.get(self.selected).map(WorkflowView::open);
                 }
             }
             Mode::Form => {
@@ -341,6 +352,9 @@ impl SchedulesPanel {
         }
         if self.load == Load::Error {
             return load_error_view(self.error.as_deref(), "Failed to load schedules");
+        }
+        if let Some(view) = &self.workflow {
+            return view.view();
         }
         match self.mode {
             Mode::Form => self.form_view(input_active, frame),
@@ -488,7 +502,7 @@ impl SchedulesPanel {
             selected: self.selected,
             empty: "No scheduled tasks. Press n to create one.",
             error: self.error.as_deref(),
-            hint: "↑↓ select · n new · e edit · p pause/resume · d delete · esc close",
+            hint: "↑↓ select · n new · e edit · w workflow · p pause/resume · d delete · esc close",
         }
         .view()
     }
