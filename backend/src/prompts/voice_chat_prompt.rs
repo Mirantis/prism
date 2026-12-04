@@ -7,7 +7,7 @@
 //! given. The rules a meeting shares live in `voice_delivery_prompt`.
 
 use crate::prompts::voice_delivery_prompt::{
-    NOT_FOR_YOU, ResponseMode, listening_note, speaking_section, tool_use_section,
+    NOT_FOR_YOU, OWN_TURNS, ResponseMode, listening_note, speaking_section, tool_use_section,
 };
 
 /// The size of the picture `computer_screen` gives.
@@ -33,6 +33,8 @@ pub struct VoiceChatInstructionsInput {
     /// it (`Addressed`). The gate does the filtering; this only tells the model what
     /// to expect of its own silence.
     pub response_mode: ResponseMode,
+    /// The model hears everything and takes its own turns.
+    pub model_takes_turns: bool,
     /// The computer the agent is working on, when the session opened one.
     pub computer: Option<VoiceComputer>,
     /// Whether this client can share its own screen with the agent.
@@ -43,15 +45,17 @@ pub struct VoiceChatInstructionsInput {
     pub summary: bool,
 }
 
-fn listening(mode: ResponseMode) -> String {
+fn listening(mode: ResponseMode, model_takes_turns: bool) -> String {
     if mode == ResponseMode::Open {
         return "There is one person on the other end, and everything you hear is said to you."
             .to_string();
     }
-    format!(
-        "Several people are around this microphone. {NOT_FOR_YOU} {}",
+    let note = if model_takes_turns {
+        OWN_TURNS.to_string()
+    } else {
         listening_note(ResponseMode::Addressed)
-    )
+    };
+    format!("Several people are around this microphone. {NOT_FOR_YOU} {note}")
 }
 
 /// The user's shared screen, where the client can share one.
@@ -109,7 +113,7 @@ pub fn get_voice_chat_instructions(input: &VoiceChatInstructionsInput) -> String
     let speaking = speaking_section(
         "When the answer is a command, a path or a long list, say what it does and offer to give the exact text in a chat session.",
     );
-    let listening = listening(input.response_mode);
+    let listening = listening(input.response_mode, input.model_takes_turns);
     let tool_use = tool_use_section("");
     let continues = if input.conversation {
         CONTINUES_CONVERSATION
@@ -164,6 +168,24 @@ If nothing of substance was said, answer exactly NOTHING."#;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn promises_no_gate_in_a_room_when_the_model_takes_its_own_turns() {
+        let input = |model_takes_turns| VoiceChatInstructionsInput {
+            agent_name: "Prism".into(),
+            response_mode: ResponseMode::Addressed,
+            model_takes_turns,
+            computer: None,
+            user_screen: false,
+            conversation: false,
+            summary: false,
+        };
+        let gated = listening_note(ResponseMode::Addressed);
+        assert!(get_voice_chat_instructions(&input(false)).contains(&gated));
+        let own = get_voice_chat_instructions(&input(true));
+        assert!(own.contains(OWN_TURNS));
+        assert!(!own.contains(&gated));
+    }
 
     #[test]
     fn names_the_no_summary_answer_in_the_summary_request() {

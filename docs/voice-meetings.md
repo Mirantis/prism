@@ -183,9 +183,10 @@ a meeting returns an error rather than dropping the first.
 
 ## In the call
 
-With the default provider, `openai-live`, the GPT-Live model hears the room and decides
-for itself when to speak and when to yield the floor. The rest of this section describes
-`REALTIME_PROVIDER=openai-realtime`.
+With the default provider, `openai-live`, the GPT-Live model hears the whole room and
+decides for itself when to speak and when to yield the floor. In a call with several
+people it can speak without being named, and the join tool's response mode has no
+effect. The rest of this section describes `REALTIME_PROVIDER=openai-realtime`.
 
 **It reads the room before it speaks.** The audio it hears is the whole room, and the
 words alone never say who they were aimed at — it is one mixed channel with no speaker
@@ -368,9 +369,9 @@ not just for the duration of the call.
 Instructions are a strong default, not enforcement. So treat a meeting link as
 handing over the agent's own authority — over itself included: **share it only with
 people you'd trust with the agent's shell and its configuration.** Note that waiting
-to be addressed narrows what it *responds* to, not what it can be asked to do —
-anyone who says its name has its full toolset. For a real restriction, start the
-agent with a narrower tool surface.
+to be addressed, with `openai-realtime`, narrows what it *responds* to, not what it
+can be asked to do — anyone who says its name has its full toolset. For a real
+restriction, start the agent with a narrower tool surface.
 
 It also leaves on request — "you can drop off now" works, and it hangs up.
 
@@ -537,8 +538,9 @@ read things that can break on their own — a Google UI change, a quirk in the c
 audio — and treating either as proof would turn a cosmetic change into an agent that
 refuses every meeting.
 
-While it cannot confirm it is audible, the agent answers only when somebody says its
-name, even in a one-to-one call where it would normally answer everything. Answering
+With `openai-realtime`, while it cannot confirm it is audible, the agent answers only
+when somebody says its name, even in a one-to-one call where it would normally answer
+everything. Answering
 every sentence into a void costs exactly what answering it aloud costs.
 
 **You can ask it to mute.** It mutes, and it stays muted until you ask it to turn the
@@ -609,8 +611,8 @@ registered when the toolchain and the key are both present — check the startup
 for `Voice meetings available` or `Voice meetings unavailable`, and confirm
 a Realtime credential is configured and you're running the container image.
 
-**It isn't answering to its name.** In a call with more than one other person the
-agent answers only when it is spoken to. Each decision is logged — look for
+**It isn't answering to its name.** With `openai-realtime`, in a call with more than
+one other person the agent answers only when it is spoken to. Each decision is logged — look for
 `[Meeting:Gate]`. The line says what was decided, for which utterance, and how long
 it took; by default it does not say what was decided *on*, which is enough to
 separate three different problems and not enough to say why. A decision that says
