@@ -33,7 +33,7 @@ use crate::{log_error, log_info};
 /// under `/agents`.
 pub fn create_webhook_app() -> Router {
     with_json_body(
-        finish(crate::routes::webhook::router()),
+        finish(crate::routes::webhook::router().merge(crate::routes::extension_triggers::router())),
         JsonOptions::limit(WEBHOOK_BODY_LIMIT_BYTES).keeping_raw_body(),
     )
 }

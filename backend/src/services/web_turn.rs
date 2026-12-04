@@ -14,9 +14,7 @@ use crate::services::conversation_engine_service::{
     CONVERSATION_ENGINE_SERVICE, ChannelLabelFor, ChatInput, ChatMetadata,
 };
 use crate::services::conversation_service::CONVERSATION_SERVICE;
-use crate::services::task_notification_service::{
-    TASK_NOTIFICATION_SERVICE, TaskNotificationTarget,
-};
+use crate::services::extensions::conversation_host::{deliver_report, web_conversation};
 use crate::services::web_chat_label::web_chat_label;
 
 /// The owner's thread a turn runs in: `requested` when the owner owns it, else the
@@ -40,22 +38,9 @@ pub async fn resolve_web_thread(
 /// Answers `notification`, the request an extension command returned, as the
 /// runtime's report in the owner's thread: it authorizes nothing the owner did not.
 /// Returns once it is stored; the turn runs on.
-pub async fn start_extension_turn(
-    agent_id: String,
-    thread_id: String,
-    notification: &str,
-) -> anyhow::Result<()> {
-    let target = TaskNotificationTarget {
-        thread_id,
-        agent_id,
-        user_id: CONFIG.owner_user_id(),
-        origin_channel: Some(ChannelName::Websocket.as_str().to_string()),
-        origin_channel_id: None,
-    };
+pub async fn start_extension_turn(thread_id: &str, notification: &str) -> anyhow::Result<()> {
     let id = format!("extension-command-{}", uuid::Uuid::new_v4());
-    TASK_NOTIFICATION_SERVICE
-        .deliver(&target, &id, notification)
-        .await
+    deliver_report(&web_conversation(thread_id), &id, notification).await
 }
 
 /// Starts the turn and returns at once; an engine error becomes a friendly step.

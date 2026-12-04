@@ -47,8 +47,11 @@ to clear.
   interface `extensions/wit/extension.wit`) adds an LLM, embedding or realtime
   provider behind the seams above, and slash commands to both clients. A provider
   setting of `extension:<name>` selects an extension's provider
-  (`lib/provider_selection.rs`). An extension runs only in `prism-server`, one
-  sandboxed instance per call.
+  (`lib/provider_selection.rs`). Its tools merge in `collect_tools` beside the plugin
+  MCP tools, its tool policies and result filters wrap every tool in `invoke.rs`
+  (`services/extensions/tool_hooks.rs`), and its trigger events reach the agent as a
+  task notification. An extension runs only in `prism-server`, one sandboxed
+  instance per call.
 - **Channels stay generic.** A delivery surface is a `ChannelAdapter`
   (`services/channel_adapter_interface.rs`) registered with
   `message_delivery_service`. Behavior that every channel needs belongs in a

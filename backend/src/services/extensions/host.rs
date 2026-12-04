@@ -1,5 +1,6 @@
 //! The `prism:extension` world as wasmtime bindings, and the host side of every
-//! import: the log, the key-value store, outbound HTTP and WebSocket connections.
+//! import: the log, the key-value store, outbound HTTP and WebSocket connections,
+//! the agent's model and the conversation of the call.
 //! WASI gives an extension its declared environment variables, clocks and random
 //! numbers, and nothing that reaches files, processes or sockets.
 
@@ -12,8 +13,9 @@ use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use super::http_host::{self, HostAllowlist, HttpResponse, OutboundRequest};
-use super::kv_store;
 use super::websocket_host::{self, WsConnection, WsMessage};
+use super::{conversation_host, kv_store, model_host};
+use crate::services::task_notification_service::TaskNotificationTarget;
 use crate::{log_debug, log_error, log_info, log_warn};
 
 wasmtime::component::bindgen!({
@@ -27,8 +29,11 @@ wasmtime::component::bindgen!({
     },
 });
 
-pub use exports::prism::extension::{commands, embeddings, llm, realtime};
+pub use exports::prism::extension::{
+    commands, embeddings, llm, realtime, tool_policy, tools, triggers,
+};
 pub use prism::extension::types::{Error as ExtensionError, ErrorCode};
+pub use prism::extension::{conversation, model};
 
 /// A provider call's error as the model-call layer reads it. `rate-limited` and
 /// `unavailable` become a retryable `ApiCallError`, so the call backs off and retries
@@ -74,11 +79,16 @@ pub struct CallScope {
     pub allowlist: Arc<HostAllowlist>,
     /// The declared environment variables that are set.
     pub env: Arc<Vec<(String, String)>>,
+    /// The details declare access to the agent's model.
+    pub model: bool,
 }
 
 /// The data of one store: one instance of one extension.
 pub struct HostState {
     scope: CallScope,
+    /// The conversation Prism handed the extension in this call, the only one
+    /// `conversation` may reach.
+    conversation: Option<TaskNotificationTarget>,
     wasi: WasiCtx,
     table: ResourceTable,
     limits: TotalMemoryLimiter,
@@ -143,6 +153,7 @@ impl HostState {
         builder.stderr(stderr.clone());
         Self {
             scope,
+            conversation: None,
             wasi: builder.build(),
             table: ResourceTable::new(),
             limits: TotalMemoryLimiter::default(),
@@ -152,6 +163,25 @@ impl HostState {
 
     pub fn limits(&mut self) -> &mut TotalMemoryLimiter {
         &mut self.limits
+    }
+
+    /// Hands the instance the conversation of the call it is about to run.
+    pub fn set_conversation(&mut self, target: TaskNotificationTarget) {
+        self.conversation = Some(target);
+    }
+
+    /// The call's conversation, when `conversation_id` names it.
+    fn own_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> Result<TaskNotificationTarget, ExtensionError> {
+        self.conversation
+            .clone()
+            .filter(|target| target.thread_id == conversation_id)
+            .ok_or_else(|| ExtensionError {
+                code: ErrorCode::InvalidInput,
+                message: "the conversation is not the one this call runs in".into(),
+            })
     }
 
     /// What the instance wrote to standard error, such as a panic message.
@@ -172,6 +202,43 @@ impl WasiView for HostState {
 }
 
 impl prism::extension::types::Host for HostState {}
+
+impl model::Host for HostState {
+    async fn complete(&mut self, request: model::Request) -> Result<String, ExtensionError> {
+        if !self.scope.model {
+            return Err(ExtensionError {
+                code: ErrorCode::Unauthorized,
+                message: "the extension's details do not declare model access".into(),
+            });
+        }
+        model_host::complete(&self.scope.extension_id, request)
+            .await
+            .map_err(|err| ExtensionError {
+                code: ErrorCode::Unavailable,
+                message: format!("{err:#}"),
+            })
+    }
+}
+
+impl conversation::Host for HostState {
+    async fn notify(
+        &mut self,
+        conversation_id: String,
+        text: String,
+    ) -> Result<(), ExtensionError> {
+        let target = self.own_conversation(&conversation_id)?;
+        conversation_host::notify(&target, &self.scope.extension_id, &text).await
+    }
+
+    async fn show_ui(
+        &mut self,
+        conversation_id: String,
+        spec: String,
+    ) -> Result<(), ExtensionError> {
+        let target = self.own_conversation(&conversation_id)?;
+        conversation_host::show_ui(&target, &spec).await
+    }
+}
 
 impl prism::extension::log::Host for HostState {
     async fn write(&mut self, level: prism::extension::log::Level, message: String) {

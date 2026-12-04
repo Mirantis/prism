@@ -124,9 +124,9 @@ async fn run(action: Action, api: &ApiClient) -> Result<String, Failure> {
     }
 }
 
-/// Whether the owner approves the hosts and environment variables `seen`
-/// declares: an extension that declares none needs no approval, `--yes` approves
-/// them, and otherwise `ask` shows them and asks. `ask` answers no when there is
+/// Whether the owner approves the access `seen` declares: an extension that
+/// declares none needs no approval, `--yes` approves it, and otherwise `ask`
+/// shows it and asks. `ask` answers no when there is
 /// no terminal to ask on, and the refusal then names `--yes`.
 fn approve_access(
     seen: &ExtensionSummary,
@@ -147,7 +147,7 @@ fn approve_access(
     ))
 }
 
-/// The hosts and environment variables `e` may use, indented to sit under its line.
+/// The access `e` declares, indented to sit under its line.
 fn access_lines(e: &ExtensionSummary) -> Vec<String> {
     e.access_lines().iter().map(|l| format!("  {l}")).collect()
 }
@@ -169,8 +169,8 @@ pub fn enabled_outcome(enabled: &ExtensionSummary, seen: &ExtensionSummary) -> S
     lines.join("\n")
 }
 
-/// The extensions as aligned columns, with the hosts and environment variables
-/// each may use and each failure's reason on the lines under it.
+/// The extensions as aligned columns, with the access each declares and each
+/// failure's reason on the lines under it.
 pub fn format_list(extensions: &[ExtensionSummary]) -> String {
     if extensions.is_empty() {
         return "No extensions installed.".into();
@@ -249,6 +249,12 @@ mod tests {
             llm_providers: Vec::new(),
             embedding_providers: Vec::new(),
             realtime_providers: Vec::new(),
+            tools: Vec::new(),
+            triggers: Vec::new(),
+            model: false,
+            tool_policy: false,
+            result_filter: false,
+            prompt: None,
         }
     }
 

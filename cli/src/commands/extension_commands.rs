@@ -2,7 +2,7 @@
 //! run on the runtime.
 
 use super::{Group, SlashCommand, filter_by_prefix, find_exact};
-use crate::api::{ApiClient, CommandRun, ExtensionCommand};
+use crate::api::{ApiClient, ApiResult, CommandRun, ExtensionCommand};
 use crate::ui::command_popup::PopupItem;
 
 impl From<&SlashCommand> for PopupItem {
@@ -79,15 +79,21 @@ pub fn resolve_slash<'a>(
     }
 }
 
-/// Run an extension command and return the line the chat shows: the reply, an
-/// error, or nothing for a turn, which streams over the chat socket.
+/// Run an extension command and return the line the chat shows.
 pub async fn run_extension(
     api: &ApiClient,
     name: &str,
     arguments: &str,
     thread_id: Option<&str>,
 ) -> String {
-    match api.run_extension_command(name, arguments, thread_id).await {
+    shown_line(api.run_extension_command(name, arguments, thread_id).await)
+}
+
+/// The reply or the error. Nothing for a turn, which streams over the chat socket,
+/// and nothing for a blank reply, which a command gives after it posted a UI itself.
+fn shown_line(run: ApiResult<CommandRun>) -> String {
+    match run {
+        Ok(CommandRun::Reply(text)) if text.trim().is_empty() => String::new(),
         Ok(CommandRun::Reply(text)) => text,
         Ok(CommandRun::Prompt) => String::new(),
         Err(e) => e.detail_or_message(),
@@ -155,6 +161,15 @@ mod tests {
             resolve_slash("/tmp/notes", &discovered, true),
             SlashTarget::Chat
         );
+    }
+
+    #[test]
+    fn shows_a_reply_and_nothing_for_a_blank_one_or_a_turn() {
+        let reply = |text: &str| shown_line(Ok(CommandRun::Reply(text.into())));
+        assert_eq!(reply("Hello, Ada!"), "Hello, Ada!");
+        assert_eq!(reply(""), "");
+        assert_eq!(reply(" \n\t"), "");
+        assert_eq!(shown_line(Ok(CommandRun::Prompt)), "");
     }
 
     #[test]

@@ -349,6 +349,13 @@ describe('extension commands', () => {
     expect(out).toBe('Hello, Ada!');
   });
 
+  it('shows nothing for a blank reply, which a command gives after it posted to the conversation', async () => {
+    for (const text of ['', '  \n ']) {
+      mockRunExtensionCommand.mockResolvedValueOnce({ kind: 'reply', text });
+      expect(await extensionCmd('/hello').run({ args: [], rawArgs: '', threadId: 't1' })).toBe('');
+    }
+  });
+
   it('shows nothing for a prompt, whose turn streams over the socket', async () => {
     mockRunExtensionCommand.mockResolvedValueOnce({ kind: 'prompt', threadId: 't1' });
     const out = await extensionCmd('/hello').run({ args: [], rawArgs: '', threadId: 't1' });

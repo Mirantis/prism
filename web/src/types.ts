@@ -482,7 +482,7 @@ export interface ExtensionSummary {
   hosts: string[];
   /** The environment variables it reads, and whether each one is set. */
   env: { name: string; set: boolean }[];
-  /** A fingerprint of the hosts and env it declares, which an enable sends back. */
+  /** A fingerprint of the access it declares, which an enable sends back. */
   access: string;
   enabled: boolean;
   /** Loaded from the development directory: removed by deleting its file. */
@@ -495,6 +495,18 @@ export interface ExtensionSummary {
   embeddingProviders: ExtensionProvider[];
   /** Voice providers, selected by REALTIME_PROVIDER. */
   realtimeProviders: ExtensionProvider[];
+  /** Tools the agent can call. */
+  tools: { name: string; description: string }[];
+  /** A polled trigger has `intervalSeconds`; a webhook trigger has `webhookPath`, a path on the webhook port. */
+  triggers: { name: string; description: string; intervalSeconds: number | null; webhookPath: string | null }[];
+  /** Calls the agent's model. */
+  model: boolean;
+  /** Sees every tool call and may refuse it. */
+  toolPolicy: boolean;
+  /** Sees every tool result and may replace its text. */
+  resultFilter: boolean;
+  /** A section it adds to the agent's system prompt. */
+  prompt: string | null;
   /** Null for a development extension. */
   installedAt: string | null;
 }

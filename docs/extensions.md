@@ -31,9 +31,24 @@ before it enables; with no terminal to ask on, it enables only with `--yes`.
 
 ## Use what an extension provides
 
+- **Tools** are functions the agent calls while it works, like its own tools.
+  The tool risk gate checks each call.
 - **Commands** appear in the command list of the web UI and the terminal UI
-  next to the built-in commands. A command either answers you directly or
-  sends a message to the agent in the current conversation.
+  next to the built-in commands. A command answers you directly, sends a
+  message to the agent in the current conversation, or shows a UI there.
+- **A tool policy** sees every tool call the agent makes and can refuse one,
+  for example a command your team does not allow. It cannot allow a call that
+  Prism refuses.
+- **A result filter** sees every tool result before it is stored and can change
+  its text, for example to remove secrets.
+- **Triggers** tell the agent about outside events, such as a new item in a
+  feed. A trigger checks its source on a schedule, or receives a webhook at the
+  URL the extension list shows, on the webhook port (turn on **Webhook
+  receiver** on the [Webhooks](webhooks.md) page). The agent gets the new events
+  as a message in your latest conversation.
+- **Model access** lets an extension use the agent's model, which is billed as
+  the agent's use.
+- **A prompt section** is text the extension adds to the agent's instructions.
 - **An LLM provider** is used when `LLM_PROVIDER` names it after `extension:`,
   for example `LLM_PROVIDER=extension:openai-compatible`. The provider decides
   its default chat and classification models; set the agent's model on the
@@ -92,7 +107,9 @@ cargo build --release --target wasm32-wasip2
 ```
 
 The file is `target/wasm32-wasip2/release/<crate name>.wasm`, with each `-` in
-the crate name written as `_`. An extension that
+the crate name written as `_`. The `toolkit` example shows tools, a tool policy,
+a result filter, model access and a prompt section, and `feed-trigger` shows
+both kinds of trigger. An extension that
 calls a service lists its hosts and variables in the macro, for example
 `hosts = ["api.example.com"], env = ["EXAMPLE_API_KEY"]`. A host listed by
 name must resolve to public internet addresses. `$NAME` in `hosts` allows the

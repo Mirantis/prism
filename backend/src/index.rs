@@ -665,6 +665,9 @@ async fn initialize() -> anyhow::Result<()> {
     // Resume any goal that was still active when the process last stopped.
     GOAL_SERVICE.restore_active_goals(&agent.id).await?;
 
+    // Poll the extensions' triggers on the schedule the last process kept.
+    crate::services::extensions::trigger_service::start();
+
     // Re-arm the idle compactions the restart dropped; best effort, a failure only
     // leaves a conversation to its next turn.
     tokio::spawn(async {

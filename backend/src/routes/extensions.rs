@@ -140,7 +140,7 @@ async fn run_command(Path(name): Path<String>, body: JsonBody) -> Response {
     {
         Ok(CommandRun::Reply(text)) => json(200, RunResponse::Reply { text }),
         Ok(CommandRun::Prompt(notification)) => {
-            match start_extension_turn(agent_id, thread_id.clone(), &notification).await {
+            match start_extension_turn(&thread_id, &notification).await {
                 Ok(()) => json(202, RunResponse::Prompt { thread_id }),
                 Err(err) => error_json(500, format!("{err:#}")),
             }

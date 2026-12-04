@@ -1,6 +1,6 @@
 [package]
 name = "prism-extension"
-description = "Build Prism Extensions: slash commands, LLM providers and embedding providers as WebAssembly components."
+description = "Build Prism Extensions as WebAssembly components: slash commands, tools, triggers, tool policies and model providers."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
