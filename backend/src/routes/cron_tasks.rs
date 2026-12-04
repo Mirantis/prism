@@ -29,6 +29,7 @@ use crate::services::cron_scheduler_service::{
     to_backend_cron_task,
 };
 use crate::services::delivery_target_service::parse_comma_list;
+use crate::services::workflow::Workflow;
 use crate::support::http::{JsonBody, error_json, json};
 
 pub fn router() -> Router {
@@ -180,6 +181,9 @@ pub struct ListedCronTask {
     pub failed_checks: i64,
     /// Whether the stored schedule is a valid cron expression.
     pub recurring: bool,
+    /// The steps a run goes through: the stored workflow, else one agent step on
+    /// the instruction.
+    pub workflow: Workflow,
 }
 
 /// A task as the list shows it.
@@ -215,6 +219,7 @@ pub fn to_listed_task(task: &CronTask) -> ListedCronTask {
         last_check_at: task.last_check_at,
         failed_checks: task.failed_checks,
         recurring,
+        workflow: Workflow::of_task(task.workflow.as_deref(), &task.instruction),
     }
 }
 

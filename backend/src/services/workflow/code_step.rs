@@ -1,0 +1,393 @@
+//! A code step: JavaScript that QuickJS runs inside the runtime, with no module
+//! loader, file system or network of its own. The script reaches the outside only
+//! through the functions a [`StepHost`] gives it: the agent's MCP tools, shell
+//! commands and posts. A host call blocks the script's thread on the async runtime, so the
+//! script reads as `await tools.x.y()` and the calls run one at a time.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use futures::future::BoxFuture;
+use rquickjs::{Context, Ctx, Function, Object, Promise, Runtime};
+use serde_json::{Value, json};
+use tokio::runtime::Handle;
+use tokio_util::sync::CancellationToken;
+
+use crate::support::js;
+
+/// How long a code step may run, its host calls included.
+pub const TIME_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// The memory the script's heap may use.
+pub const MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+const STACK_LIMIT_BYTES: usize = 1024 * 1024;
+const ERROR_CHARS: usize = 1000;
+
+/// The functions a code step calls out to. Each answers the JSON value the script
+/// receives, or the message of the error it throws.
+pub trait StepHost: Send + Sync {
+    /// Call the MCP tool the agent's tool list names `name`.
+    fn call_tool(&self, name: String, args: Value) -> BoxFuture<'_, Result<Value, String>>;
+    fn shell(&self, command: String, timeout: Duration) -> BoxFuture<'_, Result<Value, String>>;
+    fn post(&self, target: String, text: String) -> BoxFuture<'_, Result<Value, String>>;
+    fn log(&self, line: &str);
+}
+
+/// What the script returned: the step to go to (`None` when it named none) and
+/// its output.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodeResult {
+    pub next: Option<String>,
+    pub output: Value,
+}
+
+/// The globals a script sees. One line, so a line number in an error is the
+/// script's own line plus one.
+const PRELUDE: &str = r#"const state = JSON.parse(__prism.state); const __call = (name, ...args) => { const reply = JSON.parse(__prism[name](...args)); if ("error" in reply) throw new Error(reply.error); return reply.ok; }; const tools = new Proxy({}, { get: (_, name) => typeof name !== "string" || name === "then" ? undefined : (args) => __call("tool", name, JSON.stringify(args ?? {})) }); const shell = (command) => __call("shell", String(command)); const post = (target, text) => __call("post", String(target), String(text)); const log = (...values) => __prism.log(values.map((value) => typeof value === "string" ? value : JSON.stringify(value)).join(" "));"#;
+
+fn source(code: &str) -> String {
+    format!(
+        "{PRELUDE}\n(async () => {{ const result = await (async () => {{\n{code}\n}})(); return JSON.stringify(result === undefined ? null : result); }})()"
+    )
+}
+
+/// Why `code` is not a script a code step can run, if it is not.
+pub fn compile_error(code: &str) -> Option<String> {
+    let runtime = Runtime::new().ok()?;
+    let context = Context::full(&runtime).ok()?;
+    context.with(|ctx| {
+        match ctx.eval::<rquickjs::Value, _>(format!("(async function () {{\n{code}\n}})")) {
+            Ok(_) => None,
+            Err(err) => Some(exception_text(&ctx, err)),
+        }
+    })
+}
+
+/// Run `code` once with `state` as its `state` global. Fails with the reason, for
+/// the run's notice.
+pub async fn run(
+    code: &str,
+    state: &Value,
+    host: Arc<dyn StepHost>,
+    abort: CancellationToken,
+) -> Result<CodeResult, String> {
+    let handle = Handle::current();
+    let code = code.to_string();
+    let state = state.to_string();
+    tokio::task::spawn_blocking(move || run_blocking(&code, state, host, abort, handle))
+        .await
+        .map_err(|err| format!("The code step stopped: {err}"))?
+}
+
+fn run_blocking(
+    code: &str,
+    state: String,
+    host: Arc<dyn StepHost>,
+    abort: CancellationToken,
+    handle: Handle,
+) -> Result<CodeResult, String> {
+    let deadline = Instant::now() + TIME_LIMIT;
+    let runtime = Runtime::new().map_err(|err| err.to_string())?;
+    runtime.set_memory_limit(MEMORY_LIMIT_BYTES);
+    runtime.set_max_stack_size(STACK_LIMIT_BYTES);
+    let interrupted = Arc::new(AtomicBool::new(false));
+    {
+        let interrupted = interrupted.clone();
+        let abort = abort.clone();
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            let stop = abort.is_cancelled() || Instant::now() >= deadline;
+            if stop {
+                interrupted.store(true, Ordering::SeqCst);
+            }
+            stop
+        })));
+    }
+    let context = Context::full(&runtime).map_err(|err| err.to_string())?;
+    let calls = HostCalls {
+        host,
+        handle,
+        abort: abort.clone(),
+        deadline,
+    };
+    let result = context.with(|ctx| -> Result<String, String> {
+        install(&ctx, state, calls).map_err(|err| err.to_string())?;
+        let finished = ctx
+            .eval::<Promise, _>(source(code))
+            .and_then(|promise| promise.finish::<String>());
+        finished.map_err(|err| match err {
+            rquickjs::Error::WouldBlock => {
+                "The code awaited a promise that never settles".to_string()
+            }
+            err => exception_text(&ctx, err),
+        })
+    });
+    let text = match result {
+        Ok(text) => text,
+        Err(_) if abort.is_cancelled() => return Err("The code step was stopped".to_string()),
+        Err(_) if interrupted.load(Ordering::SeqCst) => {
+            return Err(format!(
+                "The code ran longer than {} minutes",
+                TIME_LIMIT.as_secs() / 60
+            ));
+        }
+        Err(error) if error.contains("out of memory") => {
+            return Err(format!(
+                "The code used more than {} MB of memory",
+                MEMORY_LIMIT_BYTES / 1024 / 1024
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    read_result(&text)
+}
+
+/// `{ next, output }` from the script's JSON result.
+fn read_result(text: &str) -> Result<CodeResult, String> {
+    let value: Value = serde_json::from_str(text).map_err(|err| err.to_string())?;
+    let Value::Object(mut fields) = value else {
+        return Err("The code must return an object: { next, output }".to_string());
+    };
+    let next = match fields.remove("next") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(next)) => Some(next),
+        Some(_) => return Err("The code returned a next that is not a string".to_string()),
+    };
+    let output = fields.remove("output").unwrap_or(Value::Null);
+    if let Some(extra) = fields.keys().next() {
+        return Err(format!(
+            "The code returned \"{extra}\"; return only {{ next, output }}"
+        ));
+    }
+    Ok(CodeResult { next, output })
+}
+
+/// The host calls as the script's thread makes them.
+#[derive(Clone)]
+struct HostCalls {
+    host: Arc<dyn StepHost>,
+    handle: Handle,
+    abort: CancellationToken,
+    deadline: Instant,
+}
+
+impl HostCalls {
+    /// Wait for `call` on the async runtime, within the step's time and its stop.
+    fn wait(&self, call: BoxFuture<'_, Result<Value, String>>) -> String {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        let abort = self.abort.clone();
+        let reply = self.handle.block_on(async move {
+            tokio::select! {
+                result = tokio::time::timeout(remaining, call) => {
+                    result.unwrap_or_else(|_| Err(format!(
+                        "The code ran longer than {} minutes",
+                        TIME_LIMIT.as_secs() / 60
+                    )))
+                }
+                _ = abort.cancelled() => Err("The code step was stopped".to_string()),
+            }
+        });
+        match reply {
+            Ok(value) => json!({ "ok": value }).to_string(),
+            Err(error) => json!({ "error": error }).to_string(),
+        }
+    }
+}
+
+fn install<'js>(ctx: &Ctx<'js>, state: String, calls: HostCalls) -> rquickjs::Result<()> {
+    let prism = Object::new(ctx.clone())?;
+    prism.set("state", state)?;
+    let tool_calls = calls.clone();
+    prism.set(
+        "tool",
+        Function::new(ctx.clone(), move |name: String, args: String| -> String {
+            let args = serde_json::from_str(&args).unwrap_or(Value::Null);
+            tool_calls.wait(tool_calls.host.call_tool(name, args))
+        })?,
+    )?;
+    let shell_calls = calls.clone();
+    prism.set(
+        "shell",
+        Function::new(ctx.clone(), move |command: String| -> String {
+            let remaining = shell_calls
+                .deadline
+                .saturating_duration_since(Instant::now());
+            shell_calls.wait(shell_calls.host.shell(command, remaining))
+        })?,
+    )?;
+    let post_calls = calls.clone();
+    prism.set(
+        "post",
+        Function::new(ctx.clone(), move |target: String, text: String| -> String {
+            post_calls.wait(post_calls.host.post(target, text))
+        })?,
+    )?;
+    let log_host = calls.host.clone();
+    prism.set(
+        "log",
+        Function::new(ctx.clone(), move |line: String| log_host.log(&line))?,
+    )?;
+    ctx.globals().set("__prism", prism)
+}
+
+/// The message and the first stack line of the exception `err` raised.
+fn exception_text(ctx: &Ctx<'_>, err: rquickjs::Error) -> String {
+    let text = match err {
+        rquickjs::Error::Exception => {
+            let value = ctx.catch();
+            match value.as_exception() {
+                Some(exception) => {
+                    let message = exception.message().unwrap_or_default();
+                    let at = exception
+                        .stack()
+                        .and_then(|stack| stack.lines().next().map(str::to_string))
+                        .unwrap_or_default();
+                    format!("{message} {}", js::trim(&at))
+                }
+                None => value
+                    .as_string()
+                    .and_then(|text| text.to_string().ok())
+                    .unwrap_or_else(|| "The code threw a value that is not an Error".to_string()),
+            }
+        }
+        err => err.to_string(),
+    };
+    js::slice16(js::trim(&text), 0, ERROR_CHARS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parking_lot::Mutex;
+
+    #[derive(Default)]
+    struct FakeHost {
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl StepHost for FakeHost {
+        fn call_tool(&self, name: String, args: Value) -> BoxFuture<'_, Result<Value, String>> {
+            self.calls.lock().push(format!("tool {name} {args}"));
+            Box::pin(async move {
+                match name.as_str() {
+                    "list_prs" => {
+                        Ok(json!([{ "number": 7, "draft": false }, { "number": 8, "draft": true }]))
+                    }
+                    _ => Err(format!("No tool {name}")),
+                }
+            })
+        }
+
+        fn shell(&self, command: String, _: Duration) -> BoxFuture<'_, Result<Value, String>> {
+            self.calls.lock().push(format!("shell {command}"));
+            Box::pin(async { Ok(json!({ "exitCode": 0, "stdout": "hi\n", "stderr": "" })) })
+        }
+
+        fn post(&self, target: String, text: String) -> BoxFuture<'_, Result<Value, String>> {
+            self.calls.lock().push(format!("post {target} {text}"));
+            Box::pin(async { Ok(json!({ "sent": true })) })
+        }
+
+        fn log(&self, line: &str) {
+            self.calls.lock().push(format!("log {line}"));
+        }
+    }
+
+    async fn run_code(code: &str, state: Value) -> (Result<CodeResult, String>, Vec<String>) {
+        let host = Arc::new(FakeHost::default());
+        let result = run(code, &state, host.clone(), CancellationToken::new()).await;
+        let calls = host.calls.lock().clone();
+        (result, calls)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calls_tools_shell_and_post_and_returns_next_and_output() {
+        let (result, calls) = run_code(
+            r#"
+            const prs = await tools.list_prs({ repo: state.trigger.repo });
+            const open = prs.filter((pr) => !pr.draft).map((pr) => pr.number);
+            const out = await shell("echo hi");
+            await post("chat", `open: ${open.join(",")} ${out.stdout.trim()}`);
+            log("found", open);
+            return { next: open.length ? "summarize" : "end", output: open };
+            "#,
+            json!({ "trigger": { "repo": "example-org/app" }, "steps": {} }),
+        )
+        .await;
+        assert_eq!(
+            result.unwrap(),
+            CodeResult {
+                next: Some("summarize".to_string()),
+                output: json!([7])
+            }
+        );
+        assert_eq!(
+            calls,
+            vec![
+                r#"tool list_prs {"repo":"example-org/app"}"#.to_string(),
+                "shell echo hi".to_string(),
+                "post chat open: 7 hi".to_string(),
+                "log found [7]".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_host_call_throws_an_error_the_code_can_catch() {
+        let (result, _) = run_code(
+            r#"
+            try { await tools.missing({}); } catch (err) { return { output: err.message }; }
+            "#,
+            json!({}),
+        )
+        .await;
+        assert_eq!(result.unwrap().output, json!("No tool missing"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_uncaught_exception_or_a_wrong_return_value_fails_the_step() {
+        let (thrown, _) = run_code("throw new Error('boom');", json!({})).await;
+        assert!(thrown.unwrap_err().starts_with("boom"));
+        let (wrong, _) = run_code("return 42;", json!({})).await;
+        assert_eq!(
+            wrong.unwrap_err(),
+            "The code must return an object: { next, output }"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_step_ends_its_loop() {
+        let abort = CancellationToken::new();
+        let stopper = abort.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            stopper.cancel();
+        });
+        let result = run(
+            "while (true) {}",
+            &json!({}),
+            Arc::new(FakeHost::default()),
+            abort,
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), "The code step was stopped");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_memory_limit_fails_the_step() {
+        let (result, _) = run_code(
+            "const parts = []; while (true) { parts.push('x'.repeat(1024 * 1024)); }",
+            json!({}),
+        )
+        .await;
+        assert_eq!(
+            result.unwrap_err(),
+            "The code used more than 64 MB of memory"
+        );
+    }
+
+    #[test]
+    fn a_syntax_error_is_a_compile_error() {
+        assert_eq!(compile_error("return { next: 'end' };"), None);
+        assert!(compile_error("return {").is_some());
+    }
+}

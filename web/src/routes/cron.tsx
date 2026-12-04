@@ -10,6 +10,7 @@ import { PageHeader } from '@/components/layout/page-header';
 import { EmptyState } from '@/components/shared/empty-state';
 import { ScheduledTaskItem } from '@/components/schedules/scheduled-task-item';
 import { ScheduledTaskDialog } from '@/components/schedules/scheduled-task-dialog';
+import { WorkflowDialog } from '@/components/schedules/workflow-dialog';
 import { runtimeApi } from '@/api/runtime-client';
 import { useAgent } from '@/lib/agent-context';
 import { DeleteConfirm } from '@/components/shared/delete-confirm';
@@ -24,6 +25,7 @@ function CronPage() {
   const queryClient = useQueryClient();
   // The task dialog: `task` is the one being edited, and none means a new task.
   const [dialog, setDialog] = useState<{ task?: CronTask } | null>(null);
+  const [workflowTask, setWorkflowTask] = useState<CronTask | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
 
   const { data: tasks, isLoading, isError, refetch } = useQuery({
@@ -95,6 +97,7 @@ function CronPage() {
               <ScheduledTaskItem
                 key={task.id}
                 task={task}
+                onViewWorkflow={() => setWorkflowTask(task)}
                 onEdit={() => setDialog({ task })}
                 onDelete={() => setDeleteTarget({ id: task.id, name: task.name })}
                 onToggleActive={() => toggleMut.mutate(task)}
@@ -120,6 +123,7 @@ function CronPage() {
       )}
 
       {dialog && <ScheduledTaskDialog task={dialog.task} onClose={() => setDialog(null)} />}
+      {workflowTask && <WorkflowDialog task={workflowTask} onClose={() => setWorkflowTask(null)} />}
 
       {deleteTarget && (
         <DeleteConfirm
