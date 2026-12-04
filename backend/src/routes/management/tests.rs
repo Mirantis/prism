@@ -372,6 +372,70 @@ async fn refuses_an_attachment_upload_without_a_file() {
     );
 }
 
+async fn stored_attachment(filename: &str, data: &[u8]) -> String {
+    let media_type = detect_media_type(data, filename, None);
+    ATTACHMENT_SERVICE
+        .create(CreateAttachmentInput {
+            filename: filename.to_string(),
+            category: classify_media_type(&media_type),
+            media_type,
+            size_bytes: data.len() as i64,
+            data: data.to_vec(),
+            source: AttachmentSource::Agent,
+            thread_id: None,
+            message_id: None,
+            external_file_id: None,
+            external_ts: None,
+        })
+        .await
+        .expect("store the attachment")
+        .id
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn serves_an_svg_inline_under_a_policy_that_runs_no_script() {
+    let _db = crate::db::testing::test_db();
+    let _data = crate::lib::media_store::tests::DataDirGuard::new();
+    let svg = stored_attachment(
+        "chart.svg",
+        br#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#,
+    )
+    .await;
+    let png = stored_attachment(
+        "chart.png",
+        &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    )
+    .await;
+    let pdf = stored_attachment("report.pdf", b"%PDF-1.7\n").await;
+
+    let res = send("GET", &format!("/agents/attachments/{svg}"), None).await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.header("content-type"), Some("image/svg+xml"));
+    assert!(
+        res.header("content-disposition")
+            .unwrap()
+            .starts_with("inline;")
+    );
+    assert_eq!(res.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(
+        res.header("content-security-policy"),
+        Some("default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
+    );
+
+    for (id, media_type) in [(png, "image/png"), (pdf, "application/pdf")] {
+        let res = send("GET", &format!("/agents/attachments/{id}"), None).await;
+        assert_eq!(res.header("content-type"), Some(media_type));
+        assert!(
+            res.header("content-disposition")
+                .unwrap()
+                .starts_with("inline;")
+        );
+        assert_eq!(res.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(res.header("content-security-policy"), None);
+    }
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn answers_the_agent_identity() {
