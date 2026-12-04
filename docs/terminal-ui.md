@@ -183,8 +183,7 @@ schedule, next run, and active state. From the list:
 - **n** — create a new schedule (a form with Name, Schedule, and Instruction
   fields; Tab/arrows to move between fields, Enter to submit)
 - **e** — edit the selected schedule in the same form. For an event-triggered
-  task the form shows its check and when it checks next and last ran, and
-  takes a check interval in minutes in place of a schedule.
+  task the form takes a check interval in minutes in place of a schedule.
 - **p** — pause or resume the selected schedule
 - **d** — delete the selected schedule (confirm with **y**)
 - arrow keys to navigate

@@ -1,5 +1,6 @@
-//! A timestamp as a coarse "time ago" string for the resume picker, such as
-//! "just now", "1 minute ago", "2 hours ago" or "3 days ago".
+//! A timestamp as a coarse "time ago" string for the resume picker and the
+//! Schedules panel, such as "just now", "1 minute ago", "2 hours ago" or
+//! "3 days ago".
 
 use chrono::{DateTime, Utc};
 

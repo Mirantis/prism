@@ -31,6 +31,7 @@ Feature: CLI interactive panels
     Then I see "Event-triggered task"
     And I see "cat orders.jsonl"
     And I see "Checks every 10 min"
+    And I see "Next check"
     And I see "Not run yet"
     And I see "10 minutes"
 
