@@ -325,8 +325,8 @@ fn skip_past<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
 fn skip_doctype(text: &str) -> Option<&str> {
     let close = text.find('>')?;
     match text[..close].find('[') {
-        Some(open) if open < close => skip_past(skip_past(&text[open..], "]")?, ">"),
-        _ => Some(&text[close + 1..]),
+        Some(open) => skip_past(skip_past(&text[open..], "]")?, ">"),
+        None => Some(&text[close + 1..]),
     }
 }
 
