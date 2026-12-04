@@ -80,6 +80,7 @@ pub mod webhook_service;
 pub mod websocket_adapter_service;
 pub mod websocket_gateway_service;
 pub mod websocket_upgrades;
+pub mod workflow;
 pub mod workspace_diff_service;
 pub mod worktree_service;
 // @generated-modules-end

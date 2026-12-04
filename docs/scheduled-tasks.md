@@ -123,6 +123,16 @@ check finds items it has not seen, with those items.
   posts one message with the error. Fix the check, or ask the agent to, then
   resume the task.
 
+## Steps of a run
+
+Ask the agent to split a task into steps when part of the work needs no
+judgement: "check the queue file every minute, and only when it has lines, have
+the agent report them." Code steps fetch, filter and post with no model call, and
+agent steps run where the agent has to decide. To see a task's steps and how they
+connect, select **View workflow** on the Scheduled Tasks page, or press `w` in
+the terminal UI's `/schedules` panel. A step that fails ends the run and posts
+what went wrong.
+
 ## Quiet when there's nothing to report
 
 A scheduled run posts a message only when its instruction asks for one:

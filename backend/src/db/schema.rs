@@ -304,6 +304,7 @@ diesel::table! {
         failed_checks -> BigInt,
         #[sql_name = "failingSince"]
         failing_since -> Nullable<PrismaDateTime>,
+        workflow -> Nullable<Text>,
     }
 }
 

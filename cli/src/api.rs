@@ -7,6 +7,7 @@
 mod extensions;
 mod feedback;
 pub(crate) mod thread_reports;
+mod workflow;
 
 use std::path::Path;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use crate::protocol::AttachmentMeta;
 
 pub use extensions::{CommandRun, ExtensionCommand, ExtensionSummary};
 pub use thread_reports::{ContextBreakdown, WorkspaceDiff};
+pub use workflow::{StepKind, Workflow};
 
 #[derive(Clone, Debug)]
 pub struct ApiError {
@@ -145,6 +147,7 @@ pub struct CronTask {
     pub check: Option<EventCheck>,
     pub check_interval_minutes: Option<i64>,
     pub failed_checks: i64,
+    pub workflow: Workflow,
 }
 
 /// How a task triggered by event lists its items.
@@ -193,18 +196,21 @@ impl CronTask {
     fn parse(v: &Value) -> CronTask {
         let check = (s(v, "trigger") == "event")
             .then(|| EventCheck::parse(v.get("check").unwrap_or(&Value::Null)));
+        let instruction = opt_s(v, "instruction");
+        let workflow = Workflow::parse(v, instruction.as_deref());
         CronTask {
             id: s(v, "id"),
             name: s(v, "name"),
             schedule: s(v, "schedule"),
             recurring: boolean(v, "recurring"),
-            instruction: opt_s(v, "instruction"),
+            instruction,
             is_active: boolean(v, "isActive"),
             next_run_at: opt_s(v, "nextRunAt"),
             last_run_at: opt_s(v, "lastRunAt"),
             check,
             check_interval_minutes: v.get("checkIntervalMinutes").and_then(Value::as_i64),
             failed_checks: v.get("failedChecks").and_then(Value::as_i64).unwrap_or(0),
+            workflow,
         }
     }
 }

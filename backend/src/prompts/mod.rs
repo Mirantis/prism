@@ -17,6 +17,7 @@ pub mod voice_chat_prompt;
 pub mod voice_delivery_prompt;
 pub mod voice_history;
 pub mod webhook_prompt_tags;
+pub mod workflow_step_prompt;
 // @generated-modules-end
 
 #[cfg(test)]
