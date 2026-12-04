@@ -396,8 +396,10 @@ variable empty sends no level at all and takes whatever the API defaults to.
 
 ## Cost
 
-The default provider, `openai-live`, bills the voice per minute of the call, plus the
-tokens of `OPENAI_LIVE_BACKEND_MODEL`.
+The default provider, `openai-live`, bills the voice per minute, plus the tokens of
+`OPENAI_LIVE_BACKEND_MODEL`. The minutes start when the agent begins to join, before a
+host admits it, so a join nobody admits is billed until it gives up after
+`MEETING_ADMISSION_TIMEOUT_SECONDS`.
 
 With `REALTIME_PROVIDER=openai-realtime`, audio is billed per audio token, in both
 directions, and a meeting bot hears everything, so a quiet hour still costs. Expect
@@ -461,8 +463,8 @@ is the same thing to tell them about as the agent's presence.
 | `OPENAI_REALTIME_MODEL` | With `REALTIME_PROVIDER=openai-realtime`, the Realtime model for the in-meeting voice. | `gpt-realtime-2.1` |
 | `OPENAI_REALTIME_VOICE` | `auto` has the voice follow the agent's name ([The agent's voice](voice-chat.md#the-agents-voice)); any other value is the voice of every call. | `auto` |
 | `OPENAI_REALTIME_REASONING_EFFORT` | How hard the model thinks before answering or picking a tool: `minimal`, `low`, `medium`, `high`, `xhigh`. Defaults higher than the API's own `low` — see [Reasoning effort](#reasoning-effort). Empty takes the API default. | `high` |
-| `OPENAI_TRANSCRIPTION_MODEL` | Transcriber used only so a call can be read back in the log — never fed to the model, and nothing waits on it. Only requested when `MEETING_TRANSCRIPT_LOGGING=full`, since it bills per audio minute and by default the words are dropped. The default accepts name hints, which is what keeps names legible in the log — see [What ends up in the log](#what-ends-up-in-the-log). | `gpt-live-transcribe` |
-| `OPENAI_NOISE_REDUCTION` | Server-side noise reduction over the meeting audio before turn detection and transcription see it: `off`, `near_field`, `far_field`. Off by default on purpose — what arrives is Meet's already-cleaned mix, and reducing it again cost a live agent most of what a quieter person in the room said. | `off` |
+| `OPENAI_TRANSCRIPTION_MODEL` | With `REALTIME_PROVIDER=openai-realtime`, the transcriber used only so a call can be read back in the log — never fed to the model, and nothing waits on it. Only requested when `MEETING_TRANSCRIPT_LOGGING=full`, since it bills per audio minute and by default the words are dropped. The default accepts name hints, which is what keeps names legible in the log — see [What ends up in the log](#what-ends-up-in-the-log). | `gpt-live-transcribe` |
+| `OPENAI_NOISE_REDUCTION` | With `REALTIME_PROVIDER=openai-realtime`, server-side noise reduction over the meeting audio before turn detection and transcription see it: `off`, `near_field`, `far_field`. Off by default on purpose — what arrives is Meet's already-cleaned mix, and reducing it again cost a live agent most of what a quieter person in the room said. | `off` |
 | `MEETING_TRANSCRIPT_LOGGING` | Whether what was said may appear in the runtime's log: `off` or `full`. See [What ends up in the log](#what-ends-up-in-the-log). | `off` |
 | `MEETING_TIMEOUT_MINUTES` | Hard cap on one call. | `60` |
 | `MEETING_ADMISSION_TIMEOUT_SECONDS` | How long to wait in the waiting room, counted from when the join request goes in. | `300` |
