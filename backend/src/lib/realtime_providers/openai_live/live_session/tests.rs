@@ -211,6 +211,7 @@ async fn fails_to_start_when_the_server_refuses_the_session() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn continues_the_backend_once_every_call_of_its_response_has_an_output() {
     let h = harness().await;
     h.call("d1", "call_a", "get_time");
@@ -249,6 +250,26 @@ async fn continues_the_backend_once_every_call_of_its_response_has_an_output() {
 }
 
 #[tokio::test]
+async fn does_not_continue_the_backend_while_the_computer_is_held_for_a_sign_in() {
+    let h = harness().await;
+    h.call("d1", "call_a", "get_time");
+    h.complete("d1");
+    h.handled(3).await;
+
+    h.session
+        .send_function_output_unless_held("call_a", "14:05", true);
+    // A frame sent after the output arrives after anything the output sent.
+    h.session.send_context("marker");
+    eventually("the marker", || {
+        !h.of_type("session.thinking.append").is_empty()
+    })
+    .await;
+    assert_eq!(h.of_type("response.item.create").len(), 1);
+    assert!(h.of_type("response.create").is_empty());
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn continues_when_the_outputs_arrive_before_the_response_completes() {
     let h = harness().await;
     h.call("d1", "call_a", "get_time");
@@ -282,6 +303,7 @@ async fn reports_a_response_done_when_the_backend_answered_without_a_tool() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn hands_a_picture_to_the_backend_after_the_outputs_its_call_waits_for() {
     let h = harness().await;
     h.call("d1", "call_a", "computer_screenshot");
@@ -349,6 +371,7 @@ async fn answers_a_text_request_from_the_delegation_its_request_opened() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn settles_the_running_calls_and_drops_the_tools_before_the_last_question() {
     let h = harness().await;
     h.call("d1", "call_a", "shell_exec");

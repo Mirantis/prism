@@ -76,6 +76,7 @@ enum Floor {
 #[derive(Default)]
 struct ConversationState {
     responses: i64,
+    responses_failed: i64,
     tool_calls: i64,
     interruptions: i64,
     /// Stretches of the room's speech between two of the agent's.
@@ -89,6 +90,9 @@ struct ConversationState {
     answering: Option<SpeakerReading>,
     room: RoomReadings,
     stopped: bool,
+    /// The `[Meeting:Heard]` sentences written so far.
+    #[cfg(test)]
+    heard_lines: Vec<String>,
 }
 
 pub struct LiveConversation {
@@ -152,6 +156,7 @@ impl LiveConversation {
                     self.tools.after_running(finished);
                 }
             }
+            LiveSessionEvent::ResponseFailed => self.state.lock().responses_failed += 1,
             LiveSessionEvent::ApiError { message } => {
                 log_warn!("[Meeting] Live API reported: {}", message);
             }
@@ -202,10 +207,18 @@ impl LiveConversation {
             state.answering = speaker;
             std::mem::take(&mut state.heard)
         };
-        let sentence = format_transcript(&heard);
-        if transcript_log::full() && !sentence.is_empty() {
-            log_info!("[Meeting:Heard] {}", sentence);
+        self.log_heard(&heard);
+    }
+
+    /// Write the room's words since the agent last spoke, when the log may hold them.
+    fn log_heard(&self, heard: &str) {
+        let sentence = format_transcript(heard);
+        if !transcript_log::full() || sentence.is_empty() {
+            return;
         }
+        log_info!("[Meeting:Heard] {}", sentence);
+        #[cfg(test)]
+        self.state.lock().heard_lines.push(sentence);
     }
 
     fn on_function_call(&self, call: &RealtimeFunctionCall) {
@@ -254,8 +267,15 @@ impl LiveConversation {
         !self.state.lock().stopped && self.session.is_open()
     }
 
+    /// Stop the call's audio. The room's words since the agent last spoke go to the log,
+    /// since no turn of the agent's follows to write them.
     fn silence(&self) {
-        self.state.lock().stopped = true;
+        let heard = {
+            let mut state = self.state.lock();
+            state.stopped = true;
+            std::mem::take(&mut state.heard)
+        };
+        self.log_heard(&heard);
         self.playback.dispose();
     }
 }
@@ -406,6 +426,7 @@ impl VoiceSession for LiveConversation {
         let state = self.state.lock();
         VoiceSessionStats {
             responses: state.responses,
+            responses_failed: state.responses_failed,
             tool_calls: state.tool_calls,
             interruptions: state.interruptions,
             utterances: state.utterances,

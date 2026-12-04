@@ -335,7 +335,7 @@ fn reset_guard() {
 }
 
 #[tokio::test]
-#[serial_test::serial(secure_guard)]
+#[serial_test::serial(secure_guard, inference_gate)]
 async fn stops_the_runtime_for_the_help_request_and_cleans_up_before_it_runs_again() {
     reset_guard();
     let cleared_while_stopped = Arc::new(Mutex::new(None::<bool>));
@@ -364,7 +364,7 @@ async fn stops_the_runtime_for_the_help_request_and_cleans_up_before_it_runs_aga
 }
 
 #[tokio::test]
-#[serial_test::serial(secure_guard)]
+#[serial_test::serial(secure_guard, inference_gate)]
 async fn runs_the_runtime_again_when_the_viewer_goes_away_and_keeps_the_desktop_paused() {
     reset_guard();
     let access = access();
@@ -378,7 +378,7 @@ async fn runs_the_runtime_again_when_the_viewer_goes_away_and_keeps_the_desktop_
 }
 
 #[tokio::test]
-#[serial_test::serial(secure_guard)]
+#[serial_test::serial(secure_guard, inference_gate)]
 async fn leaves_the_runtime_alone_for_a_takeover_that_answers_no_help_request() {
     reset_guard();
     let access = access();
@@ -391,7 +391,7 @@ async fn leaves_the_runtime_alone_for_a_takeover_that_answers_no_help_request() 
 }
 
 #[tokio::test]
-#[serial_test::serial(secure_guard)]
+#[serial_test::serial(secure_guard, inference_gate)]
 async fn keeps_the_desktop_paused_for_a_viewer_who_takes_control_while_it_is_cleared() {
     reset_guard();
     let (clearing_tx, clearing_rx) = oneshot::channel::<()>();
@@ -430,7 +430,7 @@ async fn keeps_the_desktop_paused_for_a_viewer_who_takes_control_while_it_is_cle
 }
 
 #[tokio::test]
-#[serial_test::serial(secure_guard)]
+#[serial_test::serial(secure_guard, inference_gate)]
 async fn stops_the_runtime_for_the_typing_and_gives_everything_back_afterwards() {
     reset_guard();
     let cleared = Arc::new(AtomicBool::new(false));
@@ -466,7 +466,7 @@ async fn stops_the_runtime_for_the_typing_and_gives_everything_back_afterwards()
 }
 
 #[tokio::test]
-#[serial_test::serial(secure_guard)]
+#[serial_test::serial(secure_guard, inference_gate)]
 async fn waits_for_the_action_the_agent_already_started() {
     reset_guard();
     let access = access();
@@ -515,7 +515,7 @@ async fn waits_for_the_action_the_agent_already_started() {
 }
 
 #[tokio::test]
-#[serial_test::serial(secure_guard)]
+#[serial_test::serial(secure_guard, inference_gate)]
 async fn refuses_while_somebody_is_at_the_keyboard_and_leaves_their_takeover_alone() {
     reset_guard();
     let access = access();
@@ -533,7 +533,7 @@ async fn refuses_while_somebody_is_at_the_keyboard_and_leaves_their_takeover_alo
 }
 
 #[tokio::test]
-#[serial_test::serial(secure_guard)]
+#[serial_test::serial(secure_guard, inference_gate)]
 async fn gives_the_desktop_back_when_the_typing_fails() {
     reset_guard();
     let access = access();
