@@ -31,9 +31,11 @@ use crate::lib::tool_collection::{CollectToolsInput, collect_tools};
 use crate::lib::tool_search::plan::{PlanToolSearchInput, ToolSearchTelemetry, plan_tool_search};
 use crate::log_info;
 use crate::services::conversation_search_service::SearchScope;
+use crate::services::extensions::tool_hooks::{ToolHookRun, with_extension_hooks};
 use crate::services::voice::realtime_tools::{
     PreparedTools, RealtimeToolsOptions, prepare_realtime_tools,
 };
+use crate::types::PromptSource;
 
 /// The one part of the truncation notice that belongs to this channel: the call's chat
 /// takes one short line, not a result of this size, so the model must speak a useful
@@ -104,7 +106,17 @@ pub async fn prepare_meeting_tools(input: MeetingToolBridgeInput) -> anyhow::Res
         locked_in: input.locked_in,
     })
     .await?;
-    Ok(prepare_collected_tools(collected.tools, collected.deferrable, &input).await)
+    let tools = with_extension_hooks(collected.tools, voice_hook_run(input.thread_id.clone()));
+    Ok(prepare_collected_tools(tools, collected.deferrable, &input).await)
+}
+
+/// What the extension hooks are told about a voice chat or a meeting: the people
+/// who speak in it are the source of its calls.
+pub fn voice_hook_run(thread_id: Option<String>) -> ToolHookRun {
+    ToolHookRun {
+        conversation_id: thread_id.unwrap_or_default(),
+        source: PromptSource::Person,
+    }
 }
 
 /// Plan the collected tools' deferral and adapt them for the Realtime API.

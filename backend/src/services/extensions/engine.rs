@@ -9,6 +9,8 @@ use std::time::Duration;
 use wasmtime::component::{Component, InstancePre, Linker};
 use wasmtime::{Config, Engine, Store};
 
+use super::details::ExtensionDetails;
+
 use super::host::{
     CallScope, Extension, HostState, commands, embeddings, llm, realtime, tool_policy, tools,
     triggers,
@@ -79,6 +81,35 @@ static LINKER: LazyLock<Linker<HostState>> = LazyLock::new(|| {
 pub struct Prepared {
     pre: InstancePre<HostState>,
     exports: ExportIndices,
+}
+
+impl Prepared {
+    /// Fails when `details` declare a feature whose interface the component does not
+    /// export, so the extension is refused at load instead of failing every call.
+    pub fn check_exports(&self, details: &ExtensionDetails) -> anyhow::Result<()> {
+        let exports = &self.exports;
+        let features = [
+            ("tools", !details.tools.is_empty(), exports.tools.is_some()),
+            (
+                "tool-policy",
+                details.tool_policy || details.result_filter,
+                exports.tool_policy.is_some(),
+            ),
+            (
+                "triggers",
+                !details.triggers.is_empty(),
+                exports.triggers.is_some(),
+            ),
+        ];
+        for (interface, declared, exported) in features {
+            if declared && !exported {
+                anyhow::bail!(
+                    "the extension declares {interface} but does not export the `{interface}` interface"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Where each export is. The interfaces of 1.0.0 are required; the ones a later

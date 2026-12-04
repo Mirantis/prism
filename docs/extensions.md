@@ -152,8 +152,8 @@ The extension list shows the status **failed** and the reason. The common ones:
   five seconds of CPU.
 - *command /x is a built-in command* or *already provided by …*: that command
   is left out; the rest of the extension works.
-- *Its hosts or environment variables changed since it was enabled*: enable it
-  again to allow the new ones.
+- *The access it declares changed since it was enabled*: enable it again to
+  allow the new access.
 - *`NAME` belongs to the Prism runtime*: the extension declares one of Prism's
   own variables, which no extension may read.
 - *the address is not public*: a host the extension names resolves to a private

@@ -87,7 +87,7 @@ writes it from `Cargo.toml` and the macro's arguments.
 | `toolPolicy`, `resultFilter` | Optional. Prism calls `tool-policy.check` before every tool call, or `tool-policy.filter` on every result. |
 | `prompt` | Optional. At most 4,000 characters, added to the agent's system prompt while the extension is enabled. |
 | `tools` | Optional. Each tool's `name` (`[a-z][a-z0-9_-]{0,63}`, unique), `description` and `parameters`, a JSON Schema object. |
-| `triggers` | Optional. Each trigger's `name` (the same rule), `description`, and either `intervalSeconds` (60 or more) or `webhook: true`. |
+| `triggers` | Optional. Each trigger's `name` (the same rule), `description`, and either `intervalSeconds` (60 to 604800, one week) or `webhook: true`. |
 
 The owner allows `hosts`, `env`, `model`, `toolPolicy`, `resultFilter` and
 `prompt` by enabling the extension. When a new file of an enabled extension
@@ -296,14 +296,17 @@ filter: func(tool: string, conversation-id: string, text: string) -> option<stri
 
 `check` runs before every tool call when the details declare `toolPolicy`,
 before the tool risk gate. `refuse` stops the call, and the model reads the
-reason as the tool's error. `source` says who asked for the turn: the person,
-another agent of the project, or the runtime's report. A trap, a timeout or a
+reason as the tool's error. `source` says who asked for the turn: the person (in a
+voice chat or a meeting, whoever speaks), another agent of the project, or the
+runtime (its report, or a run it starts itself, such as a heartbeat). A trap, a timeout or a
 failed instance refuses the call.
 
-`filter` runs on every tool result when the details declare `resultFilter`,
-before the result is stored and before the person sees it. Prism passes each
-text part of the result; an image is kept. Return the text to store, or none to
-keep it. A failed filter replaces the text with a notice that it was withheld.
+`filter` runs on every tool result and tool error when the details declare
+`resultFilter`, before the result is stored and before the person sees it. Prism
+passes each text of the result: a text part as its text, any other part and a
+structured result as JSON; an image is kept. Return the text to store, or none to
+keep it. Keep JSON valid, so the result keeps its shape. A failed filter turns
+the call into an error that says the result was withheld.
 Return the same text for the same input: Prism replays stored results.
 
 ### `triggers`
@@ -320,10 +323,13 @@ Prism calls `poll` for an enabled extension's polled trigger every
 `intervalSeconds`, with the `cursor` of the last batch, and keeps the new one.
 A restart keeps the schedule and the cursor. A webhook trigger receives `POST
 /agents/extensions/<id>/triggers/<name>` on the webhook receiver's port; Prism
-passes the request to `verify`, and an error answers the sender 401.
+passes the request body to `verify` as it was sent, and an error answers the
+sender 401.
 
 Prism drops an event whose `id` it has seen (the last 100 per trigger) and
-takes at most 20 events at a time. The new events of a poll or a request become
+takes at most 20 events at a time. After a poll with more, Prism keeps the old
+cursor, so the next poll returns the rest; a webhook answer counts the events it
+dropped as `dropped`. The new events of a poll or a request become
 one message in the owner's latest web conversation, the runtime's report of
 each event's `request` (at most 2,000 characters each), and the agent answers
 it.

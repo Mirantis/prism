@@ -14,6 +14,7 @@ use crate::ai::mcp::mcp_to_model_output;
 use crate::ai::{Tool, ToolSet, dynamic_tool, execute_fn, json_schema, to_model_output_fn};
 use crate::config::CONFIG;
 use crate::lib::telemetry::track_event;
+use crate::log_warn;
 use crate::services::task_notification_service::TaskNotificationTarget;
 
 /// The prefix of every extension tool's name.
@@ -27,12 +28,22 @@ pub fn extension_tool_name(key: &str, tool: &str) -> String {
 
 /// The tools of every enabled extension, in claim order and then in the order each
 /// extension declares them, so the tools block is the same from turn to turn.
-/// `conversation` is the conversation the calls run in, when the run has one.
+/// `conversation` is the conversation the calls run in, when the run has one. Two
+/// keys can give the same name (`dev:x` and `dev-x`); the extension that claims it
+/// first keeps it, and the log names the tool left out.
 pub fn extension_tools(conversation: Option<TaskNotificationTarget>) -> ToolSet {
     let mut tools = ToolSet::new();
     for extension in EXTENSION_SERVICE.enabled_extensions() {
         for declared in &extension.details.tools {
             let name = extension_tool_name(extension.key(), &declared.name);
+            if tools.contains_key(&name) {
+                log_warn!(
+                    "[Extensions] the tool {} of {} is left out: another extension's tool has the name {name}",
+                    declared.name,
+                    extension.key()
+                );
+                continue;
+            }
             let tool = model_tool(
                 extension.clone(),
                 declared.name.clone(),
@@ -58,6 +69,17 @@ fn model_tool(
         let tool = tool.clone();
         let conversation = conversation.clone();
         async move {
+            // A disable, an uninstall or an update during the turn ends this tool.
+            let current = EXTENSION_SERVICE
+                .enabled_extensions()
+                .into_iter()
+                .any(|enabled| Arc::ptr_eq(&enabled, &extension));
+            if !current {
+                anyhow::bail!(
+                    "The extension {} was disabled, removed or updated; this tool is no longer available.",
+                    extension.key()
+                );
+            }
             let context = tools::CallContext {
                 conversation_id: conversation
                     .as_ref()

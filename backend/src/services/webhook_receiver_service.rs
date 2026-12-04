@@ -28,14 +28,15 @@ use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::support::http::{JsonOptions, finish, with_json_body};
 use crate::{log_error, log_info};
 
-/// The webhook listener serves deliveries on their own port: JSON bodies up to
-/// 5 MB with the raw bytes kept for signature checks, and the webhook router
-/// under `/agents`.
+/// The webhook listener serves deliveries on their own port: the webhook router
+/// under `/agents`, with JSON bodies up to 5 MB and the raw bytes kept for
+/// signature checks, and the extension triggers, which read their bodies as sent.
 pub fn create_webhook_app() -> Router {
-    with_json_body(
-        finish(crate::routes::webhook::router().merge(crate::routes::extension_triggers::router())),
+    let subscriptions = with_json_body(
+        crate::routes::webhook::router(),
         JsonOptions::limit(WEBHOOK_BODY_LIMIT_BYTES).keeping_raw_body(),
-    )
+    );
+    finish(subscriptions.merge(crate::routes::extension_triggers::router()))
 }
 
 /// The listener while it is open: what stops it and the task that serves it.

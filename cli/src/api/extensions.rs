@@ -148,6 +148,24 @@ impl ExtensionSummary {
     /// What enabling the extension approves, one line per kind of access, as
     /// `hosts: api.example.com` and `env: KEY (not set)`. No line for a kind it does not use.
     pub fn access_lines(&self) -> Vec<String> {
+        self.lines_with_prompt(|prompt| vec![format!("prompt: {}", prompt_preview(prompt))])
+    }
+
+    /// `access_lines` with the whole prompt section under `prompt:`, one line of it
+    /// per line, since enabling approves all of it.
+    pub fn approval_lines(&self) -> Vec<String> {
+        self.lines_with_prompt(|prompt| {
+            let mut lines = vec!["prompt:".to_string()];
+            lines.extend(
+                prompt
+                    .lines()
+                    .map(|line| format!("  {}", drop_controls(line))),
+            );
+            lines
+        })
+    }
+
+    fn lines_with_prompt(&self, prompt_lines: impl Fn(&str) -> Vec<String>) -> Vec<String> {
         let mut lines = Vec::new();
         if !self.hosts.is_empty() {
             lines.push(format!("hosts: {}", self.hosts.join(", ")));
@@ -177,7 +195,7 @@ impl ExtensionSummary {
             lines.push("result filter: sees every tool result".into());
         }
         if let Some(prompt) = self.prompt.as_deref().filter(|p| !p.trim().is_empty()) {
-            lines.push(format!("prompt: {}", prompt_preview(prompt)));
+            lines.extend(prompt_lines(prompt));
         }
         lines
     }

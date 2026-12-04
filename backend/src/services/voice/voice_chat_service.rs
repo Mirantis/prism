@@ -47,9 +47,12 @@ use crate::services::computer::computer_service::COMPUTER_SERVICE;
 use crate::services::computer::computer_tools::ComputerDesktop;
 use crate::services::computer::picture_stream::ScreenFrame;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
+use crate::services::extensions::tool_hooks::with_extension_hooks;
 use crate::services::meeting::audio_playback::clock_ms;
 use crate::services::meeting::realtime_usage::{RealtimePurpose, RealtimeSpend};
-use crate::services::meeting::tool_bridge::{MeetingToolBridgeInput, prepare_meeting_tools};
+use crate::services::meeting::tool_bridge::{
+    MeetingToolBridgeInput, prepare_meeting_tools, voice_hook_run,
+};
 use crate::services::message_delivery_service::{MESSAGE_DELIVERY_SERVICE, PublishOptions};
 use crate::services::voice::agent_voice::voice_for_agent;
 use crate::services::voice::realtime_tools::{RealtimeToolsOptions, prepare_realtime_tools};
@@ -625,7 +628,10 @@ impl VoiceChatService {
         });
         let computer_tools = computer.as_ref().map(|_| {
             prepare_realtime_tools(
-                &get_computer_tools(locals.computer_use.clone(), Some(voice_channel), None),
+                &with_extension_hooks(
+                    get_computer_tools(locals.computer_use.clone(), Some(voice_channel), None),
+                    voice_hook_run(thread_id.clone()),
+                ),
                 RealtimeToolsOptions {
                     label: "Computer".to_string(),
                     truncation_guidance: VOICE_CHAT_TRUNCATION_GUIDANCE.to_string(),

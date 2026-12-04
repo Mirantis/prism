@@ -133,7 +133,12 @@ fn approve_access(
     yes: bool,
     ask: impl FnOnce(&str) -> bool,
 ) -> Result<(), String> {
-    let access = access_lines(seen).join("\n");
+    let access: Vec<String> = seen
+        .approval_lines()
+        .iter()
+        .map(|line| format!("  {line}"))
+        .collect();
+    let access = access.join("\n");
     if yes || access.is_empty() {
         return Ok(());
     }
@@ -372,6 +377,26 @@ mod tests {
                  \x20 env: GITHUB_TOKEN (set)\n\
                  To approve this access, run `prism extension enable dev:foo --yes`."
                 .into())
+        );
+    }
+
+    #[test]
+    fn an_enable_shows_the_whole_prompt() {
+        let mut seen = extension("dev:foo", "disabled", &[]);
+        let prompt = format!("Be brief.\n{}\u{1b}[2J", "Then ".repeat(30));
+        seen.prompt = Some(prompt);
+        let mut question = String::new();
+        approve_access(&seen, false, |q| {
+            question = q.to_string();
+            true
+        })
+        .unwrap();
+        assert_eq!(
+            question,
+            format!(
+                "dev:foo may use:\n  prompt:\n    Be brief.\n    {}\nEnable it? [y/N] ",
+                "Then ".repeat(30)
+            )
         );
     }
 

@@ -11,7 +11,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::conversation_host::{deliver_report, web_conversation};
 use super::extension_service::{EXTENSION_SERVICE, LoadedExtension, extension_props};
 use super::extension_tools::missing;
 use super::host::triggers;
@@ -19,7 +18,8 @@ use crate::config::CONFIG;
 use crate::lib::telemetry::track_event;
 use crate::prompts::task_notification_prompt::render_extension_report;
 use crate::services::runtime_state_service::RUNTIME_STATE_SERVICE;
-use crate::services::web_turn::resolve_web_thread;
+use crate::services::task_notification_service::TASK_NOTIFICATION_SERVICE;
+use crate::services::web_turn::{resolve_web_thread, web_conversation};
 use crate::{log_info, log_warn};
 
 /// How often the scheduler looks for a trigger that is due.
@@ -28,7 +28,8 @@ const TICK: Duration = Duration::from_secs(15);
 /// How many event ids a trigger remembers.
 const SEEN_IDS: usize = 100;
 
-/// The most events one report carries; the rest of a batch is dropped.
+/// The most events one report carries. A poll that returned more keeps its cursor,
+/// so the next poll returns the rest.
 const MAX_EVENTS: usize = 20;
 
 /// The longest request one event may carry.
@@ -44,19 +45,35 @@ struct TriggerState {
     seen: VecDeque<String>,
 }
 
-fn state_key(extension: &str, trigger: &str) -> String {
-    format!("extension-trigger:{extension}:{trigger}")
+fn state_prefix(extension: &str) -> String {
+    format!("extension-trigger:{extension}:")
 }
 
-async fn read_state(extension: &str, trigger: &str) -> TriggerState {
-    let stored = RUNTIME_STATE_SERVICE
+fn state_key(extension: &str, trigger: &str) -> String {
+    format!("{}{trigger}", state_prefix(extension))
+}
+
+/// The stored state of the trigger. A row that does not parse starts the trigger
+/// over, and the log says so; a failed read is an error, so the caller skips the
+/// trigger instead of polling from the start.
+async fn read_state(extension: &str, trigger: &str) -> anyhow::Result<TriggerState> {
+    let Some(stored) = RUNTIME_STATE_SERVICE
         .get(&state_key(extension, trigger))
+        .await?
+    else {
+        return Ok(TriggerState::default());
+    };
+    Ok(serde_json::from_str(&stored).unwrap_or_else(|err| {
+        log_warn!("[Extensions] the state of trigger {trigger} of {extension} does not parse, so it starts over: {err}");
+        TriggerState::default()
+    }))
+}
+
+/// Removes the state of every trigger of the extension `extension_id`.
+pub async fn forget(extension_id: &str) -> anyhow::Result<()> {
+    RUNTIME_STATE_SERVICE
+        .delete_prefix(&state_prefix(extension_id))
         .await
-        .ok()
-        .flatten();
-    stored
-        .and_then(|value| serde_json::from_str(&value).ok())
-        .unwrap_or_default()
 }
 
 async fn write_state(extension: &str, trigger: &str, state: &TriggerState) -> anyhow::Result<()> {
@@ -85,19 +102,30 @@ pub(crate) async fn poll_due() {
             let Some(interval) = trigger.interval_seconds else {
                 continue;
             };
-            let mut state = read_state(extension.key(), &trigger.name).await;
+            let mut state = match read_state(extension.key(), &trigger.name).await {
+                Ok(state) => state,
+                Err(err) => {
+                    log_warn!(
+                        "[Extensions] could not read the state of trigger {}: {err:#}",
+                        trigger.name
+                    );
+                    continue;
+                }
+            };
             if state.next_poll_at > now {
                 continue;
             }
             let result = poll(&extension, &trigger.name, state.cursor.clone()).await;
-            state.next_poll_at = now + i64::try_from(interval).unwrap_or(i64::MAX / 2) * 1000;
+            let interval_ms = i64::try_from(interval.saturating_mul(1000)).unwrap_or(i64::MAX);
+            state.next_poll_at = now.saturating_add(interval_ms);
             let outcome = match result {
                 Ok(batch) => {
-                    let events = accept(&extension, &trigger.name, &mut state, batch.events).await;
-                    if events.is_ok() {
+                    let accepted =
+                        accept(&extension, &trigger.name, &mut state, batch.events).await;
+                    if let Ok(Accepted { dropped: 0, .. }) = accepted {
                         state.cursor = batch.cursor.or(state.cursor);
                     }
-                    events
+                    accepted.map(|accepted| accepted.reported)
                 }
                 Err(err) => Err(err),
             };
@@ -144,12 +172,13 @@ pub enum WebhookRefusal {
 }
 
 /// Hands a request that arrived at a webhook trigger's URL to its extension, and
-/// reports the events it reads. Answers how many new events there were.
+/// reports the events it reads. Answers how many new events it reported and how
+/// many it dropped past the limit of one report.
 pub async fn receive_webhook(
     extension_key: &str,
     trigger: &str,
     request: triggers::WebhookRequest,
-) -> Result<usize, WebhookRefusal> {
+) -> Result<Accepted, WebhookRefusal> {
     let extension = EXTENSION_SERVICE
         .enabled_extensions()
         .into_iter()
@@ -170,9 +199,18 @@ pub async fn receive_webhook(
             return Err(refusal);
         }
     };
-    let mut state = read_state(extension.key(), trigger).await;
+    let mut state = read_state(extension.key(), trigger)
+        .await
+        .map_err(|err| WebhookRefusal::Failed(format!("{err:#}")))?;
     let outcome = accept(&extension, trigger, &mut state, events).await;
-    track_run(&extension, "webhook", &outcome);
+    track_run(
+        &extension,
+        "webhook",
+        &outcome
+            .as_ref()
+            .map(|accepted| accepted.reported)
+            .map_err(Clone::clone),
+    );
     write_state(extension.key(), trigger, &state)
         .await
         .map_err(|err| WebhookRefusal::Failed(format!("{err:#}")))?;
@@ -201,21 +239,34 @@ async fn verify(
     verified.map_err(|err| WebhookRefusal::Unauthorized(err.message))
 }
 
-/// Reports the events of `events` that `state` has not seen, and remembers them.
-/// Answers how many were new.
+/// What one batch of events gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Accepted {
+    /// The new events reported.
+    pub reported: usize,
+    /// The new events past `MAX_EVENTS`, left for a later batch.
+    pub dropped: usize,
+}
+
+/// Reports the first `MAX_EVENTS` of `events` that `state` has not seen, and
+/// remembers them.
 async fn accept(
     extension: &LoadedExtension,
     trigger: &str,
     state: &mut TriggerState,
     events: Vec<triggers::Event>,
-) -> Result<usize, String> {
-    let fresh: Vec<triggers::Event> = events
+) -> Result<Accepted, String> {
+    let mut fresh: Vec<triggers::Event> = events
         .into_iter()
         .filter(|event| !state.seen.contains(&event.id))
-        .take(MAX_EVENTS)
         .collect();
+    let dropped = fresh.len().saturating_sub(MAX_EVENTS);
+    fresh.truncate(MAX_EVENTS);
     if fresh.is_empty() {
-        return Ok(0);
+        return Ok(Accepted {
+            reported: 0,
+            dropped,
+        });
     }
     report(extension, trigger, &fresh).await?;
     for event in &fresh {
@@ -229,7 +280,10 @@ async fn accept(
         extension.key(),
         fresh.len()
     );
-    Ok(fresh.len())
+    Ok(Accepted {
+        reported: fresh.len(),
+        dropped,
+    })
 }
 
 /// Stores the events as one runtime report in the owner's latest web conversation.
@@ -243,13 +297,14 @@ async fn report(
         .await
         .map_err(|err| format!("{err:#}"))?
         .ok_or("the owner has no conversation")?;
-    deliver_report(
-        &web_conversation(&thread_id),
-        &report_id(extension.key(), trigger, events),
-        &render_extension_report(extension.key(), &report_text(trigger, events)),
-    )
-    .await
-    .map_err(|err| format!("{err:#}"))
+    TASK_NOTIFICATION_SERVICE
+        .deliver(
+            &web_conversation(&thread_id),
+            &report_id(extension.key(), trigger, events),
+            &render_extension_report(extension.key(), &report_text(trigger, events)),
+        )
+        .await
+        .map_err(|err| format!("{err:#}"))
 }
 
 /// The id of the report of `events`: the same events give the same id, so a report

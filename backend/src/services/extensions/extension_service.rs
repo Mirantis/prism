@@ -19,12 +19,11 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
 
-use super::conversation_host::web_conversation;
 use super::details::{ExtensionDetails, access_fingerprint, read_details};
 use super::engine::{self, Instance};
 use super::host::{CallScope, commands, embeddings, llm, realtime};
 use super::http_host::HostAllowlist;
-use super::{kv_store, state_store};
+use super::{kv_store, state_store, trigger_service};
 use crate::config::{CONFIG, EMBEDDING_PROVIDERS, LLM_PROVIDERS, REALTIME_PROVIDERS};
 use crate::db::models::Extension;
 use crate::lib::data_dir::resolve_extensions_dir;
@@ -34,6 +33,7 @@ use crate::lib::log_redaction::err_json;
 use crate::lib::telemetry::{agent_props, track_event};
 use crate::prompts::task_notification_prompt::render_extension_command;
 use crate::services::task_notification_service::TaskNotificationTarget;
+use crate::services::web_turn::web_conversation;
 use crate::{log_info, log_warn};
 use futures::future::BoxFuture;
 use std::marker::PhantomData;
@@ -45,7 +45,8 @@ pub const MAX_EXTENSION_BYTES: usize = 64 * 1024 * 1024;
 pub const DEVELOPMENT_PREFIX: &str = "dev:";
 
 /// Why an enabled extension does not run.
-const ACCESS_CHANGED: &str = "Its hosts or environment variables changed since it was enabled. Enable it again to allow them.";
+const ACCESS_CHANGED: &str =
+    "The access it declares changed since it was enabled. Enable it again to allow it.";
 
 /// The built-in command names of the web UI and the terminal UI. An extension
 /// command with one of these names is not added.
@@ -159,7 +160,7 @@ struct Registry {
 enum Approval {
     Enabled,
     Disabled,
-    /// Enabled, but for other hosts or environment variables than it declares now.
+    /// Enabled, but for other access than it declares now.
     AccessChanged,
 }
 
@@ -742,7 +743,7 @@ impl ExtensionService {
         });
         if access.as_deref() != seen_access {
             return Err(ChangeError::Conflict(
-                "The extension's hosts or environment variables changed. Review them and enable it again.".into(),
+                "The access the extension declares changed. Review it and enable it again.".into(),
             ));
         }
         let reloaded = load_slot(
@@ -804,6 +805,7 @@ impl ExtensionService {
         }
         state_store::remove(id).await?;
         kv_store::clear(id).await?;
+        trigger_service::forget(id).await?;
         {
             let mut registry = self.registry.write();
             registry.rows.remove(id);
@@ -1081,6 +1083,7 @@ async fn load(
     bytes: Vec<u8>,
 ) -> anyhow::Result<Arc<LoadedExtension>> {
     let pre = engine::compile(bytes).await?;
+    pre.check_exports(&details)?;
     let env: Vec<(String, String)> = details
         .env
         .iter()

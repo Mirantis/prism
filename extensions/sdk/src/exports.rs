@@ -143,7 +143,7 @@ impl<E: Extension> triggers::Guest for Exports<E> {
 ///   [`Extension::check_tool_call`].
 /// - `result_filter`: `true` to see every tool result with
 ///   [`Extension::filter_tool_result`].
-/// - `prompt`: a section of the system prompt, at most 4000 bytes.
+/// - `prompt`: a section of the system prompt, at most 4000 characters.
 /// - `tools`: a `&[ToolSpec]` of the tools that
 ///   [`Extension::call_tool`] runs.
 /// - `triggers`: a `&[TriggerSpec]` of the triggers that

@@ -483,9 +483,6 @@ interface realtime {
     open-dictation: func(config: dictation-config) -> result<dictation-session, error>;
 }
 
-/// What an extension imports and exports. An extension that provides no
-/// commands, LLM, embedding or realtime providers returns an empty list from
-/// that interface's `list` or `providers`.
 /// The agent's model. Prism records and prices each call as the agent's
 /// spend. Only an extension whose details declare `model` may call it.
 /// Since 1.1.0.
@@ -569,11 +566,12 @@ interface tools {
 interface tool-policy {
     /// Who asked for the turn that makes the call.
     enum prompt-source {
-        /// The person.
+        /// The person, or whoever speaks in a voice chat or a meeting.
         person,
         /// Another agent of the person's project.
         agent,
-        /// The runtime's report: a finished task, a trigger, an extension.
+        /// The runtime: its report of a finished task, a trigger or an extension,
+        /// or a run it starts itself, such as a heartbeat or a scheduled task.
         task,
     }
 
@@ -632,6 +630,11 @@ interface triggers {
     verify: func(trigger: string, request: webhook-request) -> result<list<event>, error>;
 }
 
+/// What an extension imports and exports. An extension that provides no
+/// commands, LLM, embedding or realtime providers returns an empty list from
+/// that interface's `list` or `providers`. An extension that declares no tools,
+/// tool policy, result filter or triggers may leave out `tools`, `tool-policy`
+/// and `triggers`.
 world extension {
     import log;
     import store;

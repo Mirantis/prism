@@ -96,7 +96,7 @@ use crate::support::{now_iso, now_ms};
 use crate::tools::share_file::SHARE_FILE_TOOL_NAME;
 use crate::types::{
     AgentContext, InvokeError, InvokeErrorType, InvokeMode, InvokeRequest, InvokeResponse,
-    InvokeStep, ToolCallRecord,
+    InvokeStep, PromptSource, ToolCallRecord,
 };
 use crate::utils::async_channel::AsyncChannel;
 use crate::{log_error, log_info, log_warn};
@@ -1486,9 +1486,11 @@ async fn run_invocation(
     // tool's events and its saved copy carry the filtered text, and the tool
     // policies outermost, so a refused call reaches neither the risk gate nor the
     // tool.
+    // Only a chat turn has a prompt source. Every other run (a heartbeat, a scheduled
+    // task, a webhook, a goal, a `Task` sub-run) is not a person's request.
     let hook_run = ToolHookRun {
         conversation_id: request.thread_id.clone().unwrap_or_default(),
-        source: request.prompt_source.unwrap_or_default(),
+        source: request.prompt_source.unwrap_or(PromptSource::Task),
     };
     let filtered_tools = with_extension_result_filter(collected.tools, hook_run.clone());
     let steps_finished = Arc::new(AtomicUsize::new(0));
