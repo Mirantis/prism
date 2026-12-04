@@ -7,9 +7,16 @@ import type { ModelSelectionInfo, ModelSelectionPatch, ModelTier } from '@/types
 import { TIER_ROWS } from '@/lib/model-tiers';
 import { AutoSetupForm } from './auto-setup-form';
 import { ModelField } from './model-field';
-import { ModeSwitch, type ModelMode as Mode } from './mode-switch';
+import { SegmentedControl } from '@/components/shared/segmented-control';
 
 const SELECTION_KEY = 'agent-model-selection';
+
+type Mode = 'fixed' | 'auto';
+
+const MODES = [
+  { value: 'fixed', label: 'Fixed' },
+  { value: 'auto', label: 'Auto' },
+] as const;
 
 const MODE_SUMMARY: Record<Mode, string> = {
   fixed: 'Every turn runs on the same model. Heartbeats and scheduled tasks can use their own.',
@@ -126,7 +133,13 @@ export function ModelSettingsCard() {
         <CardTitle>Models</CardTitle>
         <CardDescription>{MODE_SUMMARY[shown]}</CardDescription>
         <CardAction>
-          <ModeSwitch value={shown} onChange={choose} busy={!selection || selectionMut.isPending} />
+          <SegmentedControl
+            label="Model selection"
+            options={MODES}
+            value={shown}
+            onChange={choose}
+            busy={!selection || selectionMut.isPending}
+          />
         </CardAction>
       </CardHeader>
       <CardContent className="space-y-3">

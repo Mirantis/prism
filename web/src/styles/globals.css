@@ -3,6 +3,8 @@
 @import "shadcn/tailwind.css";
 
 @custom-variant dark (&:is(.dark *));
+/* A palette color picked for the dark surfaces takes its light-theme step with `light:`. */
+@custom-variant light (&:is([data-theme="light"] *));
 
 /* LDS token bridge — shadcn reads these, LDS provides every color. */
 :root {
@@ -56,6 +58,27 @@
   --sidebar-accent-foreground: var(--lds-color-text-accent);
   --sidebar-border: var(--lds-color-border);
   --sidebar-ring: var(--lds-color-border-focus);
+}
+
+/* The light theme. LDS changes its own tokens under the same attribute; these are
+   the values this bridge sets or builds itself, each held to the same contrast as above. */
+[data-theme="light"] {
+  --background: #f3f4f5;
+  --card: var(--lds-color-bg-primary);
+  --popover: var(--lds-color-bg-primary);
+  --sidebar: var(--lds-color-bg-primary);
+  --muted: var(--lds-color-bg-tertiary);
+  /* Blue text and white text on blue at 4.5:1 on the light surfaces. */
+  --primary: color-mix(in srgb, var(--lds-color-primary-pressed) 90%, black);
+  --sidebar-primary: var(--primary);
+  --primary-strong: color-mix(in srgb, var(--lds-color-primary-pressed) 85%, black);
+  --primary-strong-hover: color-mix(in srgb, var(--lds-color-primary-pressed) 75%, black);
+  --primary-soft: color-mix(in srgb, var(--lds-color-primary) 50%, var(--lds-color-text-accent));
+  --control-border: color-mix(in srgb, var(--lds-color-text-muted) 80%, var(--lds-color-bg-primary));
+  /* The status colors are the dark theme's, so text in them takes a deeper step. */
+  --success: color-mix(in srgb, var(--lds-color-success) 65%, black);
+  --warning: color-mix(in srgb, var(--lds-color-warning) 60%, black);
+  --destructive: var(--lds-color-critical-pressed);
 }
 
 @theme inline {
@@ -122,7 +145,6 @@
   }
   html {
     @apply font-sans;
-    color-scheme: dark;
   }
   body {
     @apply bg-background text-foreground antialiased;

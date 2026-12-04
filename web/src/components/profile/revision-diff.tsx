@@ -6,8 +6,8 @@ const MARKERS = { same: ' ', add: '+', remove: '-' } as const;
 
 const TONES = {
   same: 'text-foreground/75',
-  add: 'bg-emerald-500/10 text-emerald-300',
-  remove: 'bg-rose-500/10 text-rose-300',
+  add: 'bg-emerald-500/10 text-emerald-300 light:text-emerald-800',
+  remove: 'bg-rose-500/10 text-rose-300 light:text-rose-800',
 } as const;
 
 /** The line difference between two versions of one identity document. */
@@ -35,8 +35,8 @@ export function RevisionDiff({
   return (
     <div className="overflow-hidden rounded-lg border border-border">
       <div className="flex flex-wrap gap-x-5 gap-y-2 border-b border-border bg-background/30 px-4 py-3 text-xs">
-        <span className="text-rose-300">− {olderLabel}</span>
-        <span className="text-emerald-300">+ {newerLabel}</span>
+        <span className="text-rose-300 light:text-rose-800">− {olderLabel}</span>
+        <span className="text-emerald-300 light:text-emerald-800">+ {newerLabel}</span>
       </div>
       <pre
         aria-label="Line difference"

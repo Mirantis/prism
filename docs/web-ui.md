@@ -288,6 +288,8 @@ The agent's identity and runtime controls.
   while the lock is on. The agent cannot turn this off itself. It is a guardrail against drift,
   not a security boundary; the known ways around it are listed under
   **[Configuration → Locked-in mode](configuration.md#locked-in-mode)**.
+- **Theme.** **Light**, **Dark** or **System**, the default, which follows your
+  operating system's setting. The choice applies in the browser you made it in.
 - **Identity documents.** Seven tabs hold the agent's markdown documents —
   **Agent** (guide), **Soul**, **User**, **Heartbeat**, **Memory**, **Vision**,
   and **Bootstrap**. Each one is an editor: change the text and press **Save**,
