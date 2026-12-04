@@ -99,7 +99,7 @@ pub enum LiveSessionEvent {
     FunctionCall(RealtimeFunctionCall),
     /// A backend response ended with nothing left to run.
     ResponseDone,
-    /// A backend response failed, so the agent gave no answer.
+    /// A backend response failed or stopped incomplete, so its answer is missing or cut short.
     ResponseFailed,
     /// A protocol-level error from the API; the session stays open.
     ApiError {
@@ -528,10 +528,15 @@ impl LiveSession {
                     inner.pointer("/response/usage"),
                 );
                 let mut events = self.response_ended(&delegation_id);
-                if kind == "response.failed" {
+                // Every status but `completed`, as the Realtime session counts it.
+                if kind != "response.completed" {
                     log_warn!(
-                        json!({ "error": inner.pointer("/response/error").cloned() }),
-                        "[Meeting:Resp] Backend response failed"
+                        json!({
+                            "status": kind,
+                            "error": inner.pointer("/response/error").cloned(),
+                            "details": inner.pointer("/response/incomplete_details").cloned(),
+                        }),
+                        "[Meeting:Resp] Backend response did not complete"
                     );
                     events.push(LiveSessionEvent::ResponseFailed);
                 }
