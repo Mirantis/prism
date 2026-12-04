@@ -36,7 +36,7 @@ const CHANNEL_IDS_DESCRIPTION: &str =
 const SCHEDULE_DESCRIPTION: &str =
     "When to run: \"in 30 seconds\", \"in 2 minutes\", \"every hour\", \"at 3pm\", cron expression";
 const CHECK_DESCRIPTION: &str = "Instead of a schedule: how to list the current items, each a JSON object with an \"id\". Give command, or mcpTool with jq. The check runs once now and what it finds counts as seen; the task then runs for each item with a new id.";
-const CHECK_INTERVAL_DESCRIPTION: &str = "With a check: check at this fixed interval, at least 5 minutes. By default the first check is after 5 minutes, and the wait doubles each time nothing is new, up to an hour.";
+const CHECK_INTERVAL_DESCRIPTION: &str = "With a check: check at this fixed interval, at least 5 minutes. By default the first check is after 5 minutes, and the wait doubles each time nothing is new, up to an hour. Leave it out unless the user asks how often to check.";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

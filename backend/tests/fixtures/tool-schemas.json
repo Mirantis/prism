@@ -590,7 +590,7 @@
           },
           "checkIntervalMinutes": {
             "type": "integer",
-            "description": "With a check: check at this fixed interval, at least 5 minutes. By default the first check is after 5 minutes, and the wait doubles each time nothing is new, up to an hour."
+            "description": "With a check: check at this fixed interval, at least 5 minutes. By default the first check is after 5 minutes, and the wait doubles each time nothing is new, up to an hour. Leave it out unless the user asks how often to check."
           }
         },
         "required": [
@@ -779,7 +779,7 @@
           },
           "checkIntervalMinutes": {
             "type": "integer",
-            "description": "With a check: check at this fixed interval, at least 5 minutes. By default the first check is after 5 minutes, and the wait doubles each time nothing is new, up to an hour."
+            "description": "With a check: check at this fixed interval, at least 5 minutes. By default the first check is after 5 minutes, and the wait doubles each time nothing is new, up to an hour. Leave it out unless the user asks how often to check."
           }
         },
         "required": [
