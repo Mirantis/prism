@@ -443,9 +443,12 @@ const MAX_TICK_DELAY_MS: i64 = 86_400_000;
 /// spending limit that stays reached) stops costing a run per check.
 const MAX_FAILED_EVENT_RUNS: u32 = 3;
 
-/// A timer holds a 32-bit delay; a one-shot armed for longer fires at once, as
-/// Node's `setTimeout` does.
-const MAX_TIMER_DELAY_MS: i64 = 2_147_483_647;
+/// The next wait of a one-shot due at `due_ms`, in steps of at most a day, or
+/// `None` once it is due.
+fn one_shot_wait_ms(due_ms: i64, now_ms: i64) -> Option<u64> {
+    let remaining = due_ms - now_ms;
+    (remaining > 0).then(|| remaining.min(MAX_TICK_DELAY_MS) as u64)
+}
 
 /// A recurring task missed a run when its last run was interrupted, or its tick
 /// fell while the runtime was down: its stored next run has passed. A task stored
@@ -971,15 +974,12 @@ impl CronSchedulerService {
             },
             is_one_shot: true,
         });
-        // Node's timer fires a delay past its 32-bit range at once.
-        let delay = if delay_ms > MAX_TIMER_DELAY_MS {
-            1
-        } else {
-            delay_ms.max(0)
-        };
+        let due_ms = now_ms() + delay_ms;
         let armed = Arc::clone(&scheduled);
         let timer = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+            while let Some(wait) = one_shot_wait_ms(due_ms, now_ms()) {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+            }
             tokio::spawn(self.run_one_shot(armed, after_restart));
         });
         if let Job::OneShot { timer: slot } = &scheduled.job {
@@ -2322,6 +2322,18 @@ mod tests {
     use super::*;
     use crate::db::models::{NewAgentWorkspace, NewCronTask};
     use crate::db::schema::agent_workspaces::dsl as aw;
+
+    #[test]
+    fn one_shot_due_in_thirty_days_waits_a_day_at_a_time() {
+        let thirty_days = 30 * MAX_TICK_DELAY_MS;
+        assert_eq!(
+            one_shot_wait_ms(thirty_days, 0),
+            Some(MAX_TICK_DELAY_MS as u64)
+        );
+        assert_eq!(one_shot_wait_ms(thirty_days, thirty_days - 5), Some(5));
+        assert_eq!(one_shot_wait_ms(thirty_days, thirty_days), None);
+        assert_eq!(one_shot_wait_ms(0, 10), None);
+    }
 
     async fn insert_event_task(command: &str) -> CronTask {
         let mut task = NewCronTask::new("agent-1", "user-1", "watch", "", "Summarize each item");
