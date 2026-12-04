@@ -21,3 +21,9 @@ Feature: Light and dark theme
     And the chosen theme is "Light"
     When I choose the "System" theme
     Then the page shows the dark theme
+
+  Scenario: Formatted text in my own message stays readable in the light theme
+    Given my system prefers a light color scheme
+    And a conversation where my message has a heading, bold text and inline code
+    When I navigate to the agent chat page
+    Then the heading, bold text and inline code of my message are readable on it

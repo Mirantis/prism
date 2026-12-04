@@ -93,7 +93,7 @@ export function ModelField({
           {tag && (
             <Badge
               variant={tag.tone === 'attention' ? 'secondary' : 'outline'}
-              className={tag.tone === 'attention' ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300' : 'text-muted-foreground'}
+              className={tag.tone === 'attention' ? 'bg-amber-500/15 text-amber-300 light:text-amber-700' : 'text-muted-foreground'}
             >
               {tag.text}
             </Badge>

@@ -60,7 +60,7 @@ export function ComputerListItem({
             {detail && <span>{detail}</span>}
           </span>
           {computer.problems.map((problem) => (
-            <span key={problem.capability} className="block text-xs text-amber-600 dark:text-amber-400">
+            <span key={problem.capability} className="block text-xs text-amber-400 light:text-amber-600">
               {problem.message}
             </span>
           ))}
