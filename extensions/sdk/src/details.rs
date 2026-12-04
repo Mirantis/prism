@@ -2,7 +2,13 @@
 //! JSON built at compile time.
 
 /// The version of the `prism:extension` interface that this SDK builds.
-pub const INTERFACE: &str = "1.0.0";
+pub const INTERFACE: &str = "1.1.0";
+
+/// The longest prompt section, in bytes.
+const MAX_PROMPT_BYTES: usize = 4000;
+
+/// The shortest poll interval, in seconds.
+const MIN_INTERVAL_SECONDS: u32 = 60;
 
 pub struct Details<'a> {
     pub id: &'a str,
@@ -17,6 +23,51 @@ pub struct Details<'a> {
     pub description: &'a str,
     pub hosts: &'a [&'a str],
     pub env: &'a [&'a str],
+    /// Calls the agent's model.
+    pub model: bool,
+    /// Checks every tool call before it runs.
+    pub tool_policy: bool,
+    /// Sees the text of every tool result.
+    pub result_filter: bool,
+    /// A section of the system prompt. Empty when the extension adds none.
+    pub prompt: &'a str,
+    pub tools: &'a [ToolSpec],
+    pub triggers: &'a [TriggerSpec],
+}
+
+/// A tool the agent can call. [`Extension::call_tool`](crate::Extension::call_tool)
+/// runs it.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolSpec {
+    /// Lowercase letters, digits, `_` and `-`, starting with a letter, at most
+    /// 64 characters.
+    pub name: &'static str,
+    /// What the tool does. The model reads it.
+    pub description: &'static str,
+    /// The parameters as a JSON Schema object. The details hold it as written.
+    pub parameters: &'static str,
+}
+
+/// An outside event source that starts agent work.
+#[derive(Clone, Copy, Debug)]
+pub struct TriggerSpec {
+    /// Lowercase letters, digits, `_` and `-`, starting with a letter, at most
+    /// 64 characters.
+    pub name: &'static str,
+    /// What the trigger watches. The person who enables the extension reads it.
+    pub description: &'static str,
+    pub schedule: Schedule,
+}
+
+/// When Prism asks a trigger for events.
+#[derive(Clone, Copy, Debug)]
+pub enum Schedule {
+    /// Prism calls [`Extension::poll_trigger`](crate::Extension::poll_trigger)
+    /// every this many seconds, at least 60.
+    Every(u32),
+    /// Prism calls [`Extension::verify_trigger`](crate::Extension::verify_trigger)
+    /// for each request to the trigger's webhook URL.
+    Webhook,
 }
 
 impl Details<'_> {
@@ -37,6 +88,38 @@ impl Details<'_> {
                 assert!(
                     contains(self.env, name),
                     "a `$NAME` host needs NAME in `env`"
+                );
+            }
+            index += 1;
+        }
+        assert!(
+            self.prompt.len() <= MAX_PROMPT_BYTES,
+            "the prompt section is longer than 4000 bytes"
+        );
+        let mut index = 0;
+        while index < self.tools.len() {
+            let tool = &self.tools[index];
+            assert!(
+                is_feature_name(tool.name.as_bytes()),
+                "a tool name is 1 to 64 of a-z, 0-9, `_` and `-`, starting with a letter"
+            );
+            assert!(
+                matches!(tool.parameters.as_bytes(), [b'{', ..]),
+                "a tool's parameters are a JSON Schema object"
+            );
+            index += 1;
+        }
+        let mut index = 0;
+        while index < self.triggers.len() {
+            let trigger = &self.triggers[index];
+            assert!(
+                is_feature_name(trigger.name.as_bytes()),
+                "a trigger name is 1 to 64 of a-z, 0-9, `_` and `-`, starting with a letter"
+            );
+            if let Schedule::Every(seconds) = trigger.schedule {
+                assert!(
+                    seconds >= MIN_INTERVAL_SECONDS,
+                    "a trigger polls at most once every 60 seconds"
                 );
             }
             index += 1;
@@ -72,6 +155,62 @@ impl Details<'_> {
         json.list(self.hosts);
         json.raw(b",\"env\":");
         json.list(self.env);
+        if self.model {
+            json.raw(b",\"model\":true");
+        }
+        if self.tool_policy {
+            json.raw(b",\"toolPolicy\":true");
+        }
+        if self.result_filter {
+            json.raw(b",\"resultFilter\":true");
+        }
+        if !self.prompt.is_empty() {
+            json.raw(b",\"prompt\":");
+            json.string(self.prompt, false);
+        }
+        if !self.tools.is_empty() {
+            json.raw(b",\"tools\":[");
+            let mut index = 0;
+            while index < self.tools.len() {
+                let tool = &self.tools[index];
+                if index > 0 {
+                    json.byte(b',');
+                }
+                json.raw(b"{\"name\":");
+                json.string(tool.name, false);
+                json.raw(b",\"description\":");
+                json.string(tool.description, false);
+                json.raw(b",\"parameters\":");
+                json.raw(tool.parameters.as_bytes());
+                json.byte(b'}');
+                index += 1;
+            }
+            json.byte(b']');
+        }
+        if !self.triggers.is_empty() {
+            json.raw(b",\"triggers\":[");
+            let mut index = 0;
+            while index < self.triggers.len() {
+                let trigger = &self.triggers[index];
+                if index > 0 {
+                    json.byte(b',');
+                }
+                json.raw(b"{\"name\":");
+                json.string(trigger.name, false);
+                json.raw(b",\"description\":");
+                json.string(trigger.description, false);
+                match trigger.schedule {
+                    Schedule::Every(seconds) => {
+                        json.raw(b",\"intervalSeconds\":");
+                        json.number(seconds);
+                    }
+                    Schedule::Webhook => json.raw(b",\"webhook\":true"),
+                }
+                json.byte(b'}');
+                index += 1;
+            }
+            json.byte(b']');
+        }
         json.raw(b"}");
         json.len
     }
@@ -93,6 +232,22 @@ const fn contains(list: &[&str], wanted: &[u8]) -> bool {
         index += 1;
     }
     false
+}
+
+/// Whether `name` matches `[a-z][a-z0-9_-]{0,63}`.
+const fn is_feature_name(name: &[u8]) -> bool {
+    if name.is_empty() || name.len() > 64 || !name[0].is_ascii_lowercase() {
+        return false;
+    }
+    let mut index = 1;
+    while index < name.len() {
+        let byte = name[index];
+        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-') {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 struct Writer<'a> {
@@ -139,6 +294,25 @@ impl Writer<'_> {
         self.byte(b'"');
     }
 
+    /// A number in decimal.
+    const fn number(&mut self, value: u32) {
+        let mut digits = [0; 10];
+        let mut count = 0;
+        let mut rest = value;
+        loop {
+            digits[count] = b'0' + (rest % 10) as u8;
+            count += 1;
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        while count > 0 {
+            count -= 1;
+            self.byte(digits[count]);
+        }
+    }
+
     const fn list(&mut self, items: &[&str]) {
         self.byte(b'[');
         let mut index = 0;
@@ -175,14 +349,26 @@ mod tests {
             description: "Says hello.",
             hosts: &["api.example.com", "$EXAMPLE_URL"],
             env: &["EXAMPLE_URL"],
+            model: false,
+            tool_policy: false,
+            result_filter: false,
+            prompt: "",
+            tools: &[],
+            triggers: &[],
         }
     }
+
+    const TOOL: ToolSpec = ToolSpec {
+        name: "word_count",
+        description: "Counts words.",
+        parameters: r#"{"type":"object","properties":{"text":{"type":"string"}}}"#,
+    };
 
     #[test]
     fn writes_every_field() {
         assert_eq!(
             json(&details()),
-            r#"{"interface":"1.0.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","source":"https://github.com/example/hello-command","description":"Says hello.","hosts":["api.example.com","$EXAMPLE_URL"],"env":["EXAMPLE_URL"]}"#
+            r#"{"interface":"1.1.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","source":"https://github.com/example/hello-command","description":"Says hello.","hosts":["api.example.com","$EXAMPLE_URL"],"env":["EXAMPLE_URL"]}"#
         );
     }
 
@@ -197,8 +383,82 @@ mod tests {
         };
         assert_eq!(
             json(&details),
-            r#"{"interface":"1.0.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","hosts":[],"env":[]}"#
+            r#"{"interface":"1.1.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","hosts":[],"env":[]}"#
         );
+    }
+
+    #[test]
+    fn writes_the_features() {
+        let details = Details {
+            source: "",
+            description: "",
+            hosts: &[],
+            env: &[],
+            model: true,
+            tool_policy: true,
+            result_filter: true,
+            prompt: "Use \"word_count\".",
+            tools: &[TOOL],
+            triggers: &[
+                TriggerSpec {
+                    name: "feed",
+                    description: "Polls a feed.",
+                    schedule: Schedule::Every(300),
+                },
+                TriggerSpec {
+                    name: "push",
+                    description: "Receives pushes.",
+                    schedule: Schedule::Webhook,
+                },
+            ],
+            ..details()
+        };
+        details.check();
+        assert_eq!(
+            json(&details),
+            concat!(
+                r#"{"interface":"1.1.0","id":"hello-command","name":"Hello command","version":"0.1.0","#,
+                r#""author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","#,
+                r#""hosts":[],"env":[],"model":true,"toolPolicy":true,"resultFilter":true,"#,
+                r#""prompt":"Use \"word_count\".","#,
+                r#""tools":[{"name":"word_count","description":"Counts words.","#,
+                r#""parameters":{"type":"object","properties":{"text":{"type":"string"}}}}],"#,
+                r#""triggers":[{"name":"feed","description":"Polls a feed.","intervalSeconds":300},"#,
+                r#"{"name":"push","description":"Receives pushes.","webhook":true}]}"#
+            )
+        );
+    }
+
+    #[test]
+    fn writes_each_feature_alone() {
+        let details = Details {
+            tool_policy: true,
+            ..details()
+        };
+        let value: serde_json::Value = serde_json::from_str(&json(&details)).unwrap();
+        assert_eq!(value["toolPolicy"], true);
+        assert!(value.get("model").is_none());
+        assert!(value.get("resultFilter").is_none());
+        assert!(value.get("prompt").is_none());
+        assert!(value.get("tools").is_none());
+        assert!(value.get("triggers").is_none());
+    }
+
+    #[test]
+    fn writes_numbers() {
+        for seconds in [60, 300, 86_400, u32::MAX] {
+            let triggers = [TriggerSpec {
+                name: "feed",
+                description: "",
+                schedule: Schedule::Every(seconds),
+            }];
+            let details = Details {
+                triggers: &triggers,
+                ..details()
+            };
+            let value: serde_json::Value = serde_json::from_str(&json(&details)).unwrap();
+            assert_eq!(value["triggers"][0]["intervalSeconds"], seconds);
+        }
     }
 
     #[test]
@@ -223,6 +483,16 @@ mod tests {
             description: "",
             hosts: &[],
             env: &[],
+            model: true,
+            tool_policy: false,
+            result_filter: false,
+            prompt: "",
+            tools: &[],
+            triggers: &[TriggerSpec {
+                name: "feed",
+                description: "",
+                schedule: Schedule::Every(60),
+            }],
         };
         const LEN: usize = {
             DETAILS.check();
@@ -235,7 +505,7 @@ mod tests {
         };
         assert_eq!(
             std::str::from_utf8(&JSON).unwrap(),
-            r#"{"interface":"1.0.0","id":"a","name":"A","version":"1.0.0","author":"A","license":"MIT","hosts":[],"env":[]}"#
+            r#"{"interface":"1.1.0","id":"a","name":"A","version":"1.0.0","author":"A","license":"MIT","hosts":[],"env":[],"model":true,"triggers":[{"name":"feed","description":"","intervalSeconds":60}]}"#
         );
     }
 
@@ -244,6 +514,93 @@ mod tests {
     fn refuses_a_host_variable_missing_from_env() {
         Details {
             env: &[],
+            ..details()
+        }
+        .check();
+    }
+
+    #[test]
+    fn checks_names() {
+        for (name, valid) in [
+            ("word_count", true),
+            ("a", true),
+            ("feed-2", true),
+            (&*"a".repeat(64), true),
+            (&*"a".repeat(65), false),
+            ("", false),
+            ("2feed", false),
+            ("_feed", false),
+            ("Feed", false),
+            ("feed.x", false),
+        ] {
+            assert_eq!(is_feature_name(name.as_bytes()), valid, "{name}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a tool name is 1 to 64")]
+    fn refuses_a_bad_tool_name() {
+        let tools = [ToolSpec {
+            name: "Word count",
+            ..TOOL
+        }];
+        Details {
+            tools: &tools,
+            ..details()
+        }
+        .check();
+    }
+
+    #[test]
+    #[should_panic(expected = "a tool's parameters are a JSON Schema object")]
+    fn refuses_parameters_that_are_not_an_object() {
+        let tools = [ToolSpec {
+            parameters: "[]",
+            ..TOOL
+        }];
+        Details {
+            tools: &tools,
+            ..details()
+        }
+        .check();
+    }
+
+    #[test]
+    #[should_panic(expected = "a trigger name is 1 to 64")]
+    fn refuses_a_bad_trigger_name() {
+        let triggers = [TriggerSpec {
+            name: "",
+            description: "",
+            schedule: Schedule::Webhook,
+        }];
+        Details {
+            triggers: &triggers,
+            ..details()
+        }
+        .check();
+    }
+
+    #[test]
+    #[should_panic(expected = "a trigger polls at most once every 60 seconds")]
+    fn refuses_a_short_interval() {
+        let triggers = [TriggerSpec {
+            name: "feed",
+            description: "",
+            schedule: Schedule::Every(59),
+        }];
+        Details {
+            triggers: &triggers,
+            ..details()
+        }
+        .check();
+    }
+
+    #[test]
+    #[should_panic(expected = "the prompt section is longer than 4000 bytes")]
+    fn refuses_a_long_prompt() {
+        let prompt = "a".repeat(4001);
+        Details {
+            prompt: &prompt,
             ..details()
         }
         .check();

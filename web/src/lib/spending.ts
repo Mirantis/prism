@@ -88,6 +88,7 @@ const PURPOSE_LABEL: Record<string, string> = {
   'voice-chat': 'Voice chat',
   meeting: 'Meeting',
   dictation: 'Dictation',
+  extension: 'Extensions',
 };
 
 /** A stored mention `<@ID:Name>`, with the id of any channel. A cut title can end inside its name. */

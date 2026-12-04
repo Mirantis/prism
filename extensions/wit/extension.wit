@@ -3,7 +3,11 @@
 /// An extension is one WebAssembly component (WASI 0.2) that targets the
 /// `extension` world. `docs/extension-api.md` describes each call, its limits
 /// and its errors.
-package prism:extension@1.0.0;
+///
+/// A minor version only adds to the package. Prism calls an export that a
+/// minor version added only when the extension's details declare the feature,
+/// so an extension built for an earlier 1.x version loads unchanged.
+package prism:extension@1.1.0;
 
 /// Types that more than one interface uses.
 interface types {
@@ -482,14 +486,165 @@ interface realtime {
 /// What an extension imports and exports. An extension that provides no
 /// commands, LLM, embedding or realtime providers returns an empty list from
 /// that interface's `list` or `providers`.
+/// The agent's model. Prism records and prices each call as the agent's
+/// spend. Only an extension whose details declare `model` may call it.
+/// Since 1.1.0.
+interface model {
+    use types.{error};
+
+    enum role {
+        user,
+        assistant,
+    }
+
+    record message {
+        role: role,
+        text: string,
+    }
+
+    record request {
+        system: option<string>,
+        /// The conversation so far; the last message is the user's.
+        messages: list<message>,
+        max-output-tokens: option<u32>,
+        /// The agent's classification model, a smaller and faster one,
+        /// instead of its chat model.
+        classification: bool,
+    }
+
+    /// The reply's text.
+    complete: func(request: request) -> result<string, error>;
+}
+
+/// The conversation that a command or a tool call runs in. Both calls work
+/// only for the conversation id that Prism handed the extension in the same
+/// call. Since 1.1.0.
+interface conversation {
+    use types.{error};
+
+    /// Stores `text` in the conversation as the runtime's report from this
+    /// extension, and the agent answers it. The person did not write it, so
+    /// it authorizes nothing the person did not ask for.
+    notify: func(conversation-id: string, text: string) -> result<_, error>;
+
+    /// Posts a UI to the conversation, built from the catalog that the
+    /// agent's own `show_ui` tool uses. `spec` is the same JSON: a map of
+    /// elements by id and the id of the root element.
+    show-ui: func(conversation-id: string, spec: string) -> result<_, error>;
+}
+
+/// Tools the agent can call. The details list each tool with its name,
+/// description and JSON Schema; the model calls it as
+/// `ext__<extension id>__<tool name>`. Since 1.1.0.
+interface tools {
+    use types.{error};
+
+    record call-context {
+        conversation-id: string,
+        /// Unique per call.
+        call-id: string,
+    }
+
+    record image {
+        /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+        media-type: string,
+        data: list<u8>,
+    }
+
+    record tool-result {
+        /// What the model reads.
+        text: string,
+        /// Images the model sees after the text.
+        images: list<image>,
+    }
+
+    /// Runs `tool` with `arguments`, a JSON object that matches its schema.
+    /// An error reaches the model as the tool's error.
+    call: func(tool: string, arguments: string, context: call-context) -> result<tool-result, error>;
+}
+
+/// Sees every tool call the agent makes. `check` runs before a call when the
+/// details declare `tool-policy`; `filter` runs on each result when they
+/// declare `result-filter`. Since 1.1.0.
+interface tool-policy {
+    /// Who asked for the turn that makes the call.
+    enum prompt-source {
+        /// The person.
+        person,
+        /// Another agent of the person's project.
+        agent,
+        /// The runtime's report: a finished task, a trigger, an extension.
+        task,
+    }
+
+    record tool-call {
+        /// The name the model called.
+        tool: string,
+        /// A JSON object.
+        arguments: string,
+        conversation-id: string,
+        source: prompt-source,
+    }
+
+    variant decision {
+        pass,
+        /// The model reads the reason as the tool's error.
+        refuse(string),
+    }
+
+    check: func(call: tool-call) -> decision;
+
+    /// Text to store in place of the result's `text`, or none to keep it.
+    filter: func(tool: string, conversation-id: string, text: string) -> option<string>;
+}
+
+/// Events from outside that start agent work. The details list each trigger
+/// with its name, description, and either a poll interval or `webhook`.
+/// Since 1.1.0.
+interface triggers {
+    use types.{error};
+    use http.{header};
+
+    record event {
+        /// Unique per trigger. Prism drops an id it has seen.
+        id: string,
+        /// What the agent is asked to do about the event.
+        request: string,
+    }
+
+    record batch {
+        events: list<event>,
+        /// What Prism passes to the next poll.
+        cursor: option<string>,
+    }
+
+    /// Prism calls it on the trigger's interval with the cursor of the last
+    /// batch, none on the first poll.
+    poll: func(trigger: string, cursor: option<string>) -> result<batch, error>;
+
+    record webhook-request {
+        headers: list<header>,
+        body: list<u8>,
+    }
+
+    /// Checks a request that arrived at the trigger's webhook URL and reads
+    /// its events. An error answers the sender 401.
+    verify: func(trigger: string, request: webhook-request) -> result<list<event>, error>;
+}
+
 world extension {
     import log;
     import store;
     import http;
     import websocket;
+    import model;
+    import conversation;
 
     export commands;
     export llm;
     export embeddings;
     export realtime;
+    export tools;
+    export tool-policy;
+    export triggers;
 }

@@ -2,14 +2,19 @@
 //! embedding providers and realtime providers. `extensions/wit/extension.wit` is the interface and
 //! `docs/extension-api.md` describes it. Extensions run only in this process.
 
+pub mod conversation_host;
 pub mod details;
 pub mod embedding_adapter;
 pub mod engine;
 pub mod extension_service;
+pub mod extension_tools;
 pub mod host;
 pub mod http_host;
 pub mod kv_store;
 pub mod llm_adapter;
+pub mod model_host;
 pub mod realtime_adapter;
 pub mod state_store;
+pub mod tool_hooks;
+pub mod trigger_service;
 pub mod websocket_host;

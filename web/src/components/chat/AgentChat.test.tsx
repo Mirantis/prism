@@ -313,6 +313,21 @@ describe('AgentChat', () => {
       expect(composer().value).toBe('');
     });
 
+    it('adds no message for a blank reply', async () => {
+      await renderChat();
+      await waitFor(() => expect(mockListExtensionCommands).toHaveBeenCalledTimes(1));
+      mockListExtensionCommands.mockResolvedValue([hello]);
+      mockRunExtensionCommand.mockResolvedValue({ kind: 'reply', text: ' \n' });
+      const before = screen.getByTestId('rows').textContent;
+
+      submit('/hello Ada');
+
+      await waitFor(() => expect(mockRunExtensionCommand).toHaveBeenCalledWith('hello', 'Ada', 't1'));
+      await act(async () => {});
+      expect(screen.getByTestId('rows').textContent).toBe(before);
+      expect(sentFrames('send')).toEqual([]);
+    });
+
     it('sends the line as chat when no command has its name', async () => {
       await renderChat();
       submit('/etc/hosts is broken');

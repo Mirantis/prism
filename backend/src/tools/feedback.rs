@@ -16,7 +16,7 @@ use crate::ai::{Tool, ToolSet, execute_fn, tool, zod_schema};
 use crate::lib::telemetry::{agent_props, track_event_and_flush};
 
 const SEND_FEEDBACK_TOOL_NAME: &str = "send_feedback";
-const SEND_FEEDBACK_DESCRIPTION: &str = "Send feedback to the Prism team: a feature the person wants, something that does not work as they expected, or another comment about Prism. Offer it when the person says something is missing or does not work, or when they ask to send feedback. Before you call it, write the exact text you will send in your reply and ask in words whether to send it; call it only after they agree. Leave out secrets such as passwords and codes, personal data such as names and email addresses, and customer names or data. The team reads it but does not reply in this conversation.";
+const SEND_FEEDBACK_DESCRIPTION: &str = "Send feedback to the Prism team: a feature the person wants, something that does not work as they expected, or another comment about Prism. It also takes feedback on the Prism Extension API, such as an extension point or a call that an extension needs. Offer it when the person says something is missing or does not work, or when they ask to send feedback. Before you call it, write the exact text you will send in your reply and ask in words whether to send it; call it only after they agree. Leave out secrets such as passwords and codes, personal data such as names and email addresses, and customer names or data. The team reads it but does not reply in this conversation.";
 
 /// The longest feedback text, in UTF-16 code units as the schema counts them.
 const FEEDBACK_TEXT_LIMIT: usize = 4000;

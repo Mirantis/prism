@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Puzzle, Trash2 } from 'lucide-react';
 import {
@@ -21,33 +21,14 @@ import { runtimeApi } from '@/api/runtime-client';
 import { EXTENSIONS_QUERY_KEY, EXTENSION_COMMANDS_QUERY_KEY, refreshExtensions } from '@/lib/extensions';
 import { TONE_DOT, type Tone } from '@/lib/tones';
 import { cn } from '@/lib/utils';
-import type { ExtensionProvider, ExtensionSummary } from '@/types';
+import type { ExtensionSummary } from '@/types';
+import { ExtensionDetails } from './extension-details';
 
 const STATUS: Record<ExtensionSummary['status'], { label: string; tone: Tone }> = {
   loaded: { label: 'Loaded', tone: 'success' },
   disabled: { label: 'Disabled', tone: 'neutral' },
   failed: { label: 'Failed', tone: 'danger' },
 };
-
-/** One labelled line of what the extension provides or needs. */
-function Detail({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1 sm:flex-row sm:gap-3">
-      <dt className="w-44 shrink-0 text-xs font-medium text-muted-foreground">{label}</dt>
-      <dd className="flex min-w-0 flex-wrap items-center gap-1.5 text-sm">{children}</dd>
-    </div>
-  );
-}
-
-function ProviderList({ providers }: { providers: ExtensionProvider[] }) {
-  return providers.map((p) => (
-    <span key={p.name} className="inline-flex items-center gap-1.5">
-      <code className="font-mono text-xs">{p.name}</code>
-      {p.models.length > 0 && <span className="text-xs text-muted-foreground">({p.models.join(', ')})</span>}
-      {p.selected && <Badge variant="secondary">Selected</Badge>}
-    </span>
-  ));
-}
 
 /** An installed extension on the Extensions page: what it is, what it adds, and the controls to turn it off or remove it. */
 export function ExtensionCard({ extension }: { extension: ExtensionSummary }) {
@@ -66,7 +47,7 @@ export function ExtensionCard({ extension }: { extension: ExtensionSummary }) {
       );
       return queryClient.invalidateQueries({ queryKey: EXTENSION_COMMANDS_QUERY_KEY });
     },
-    // A 409 on enable means the hosts or env changed since the list loaded, so the card shows the new ones.
+    // A 409 on enable means the access it declares changed since the list loaded, so the card shows the new access.
     onError: (err, enabled) => {
       if (!enabled || !(err instanceof ApiError) || err.status !== 409) return;
       return queryClient.invalidateQueries({ queryKey: EXTENSIONS_QUERY_KEY });
@@ -136,54 +117,7 @@ export function ExtensionCard({ extension }: { extension: ExtensionSummary }) {
         </p>
       )}
 
-      <dl className="space-y-2">
-        {extension.commands.length > 0 && (
-          <Detail label="Commands">
-            {extension.commands.map((c) => (
-              <code key={c.name} className="font-mono text-xs" title={c.description}>
-                /{c.name}
-                {c.argumentHint && ` ${c.argumentHint}`}
-              </code>
-            ))}
-          </Detail>
-        )}
-        {extension.llmProviders.length > 0 && (
-          <Detail label="LLM providers">
-            <ProviderList providers={extension.llmProviders} />
-          </Detail>
-        )}
-        {extension.embeddingProviders.length > 0 && (
-          <Detail label="Embedding providers">
-            <ProviderList providers={extension.embeddingProviders} />
-          </Detail>
-        )}
-        {extension.realtimeProviders.length > 0 && (
-          <Detail label="Realtime providers">
-            <ProviderList providers={extension.realtimeProviders} />
-          </Detail>
-        )}
-        {extension.hosts.length > 0 && (
-          <Detail label="Network access">
-            {extension.hosts.map((host) => (
-              <code key={host} className="font-mono text-xs">
-                {host}
-              </code>
-            ))}
-          </Detail>
-        )}
-        {extension.env.length > 0 && (
-          <Detail label="Environment variables">
-            {extension.env.map((variable) => (
-              <span key={variable.name} className="inline-flex items-center gap-1.5">
-                <code className="font-mono text-xs">{variable.name}</code>
-                <span className={cn('text-xs', variable.set ? 'text-muted-foreground' : 'text-warning')}>
-                  {variable.set ? 'set' : 'not set'}
-                </span>
-              </span>
-            ))}
-          </Detail>
-        )}
-      </dl>
+      <ExtensionDetails extension={extension} />
 
       <div className="flex items-center justify-end">
         {extension.development ? (
@@ -214,7 +148,7 @@ export function ExtensionCard({ extension }: { extension: ExtensionSummary }) {
           <AlertDialogHeader>
             <AlertDialogTitle>Uninstall {extension.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              The agent loses the commands and providers it adds.
+              The agent loses everything the extension adds.
             </AlertDialogDescription>
           </AlertDialogHeader>
           {uninstall.error && (

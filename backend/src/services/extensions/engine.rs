@@ -6,10 +6,13 @@ use std::future::Future;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use wasmtime::component::{Component, Linker};
+use wasmtime::component::{Component, InstancePre, Linker};
 use wasmtime::{Config, Engine, Store};
 
-use super::host::{CallScope, Extension, ExtensionPre, HostState};
+use super::host::{
+    CallScope, Extension, HostState, commands, embeddings, llm, realtime, tool_policy, tools,
+    triggers,
+};
 
 /// The WebAssembly instructions one call may run: about five seconds of CPU.
 /// Time spent waiting on a host call costs nothing.
@@ -72,18 +75,125 @@ static LINKER: LazyLock<Linker<HostState>> = LazyLock::new(|| {
     linker
 });
 
+/// A compiled component with its imports resolved and its exports found.
+pub struct Prepared {
+    pre: InstancePre<HostState>,
+    exports: ExportIndices,
+}
+
+/// Where each export is. The interfaces of 1.0.0 are required; the ones a later
+/// minor version added are `None` in a component built before them. Name lookup is
+/// semver-aware, so a 1.0.0 export satisfies a 1.1.0 interface it did not change.
+struct ExportIndices {
+    commands: commands::GuestIndices,
+    llm: llm::GuestIndices,
+    embeddings: embeddings::GuestIndices,
+    realtime: realtime::GuestIndices,
+    tools: Option<tools::GuestIndices>,
+    tool_policy: Option<tool_policy::GuestIndices>,
+    triggers: Option<triggers::GuestIndices>,
+}
+
+impl ExportIndices {
+    fn new(pre: &InstancePre<HostState>) -> wasmtime::Result<Self> {
+        Ok(Self {
+            commands: commands::GuestIndices::new(pre)?,
+            llm: llm::GuestIndices::new(pre)?,
+            embeddings: embeddings::GuestIndices::new(pre)?,
+            realtime: realtime::GuestIndices::new(pre)?,
+            tools: tools::GuestIndices::new(pre).ok(),
+            tool_policy: tool_policy::GuestIndices::new(pre).ok(),
+            triggers: triggers::GuestIndices::new(pre).ok(),
+        })
+    }
+
+    fn load(
+        &self,
+        store: &mut Store<HostState>,
+        instance: &wasmtime::component::Instance,
+    ) -> wasmtime::Result<Bindings> {
+        Ok(Bindings {
+            commands: self.commands.load(&mut *store, instance)?,
+            llm: self.llm.load(&mut *store, instance)?,
+            embeddings: self.embeddings.load(&mut *store, instance)?,
+            realtime: self.realtime.load(&mut *store, instance)?,
+            tools: self
+                .tools
+                .as_ref()
+                .map(|index| index.load(&mut *store, instance))
+                .transpose()?,
+            tool_policy: self
+                .tool_policy
+                .as_ref()
+                .map(|index| index.load(&mut *store, instance))
+                .transpose()?,
+            triggers: self
+                .triggers
+                .as_ref()
+                .map(|index| index.load(&mut *store, instance))
+                .transpose()?,
+        })
+    }
+}
+
+/// An instance's exports.
+pub struct Bindings {
+    commands: commands::Guest,
+    llm: llm::Guest,
+    embeddings: embeddings::Guest,
+    realtime: realtime::Guest,
+    tools: Option<tools::Guest>,
+    tool_policy: Option<tool_policy::Guest>,
+    triggers: Option<triggers::Guest>,
+}
+
+impl Bindings {
+    pub fn prism_extension_commands(&self) -> &commands::Guest {
+        &self.commands
+    }
+
+    pub fn prism_extension_llm(&self) -> &llm::Guest {
+        &self.llm
+    }
+
+    pub fn prism_extension_embeddings(&self) -> &embeddings::Guest {
+        &self.embeddings
+    }
+
+    pub fn prism_extension_realtime(&self) -> &realtime::Guest {
+        &self.realtime
+    }
+
+    pub fn prism_extension_tools(&self) -> anyhow::Result<&tools::Guest> {
+        self.tools.as_ref().ok_or_else(missing_export)
+    }
+
+    pub fn prism_extension_tool_policy(&self) -> anyhow::Result<&tool_policy::Guest> {
+        self.tool_policy.as_ref().ok_or_else(missing_export)
+    }
+
+    pub fn prism_extension_triggers(&self) -> anyhow::Result<&triggers::Guest> {
+        self.triggers.as_ref().ok_or_else(missing_export)
+    }
+}
+
+fn missing_export() -> anyhow::Error {
+    anyhow::anyhow!("the extension was built for an interface without this feature")
+}
+
 /// Compiles `bytes` and resolves its imports, off the async threads. Fails for a
 /// component that imports something this runtime does not provide.
-pub async fn compile(bytes: Vec<u8>) -> anyhow::Result<ExtensionPre<HostState>> {
+pub async fn compile(bytes: Vec<u8>) -> anyhow::Result<Prepared> {
     tokio::task::spawn_blocking(move || {
         let component = Component::new(&ENGINE, &bytes)
             .map_err(|err| anyhow::anyhow!("the component does not compile: {err}"))?;
         let pre = LINKER.instantiate_pre(&component).map_err(|err| {
             anyhow::anyhow!("the component does not match this Prism's interface: {err}")
         })?;
-        ExtensionPre::new(pre).map_err(|err| {
+        let exports = ExportIndices::new(&pre).map_err(|err| {
             anyhow::anyhow!("the component does not export the extension world: {err}")
-        })
+        })?;
+        Ok(Prepared { pre, exports })
     })
     .await?
 }
@@ -91,7 +201,7 @@ pub async fn compile(bytes: Vec<u8>) -> anyhow::Result<ExtensionPre<HostState>> 
 /// One instance, ready for a call.
 pub struct Instance {
     pub store: Store<HostState>,
-    pub bindings: Extension,
+    pub bindings: Bindings,
 }
 
 impl Instance {
@@ -108,15 +218,13 @@ impl Instance {
     }
 }
 
-pub async fn instantiate(
-    pre: &ExtensionPre<HostState>,
-    scope: CallScope,
-) -> anyhow::Result<Instance> {
+pub async fn instantiate(prepared: &Prepared, scope: CallScope) -> anyhow::Result<Instance> {
     let mut store = Store::new(&ENGINE, HostState::new(scope));
     store.limiter(|state| state.limits());
     store.set_fuel(CALL_FUEL)?;
     store.fuel_async_yield_interval(Some(YIELD_INTERVAL))?;
-    let bindings = pre.instantiate_async(&mut store).await?;
+    let instance = prepared.pre.instantiate_async(&mut store).await?;
+    let bindings = prepared.exports.load(&mut store, &instance)?;
     Ok(Instance { store, bindings })
 }
 

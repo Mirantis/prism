@@ -70,7 +70,7 @@ fn reads_the_details_the_sdk_writes() {
     assert_eq!(details.name, "Hello command");
     assert_eq!(details.author, "Prism Authors");
     assert_eq!(details.license, "Apache-2.0");
-    assert_eq!(details.interface, "1.0.0");
+    assert_eq!(details.interface, "1.1.0");
 }
 
 #[tokio::test]
@@ -313,5 +313,7 @@ async fn an_extension_embedding_provider_returns_one_vector_per_input() {
         .unwrap();
 }
 
+#[path = "extension_api_tests.rs"]
+mod extension_api_tests;
 #[path = "realtime_tests.rs"]
 mod realtime_tests;

@@ -1,0 +1,17 @@
+[package]
+name = "toolkit"
+description = "A word-count tool, a tool policy, a key filter, a prompt section, and commands that use the agent's model and conversation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+prism-extension.workspace = true
+serde_json.workspace = true

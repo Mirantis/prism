@@ -17,7 +17,7 @@ pub const DETAILS_SECTION: &str = "prism-extension";
 /// The interface version this runtime implements. An extension built for another
 /// major version is refused; a later minor version loads when it imports nothing
 /// this runtime lacks.
-pub const INTERFACE_VERSION: semver::Version = semver::Version::new(1, 0, 0);
+pub const INTERFACE_VERSION: semver::Version = semver::Version::new(1, 1, 0);
 
 static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_-]{0,63}$").unwrap());
 static HOST: LazyLock<Regex> = LazyLock::new(|| {
@@ -25,8 +25,18 @@ static HOST: LazyLock<Regex> = LazyLock::new(|| {
 });
 static ENV_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap());
+/// A tool or trigger name.
+static FEATURE_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_-]{0,63}$").unwrap());
+
+/// The longest prompt section an extension may declare.
+pub const MAX_PROMPT_CHARS: usize = 4000;
+
+/// The shortest interval a polled trigger may declare.
+pub const MIN_TRIGGER_INTERVAL_SECONDS: u64 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExtensionDetails {
     pub interface: String,
     pub id: String,
@@ -45,6 +55,43 @@ pub struct ExtensionDetails {
     /// Environment variables the extension reads.
     #[serde(default)]
     pub env: Vec<String>,
+    /// Calls the agent's model through the `model` import.
+    #[serde(default)]
+    pub model: bool,
+    /// Checks every tool call before it runs.
+    #[serde(default)]
+    pub tool_policy: bool,
+    /// Sees, and may replace, the text of every tool result.
+    #[serde(default)]
+    pub result_filter: bool,
+    /// A fixed section of the system prompt.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub tools: Vec<ToolDeclaration>,
+    #[serde(default)]
+    pub triggers: Vec<TriggerDeclaration>,
+}
+
+/// A tool the model can call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDeclaration {
+    pub name: String,
+    pub description: String,
+    /// A JSON Schema object.
+    pub parameters: serde_json::Value,
+}
+
+/// An outside event source: polled every `interval_seconds`, or a webhook.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerDeclaration {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub interval_seconds: Option<u64>,
+    #[serde(default)]
+    pub webhook: bool,
 }
 
 /// The details of a component, checked. Fails for a core module, for a component
@@ -93,7 +140,25 @@ pub fn access_fingerprint(details: &ExtensionDetails) -> String {
     hosts.sort();
     let mut env = details.env.clone();
     env.sort();
-    serde_json::json!({ "hosts": hosts, "env": env }).to_string()
+    let mut access = serde_json::json!({ "hosts": hosts, "env": env });
+    // Each later item joins only when declared, so an approval of an extension
+    // that declares none of them stays valid.
+    let mut add = |key: &str, value: serde_json::Value| {
+        access[key] = value;
+    };
+    if details.model {
+        add("model", true.into());
+    }
+    if details.tool_policy {
+        add("toolPolicy", true.into());
+    }
+    if details.result_filter {
+        add("resultFilter", true.into());
+    }
+    if let Some(prompt) = &details.prompt {
+        add("prompt", prompt.as_str().into());
+    }
+    access.to_string()
 }
 
 fn validate(details: &ExtensionDetails) -> anyhow::Result<()> {
@@ -154,6 +219,57 @@ fn validate(details: &ExtensionDetails) -> anyhow::Result<()> {
             .is_some_and(|suffix| !suffix.contains('.'))
         {
             bail!("`{host}` covers a whole top-level domain; name a domain such as *.example.com");
+        }
+    }
+    if let Some(prompt) = &details.prompt
+        && prompt.chars().count() > MAX_PROMPT_CHARS
+    {
+        bail!("the prompt section is longer than {MAX_PROMPT_CHARS} characters");
+    }
+    validate_features(details)
+}
+
+fn validate_features(details: &ExtensionDetails) -> anyhow::Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for tool in &details.tools {
+        if !FEATURE_NAME.is_match(&tool.name) {
+            bail!(
+                "the tool name `{}` is not valid: use lowercase letters, digits, `-` and `_`, starting with a letter",
+                tool.name
+            );
+        }
+        if !seen.insert(tool.name.as_str()) {
+            bail!("the tool `{}` is declared twice", tool.name);
+        }
+        if !tool.parameters.is_object() {
+            bail!(
+                "the parameters of the tool `{}` are not a JSON Schema object",
+                tool.name
+            );
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for trigger in &details.triggers {
+        if !FEATURE_NAME.is_match(&trigger.name) {
+            bail!(
+                "the trigger name `{}` is not valid: use lowercase letters, digits, `-` and `_`, starting with a letter",
+                trigger.name
+            );
+        }
+        if !seen.insert(trigger.name.as_str()) {
+            bail!("the trigger `{}` is declared twice", trigger.name);
+        }
+        match (trigger.interval_seconds, trigger.webhook) {
+            (Some(seconds), false) if seconds >= MIN_TRIGGER_INTERVAL_SECONDS => {}
+            (Some(_), false) => bail!(
+                "the trigger `{}` polls more often than every {MIN_TRIGGER_INTERVAL_SECONDS} seconds",
+                trigger.name
+            ),
+            (None, true) => {}
+            _ => bail!(
+                "the trigger `{}` needs either an interval or `webhook`",
+                trigger.name
+            ),
         }
     }
     Ok(())

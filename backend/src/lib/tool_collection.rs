@@ -31,6 +31,7 @@ use crate::services::computer::computer_access::ComputerUse;
 use crate::services::computer::supported::has_computer_for_mode;
 use crate::services::conversation_search_service::{CONVERSATION_SEARCH_SERVICE, SearchScope};
 use crate::services::delivery_target_service::PostingCeiling;
+use crate::services::extensions::extension_tools::extension_tools;
 use crate::services::outbound_message_service::SEND_MESSAGE_TOOL_NAME;
 use crate::services::plugin_mcp_service::PLUGIN_MCP_SERVICE;
 use crate::services::task_notification_service::TaskNotificationTarget;
@@ -154,19 +155,19 @@ pub struct CollectedTools {
 ///    ceiling reaches nowhere: neither web chat nor any target), attachments, web fetch, conversation
 ///    search (scoped by `conversation_search_scope`), skills, meeting (when
 ///    available; `in_meeting_session` is `mode == "meeting"`).
-/// 3. Fetches the platform MCP tools (`CONFIG.nexus_mcp_url`) and the plugin tools,
-///    and merges each after the built-ins without overriding a taken name, logging
-///    `[${source}] dropping tool "${name}" — that name is already taken` for
-///    `Nexus` and `Plugins`.
+/// 3. Fetches the platform MCP tools (`CONFIG.nexus_mcp_url`), the plugin tools and
+///    the extension tools, and merges each after the built-ins without overriding a
+///    taken name, logging `[${source}] dropping tool "${name}" — that name is already
+///    taken` for `Nexus`, `Plugins` and `Extensions`.
 /// 4. Filters by mode, drops `share_file` under a posting ceiling, and drops the
 ///    locked tools in locked-in mode.
 /// 5. Adds `Task` when the agent has subagents (never in subagent mode), logging
 ///    `Adding Task tool for ${n} subagent(s)`.
 /// 6. Caps the names (`cap_tool_names(tools, "collect", built-in names + "Task")`)
-///    and reports as deferrable the tools that came from MCP, matched by tool
-///    identity since capping can rename one.
+///    and reports as deferrable the tools that came from MCP or an extension,
+///    matched by tool identity since capping can rename one.
 /// 7. Logs `Collected ${builtIn} built-in + ${nexus} platform MCP + ${plugin}
-///    plugin MCP tool(s); ${subagents} subagent(s)`.
+///    plugin MCP + ${extension} extension tool(s); ${subagents} subagent(s)`.
 pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<CollectedTools> {
     let origin_channel = input.origin_channel.unwrap_or(ChannelName::Websocket);
     let mode = input.mode.as_str();
@@ -263,6 +264,8 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
         }),
         _ => None,
     };
+    // Extension tools report into the same conversation a task does.
+    let extension_conversation = task_notifications.clone();
     built_in_tools.extend(get_shell_tools(
         workspace_root,
         input.pending_file_writes.clone(),
@@ -345,6 +348,10 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
     // server and in a stable order.
     let plugin_tools = PLUGIN_MCP_SERVICE.get_tools().await;
 
+    // Tools that enabled Prism Extensions declare, namespaced by extension and in a
+    // stable order.
+    let extension_tools = extension_tools(extension_conversation);
+
     // Merged with an explicit guard, so "nothing replaces a built-in" is a property
     // of this code and not of a naming convention that a future rename could
     // quietly invalidate. Platform tool names are un-namespaced, so one answering
@@ -352,7 +359,11 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
     // gate, whose list matches bare names.
     let mut merged = built_in_tools.clone();
     let mut mcp_names: HashSet<String> = HashSet::new();
-    for (source, tools) in [("Nexus", &nexus_tools), ("Plugins", &plugin_tools)] {
+    for (source, tools) in [
+        ("Nexus", &nexus_tools),
+        ("Plugins", &plugin_tools),
+        ("Extensions", &extension_tools),
+    ] {
         for (name, tool) in tools {
             if merged.contains_key(name) {
                 log_warn!(
@@ -441,10 +452,11 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
         .collect();
 
     log_info!(
-        "Collected {} built-in + {} platform MCP + {} plugin MCP tool(s); {} subagent(s)",
+        "Collected {} built-in + {} platform MCP + {} plugin MCP + {} extension tool(s); {} subagent(s)",
         built_in_tools.len(),
         nexus_tools.len(),
         plugin_tools.len(),
+        extension_tools.len(),
         subagents.len()
     );
 

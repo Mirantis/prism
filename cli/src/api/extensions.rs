@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 use super::{
     ApiClient, ApiError, ApiResult, boolean, encode_component, list_of, opt_s, s, strings,
 };
+use crate::term::ansi::drop_controls;
+
+/// The characters of an extension's prompt section that its access shows.
+const PROMPT_PREVIEW_CHARS: usize = 80;
 
 /// An installed extension, as `GET /agents/extensions` lists it.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,8 +26,8 @@ pub struct ExtensionSummary {
     pub hosts: Vec<String>,
     /// Each environment variable the extension reads, and whether it is set.
     pub env: Vec<(String, bool)>,
-    /// A fingerprint of `hosts` and `env`. An enable request sends it back, and the
-    /// runtime refuses it when the extension declares other access by then.
+    /// A fingerprint of the access `access_lines` shows. An enable request sends it
+    /// back, and the runtime refuses it when the extension declares other access by then.
     pub access: String,
     pub enabled: bool,
     /// Loaded from the development directory, which the runtime reloads on change.
@@ -35,6 +39,62 @@ pub struct ExtensionSummary {
     pub llm_providers: Vec<String>,
     pub embedding_providers: Vec<String>,
     pub realtime_providers: Vec<String>,
+    /// The tools the agent can call.
+    pub tools: Vec<String>,
+    pub triggers: Vec<ExtensionTrigger>,
+    /// Calls the agent's model.
+    pub model: bool,
+    /// Sees every tool call and may refuse it.
+    pub tool_policy: bool,
+    /// Sees every tool result and may replace its text.
+    pub result_filter: bool,
+    /// The section the extension adds to the agent's system prompt.
+    pub prompt: Option<String>,
+}
+
+/// An outside event source of an extension: polled, or a webhook.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtensionTrigger {
+    pub name: String,
+    /// Seconds between polls, for a polled trigger.
+    pub interval_seconds: Option<u64>,
+    /// The path on the agent's webhook listener, for a webhook trigger.
+    pub webhook_path: Option<String>,
+}
+
+impl ExtensionTrigger {
+    /// `feed (every 5 min)` or `push (webhook /hooks/push)`.
+    fn label(&self) -> String {
+        match (self.interval_seconds, &self.webhook_path) {
+            (Some(seconds), _) => format!("{} (every {})", self.name, every(seconds)),
+            (None, Some(path)) => format!("{} (webhook {path})", self.name),
+            (None, None) => self.name.clone(),
+        }
+    }
+}
+
+/// `2 h`, `5 min` or `90 s`: the largest unit that divides `seconds`.
+fn every(seconds: u64) -> String {
+    if seconds.is_multiple_of(3600) {
+        format!("{} h", seconds / 3600)
+    } else if seconds.is_multiple_of(60) {
+        format!("{} min", seconds / 60)
+    } else {
+        format!("{seconds} s")
+    }
+}
+
+/// The start of `prompt` on one line, without control characters, with `…` when cut.
+fn prompt_preview(prompt: &str) -> String {
+    let one_line = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let printable = drop_controls(&one_line);
+    let mut chars = printable.chars();
+    let preview: String = chars.by_ref().take(PROMPT_PREVIEW_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{preview}…")
+    } else {
+        preview
+    }
 }
 
 impl ExtensionSummary {
@@ -61,6 +121,18 @@ impl ExtensionSummary {
             llm_providers: names("llmProviders"),
             embedding_providers: names("embeddingProviders"),
             realtime_providers: names("realtimeProviders"),
+            tools: names("tools"),
+            triggers: list_of(v.get("triggers").unwrap_or(&Value::Null), |t| {
+                ExtensionTrigger {
+                    name: s(t, "name"),
+                    interval_seconds: t.get("intervalSeconds").and_then(Value::as_u64),
+                    webhook_path: opt_s(t, "webhookPath"),
+                }
+            }),
+            model: boolean(v, "model"),
+            tool_policy: boolean(v, "toolPolicy"),
+            result_filter: boolean(v, "resultFilter"),
+            prompt: opt_s(v, "prompt"),
         }
     }
 
@@ -73,8 +145,8 @@ impl ExtensionSummary {
         }
     }
 
-    /// The hosts and environment variables the extension may use, one line each,
-    /// as `hosts: api.example.com` and `env: KEY (not set)`. No line when it uses none.
+    /// What enabling the extension approves, one line per kind of access, as
+    /// `hosts: api.example.com` and `env: KEY (not set)`. No line for a kind it does not use.
     pub fn access_lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         if !self.hosts.is_empty() {
@@ -87,6 +159,25 @@ impl ExtensionSummary {
                 .map(|(name, set)| format!("{name} ({})", if *set { "set" } else { "not set" }))
                 .collect();
             lines.push(format!("env: {}", env.join(", ")));
+        }
+        if !self.tools.is_empty() {
+            lines.push(format!("tools: {}", self.tools.join(", ")));
+        }
+        if !self.triggers.is_empty() {
+            let triggers: Vec<String> = self.triggers.iter().map(ExtensionTrigger::label).collect();
+            lines.push(format!("triggers: {}", triggers.join(", ")));
+        }
+        if self.model {
+            lines.push("model: yes".into());
+        }
+        if self.tool_policy {
+            lines.push("tool policy: sees every tool call".into());
+        }
+        if self.result_filter {
+            lines.push("result filter: sees every tool result".into());
+        }
+        if let Some(prompt) = self.prompt.as_deref().filter(|p| !p.trim().is_empty()) {
+            lines.push(format!("prompt: {}", prompt_preview(prompt)));
         }
         lines
     }
@@ -124,7 +215,8 @@ pub struct ExtensionCommand {
 /// What running an extension command did.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CommandRun {
-    /// Text for the user, which the model does not see.
+    /// Text for the user, which the model does not see. Empty when the command
+    /// posted a UI to the conversation itself.
     Reply(String),
     /// The runtime started a turn, which streams over the chat socket.
     Prompt,
@@ -293,6 +385,63 @@ mod tests {
             installed.access_lines(),
             vec!["hosts: api.example.com", "env: KEY (not set)"]
         );
+    }
+
+    #[test]
+    fn a_summary_from_an_older_runtime_declares_no_1_1_access() {
+        let summary = ExtensionSummary::parse(&serde_json::from_str(SUMMARY).unwrap());
+        assert!(summary.tools.is_empty() && summary.triggers.is_empty());
+        assert!(!summary.model && !summary.tool_policy && !summary.result_filter);
+        assert_eq!(summary.prompt, None);
+    }
+
+    #[test]
+    fn lists_the_tools_triggers_hooks_and_prompt_the_enable_approves() {
+        let prompt = format!("Use the feed\ttools\nfor news.\x1b[2J {}", "x".repeat(80));
+        let summary = ExtensionSummary::parse(&json!({
+            "id": "toolkit", "hosts": [], "env": [],
+            "tools": [
+                { "name": "lookup", "description": "Looks up" },
+                { "name": "convert", "description": "Converts" },
+            ],
+            "triggers": [
+                { "name": "feed", "description": "New items", "intervalSeconds": 300, "webhookPath": null },
+                { "name": "daily", "description": "Daily", "intervalSeconds": 7200, "webhookPath": null },
+                { "name": "odd", "description": "Odd", "intervalSeconds": 90, "webhookPath": null },
+                { "name": "push", "description": "Pushes", "intervalSeconds": null,
+                  "webhookPath": "/extensions/toolkit/push" },
+            ],
+            "model": true, "toolPolicy": true, "resultFilter": true, "prompt": prompt,
+        }));
+        assert_eq!(summary.tools, vec!["lookup", "convert"]);
+        assert_eq!(
+            summary.triggers[3],
+            ExtensionTrigger {
+                name: "push".into(),
+                interval_seconds: None,
+                webhook_path: Some("/extensions/toolkit/push".into()),
+            }
+        );
+        let preview = format!("Use the feed tools for news. {}…", "x".repeat(51));
+        assert_eq!(
+            summary.access_lines(),
+            vec![
+                "tools: lookup, convert".to_string(),
+                "triggers: feed (every 5 min), daily (every 2 h), odd (every 90 s), \
+                 push (webhook /extensions/toolkit/push)"
+                    .into(),
+                "model: yes".into(),
+                "tool policy: sees every tool call".into(),
+                "result filter: sees every tool result".into(),
+                format!("prompt: {preview}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_short_prompt_is_shown_whole() {
+        let summary = ExtensionSummary::parse(&json!({ "prompt": "Be brief." }));
+        assert_eq!(summary.access_lines(), vec!["prompt: Be brief."]);
     }
 
     #[tokio::test]

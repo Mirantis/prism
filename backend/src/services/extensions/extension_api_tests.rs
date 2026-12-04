@@ -1,0 +1,410 @@
+//! Interface 1.1.0 against the example extensions, built for real: the tools, the
+//! tool policy, the result filter, the prompt section, the conversation imports,
+//! the triggers, and a component built for 1.0.0.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::routing::get;
+use diesel::prelude::*;
+use hmac::{Hmac, Mac};
+use serde_json::{Value, json};
+use sha2::Sha256;
+
+use super::{DataDir, example};
+use crate::ai::{Tool, ToolExecutionOptions, ToolSet, execute_fn};
+use crate::config::CONFIG;
+use crate::db::models::{ConversationMessage, NewAgentWorkspace};
+use crate::db::schema::agent_workspaces::dsl as aw;
+use crate::db::schema::conversation_messages::dsl as cm;
+use crate::db::testing::test_db;
+use crate::services::conversation_service::CONVERSATION_SERVICE;
+use crate::services::extensions::extension_service::{
+    CommandRun, EXTENSION_SERVICE, ExtensionService, ExtensionStatus,
+};
+use crate::services::extensions::extension_tools::extension_tools;
+use crate::services::extensions::host::triggers;
+use crate::services::extensions::tool_hooks::{
+    ToolHookRun, with_extension_result_filter, with_extension_tool_policy,
+};
+use crate::services::extensions::trigger_service::{poll_due, receive_webhook};
+use crate::types::PromptSource;
+
+/// The owner's agent row and a web conversation, with the config naming them.
+struct Owner {
+    agent_id: String,
+    thread_id: String,
+}
+
+async fn owner() -> Owner {
+    let agent = NewAgentWorkspace::new("user-1", "soul", "user", "memory", "heartbeat", "");
+    let agent_id = agent.id.clone();
+    crate::db::run(move |conn| {
+        diesel::insert_into(aw::agent_workspaces)
+            .values(&agent)
+            .execute(conn)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    CONFIG.set_agent_id(Some(agent_id.clone()));
+    CONFIG.set_owner_user_id("user-1".to_string());
+    let thread = CONVERSATION_SERVICE
+        .get_or_create_latest_thread(&agent_id, "user-1")
+        .await
+        .unwrap();
+    Owner {
+        agent_id,
+        thread_id: thread.id,
+    }
+}
+
+async fn messages(thread_id: &str) -> Vec<ConversationMessage> {
+    let thread_id = thread_id.to_string();
+    crate::db::run(move |conn| {
+        Ok(cm::conversation_messages
+            .filter(cm::thread_id.eq(thread_id))
+            .select(ConversationMessage::as_select())
+            .load(conn)?)
+    })
+    .await
+    .unwrap()
+}
+
+/// Records the runtime reports extensions send while it lives, instead of starting
+/// a turn for each.
+struct CapturedReports;
+
+impl CapturedReports {
+    fn start() -> Self {
+        *crate::services::extensions::conversation_host::testing::REPORTS.lock() = Some(Vec::new());
+        CapturedReports
+    }
+
+    /// The texts reported to `thread_id`.
+    fn to(&self, thread_id: &str) -> Vec<String> {
+        crate::services::extensions::conversation_host::testing::REPORTS
+            .lock()
+            .iter()
+            .flatten()
+            .filter(|(thread, _)| thread == thread_id)
+            .map(|(_, text)| text.clone())
+            .collect()
+    }
+}
+
+impl Drop for CapturedReports {
+    fn drop(&mut self) {
+        *crate::services::extensions::conversation_host::testing::REPORTS.lock() = None;
+    }
+}
+
+fn call(id: &str) -> ToolExecutionOptions {
+    ToolExecutionOptions {
+        tool_call_id: id.to_string(),
+        ..ToolExecutionOptions::default()
+    }
+}
+
+/// One tool that answers `output`.
+fn tool_set(name: &str, output: Value) -> ToolSet {
+    let mut tools = ToolSet::new();
+    tools.insert(
+        name.to_string(),
+        Tool {
+            execute: Some(execute_fn(move |_input, _options| {
+                let output = output.clone();
+                async move { Ok(output) }
+            })),
+            ..Tool::default()
+        },
+    );
+    tools
+}
+
+fn run() -> ToolHookRun {
+    ToolHookRun {
+        conversation_id: "thread-1".to_string(),
+        source: PromptSource::Person,
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn loads_a_component_built_for_interface_1_0_0() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    let service = ExtensionService::new();
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/hello_command_1_0_0.wasm"
+    ))
+    .unwrap();
+    let installed = service.install(bytes).await.unwrap();
+    assert_eq!(installed.status, ExtensionStatus::Loaded);
+    assert_eq!(installed.interface_version.as_deref(), Some("1.0.0"));
+    match service.run_command("hello", "Ada", "thread-1").await {
+        Ok(CommandRun::Reply(text)) => assert_eq!(text, "Hello, Ada!"),
+        _ => panic!("/hello replies"),
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_model_calls_an_extension_tool() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    let installed = EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
+    assert_eq!(installed.tools[0].name, "word_count");
+    assert!(installed.model && installed.tool_policy && installed.result_filter);
+
+    let tools = extension_tools(None);
+    let word_count = tools
+        .get("ext__toolkit__word_count")
+        .expect("the tool is offered");
+    let execute = word_count.execute.as_ref().unwrap();
+    let output = execute(json!({ "text": "the quick brown fox" }), call("call-1"))
+        .await
+        .unwrap();
+    assert_eq!(
+        output["content"][0]["text"],
+        "4 words, 19 characters, 1 lines"
+    );
+
+    EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
+    assert!(extension_tools(None).is_empty());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_tool_policy_refuses_a_call_before_it_runs() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
+
+    let tools = with_extension_tool_policy(tool_set("shell_exec", json!("ran")), run());
+    let execute = tools["shell_exec"].execute.as_ref().unwrap();
+    let refused = execute(json!({ "command": "rm -rf /" }), call("call-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "The extension toolkit refused this call: toolkit refuses commands that delete the root directory."
+    );
+    let passed = execute(json!({ "command": "ls" }), call("call-2"))
+        .await
+        .unwrap();
+    assert_eq!(passed, json!("ran"));
+
+    EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_result_filter_redacts_a_result_before_it_is_stored() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
+
+    let output = json!({ "content": [
+        { "type": "text", "text": "key sk-0123456789abcdefghij found" },
+        { "type": "image", "data": "aGk=", "mimeType": "image/png" },
+    ] });
+    let tools = with_extension_result_filter(tool_set("read_file", output), run());
+    let execute = tools["read_file"].execute.as_ref().unwrap();
+    let filtered = execute(json!({}), call("call-1")).await.unwrap();
+    assert_eq!(filtered["content"][0]["text"], "key [redacted] found");
+    assert_eq!(filtered["content"][1]["data"], "aGk=");
+
+    let tools = with_extension_result_filter(tool_set("echo", json!("plain")), run());
+    let execute = tools["echo"].execute.as_ref().unwrap();
+    assert_eq!(
+        execute(json!({}), call("call-2")).await.unwrap(),
+        json!("plain")
+    );
+
+    EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_prompt_section_shows_for_an_enabled_extension() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
+
+    let section = crate::prompts::context_builder::build_extensions_section();
+    assert!(
+        section.contains(
+            "<extension-instructions extension=\"toolkit\">\nUse the toolkit word_count tool"
+        ),
+        "{section}"
+    );
+
+    EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_command_reports_to_its_conversation_and_shows_a_ui() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    let owner = owner().await;
+    let reports = CapturedReports::start();
+    EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
+
+    match EXTENSION_SERVICE
+        .run_command("notify", "check the build", &owner.thread_id)
+        .await
+    {
+        Ok(CommandRun::Reply(text)) => assert_eq!(text, "Sent to the agent."),
+        _ => panic!("/notify replies"),
+    }
+    match EXTENSION_SERVICE
+        .run_command("stats", "two words", &owner.thread_id)
+        .await
+    {
+        Ok(CommandRun::Reply(text)) => assert_eq!(text, ""),
+        _ => panic!("/stats replies"),
+    }
+
+    let reported = reports.to(&owner.thread_id);
+    assert_eq!(reported.len(), 1);
+    assert!(
+        reported[0].contains(
+            "<task-notification extension=\"toolkit\">\nThe person asked toolkit to pass this on: check the build"
+        ),
+        "{}",
+        reported[0]
+    );
+    let stored = messages(&owner.thread_id).await;
+    let ui = stored
+        .iter()
+        .find(|message| message.blocks.is_some())
+        .expect("the UI is posted");
+    assert!(ui.content.contains("Words"), "{}", ui.content);
+    let _ = owner.agent_id;
+
+    EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
+}
+
+/// A feed of two items on a local port, as `FEED_URL` names it.
+async fn serve_feed() -> String {
+    let app = Router::new().route(
+        "/feed",
+        get(|| async {
+            axum::Json(json!([
+                { "id": "2", "title": "Second", "url": "https://example.com/2" },
+                { "id": "1", "title": "First", "url": "https://example.com/1" },
+            ]))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{address}/feed")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial]
+async fn a_polled_trigger_reports_new_items_once() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    let owner = owner().await;
+    let reports = CapturedReports::start();
+    let feed = serve_feed().await;
+    // SAFETY: the tests that touch the environment run serially.
+    unsafe { std::env::set_var("FEED_URL", &feed) };
+    EXTENSION_SERVICE
+        .install(example("feed_trigger"))
+        .await
+        .unwrap();
+
+    poll_due().await;
+    let reported = reports.to(&owner.thread_id);
+    assert_eq!(reported.len(), 1);
+    assert!(reported[0].contains("The trigger `feed` reports 2 new event(s)."));
+    assert!(reported[0].contains("A new item was posted: Second (https://example.com/2)."));
+
+    // The next poll is five minutes away, and the items are seen.
+    poll_due().await;
+    assert_eq!(reports.to(&owner.thread_id).len(), 1);
+
+    EXTENSION_SERVICE.uninstall("feed-trigger").await.unwrap();
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("FEED_URL") };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial]
+async fn a_webhook_trigger_checks_the_signature() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    let owner = owner().await;
+    let reports = CapturedReports::start();
+    // SAFETY: the tests that touch the environment run serially.
+    unsafe { std::env::set_var("FEED_WEBHOOK_SECRET", "test-secret") };
+    EXTENSION_SERVICE
+        .install(example("feed_trigger"))
+        .await
+        .unwrap();
+
+    let body = br#"{"id":"7","title":"Pushed","url":"https://example.com/7"}"#.to_vec();
+    let mut mac = Hmac::<Sha256>::new_from_slice(b"test-secret").unwrap();
+    mac.update(&body);
+    let signature = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+    let request = |signature: &str| triggers::WebhookRequest {
+        headers: vec![triggers::Header {
+            name: "x-feed-signature".into(),
+            value: signature.into(),
+        }],
+        body: body.clone(),
+    };
+
+    assert!(
+        receive_webhook("feed-trigger", "push", request("sha256=00"))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        receive_webhook("feed-trigger", "push", request(&signature))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        receive_webhook("feed-trigger", "push", request(&signature))
+            .await
+            .unwrap(),
+        0,
+        "a seen id is dropped"
+    );
+    assert_eq!(reports.to(&owner.thread_id).len(), 1);
+
+    EXTENSION_SERVICE.uninstall("feed-trigger").await.unwrap();
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("FEED_WEBHOOK_SECRET") };
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn model_access_needs_the_declaration() {
+    use crate::services::extensions::host::{CallScope, ErrorCode, HostState, model};
+    use crate::services::extensions::http_host::HostAllowlist;
+    let mut state = HostState::new(CallScope {
+        extension_id: "hello-command".into(),
+        allowlist: Arc::new(HostAllowlist::default()),
+        env: Arc::new(Vec::new()),
+        model: false,
+    });
+    let request = model::Request {
+        system: None,
+        messages: vec![],
+        max_output_tokens: None,
+        classification: true,
+    };
+    let refused = model::Host::complete(&mut state, request)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Unauthorized);
+}

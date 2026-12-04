@@ -359,10 +359,7 @@ fn details(e: &ExtensionSummary) -> El {
     let mut origin = vec![e.author.clone(), e.license.clone()];
     origin.extend(e.source.clone());
     let mut lines = vec![text(title), styled(origin.join(" · "), dim)];
-    let access = e.access_lines();
-    if !access.is_empty() {
-        lines.push(styled(access.join(" · "), dim));
-    }
+    lines.extend(e.access_lines().into_iter().map(|l| styled(l, dim)));
     col(lines).pad_x(1).el()
 }
 
@@ -392,6 +389,12 @@ mod tests {
             llm_providers: Vec::new(),
             embedding_providers: Vec::new(),
             realtime_providers: Vec::new(),
+            tools: vec!["lookup".into()],
+            triggers: Vec::new(),
+            model: true,
+            tool_policy: false,
+            result_filter: false,
+            prompt: None,
         };
         let panel = ExtensionsPanel {
             mode: Mode::List,
@@ -413,7 +416,9 @@ mod tests {
         );
         assert!(screen.contains("Hello command — Says hello."), "{screen}");
         assert!(
-            screen.contains("hosts: api.example.com · env: EXAMPLE_API_KEY (not set)"),
+            screen.contains(
+                " hosts: api.example.com\n env: EXAMPLE_API_KEY (not set)\n tools: lookup\n model: yes"
+            ),
             "{screen}"
         );
     }

@@ -28,18 +28,20 @@
 //! Build it with `cargo build --release --target wasm32-wasip2`.
 
 pub mod bindings;
+pub mod conversation;
 mod details;
 mod error;
 mod exports;
 pub mod http;
 pub mod log;
+pub mod model;
 mod sessions;
 pub mod store;
 pub mod websocket;
 
 #[doc(hidden)]
 pub use details::Details;
-pub use details::INTERFACE;
+pub use details::{INTERFACE, Schedule, ToolSpec, TriggerSpec};
 pub use error::require_env;
 #[doc(hidden)]
 pub use exports::Exports;
@@ -74,6 +76,25 @@ pub mod realtime {
         FunctionResult, Provider, Usage, VoiceConfig, VoiceEvent, VoiceInput,
     };
     pub use crate::sessions::{DictationHandler, DictationSession, VoiceHandler, VoiceSession};
+}
+
+/// Tools the agent can call. [`ToolSpec`] declares each one.
+pub mod tools {
+    pub use crate::bindings::exports::prism::extension::tools::{CallContext, Image, ToolResult};
+}
+
+/// Checks of the agent's tool calls and their results.
+pub mod tool_policy {
+    pub use crate::bindings::exports::prism::extension::tool_policy::{
+        Decision, PromptSource, ToolCall,
+    };
+}
+
+/// Outside events that start agent work. [`TriggerSpec`] declares each
+/// trigger.
+pub mod triggers {
+    pub use crate::bindings::exports::prism::extension::triggers::{Batch, Event, WebhookRequest};
+    pub use crate::http::Header;
 }
 
 /// What an extension provides. Implement only the methods for what it
@@ -138,6 +159,59 @@ pub trait Extension {
         Err(Error::new(
             ErrorCode::InvalidInput,
             format!("unknown realtime provider: {}", config.provider),
+        ))
+    }
+
+    /// Runs one of the tools that [`export!`] declares. `arguments` is a JSON
+    /// object that matches the tool's parameters. An error reaches the model
+    /// as the tool's error.
+    fn call_tool(
+        tool: String,
+        arguments: String,
+        context: tools::CallContext,
+    ) -> Result<tools::ToolResult, Error> {
+        let _ = (arguments, context);
+        Err(Error::new(
+            ErrorCode::InvalidInput,
+            format!("unknown tool: {tool}"),
+        ))
+    }
+
+    /// Checks a tool call before it runs. Prism calls it for every call the
+    /// agent makes when [`export!`] declares `tool_policy = true`.
+    fn check_tool_call(call: tool_policy::ToolCall) -> tool_policy::Decision {
+        let _ = call;
+        tool_policy::Decision::Pass
+    }
+
+    /// The text to store in place of a tool result's text, or `None` to keep
+    /// it. Prism calls it for every result when [`export!`] declares
+    /// `result_filter = true`.
+    fn filter_tool_result(tool: String, conversation_id: String, text: String) -> Option<String> {
+        let _ = (tool, conversation_id, text);
+        None
+    }
+
+    /// The events of a polled trigger since `cursor`, the cursor of the last
+    /// batch. `cursor` is `None` on the first poll.
+    fn poll_trigger(trigger: String, cursor: Option<String>) -> Result<triggers::Batch, Error> {
+        let _ = cursor;
+        Err(Error::new(
+            ErrorCode::InvalidInput,
+            format!("unknown trigger: {trigger}"),
+        ))
+    }
+
+    /// Checks a request to a webhook trigger's URL and reads its events. An
+    /// error answers the sender 401.
+    fn verify_trigger(
+        trigger: String,
+        request: triggers::WebhookRequest,
+    ) -> Result<Vec<triggers::Event>, Error> {
+        let _ = request;
+        Err(Error::new(
+            ErrorCode::InvalidInput,
+            format!("unknown trigger: {trigger}"),
         ))
     }
 }

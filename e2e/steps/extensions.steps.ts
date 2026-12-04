@@ -1,7 +1,7 @@
 /**
  * Extension step definitions (web): install an example extension through the
  * Extensions page, switch it off, uninstall it, and run its command in the chat.
- * Deterministic: the example's command answers without a model call.
+ * The examples' commands answer without a model call.
  *
  * The After hook uninstalls what a scenario installed, so the next scenario starts
  * with no extension.

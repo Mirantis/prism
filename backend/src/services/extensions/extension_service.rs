@@ -19,9 +19,10 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
 
+use super::conversation_host::web_conversation;
 use super::details::{ExtensionDetails, access_fingerprint, read_details};
 use super::engine::{self, Instance};
-use super::host::{CallScope, ExtensionPre, HostState, commands, embeddings, llm, realtime};
+use super::host::{CallScope, commands, embeddings, llm, realtime};
 use super::http_host::HostAllowlist;
 use super::{kv_store, state_store};
 use crate::config::{CONFIG, EMBEDDING_PROVIDERS, LLM_PROVIDERS, REALTIME_PROVIDERS};
@@ -32,7 +33,10 @@ use crate::lib::execution_environments::get_execution_environment::get_execution
 use crate::lib::log_redaction::err_json;
 use crate::lib::telemetry::{agent_props, track_event};
 use crate::prompts::task_notification_prompt::render_extension_command;
+use crate::services::task_notification_service::TaskNotificationTarget;
 use crate::{log_info, log_warn};
+use futures::future::BoxFuture;
+use std::marker::PhantomData;
 
 /// The largest component install accepts.
 pub const MAX_EXTENSION_BYTES: usize = 64 * 1024 * 1024;
@@ -80,7 +84,7 @@ pub static EXTENSION_SERVICE: LazyLock<ExtensionService> = LazyLock::new(Extensi
 /// A running extension and what it declared when it loaded.
 pub struct LoadedExtension {
     pub details: Arc<ExtensionDetails>,
-    pre: ExtensionPre<HostState>,
+    pre: engine::Prepared,
     scope: CallScope,
     pub commands: Vec<commands::Command>,
     pub llm_providers: Vec<llm::Provider>,
@@ -92,6 +96,36 @@ impl LoadedExtension {
     /// A fresh instance for one call.
     pub async fn instantiate(&self) -> anyhow::Result<Instance> {
         engine::instantiate(&self.pre, self.scope.clone()).await
+    }
+
+    /// The registry key: the details' id, with `dev:` before it for a development
+    /// extension.
+    pub fn key(&self) -> &str {
+        &self.scope.extension_id
+    }
+
+    /// Runs `call` on a fresh instance within the call deadline, with
+    /// `conversation` as the call's conversation. A trap or the deadline is
+    /// reported as the extension's failure, and the text says what happened.
+    pub async fn run<'c, T>(
+        &self,
+        conversation: Option<TaskNotificationTarget>,
+        // The second argument bounds `'a` by `'c`, so `call` may borrow what the
+        // caller holds for `'c`.
+        call: impl for<'a> FnOnce(
+            &'a mut Instance,
+            PhantomData<&'a &'c ()>,
+        ) -> BoxFuture<'a, wasmtime::Result<T>>,
+    ) -> Result<T, String> {
+        let mut instance = self.instantiate().await.map_err(|err| format!("{err:#}"))?;
+        if let Some(target) = conversation {
+            instance.store.data_mut().set_conversation(target);
+        }
+        let result = engine::within(engine::CALL_DEADLINE, call(&mut instance, PhantomData)).await;
+        result.map_err(|err| {
+            report_failure(&self.details, engine::failure_kind(&err));
+            instance.describe(err).to_string()
+        })
     }
 }
 
@@ -411,8 +445,36 @@ pub struct ExtensionSummary {
     pub llm_providers: Vec<ProviderSummary>,
     pub embedding_providers: Vec<ProviderSummary>,
     pub realtime_providers: Vec<ProviderSummary>,
+    /// The tools, as `ext__<id>__<name>` names them to the model.
+    pub tools: Vec<ToolSummary>,
+    pub triggers: Vec<TriggerSummary>,
+    /// Calls the agent's model.
+    pub model: bool,
+    /// Sees every tool call and may refuse it.
+    pub tool_policy: bool,
+    /// Sees every tool result and may replace its text.
+    pub result_filter: bool,
+    /// The section the extension adds to the system prompt.
+    pub prompt: Option<String>,
     #[serde(with = "crate::support::serde_iso::option")]
     pub installed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolSummary {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerSummary {
+    pub name: String,
+    pub description: String,
+    /// Seconds between polls; `None` for a webhook trigger.
+    pub interval_seconds: Option<u64>,
+    /// The path of a webhook trigger on the webhook listener.
+    pub webhook_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -829,6 +891,11 @@ impl ExtensionService {
         result.map_err(CommandError::Failed)
     }
 
+    /// The enabled, loaded extensions in the order they claim names.
+    pub fn enabled_extensions(&self) -> Vec<Arc<LoadedExtension>> {
+        self.registry.read().loaded()
+    }
+
     /// The loaded extension that provides the LLM provider `name`.
     pub fn llm_provider(&self, name: &str) -> Option<(Arc<LoadedExtension>, llm::Provider)> {
         offers(&self.registry.read().loaded()).llm.remove(name)
@@ -954,26 +1021,21 @@ async fn call_command(
     extension: &LoadedExtension,
     invocation: &commands::Invocation,
 ) -> Result<CommandRun, String> {
-    let mut instance = extension
-        .instantiate()
-        .await
-        .map_err(|err| format!("{err:#}"))?;
-    let result = engine::within(
-        engine::CALL_DEADLINE,
-        instance
-            .bindings
-            .prism_extension_commands()
-            .call_run(&mut instance.store, invocation),
-    )
-    .await;
+    let conversation = web_conversation(&invocation.conversation_id);
+    let result = extension
+        .run(Some(conversation), |instance, _| {
+            Box::pin(
+                instance
+                    .bindings
+                    .prism_extension_commands()
+                    .call_run(&mut instance.store, invocation),
+            )
+        })
+        .await?;
     match result {
-        Ok(Ok(commands::Outcome::Reply(text))) => Ok(CommandRun::Reply(text)),
-        Ok(Ok(commands::Outcome::Prompt(text))) => Ok(CommandRun::Prompt(text)),
-        Ok(Err(err)) => Err(err.message),
-        Err(err) => {
-            report_failure(&extension.details, engine::failure_kind(&err));
-            Err(instance.describe(err).to_string())
-        }
+        Ok(commands::Outcome::Reply(text)) => Ok(CommandRun::Reply(text)),
+        Ok(commands::Outcome::Prompt(text)) => Ok(CommandRun::Prompt(text)),
+        Err(err) => Err(err.message),
     }
 }
 
@@ -1028,6 +1090,7 @@ async fn load(
         extension_id: key.to_string(),
         allowlist: Arc::new(HostAllowlist::resolve(&details.hosts, &env)),
         env: Arc::new(env),
+        model: details.model,
     };
     let mut instance = engine::instantiate(&pre, scope.clone()).await?;
     let declared = engine::within(engine::CALL_DEADLINE, declare(&mut instance))
@@ -1156,6 +1219,36 @@ fn summarize(slot: &Slot, registry: &Registry, offers: &Offers) -> ExtensionSumm
             |p| (&p.name, &p.models),
             selected_realtime,
         ),
+        tools: details
+            .map(|d| {
+                d.tools
+                    .iter()
+                    .map(|tool| ToolSummary {
+                        name: tool.name.clone(),
+                        description: tool.description.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        triggers: details
+            .map(|d| {
+                d.triggers
+                    .iter()
+                    .map(|trigger| TriggerSummary {
+                        name: trigger.name.clone(),
+                        description: trigger.description.clone(),
+                        interval_seconds: trigger.interval_seconds,
+                        webhook_path: trigger.webhook.then(|| {
+                            format!("/agents/extensions/{}/triggers/{}", slot.id, trigger.name)
+                        }),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        model: details.is_some_and(|d| d.model),
+        tool_policy: details.is_some_and(|d| d.tool_policy),
+        result_filter: details.is_some_and(|d| d.result_filter),
+        prompt: details.and_then(|d| d.prompt.clone()),
         installed_at: match slot.origin {
             Origin::Installed => registry.rows.get(&slot.id).and_then(|row| row.installed_at),
             Origin::Development { .. } => None,
@@ -1193,7 +1286,7 @@ fn provider_summaries<'a, P: 'a>(
         .collect()
 }
 
-fn extension_props(details: &ExtensionDetails) -> IndexMap<String, String> {
+pub fn extension_props(details: &ExtensionDetails) -> IndexMap<String, String> {
     let mut props = agent_props();
     props.insert("extension.id".into(), details.id.clone());
     props.insert("extension.version".into(), details.version.clone());

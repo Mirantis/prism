@@ -3,7 +3,9 @@
 use std::cell::RefCell;
 use std::marker::PhantomData;
 
-use crate::bindings::exports::prism::extension::{commands, embeddings, llm, realtime};
+use crate::bindings::exports::prism::extension::{
+    commands, embeddings, llm, realtime, tool_policy, tools, triggers,
+};
 use crate::sessions::{DictationSession, VoiceSession};
 use crate::{Error, Extension};
 
@@ -77,6 +79,39 @@ impl<E: Extension> realtime::Guest for Exports<E> {
     }
 }
 
+impl<E: Extension> tools::Guest for Exports<E> {
+    fn call(
+        tool: String,
+        arguments: String,
+        context: tools::CallContext,
+    ) -> Result<tools::ToolResult, Error> {
+        E::call_tool(tool, arguments, context)
+    }
+}
+
+impl<E: Extension> tool_policy::Guest for Exports<E> {
+    fn check(call: tool_policy::ToolCall) -> tool_policy::Decision {
+        E::check_tool_call(call)
+    }
+
+    fn filter(tool: String, conversation_id: String, text: String) -> Option<String> {
+        E::filter_tool_result(tool, conversation_id, text)
+    }
+}
+
+impl<E: Extension> triggers::Guest for Exports<E> {
+    fn poll(trigger: String, cursor: Option<String>) -> Result<triggers::Batch, Error> {
+        E::poll_trigger(trigger, cursor)
+    }
+
+    fn verify(
+        trigger: String,
+        request: triggers::WebhookRequest,
+    ) -> Result<Vec<triggers::Event>, Error> {
+        E::verify_trigger(trigger, request)
+    }
+}
+
 /// Makes a type that implements [`Extension`] the component's exports, and
 /// writes the extension details into the `prism-extension` custom section.
 ///
@@ -86,13 +121,39 @@ impl<E: Extension> realtime::Guest for Exports<E> {
 ///     name = "Display name",
 ///     hosts = ["api.example.com", "$EXAMPLE_URL"],
 ///     env = ["EXAMPLE_URL", "EXAMPLE_API_KEY"],
+///     model = true,
+///     tool_policy = true,
+///     result_filter = true,
+///     prompt = "Use the example tool when the person asks for an example.",
+///     tools = TOOLS,
+///     triggers = TRIGGERS,
 /// );
 /// ```
 ///
-/// `name`, `hosts` and `env` are optional and come in this order. `name`
-/// defaults to the package name, which is also the extension's id. The
-/// version, authors, license, repository and description come from
+/// Every argument after the type is optional, and the arguments come in this
+/// order:
+///
+/// - `name`: the display name. The default is the package name, which is
+///   also the extension's id.
+/// - `hosts`: the hosts that HTTP and WebSocket calls may reach. `$NAME`
+///   stands for the host of the URL in the variable `NAME`.
+/// - `env`: the environment variables the extension reads.
+/// - `model`: `true` to call [`model::complete`](crate::model::complete).
+/// - `tool_policy`: `true` to check every tool call with
+///   [`Extension::check_tool_call`].
+/// - `result_filter`: `true` to see every tool result with
+///   [`Extension::filter_tool_result`].
+/// - `prompt`: a section of the system prompt, at most 4000 bytes.
+/// - `tools`: a `&[ToolSpec]` of the tools that
+///   [`Extension::call_tool`] runs.
+/// - `triggers`: a `&[TriggerSpec]` of the triggers that
+///   [`Extension::poll_trigger`] and [`Extension::verify_trigger`] serve.
+///
+/// The version, authors, license, repository and description come from
 /// `Cargo.toml`.
+///
+/// [`ToolSpec`]: crate::ToolSpec
+/// [`TriggerSpec`]: crate::TriggerSpec
 #[macro_export]
 macro_rules! export {
     (
@@ -100,6 +161,12 @@ macro_rules! export {
         $(, name = $name:expr)?
         $(, hosts = [$($host:expr),* $(,)?])?
         $(, env = [$($env:expr),* $(,)?])?
+        $(, model = $model:expr)?
+        $(, tool_policy = $tool_policy:expr)?
+        $(, result_filter = $result_filter:expr)?
+        $(, prompt = $prompt:expr)?
+        $(, tools = $tools:expr)?
+        $(, triggers = $triggers:expr)?
         $(,)?
     ) => {
         const _: () = {
@@ -117,6 +184,36 @@ macro_rules! export {
                 description: ::core::env!("CARGO_PKG_DESCRIPTION"),
                 hosts: &[$($($host),*)?],
                 env: &[$($($env),*)?],
+                model: {
+                    let model = false;
+                    $(let model: bool = $model;)?
+                    model
+                },
+                tool_policy: {
+                    let tool_policy = false;
+                    $(let tool_policy: bool = $tool_policy;)?
+                    tool_policy
+                },
+                result_filter: {
+                    let result_filter = false;
+                    $(let result_filter: bool = $result_filter;)?
+                    result_filter
+                },
+                prompt: {
+                    let prompt: &str = "";
+                    $(let prompt: &str = $prompt;)?
+                    prompt
+                },
+                tools: {
+                    let tools: &[$crate::ToolSpec] = &[];
+                    $(let tools: &[$crate::ToolSpec] = $tools;)?
+                    tools
+                },
+                triggers: {
+                    let triggers: &[$crate::TriggerSpec] = &[];
+                    $(let triggers: &[$crate::TriggerSpec] = $triggers;)?
+                    triggers
+                },
             };
             const LEN: usize = {
                 DETAILS.check();

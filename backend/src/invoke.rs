@@ -83,6 +83,9 @@ use crate::services::conversation_service::{CONVERSATION_SERVICE, MessageInput};
 use crate::services::conversation_thread_activity_service::{
     CONVERSATION_THREAD_ACTIVITY_SERVICE, ThreadActivity,
 };
+use crate::services::extensions::tool_hooks::{
+    ToolHookRun, with_extension_result_filter, with_extension_tool_policy,
+};
 use crate::services::llm_call_service::LlmCallPurpose;
 use crate::services::program_status_service::{PROGRAM_STATUS_SERVICE, TurnEnding, TurnHandle};
 use crate::services::tool_ledger_service::{
@@ -1479,9 +1482,18 @@ async fn run_invocation(
     //
     // The gate sits outside the capture too: a rejected call produces no result, so
     // there is nothing to cut or save.
+    // The extension hooks sit at both ends: the result filters innermost, so the
+    // tool's events and its saved copy carry the filtered text, and the tool
+    // policies outermost, so a refused call reaches neither the risk gate nor the
+    // tool.
+    let hook_run = ToolHookRun {
+        conversation_id: request.thread_id.clone().unwrap_or_default(),
+        source: request.prompt_source.unwrap_or_default(),
+    };
+    let filtered_tools = with_extension_result_filter(collected.tools, hook_run.clone());
     let steps_finished = Arc::new(AtomicUsize::new(0));
     let observed_tools = with_tool_lifecycle_events(
-        collected.tools,
+        filtered_tools,
         request.on_tool_event.clone(),
         steps_finished.clone(),
     );
@@ -1506,6 +1518,7 @@ async fn run_invocation(
             evaluate: None,
         },
     );
+    let gated_tools = with_extension_tool_policy(gated_tools, hook_run);
 
     // A new conversation opens with what the agent recorded in the hours before it,
     // then every turn gets what its message matched in the memory store. Each block

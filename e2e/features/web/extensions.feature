@@ -1,7 +1,7 @@
 Feature: Extensions
   As a user I want to install a WebAssembly extension from the Extensions page,
-  run the chat command it adds, switch it off and uninstall it. The example
-  extension's /hello command answers without a model call.
+  run the chat command it adds, let the agent call its tool, switch it off and
+  uninstall it. The example extensions' commands answer without a model call.
 
   Background:
     Given I am logged in
@@ -28,3 +28,21 @@ Feature: Extensions
     When I navigate to the extensions page
     And I uninstall the extension "Hello command"
     Then the extensions page says no extension is installed
+
+  Scenario: The agent calls an extension's tool
+    When I navigate to the extensions page
+    And I install the example extension "toolkit"
+    Then the extension "Toolkit" is listed as "Loaded"
+    When I navigate to the agent chat page
+    And I type "Count the words in the text 'the quick brown fox' with the toolkit word_count tool, then reply with exactly the tool's answer." in the chat input
+    And I send the message
+    Then the agent reply contains "4 words"
+
+  Scenario: An extension's command shows a UI in the conversation
+    When I navigate to the extensions page
+    And I install the example extension "toolkit"
+    Then the extension "Toolkit" is listed as "Loaded"
+    When I navigate to the agent chat page
+    And I type "/stats one two three" in the chat input
+    And I send the message
+    Then the UI shows the heading "Text statistics"

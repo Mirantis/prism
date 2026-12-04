@@ -60,6 +60,8 @@ pub enum LlmCallPurpose {
     /// A chat platform's thread reply classifier, named for the platform
     /// (`<platform>-thread-gate`).
     ThreadGate(ChatPlatform),
+    /// An extension's call through the `model` import.
+    Extension,
 }
 
 impl LlmCallPurpose {
@@ -84,6 +86,7 @@ impl LlmCallPurpose {
             LlmCallPurpose::VoiceChat => "voice-chat",
             LlmCallPurpose::Meeting => "meeting",
             LlmCallPurpose::Dictation => "dictation",
+            LlmCallPurpose::Extension => "extension",
             LlmCallPurpose::ThreadGate(platform) => {
                 return Cow::Owned(format!("{}-thread-gate", platform.as_str()));
             }
@@ -128,7 +131,7 @@ impl<'de> Deserialize<'de> for LlmCallPurpose {
 
 /// Every fixed purpose, so a test can assert the enum and the recorders agree.
 /// A value here with no recorder is spend nobody is counting.
-pub const LLM_CALL_PURPOSES: [LlmCallPurpose; 18] = [
+pub const LLM_CALL_PURPOSES: [LlmCallPurpose; 19] = [
     LlmCallPurpose::Chat,
     LlmCallPurpose::Heartbeat,
     LlmCallPurpose::Cron,
@@ -147,6 +150,7 @@ pub const LLM_CALL_PURPOSES: [LlmCallPurpose; 18] = [
     LlmCallPurpose::VoiceChat,
     LlmCallPurpose::Meeting,
     LlmCallPurpose::Dictation,
+    LlmCallPurpose::Extension,
 ];
 
 /// Which models a call's spend goes to: the agent's own, the coding agent's, or the voice models.

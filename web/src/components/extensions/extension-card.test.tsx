@@ -40,6 +40,12 @@ const hello: ExtensionSummary = {
   llmProviders: [{ name: 'openai-compatible', models: ['gpt-x'], selected: true }],
   embeddingProviders: [],
   realtimeProviders: [{ name: 'example-voice', models: ['voice-1'], selected: false }],
+  tools: [],
+  triggers: [],
+  model: false,
+  toolPolicy: false,
+  resultFilter: false,
+  prompt: null,
   installedAt: '2026-12-01T10:00:00.000Z',
 };
 
@@ -72,6 +78,55 @@ describe('ExtensionCard', () => {
     expect(screen.getByText('EXAMPLE_API_KEY').parentElement).toHaveTextContent(/^EXAMPLE_API_KEYnot set$/);
     expect(screen.getByText('EXAMPLE_REGION').parentElement).toHaveTextContent(/^EXAMPLE_REGIONset$/);
     expect(screen.getByRole('link', { name: hello.source! })).toHaveAttribute('href', hello.source);
+  });
+
+  it('shows the tools, triggers and access an extension declares', () => {
+    renderCard({
+      ...hello,
+      interfaceVersion: '1.1.0',
+      tools: [{ name: 'lookup', description: 'Looks up a record' }],
+      triggers: [
+        { name: 'poll', description: 'Checks the feed', intervalSeconds: 300, webhookPath: null },
+        {
+          name: 'push',
+          description: 'Receives a push',
+          intervalSeconds: null,
+          webhookPath: '/agents/extensions/hello-command/triggers/push',
+        },
+      ],
+      model: true,
+      toolPolicy: true,
+      resultFilter: true,
+      prompt: 'Prefer the lookup tool for records.',
+    });
+    expect(screen.getByText('lookup').parentElement).toHaveTextContent('lookup Looks up a record');
+    expect(screen.getByText('poll').closest('li')).toHaveTextContent('Every 5m');
+    expect(screen.getByText('poll').closest('li')).toHaveTextContent('Checks the feed');
+    expect(screen.getByText('push').closest('li')).toHaveTextContent(
+      'Webhook /agents/extensions/hello-command/triggers/push',
+    );
+    expect(screen.getByText("Uses the agent's model")).toBeInTheDocument();
+    expect(screen.getByText('Sees every tool call and can refuse it')).toBeInTheDocument();
+    expect(screen.getByText('Sees every tool result and can change it')).toBeInTheDocument();
+    expect(screen.getByTestId('extension-prompt')).toHaveTextContent('Prefer the lookup tool for records.');
+    expect(screen.queryByRole('button', { name: 'Show all' })).toBeNull();
+  });
+
+  it('shows only the access an extension declares', () => {
+    renderCard(hello);
+    for (const label of ['Tools', 'Triggers', 'Model', 'Tool calls', 'Tool results', 'System prompt']) {
+      expect(screen.queryByText(label)).toBeNull();
+    }
+  });
+
+  it('cuts a long prompt section until it is opened', () => {
+    const prompt = Array.from({ length: 6 }, (_, i) => `Rule ${i + 1}.`).join('\n');
+    renderCard({ ...hello, prompt });
+    const text = screen.getByTestId('extension-prompt');
+    expect(text).toHaveClass('line-clamp-3');
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
+    expect(text).not.toHaveClass('line-clamp-3');
+    expect(screen.getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('shows why a failed extension did not load', () => {

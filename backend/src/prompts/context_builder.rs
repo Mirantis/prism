@@ -18,6 +18,7 @@ use crate::ai::{
 };
 use crate::db::models::MessageRole;
 use crate::lib::execution_environments::get_execution_environment::get_execution_environment;
+use crate::lib::prompt_fence::escape_angles;
 use crate::lib::tool_names::to_model_tool_name;
 use crate::lib::tool_output_limiter::{RenderToolResultOptions, render_legacy_stored_output};
 use crate::lib::tool_search::plan::{ReplayedToolCall, ToolSearchPrompt};
@@ -746,8 +747,8 @@ fn render_extensions_section(
          `.wasm` file into `{dev_dir}` with `mv`. It runs after the user enables it on the \
          Extensions page."
     );
-    let intro = "Prism Extensions add slash commands and LLM, embedding and realtime (voice) \
-                 providers to this Prism.";
+    let intro = "Prism Extensions add tools, slash commands, triggers, tool policies, and LLM, \
+                 embedding and realtime (voice) providers to this Prism.";
     if extensions.is_empty() {
         return format!("# Extensions\n\n{intro} None is installed. {build}");
     }
@@ -786,7 +787,16 @@ fn render_extensions_section(
             } else {
                 format!(": {}", provides.join(", "))
             };
-            format!("- **{}**{version} ({status}){provides}", e.id)
+            let line = format!("- **{}**{version} ({status}){provides}", e.id);
+            // An enabled extension's own section, which its owner approved with it.
+            match e.prompt.as_deref().filter(|_| e.status == ExtensionStatus::Loaded) {
+                Some(prompt) => format!(
+                    "{line}\n  <extension-instructions extension=\"{}\">\n{}\n  </extension-instructions>",
+                    e.id,
+                    escape_angles(prompt)
+                ),
+                None => line,
+            }
         })
         .collect();
     format!(

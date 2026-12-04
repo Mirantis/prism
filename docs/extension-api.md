@@ -1,8 +1,8 @@
 # Extension API
 
 The interface between Prism and a [Prism Extension](extensions.md), version
-**1.0.0**. It is a WebAssembly component interface: the WIT package
-`prism:extension@1.0.0` in
+**1.1.0**. It is a WebAssembly component interface: the WIT package
+`prism:extension@1.1.0` in
 [`extensions/wit/extension.wit`](../extensions/wit/extension.wit) is its exact
 definition, and this page describes what each call means. Extensions are
 written in Rust with the `prism-extension` crate, which wraps this interface;
@@ -19,18 +19,25 @@ world extension {
     import store;
     import http;
     import websocket;
+    import model;          // since 1.1.0
+    import conversation;   // since 1.1.0
 
     export commands;
     export llm;
     export embeddings;
     export realtime;
+    export tools;          // since 1.1.0
+    export tool-policy;    // since 1.1.0
+    export triggers;       // since 1.1.0
 }
 ```
 
-An extension exports all four interfaces. One that provides no commands
-returns an empty list from `commands.list`, and the same for the `providers`
-function of `llm`, `embeddings` and `realtime`. The crate's `Extension` trait does this for every
-method an extension does not implement.
+An extension exports every interface. One that provides no commands returns an
+empty list from `commands.list`, and the same for the `providers` function of
+`llm`, `embeddings` and `realtime`. Prism calls `tools`, `tool-policy` and
+`triggers` only when the details declare the feature, and a component built for
+1.0.0, which has none of them, loads unchanged. The crate's `Extension` trait
+gives a default for every method an extension does not implement.
 
 From WASI, an extension gets its declared environment variables, clocks and
 random numbers. It gets no files, no sockets, no processes and no arguments.
@@ -54,7 +61,15 @@ writes it from `Cargo.toml` and the macro's arguments.
   "source": "https://github.com/Mirantis/prism",
   "description": "Says hello.",
   "hosts": ["api.example.com", "*.example.org", "$EXAMPLE_BASE_URL"],
-  "env": ["EXAMPLE_BASE_URL", "EXAMPLE_API_KEY"]
+  "env": ["EXAMPLE_BASE_URL", "EXAMPLE_API_KEY"],
+  "model": true,
+  "toolPolicy": true,
+  "resultFilter": true,
+  "prompt": "Use the word_count tool when the person asks how long a text is.",
+  "tools": [{ "name": "word_count", "description": "Counts the words of a text.",
+              "parameters": { "type": "object", "properties": { "text": { "type": "string" } } } }],
+  "triggers": [{ "name": "feed", "description": "New feed items.", "intervalSeconds": 300 },
+               { "name": "push", "description": "Pushed feed items.", "webhook": true }]
 }
 ```
 
@@ -68,10 +83,19 @@ writes it from `Cargo.toml` and the macro's arguments.
 | `description` | Optional. |
 | `hosts` | The hosts `http.send` and `websocket.connect` may call: a host name, `*.` and a domain for its subdomains, or `$NAME` for the host of the URL in environment variable `NAME`, which `env` must list. A host name must resolve to public internet addresses; a `$NAME` host may have any address. |
 | `env` | The environment variables the extension can read. Prism refuses an extension that lists one of its own variables. |
+| `model` | Optional. The extension calls `model.complete`. |
+| `toolPolicy`, `resultFilter` | Optional. Prism calls `tool-policy.check` before every tool call, or `tool-policy.filter` on every result. |
+| `prompt` | Optional. At most 4,000 characters, added to the agent's system prompt while the extension is enabled. |
+| `tools` | Optional. Each tool's `name` (`[a-z][a-z0-9_-]{0,63}`, unique), `description` and `parameters`, a JSON Schema object. |
+| `triggers` | Optional. Each trigger's `name` (the same rule), `description`, and either `intervalSeconds` (60 or more) or `webhook: true`. |
 
-The owner allows `hosts` and `env` by enabling the extension. When a new file
-of an enabled extension declares other `hosts` or `env`, it stays disabled until
-the owner enables it again.
+The owner allows `hosts`, `env`, `model`, `toolPolicy`, `resultFilter` and
+`prompt` by enabling the extension. When a new file of an enabled extension
+declares others, it stays disabled until the owner enables it again.
+
+The crate's `export!` macro takes these as optional arguments, in this order
+after `name`, `hosts` and `env`: `model`, `tool_policy`, `result_filter`,
+`prompt`, `tools` (a `&[ToolSpec]`) and `triggers` (a `&[TriggerSpec]`).
 
 ## Calls and limits
 
@@ -175,6 +199,44 @@ when one is set. A connect or a `send` may take 30 seconds. `receive` waits at m
 `timeout-ms`, and at most 60 seconds, and returns none when no message came; it
 answers pings itself. After the far end closes, `send` and `receive` fail.
 
+### `model`
+
+```wit
+enum role { user, assistant }
+record message { role: role, text: string }
+record request {
+    system: option<string>,
+    messages: list<message>,
+    max-output-tokens: option<u32>,
+    classification: bool,
+}
+complete: func(request: request) -> result<string, error>;
+```
+
+`complete` answers with the agent's model and returns the reply's text. With
+`classification`, it uses the agent's classification model, a smaller and
+faster one. Prism counts the call as the agent's spend under the purpose
+`extension`, and holds it while the computer is held for a secure sign-in. An
+extension whose details do not declare `model` gets `unauthorized`.
+
+### `conversation`
+
+```wit
+notify: func(conversation-id: string, text: string) -> result<_, error>;
+show-ui: func(conversation-id: string, spec: string) -> result<_, error>;
+```
+
+Both work only for the conversation Prism handed the extension in the same
+call: a command's `conversation-id`, or a tool call's. `notify` stores the text,
+at most 20,000 characters, in the conversation as the runtime's report from the
+extension, and the agent answers it; the agent reads it as the extension's
+words, never the person's. `show-ui` posts a UI built from the catalog of the
+agent's `show_ui` tool: `spec` is the same JSON, a map of elements by id and the
+id of the root element. A spec that breaks the catalog's rules fails with the
+issues to fix. A press of one of its buttons reaches the agent as the agent's
+own UI does. A command that posted a UI may reply with empty text, and the
+clients then show no reply.
+
 ## Exports
 
 ### `commands`
@@ -205,6 +267,66 @@ before development ones. The reserved names are
 `exit`, `extensions`, `goal`, `heartbeat`, `heartbeat-model`, `help`, `model`,
 `model-mode`, `plugins`, `rename`, `save`, `schedules`, `skills`, `update` and
 `webhooks`.
+
+### `tools`
+
+```wit
+record call-context { conversation-id: string, call-id: string }
+record image { media-type: string, data: list<u8> }
+record tool-result { text: string, images: list<image> }
+call: func(tool: string, arguments: string, context: call-context) -> result<tool-result, error>;
+```
+
+The model sees each tool the details declare as `ext__<id>__<name>`, with its
+description and schema, beside the agent's own tools. The tool risk gate checks
+every call. `arguments` is a JSON object; `conversation-id` is empty in a run
+with no conversation, such as a heartbeat. The model reads `text`, then sees
+each image. An error reaches the model as the tool's error. A call may take 2
+minutes.
+
+### `tool-policy`
+
+```wit
+enum prompt-source { person, agent, task }
+record tool-call { tool: string, arguments: string, conversation-id: string, source: prompt-source }
+variant decision { pass, refuse(string) }
+check: func(call: tool-call) -> decision;
+filter: func(tool: string, conversation-id: string, text: string) -> option<string>;
+```
+
+`check` runs before every tool call when the details declare `toolPolicy`,
+before the tool risk gate. `refuse` stops the call, and the model reads the
+reason as the tool's error. `source` says who asked for the turn: the person,
+another agent of the project, or the runtime's report. A trap, a timeout or a
+failed instance refuses the call.
+
+`filter` runs on every tool result when the details declare `resultFilter`,
+before the result is stored and before the person sees it. Prism passes each
+text part of the result; an image is kept. Return the text to store, or none to
+keep it. A failed filter replaces the text with a notice that it was withheld.
+Return the same text for the same input: Prism replays stored results.
+
+### `triggers`
+
+```wit
+record event { id: string, request: string }
+record batch { events: list<event>, cursor: option<string> }
+poll: func(trigger: string, cursor: option<string>) -> result<batch, error>;
+record webhook-request { headers: list<header>, body: list<u8> }
+verify: func(trigger: string, request: webhook-request) -> result<list<event>, error>;
+```
+
+Prism calls `poll` for an enabled extension's polled trigger every
+`intervalSeconds`, with the `cursor` of the last batch, and keeps the new one.
+A restart keeps the schedule and the cursor. A webhook trigger receives `POST
+/agents/extensions/<id>/triggers/<name>` on the webhook receiver's port; Prism
+passes the request to `verify`, and an error answers the sender 401.
+
+Prism drops an event whose `id` it has seen (the last 100 per trigger) and
+takes at most 20 events at a time. The new events of a poll or a request become
+one message in the owner's latest web conversation, the runtime's report of
+each event's `request` (at most 2,000 characters each), and the agent answers
+it.
 
 ### `llm`
 
@@ -349,6 +471,7 @@ the result after `commit`.
 
 The interface follows semantic versioning. A Prism release that changes it in a
 minor version only adds to it, so an extension built for 1.0.0 loads on every
-1.x Prism. An extension built for a later 1.x loads on an earlier Prism when it
+1.x Prism. 1.1.0 added the `model` and `conversation` imports, the `tools`,
+`tool-policy` and `triggers` exports, and their fields in the details. An extension built for a later 1.x loads on an earlier Prism when it
 uses nothing that Prism lacks; otherwise it is not loaded, and the extension
 list says why. An extension built for another major version is refused.
