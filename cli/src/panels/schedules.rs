@@ -6,8 +6,9 @@ use super::{
     Column, ListPanel, Load, PanelAction, PanelMsg, error_text, format_local_time, load_error_view,
     loading_view, spawn_request,
 };
-use crate::api::CronTask;
+use crate::api::{CronTask, EventCheck};
 use crate::event::Ctx;
+use crate::relative_time::format_relative_time;
 use crate::term::input::KeyEvent;
 use crate::term::style::{Color, Style};
 use crate::term::text::Span;
@@ -67,6 +68,64 @@ fn next_run(iso: Option<&str>) -> String {
 /// A task triggered by event has a check interval in place of a schedule.
 fn is_event(task: Option<&CronTask>) -> bool {
     task.is_some_and(|task| task.check.is_some())
+}
+
+/// What an event-triggered task checks, how often, and when it last ran, as its edit form shows it.
+fn event_status(task: &CronTask, check: &EventCheck) -> El {
+    let dim = Style::new().dim();
+    let mut lines = vec![styled("Event-triggered task", Style::new().bold())];
+    let detail = |label: &str, value: &str| {
+        row(vec![
+            row(vec![styled(label.to_string(), dim)]).width(12).el(),
+            styled(value.to_string(), Style::default()),
+        ])
+        .el()
+    };
+    match check {
+        EventCheck::Command { command } => lines.push(detail("Command", command)),
+        EventCheck::McpTool {
+            server,
+            tool,
+            arguments,
+            jq,
+        } => {
+            lines.push(detail("MCP server", server));
+            lines.push(detail("Tool", tool));
+            if arguments != "{}" {
+                lines.push(detail("Arguments", arguments));
+            }
+            lines.push(detail("jq", jq));
+        }
+    }
+    let mut timing = vec![match task.check_interval_minutes {
+        Some(minutes) => format!("Checks every {minutes} min"),
+        None => "Checks every 5–60 min".into(),
+    }];
+    if let Some(next) = task.next_run_at.as_deref().filter(|_| task.is_active) {
+        timing.push(format!("Next check {}", next_run(Some(next))));
+    }
+    timing.push(match task.last_run_at.as_deref() {
+        Some(last) => format!("Last run {}", format_relative_time(last)),
+        None => "Not run yet".into(),
+    });
+    let mut status = vec![styled(timing.join(" · "), dim)];
+    if task.failed_checks > 0 {
+        let noun = if task.failed_checks == 1 {
+            "check"
+        } else {
+            "checks"
+        };
+        status.push(styled(
+            format!(" · {} failed {noun}", task.failed_checks),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+    lines.push(row(status).el());
+    col(lines)
+        .border(BorderKind::Round, Color::Gray)
+        .pad_x(1)
+        .margin_top(1)
+        .el()
 }
 
 impl SchedulesPanel {
@@ -378,6 +437,11 @@ impl SchedulesPanel {
             },
             Style::new().bold().fg(Color::Cyan),
         )];
+        if let Some(task) = &self.editing
+            && let Some(check) = &task.check
+        {
+            children.push(event_status(task, check));
+        }
         for (i, label) in labels.iter().enumerate() {
             let focused = self.focused == i;
             let style = if focused {
@@ -385,10 +449,19 @@ impl SchedulesPanel {
             } else {
                 Style::default()
             };
-            let mut r = row(vec![
+            let mut cells = vec![
                 row(vec![styled(*label, style)]).width(14).el(),
                 self.fields[i].view(input_active && focused, true).el(),
-            ]);
+            ];
+            if event && i == 1 {
+                let unit = if self.fields[1].value.trim().is_empty() {
+                    " automatic"
+                } else {
+                    " minutes"
+                };
+                cells.push(styled(unit, Style::new().dim()));
+            }
+            let mut r = row(cells);
             if i == 0 {
                 r = r.margin_top(1);
             }
@@ -468,7 +541,7 @@ impl SchedulesPanel {
                 });
                 let (schedule, next) = match &task.check {
                     Some(check) => (
-                        format!("on new: {check}"),
+                        format!("on new: {}", check.summary()),
                         format!("check {}", next_run(task.next_run_at.as_deref())),
                     ),
                     None => (task.schedule.clone(), next_run(task.next_run_at.as_deref())),

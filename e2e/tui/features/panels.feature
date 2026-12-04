@@ -23,6 +23,17 @@ Feature: CLI interactive panels
     Then I see "Schedules"
     And the task "E2E Daily Report" is saved with the instruction "noop edited"
 
+  Scenario: /schedules shows an event-triggered task's check in its edit form
+    Given an event-triggered task "E2E Order watch" runs "cat orders.jsonl" every 10 minutes
+    When I open the schedules panel
+    Then I see "E2E Order watch"
+    When I edit the selected event-triggered task
+    Then I see "Event-triggered task"
+    And I see "cat orders.jsonl"
+    And I see "Checks every 10 min"
+    And I see "Not run yet"
+    And I see "10 minutes"
+
   Scenario: /schedules opens the create form
     When I open the schedules panel
     Then I see "No scheduled tasks"
