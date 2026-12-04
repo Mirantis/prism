@@ -29,7 +29,8 @@ const TICK: Duration = Duration::from_secs(15);
 const SEEN_IDS: usize = 100;
 
 /// The most events one report carries. A poll that returned more keeps its cursor,
-/// so the next poll returns the rest.
+/// so the next poll returns the rest, as long as `seen` can hold every event of
+/// that poll (see `holds_cursor`).
 const MAX_EVENTS: usize = 20;
 
 /// The longest request one event may carry.
@@ -120,9 +121,20 @@ pub(crate) async fn poll_due() {
             state.next_poll_at = now.saturating_add(interval_ms);
             let outcome = match result {
                 Ok(batch) => {
+                    let polled = batch.events.len();
                     let accepted =
                         accept(&extension, &trigger.name, &mut state, batch.events).await;
-                    if let Ok(Accepted { dropped: 0, .. }) = accepted {
+                    if let Ok(accepted) = &accepted
+                        && !holds_cursor(polled, accepted)
+                    {
+                        if accepted.dropped > 0 {
+                            log_warn!(
+                                "[Extensions] trigger {} of {} returned {polled} events in one poll, more than the {SEEN_IDS} it can remember, so {} event(s) were dropped",
+                                trigger.name,
+                                extension.key(),
+                                accepted.dropped
+                            );
+                        }
                         state.cursor = batch.cursor.or(state.cursor);
                     }
                     accepted.map(|accepted| accepted.reported)
@@ -138,6 +150,14 @@ pub(crate) async fn poll_due() {
             }
         }
     }
+}
+
+/// Whether a poll of `polled` events keeps its cursor, so the next poll returns the
+/// events past `MAX_EVENTS` again. Only while `seen` can hold every event of the
+/// poll: otherwise the events reported first drop out of `seen`, are reported again,
+/// and the trigger never gets past that poll. Such a poll moves on and drops the rest.
+fn holds_cursor(polled: usize, accepted: &Accepted) -> bool {
+    accepted.dropped > 0 && polled <= SEEN_IDS
 }
 
 async fn poll(
@@ -375,6 +395,20 @@ mod tests {
         assert_ne!(
             first,
             report_id("feed-trigger", "push", &[event("a"), event("b")])
+        );
+    }
+
+    #[test]
+    fn holds_the_cursor_only_while_seen_can_hold_the_poll() {
+        let rest = |dropped| Accepted {
+            reported: MAX_EVENTS,
+            dropped,
+        };
+        assert!(!holds_cursor(MAX_EVENTS, &rest(0)), "nothing left to fetch");
+        assert!(holds_cursor(SEEN_IDS, &rest(SEEN_IDS - MAX_EVENTS)));
+        assert!(
+            !holds_cursor(SEEN_IDS + 1, &rest(SEEN_IDS + 1 - MAX_EVENTS)),
+            "a poll larger than `seen` would report its first events again"
         );
     }
 

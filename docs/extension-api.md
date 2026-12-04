@@ -328,8 +328,10 @@ sender 401.
 
 Prism drops an event whose `id` it has seen (the last 100 per trigger) and
 takes at most 20 events at a time. After a poll with more, Prism keeps the old
-cursor, so the next poll returns the rest; a webhook answer counts the events it
-dropped as `dropped`. The new events of a poll or a request become
+cursor, so the next poll returns the rest. A poll of more than 100 events would
+outrun that memory, so Prism takes its new cursor and logs the events it dropped;
+page such a source in batches of at most 100. A webhook answer counts the events
+it dropped as `dropped`. The new events of a poll or a request become
 one message in the owner's latest web conversation, the runtime's report of
 each event's `request` (at most 2,000 characters each), and the agent answers
 it.

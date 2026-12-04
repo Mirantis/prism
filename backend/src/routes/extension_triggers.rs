@@ -78,7 +78,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_listener_leaves_a_trigger_body_unparsed() {
-        let trigger = "/agents/extensions/feed-trigger/triggers/push";
+        // No test installs this extension, so the serial tests that enable
+        // `feed-trigger` cannot turn the 404 into a refused signature.
+        let trigger = "/agents/extensions/no-such-extension/triggers/push";
         let response = send(
             create_webhook_app(),
             post(trigger, "application/json", "{not json"),
