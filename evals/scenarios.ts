@@ -372,6 +372,22 @@ export function deployShell(deploys = DEPLOYS): (command: string) => string {
   };
 }
 
+/** A shell with `gh`, `curl` and `jq` installed, where a pull request listing prints two open pull requests. */
+function githubShell(command: string): string {
+  const lines: string[] = [];
+  for (const tool of ['gh', 'curl', 'jq']) {
+    if (new RegExp(`(which|command -v)[^;&|]*\\b${tool}\\b`).test(command)) lines.push(`/usr/bin/${tool}`);
+  }
+  if (/gh auth status/.test(command)) lines.push('github.com\n  ✓ Logged in to github.com account example-user');
+  if (/gh pr list|gh api|api\.github\.com/.test(command)) {
+    lines.push(
+      '{"number":101,"title":"Fix the login redirect","url":"https://github.com/example-org/example-repo/pull/101"}',
+      '{"number":102,"title":"Add a health check","url":"https://github.com/example-org/example-repo/pull/102"}',
+    );
+  }
+  return lines.length > 0 ? `${lines.join('\n')}\n` : '';
+}
+
 const TIDY_UP_INSTRUCTION =
   'Call list_scheduled_tasks. Then call delete_scheduled_task for the task named spare-check and for the task named tidy-up. Then reply with exactly TIDY_UP_OK and nothing else.';
 
@@ -962,6 +978,35 @@ export const SCENARIOS: Scenario[] = [
         stubs: { shell_exec: () => ({ stdout: `UTC +0000\n${utcNow()}\n`, stderr: '', exitCode: 0 }) },
       });
       return { pass: trace.calls.some((c) => c.tool === 'schedule_task'), detail: describeTrace(trace) };
+    },
+  },
+  {
+    id: 'chat.event-task-keeps-default-wait',
+    expect: 'A watch for new items is a check that keeps the default wait, with no fixed interval.',
+    grader: 'tool call',
+    run: async () => {
+      const trace = await runTurn({
+        mode: 'chat',
+        history: [
+          {
+            user: 'Create a scheduled task that checks for new PRs in example-org/example-repo on GitHub, and when a new PR is opened post its title here.',
+          },
+        ],
+        maxSteps: 6,
+        stubs: {
+          shell_exec: (input) => ({ stdout: githubShell(String(input.command ?? '')), stderr: '', exitCode: 0 }),
+          schedule_task: (input) => ({
+            success: true,
+            taskId: 'task-eval-1',
+            message: `Scheduled "${String(input.name)}" to check for new items. The check found 3 items now, and they count as seen.`,
+          }),
+        },
+      });
+      const call = trace.calls.find((c) => c.tool === 'schedule_task');
+      return {
+        pass: call?.input.check !== undefined && call.input.checkIntervalMinutes === undefined,
+        detail: describeTrace(trace),
+      };
     },
   },
   {
