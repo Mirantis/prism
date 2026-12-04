@@ -220,6 +220,14 @@ describe('/goal command', () => {
     expect(mockGetThreadGoal).toHaveBeenCalledWith('t1');
     expect(out).toContain('make the tests pass');
     expect(out).toContain('3/100');
+    // One Markdown list item per line, so the chat does not fold them into one paragraph.
+    expect(out.split('\n')).toEqual([
+      '- **Goal:** make the tests pass',
+      '- **Status:** active',
+      '- **Turns:** 3/100',
+      '- **Tokens:** 12 tokens',
+      '- **Last:** In progress.',
+    ]);
   });
 
   it('reports when there is no active goal', async () => {
@@ -242,6 +250,12 @@ describe('/goal command', () => {
     const out = await cmd('/goal').run({ args: ['list'], rawArgs: 'list', threadId: 't1' });
     expect(mockListGoals).toHaveBeenCalledTimes(1);
     expect(out).toContain('make the tests pass');
+    mockListGoals.mockResolvedValue([sampleGoal, { ...sampleGoal, id: 'g2', status: 'stopped' }]);
+    const two = await cmd('/goal').run({ args: ['list'], rawArgs: 'list', threadId: 't1' });
+    expect(two.split('\n')).toEqual([
+      '- ▶ [active] make the tests pass (3/100 turns)',
+      '- [stopped] make the tests pass (3/100 turns)',
+    ]);
   });
 
   it('refuses to set a goal before a conversation exists', async () => {
@@ -261,6 +275,7 @@ describe('/help', () => {
   it('lists every registered command', async () => {
     const out = await cmd('/help').run({ args: [], rawArgs: '' });
     for (const c of COMMANDS) expect(out).toContain(c.name);
+    expect(out.split('\n').every((l) => l.startsWith('- **/'))).toBe(true);
   });
 });
 
@@ -330,8 +345,8 @@ describe('extension commands', () => {
 
   it('is listed by /help', async () => {
     const out = await extensionCmd('/help').run({ args: [], rawArgs: '' });
-    expect(out.split('\n')).toEqual(commands.map((c) => `${c.name} — ${c.description}`));
-    expect(out).toContain('/hello — Greets someone (/hello <name>)');
+    expect(out.split('\n')).toEqual(commands.map((c) => `- **${c.name}** — ${c.description}`));
+    expect(out).toContain('- **/hello** — Greets someone (/hello <name>)');
   });
 
   it('leaves out one that takes a built-in name', async () => {
