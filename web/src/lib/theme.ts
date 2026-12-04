@@ -10,14 +10,31 @@ const LIGHT_QUERY = '(prefers-color-scheme: light)';
 
 const listeners = new Set<() => void>();
 
+/**
+ * The choice made in this page when the browser blocks site storage, where reading
+ * or writing `localStorage` throws. It lasts until the page reloads.
+ */
+let unsavedChoice: ThemeChoice | undefined;
+
 export function readThemeChoice(): ThemeChoice {
-  const stored = localStorage.getItem(STORAGE_KEY);
+  if (unsavedChoice) return unsavedChoice;
+  let stored: string | null = null;
+  try {
+    stored = localStorage.getItem(STORAGE_KEY);
+  } catch {
+    // Blocked site storage: follow the system.
+  }
   return stored === 'light' || stored === 'dark' ? stored : 'system';
 }
 
 export function saveThemeChoice(choice: ThemeChoice): void {
-  if (choice === 'system') localStorage.removeItem(STORAGE_KEY);
-  else localStorage.setItem(STORAGE_KEY, choice);
+  try {
+    if (choice === 'system') localStorage.removeItem(STORAGE_KEY);
+    else localStorage.setItem(STORAGE_KEY, choice);
+    unsavedChoice = undefined;
+  } catch {
+    unsavedChoice = choice;
+  }
   for (const listener of listeners) listener();
 }
 

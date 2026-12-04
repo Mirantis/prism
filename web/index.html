@@ -9,7 +9,12 @@
     <script>
       // The theme before the first paint, as src/lib/theme.ts resolves it.
       (function () {
-        var choice = localStorage.getItem('prism.theme');
+        var choice = null;
+        try {
+          choice = localStorage.getItem('prism.theme');
+        } catch (e) {
+          // Blocked site storage: follow the system.
+        }
         if (choice !== 'light' && choice !== 'dark') {
           choice = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
         }

@@ -6,7 +6,7 @@ const CRITICAL_USAGE_PERCENT = 90;
 
 function toneFor(usedPercent: number): string {
   if (usedPercent > CRITICAL_USAGE_PERCENT) return 'text-destructive';
-  if (usedPercent > HIGH_USAGE_PERCENT) return 'text-amber-600 dark:text-amber-500';
+  if (usedPercent > HIGH_USAGE_PERCENT) return 'text-amber-500 light:text-amber-600';
   return 'text-muted-foreground';
 }
 

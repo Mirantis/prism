@@ -6,7 +6,7 @@
  */
 
 import { createBdd } from 'playwright-bdd';
-import { expect, type Page } from '@playwright/test';
+import { expect } from '@playwright/test';
 import * as dbHelper from '../support/db-helper';
 import { HomePage } from '../pages/home.page';
 import { DEFAULT_AGENT_ID } from '../fixtures/test-data';
@@ -59,13 +59,8 @@ Given('the agent chooses between the small, the medium and the large test models
   expect([SMALL_TEST_MODEL, LARGE_BESIDE_MEDIUM_TEST_MODEL]).not.toContain(CHAT_TEST_MODEL);
 });
 
-/** The Auto option of the model switch, apart from any other option on the page that starts the same. */
-function autoOption(page: Page) {
-  return page.getByRole('radiogroup', { name: 'Model selection' }).getByRole('radio', { name: 'Auto' });
-}
-
 When('I turn on Auto model selection', async ({ page }) => {
-  const auto = autoOption(page);
+  const auto = page.getByRole('radio', { name: 'Auto' });
   await expect(auto).toBeEnabled();
   await auto.click();
 });
@@ -90,7 +85,7 @@ When('I ask {string}', async ({ page }, text: string) => {
 });
 
 Then('the profile asks for a small and a large model', async ({ page }) => {
-  await expect(autoOption(page)).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByRole('radio', { name: 'Auto' })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByRole('form', { name: 'Auto models' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Save and turn on Auto' })).toBeDisabled();
 });
@@ -102,7 +97,7 @@ Then('the stored model mode is still Fixed', async () => {
 
 Then('the profile shows Auto model selection', async ({ page }) => {
   await expect(page.getByRole('form', { name: 'Auto models' })).toBeHidden();
-  await expect(autoOption(page)).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByRole('radio', { name: 'Auto' })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByText(SMALL_TEST_MODEL, { exact: true })).toBeVisible();
   await expect(page.getByText(CHAT_TEST_MODEL, { exact: true })).toBeVisible();
 });
