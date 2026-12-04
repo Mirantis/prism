@@ -859,6 +859,19 @@ fn emits_a_text_metadata_stub_not_an_image_part_for_an_image_attachment() {
 }
 
 #[test]
+fn points_an_svg_attachment_at_hydrate_attachment_alone() {
+    let text = text_of(&attachment_message(
+        "",
+        vec![attachment(
+            json!({ "id": "a", "filename": "chart.svg", "mediaType": "image/svg+xml", "category": "image", "sizeBytes": 300 }),
+        )],
+    ));
+    assert!(text.contains("image/svg+xml"));
+    assert!(text.contains("hydrate_attachment"));
+    assert!(!text.contains("view_attachment"));
+}
+
+#[test]
 fn emits_a_text_metadata_stub_not_a_file_part_for_a_pdf_attachment() {
     let text = text_of(&attachment_message(
         "",

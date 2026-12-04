@@ -27,7 +27,9 @@ use crate::prompts::agent_message_prompt::{
 use crate::prompts::computer_prompt::{COMPUTER_INSTRUCTIONS, REMOTE_COMPUTER_INSTRUCTIONS};
 use crate::prompts::memory_block_tags::{RECALLED_TAG, RECENT_TAG, memory_block_opening};
 use crate::prompts::webhook_prompt_tags::{WEBHOOK_EVENT_DATA_TAG, WEBHOOK_PROMPT_TAG};
-use crate::services::attachment_service::{AttachmentCategory, AttachmentMeta, human_file_size};
+use crate::services::attachment_service::{
+    AttachmentCategory, AttachmentMeta, human_file_size, is_bedrock_image_type,
+};
 use crate::services::channel_adapter_interface::{LinkedTarget, LinkedTargetKind, WEB_CHAT_TARGET};
 use crate::services::computer::supported::{has_computer, has_computer_for_mode};
 use crate::services::delivery_target_service::PostingCeiling;
@@ -1178,9 +1180,9 @@ fn attachment_stub(att: &AttachmentMeta) -> String {
     );
     // Category-aware hint: the stub is the instruction the model actually
     // follows (it sits right next to the file), so it points images and PDFs at
-    // view_attachment.
+    // view_attachment, which takes only the images a model reads.
     let hint = match att.category {
-        AttachmentCategory::Image => {
+        AttachmentCategory::Image if is_bedrock_image_type(&att.media_type) => {
             "use view_attachment to look at it, or hydrate_attachment to save it to disk."
         }
         AttachmentCategory::Pdf => {

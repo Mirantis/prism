@@ -246,6 +246,44 @@ mod tests {
 
     #[tokio::test]
     #[serial_test::serial]
+    async fn places_an_svg_by_its_path_and_not_a_text_file_named_svg() {
+        let _db = crate::db::testing::test_db();
+        let _data = DataDirGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        let ws = crate::lib::execution_environments::workspace::path_resolve(
+            dir.path().to_str().unwrap(),
+        );
+        std::fs::write(
+            format!("{ws}/chart.svg"),
+            r#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>"#,
+        )
+        .unwrap();
+        std::fs::write(format!("{ws}/notes.svg"), "Use <svg> for the chart.").unwrap();
+
+        let context = PlacementContext {
+            thread_id: "thread-1",
+            workspace_root: Some(&ws),
+            shared: &[],
+        };
+        let placed =
+            place_inline_images("![chart](chart.svg)\n![notes](notes.svg)", &context).await;
+        assert_eq!(placed.missed, 1);
+        assert_eq!(placed.attachment_ids.len(), 1);
+        let row = ATTACHMENT_SERVICE
+            .get_by_id(&placed.attachment_ids[0])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.media_type, "image/svg+xml");
+        assert!(
+            placed.content.contains("](notes.svg)"),
+            "{}",
+            placed.content
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
     async fn places_no_image_from_the_data_directory_inside_the_workspace() {
         let _db = crate::db::testing::test_db();
         let _data = DataDirGuard::new();

@@ -766,3 +766,19 @@ fn shows_the_tool_call_plan_in_every_mode_but_routed() {
     assert!(super::shows_tool_call_plan(SlackMode::PostOnly));
     assert!(!super::shows_tool_call_plan(SlackMode::Routed));
 }
+
+#[test]
+fn shows_an_inline_svg_as_a_file_and_not_as_an_image_block() {
+    let image = |media_type: &str, inline: Option<bool>| AttachmentMeta {
+        id: "a".to_string(),
+        filename: "chart".to_string(),
+        media_type: media_type.to_string(),
+        size_bytes: 1,
+        category: crate::services::attachment_service::AttachmentCategory::Image,
+        expired: false,
+        inline,
+    };
+    assert!(shows_as_image_block(&image("image/png", Some(true))));
+    assert!(!shows_as_image_block(&image("image/png", None)));
+    assert!(!shows_as_image_block(&image("image/svg+xml", Some(true))));
+}
