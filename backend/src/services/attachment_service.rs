@@ -320,10 +320,11 @@ fn skip_past<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
     text.find(marker).map(|at| &text[at + marker.len()..])
 }
 
-/// The text after a doctype, which can hold an internal subset in `[...]`.
+/// The text after a doctype, which can hold an internal subset in `[...]`. Each
+/// search stops at what it finds, so a run of doctypes is read once.
 fn skip_doctype(text: &str) -> Option<&str> {
     let close = text.find('>')?;
-    match text.find('[') {
+    match text[..close].find('[') {
         Some(open) if open < close => skip_past(skip_past(&text[open..], "]")?, ">"),
         _ => Some(&text[close + 1..]),
     }
@@ -1386,6 +1387,22 @@ mod tests {
         );
         assert_eq!(detect("<svgfoo/>", "odd.svg"), "text/plain");
         assert_eq!(detect("<!-- no end <svg/>", "cut.svg"), "text/plain");
+    }
+
+    #[test]
+    fn reads_a_run_of_ten_megabytes_of_doctypes_once() {
+        let doctypes = "<!DOCTYPE>".repeat(1_000_000);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            detect_media_type(format!("{doctypes}<svg/>").as_bytes(), "a.svg", None),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            detect_media_type(format!("{doctypes}<html/>").as_bytes(), "a.svg", None),
+            "text/plain"
+        );
+        // Reading the rest of the file at each doctype takes minutes here.
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]
