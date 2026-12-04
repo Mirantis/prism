@@ -175,13 +175,9 @@ pub fn access_fingerprint(details: &ExtensionDetails) -> String {
         let mut triggers: Vec<String> = details
             .triggers
             .iter()
-            .map(|trigger| {
-                let kind = if trigger.webhook {
-                    "webhook"
-                } else {
-                    "interval"
-                };
-                format!("{}:{kind}", trigger.name)
+            .map(|trigger| match trigger.interval_seconds {
+                Some(seconds) => format!("{}:interval:{seconds}", trigger.name),
+                None => format!("{}:webhook", trigger.name),
             })
             .collect();
         triggers.sort_unstable();
@@ -436,6 +432,20 @@ mod tests {
             webhook: true,
         });
         assert_ne!(before, access_fingerprint(&with_trigger));
+        let mut weekly = base.clone();
+        weekly.triggers.push(TriggerDeclaration {
+            name: "feed".into(),
+            description: "New items".into(),
+            interval_seconds: Some(604_800),
+            webhook: false,
+        });
+        let mut every_minute = weekly.clone();
+        every_minute.triggers[0].interval_seconds = Some(60);
+        assert_ne!(
+            access_fingerprint(&weekly),
+            access_fingerprint(&every_minute),
+            "a polled trigger's cadence is part of what the owner approved"
+        );
         let mut with_tool = base.clone();
         with_tool.tools.push(ToolDeclaration {
             name: "lookup".into(),
