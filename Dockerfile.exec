@@ -27,14 +27,16 @@ FROM node:26.12.1-trixie-slim
 # signal the whole group. Without it a kill reaches the `docker exec` client
 # and leaves the work running.
 #
-# gcc/libc-dev/make/binutils are here because `npm install` and `pip install`
-# build native modules, which is ordinary work for the agent.
+# gcc/g++/libc-dev/make/binutils are here because `npm install` and `pip install`
+# build native modules, which is ordinary work for the agent. g++ is for the C++
+# ones: node-gyp compiles them with it, and gcc alone stops with
+# `make: g++: No such file or directory`.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         bash coreutils util-linux procps \
         git ca-certificates curl wget openssh-client \
         ripgrep jq sqlite3 \
         unzip zip p7zip-full zstd xz-utils file \
-        gcc libc-dev make binutils \
+        gcc g++ libc-dev make binutils \
         less vim-tiny \
         tini \
     && rm -rf /var/lib/apt/lists/*

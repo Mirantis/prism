@@ -129,9 +129,14 @@ ENV HUSKY=0
 # automated guest, not about the browser build, so there is nothing to buy with a
 # second browser and a third-party apt repo. Sign-in is the fix (see
 # services/meeting/browser-stack.ts).
+#
+# g++ sits next to gcc because node-gyp compiles C++ native modules with it:
+# with gcc alone, `npm install` stops at the first one with
+# `make: g++: No such file or directory`. It isn't in the shell-sandbox
+# parity list above; Dockerfile.exec carries it for the same reason.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         openssl wget \
-        git ca-certificates curl libatomic1 gcc libc-dev make zstd \
+        git ca-certificates curl libatomic1 gcc g++ libc-dev make zstd \
         ripgrep \
         poppler-utils \
         tesseract-ocr \
