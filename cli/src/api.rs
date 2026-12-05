@@ -148,6 +148,9 @@ pub struct CronTask {
     pub check_interval_minutes: Option<i64>,
     pub failed_checks: i64,
     pub workflow: Workflow,
+    /// Whether the task stores its own workflow; it then runs those steps, and the
+    /// instruction only describes it.
+    pub has_workflow: bool,
 }
 
 /// How a task triggered by event lists its items.
@@ -211,6 +214,7 @@ impl CronTask {
             check_interval_minutes: v.get("checkIntervalMinutes").and_then(Value::as_i64),
             failed_checks: v.get("failedChecks").and_then(Value::as_i64).unwrap_or(0),
             workflow,
+            has_workflow: boolean(v, "hasWorkflow"),
         }
     }
 }

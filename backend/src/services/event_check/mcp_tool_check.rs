@@ -56,12 +56,18 @@ fn server_tool_name(name: &str, tool: &Tool) -> String {
 
 /// The MCP tool the agent calls `name` in its tool list.
 pub async fn resolve(name: &str) -> Option<McpToolRef> {
+    resolve_tool(name).await.map(|(found, _)| found)
+}
+
+/// [`resolve`], with the tool it found, from one listing of the tools.
+pub async fn resolve_tool(name: &str) -> Option<(McpToolRef, Tool)> {
     for (key, tool) in platform_tools().await {
         if key == name || to_model_tool_name(&key) == name {
-            return Some(McpToolRef {
+            let found = McpToolRef {
                 server: PLATFORM_SERVER.to_string(),
                 tool: server_tool_name(&key, &tool),
-            });
+            };
+            return Some((found, tool));
         }
     }
     let plugin_tools = PLUGIN_MCP_SERVICE.get_tools().await;
@@ -73,14 +79,17 @@ pub async fn resolve(name: &str) -> Option<McpToolRef> {
         .find(|configured| {
             qualify_tool_name(&configured.plugin_id, configured.server.name(), &tool_name) == *key
         })
-        .map(|configured| McpToolRef {
-            server: format!("{}/{}", configured.plugin_id, configured.server.name()),
-            tool: tool_name,
+        .map(|configured| {
+            let found = McpToolRef {
+                server: format!("{}/{}", configured.plugin_id, configured.server.name()),
+                tool: tool_name,
+            };
+            (found, tool.clone())
         })
 }
 
 /// The tool `server` serves as `tool`, if it is connected now.
-pub async fn find(server: &str, tool: &str) -> Option<Tool> {
+async fn find(server: &str, tool: &str) -> Option<Tool> {
     if server == PLATFORM_SERVER {
         return platform_tools().await.get(tool).cloned();
     }
@@ -129,7 +138,7 @@ pub async fn marked_read_only(name: &str) -> bool {
     }
 }
 
-pub fn not_available(server: &str, tool: &str) -> String {
+fn not_available(server: &str, tool: &str) -> String {
     format!("The MCP tool \"{tool}\" of \"{server}\" is not available")
 }
 

@@ -621,7 +621,7 @@
                     },
                     "code": {
                       "type": "string",
-                      "description": "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; log(...values). No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none."
+                      "description": "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none."
                     },
                     "prompt": {
                       "type": "string",
@@ -653,7 +653,7 @@
               "steps"
             ],
             "additionalProperties": false,
-            "description": "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile."
+            "description": "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile, and a call longer than 8,000 characters with its workflow, which the risk gate could not review whole."
           }
         },
         "required": [
@@ -772,7 +772,7 @@
                     },
                     "code": {
                       "type": "string",
-                      "description": "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; log(...values). No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none."
+                      "description": "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none."
                     },
                     "prompt": {
                       "type": "string",
@@ -804,7 +804,11 @@
               "steps"
             ],
             "additionalProperties": false,
-            "description": "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile."
+            "description": "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile, and a call longer than 8,000 characters with its workflow, which the risk gate could not review whole."
+          },
+          "removeWorkflow": {
+            "description": "true removes the task's workflow, so each run is one agent turn on the instruction again",
+            "type": "boolean"
           },
           "active": {
             "description": "false pauses the task, true resumes it",
@@ -816,7 +820,7 @@
         ],
         "additionalProperties": false
       },
-      "description": "Change the name, schedule, check, instruction, workflow or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value."
+      "description": "Change the name, schedule, check, instruction, workflow or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value; removeWorkflow makes a task with a workflow run its instruction again."
     },
     {
       "type": "function",
@@ -936,7 +940,7 @@
                     },
                     "code": {
                       "type": "string",
-                      "description": "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; log(...values). No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none."
+                      "description": "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none."
                     },
                     "prompt": {
                       "type": "string",
@@ -968,7 +972,7 @@
               "steps"
             ],
             "additionalProperties": false,
-            "description": "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile."
+            "description": "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile, and a call longer than 8,000 characters with its workflow, which the risk gate could not review whole."
           }
         },
         "required": [
@@ -1087,7 +1091,7 @@
                     },
                     "code": {
                       "type": "string",
-                      "description": "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; log(...values). No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none."
+                      "description": "A code step's JavaScript: the body of an async function, run with no model call. Globals: state ({ trigger: the new items of a task with a check, else null; steps: { <step id>: its output } }); await tools.<name>(args), a tool of your MCP servers by its name in your tool list (tools[\"<name>\"] for a name with other characters); await shell(command), run in your workspace, which gives { exitCode, stdout, stderr }; await post(target, text), as send_message with a target from list_message_targets; No modules, fetch or timers. A failed call throws. Return { next, output }: next is one of the step's next ids or \"end\", and may be left out when the step has one next step or none."
                     },
                     "prompt": {
                       "type": "string",
@@ -1119,7 +1123,11 @@
               "steps"
             ],
             "additionalProperties": false,
-            "description": "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile."
+            "description": "The steps each run goes through, from start until a step ends the run. Without it, a run is one agent turn on the instruction; with it, the instruction only describes the task. The tool refuses a workflow whose steps do not connect, or whose code does not compile, and a call longer than 8,000 characters with its workflow, which the risk gate could not review whole."
+          },
+          "removeWorkflow": {
+            "description": "true removes the task's workflow, so each run is one agent turn on the instruction again",
+            "type": "boolean"
           },
           "active": {
             "description": "false pauses the task, true resumes it",
@@ -1131,7 +1139,7 @@
         ],
         "additionalProperties": false
       },
-      "description": "Change the name, schedule, check, instruction, workflow or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value."
+      "description": "Change the name, schedule, check, instruction, workflow or delivery of a scheduled task, or pause or resume it. A field you leave out keeps its value; removeWorkflow makes a task with a workflow run its instruction again."
     },
     {
       "type": "function",

@@ -217,8 +217,9 @@ pub struct CronTaskChanges {
     pub event_check: Option<EventCheck>,
     /// A fixed wait between checks; `Some(None)` goes back to the doubling wait.
     pub check_interval_minutes: Option<Option<i64>>,
-    /// The steps a run goes through, in place of one agent step on the instruction.
-    pub workflow: Option<Workflow>,
+    /// The steps a run goes through, in place of one agent step on the instruction;
+    /// `Some(None)` removes the workflow, so a run is one agent step again.
+    pub workflow: Option<Option<Workflow>>,
 }
 
 /// A task field an edit can be refused over.
@@ -1452,7 +1453,7 @@ impl CronSchedulerService {
                     error: "Only a task triggered by event has a check".to_string(),
                 });
             }
-            if changes.workflow.is_some()
+            if matches!(changes.workflow, Some(Some(_)))
                 && task.thread_id.as_deref().is_some_and(|thread| !thread.is_empty())
             {
                 return Ok(CronTaskEdit::Invalid {
@@ -1538,11 +1539,10 @@ impl CronSchedulerService {
             let new_interval = changes
                 .check_interval_minutes
                 .unwrap_or(task.check_interval_minutes);
-            let new_workflow = changes
-                .workflow
-                .as_ref()
-                .map(Workflow::stored)
-                .or_else(|| task.workflow.clone());
+            let new_workflow = match &changes.workflow {
+                Some(workflow) => workflow.as_ref().map(Workflow::stored),
+                None => task.workflow.clone(),
+            };
             let unchanged = new_name == task.name
                 && new_instruction == task.instruction
                 && timing.0 == task.schedule
@@ -2200,8 +2200,9 @@ impl CronSchedulerService {
         // A shutdown stopped the run. It delivers nothing, and a message it sent stays
         // in history. A run that sent nothing stays due; one that sent already reached
         // people, so it ends, as a run again after the restart would send it twice.
-        // A run on new items ends as well when it did anything a second run would
-        // repeat (`acted_outside`), such as a comment an MCP tool posted.
+        // A run on new items, and an agent step of a workflow, ends as well when it did
+        // anything a second run would repeat (`acted_outside`), such as a comment an MCP
+        // tool posted.
         // From here the run delivers, so a shutdown that starts later lets it end.
         if shutdown.is_cancelled() {
             let visible = visible_text(&last_text);
@@ -2218,7 +2219,8 @@ impl CronSchedulerService {
                 .keep_withheld_run(withheld(bound_thread_id, content))
                 .await?;
             if !sent_message_list(&result.tool_calls).is_empty()
-                || (items.is_some() && outside_actions::acted_outside(&result.tool_calls).await)
+                || (ends_when_it_acted(task.workflow.as_deref(), items.is_some())
+                    && outside_actions::acted_outside(&result.tool_calls).await)
             {
                 return Ok(TurnEnd::skipped());
             }
@@ -2439,6 +2441,13 @@ impl Default for CronSchedulerService {
 pub static CRON_SCHEDULER_SERVICE: LazyLock<CronSchedulerService> =
     LazyLock::new(CronSchedulerService::new);
 
+/// Whether a turn a shutdown stopped ends when it acted outside the runtime, rather
+/// than running again after the restart: a run on new items, and an agent step of a
+/// workflow, whose run would otherwise continue at that step and repeat what it did.
+fn ends_when_it_acted(workflow: Option<&str>, on_items: bool) -> bool {
+    on_items || Workflow::from_stored(workflow).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2555,6 +2564,50 @@ mod tests {
             .end_event_run(&task, vec![item], true, &[posted])
             .await;
         assert!(seen_items::pending(&task.id).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stopped_agent_step_of_a_workflow_ends_when_it_acted() {
+        let workflow = Workflow::single("Summarize").stored();
+        assert!(!ends_when_it_acted(None, false));
+        assert!(ends_when_it_acted(None, true));
+        assert!(ends_when_it_acted(Some(&workflow), false));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_edit_removes_a_workflow() {
+        let _db = crate::db::testing::test_db();
+        let task = insert_event_task("true").await;
+        let id = task.id.clone();
+        let workflow = Workflow::single("Summarize each item").stored();
+        crate::db::run(move |conn| {
+            diesel::update(ct::cron_tasks.filter(ct::id.eq(&id)))
+                .set(ct::workflow.eq(Some(workflow)))
+                .execute(conn)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        let edit = CRON_SCHEDULER_SERVICE
+            .update_task(
+                &task.id,
+                CronTaskChanges {
+                    workflow: Some(None),
+                    ..CronTaskChanges::default()
+                },
+                UpdateTaskOptions::default(),
+            )
+            .await
+            .unwrap();
+        let CronTaskEdit::Updated { task: updated } = edit else {
+            panic!("removing the workflow is an update");
+        };
+        assert_eq!(updated.workflow, None);
+        assert_eq!(read_task(&task.id).await.workflow, None);
+
+        CRON_SCHEDULER_SERVICE.unschedule_task(&task.id, None, None);
     }
 
     #[tokio::test]

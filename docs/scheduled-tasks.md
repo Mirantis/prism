@@ -133,6 +133,11 @@ connect, select **View workflow** on the Scheduled Tasks page, or press `w` in
 the terminal UI's `/schedules` panel. A step that fails ends the run and posts
 what went wrong.
 
+A task with steps runs them, not its instruction, which then only describes the
+task. Ask the agent to remove the steps to have the task run its instruction
+again. The agent can give a task at most about 8,000 characters of steps, so the
+safety check that reviews what the agent schedules reads all of them.
+
 ## Quiet when there's nothing to report
 
 A scheduled run posts a message only when its instruction asks for one:

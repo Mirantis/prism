@@ -158,7 +158,8 @@ impl CronSchedulerService {
                     sent_calls.extend(calls);
                     let end = end.inspect_err(|_| steps.failed = Some(StepKind::Agent))?;
                     match end.result {
-                        // A shutdown stopped the turn: it stays due, or it ends if it posted.
+                        // A shutdown stopped the turn: it stays due, or it ends if it posted or
+                        // acted outside the runtime (`ends_when_it_acted`).
                         None => return Ok(end),
                         Some("error" | "budget_exceeded") => {
                             steps.failed = Some(StepKind::Agent);
@@ -265,7 +266,6 @@ fn task_target(task: &BackendCronTask) -> DeliveryTarget {
 /// made, so the run's record of what it sent and did covers its code steps too.
 struct TaskStepHost {
     task_id: String,
-    task_name: String,
     agent_id: String,
     user_id: String,
     ceiling: PostingCeiling,
@@ -278,7 +278,6 @@ impl TaskStepHost {
     fn new(task: &BackendCronTask, ceiling: PostingCeiling, progress: RunProgress) -> TaskStepHost {
         TaskStepHost {
             task_id: task.id.clone(),
-            task_name: task.name.clone(),
             agent_id: task.agent_id.clone(),
             user_id: task.user_id.clone(),
             ceiling,
@@ -320,12 +319,11 @@ impl TaskStepHost {
 impl StepHost for TaskStepHost {
     fn call_tool(&self, name: String, args: Value) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
-            let mcp_tool_check::McpToolRef { server, tool } = mcp_tool_check::resolve(&name)
-                .await
-                .ok_or_else(|| format!("No MCP tool is named \"{name}\""))?;
-            let found = mcp_tool_check::find(&server, &tool)
-                .await
-                .ok_or_else(|| mcp_tool_check::not_available(&server, &tool))?;
+            // One listing of the tools finds the tool and how to call it.
+            let (mcp_tool_check::McpToolRef { server, tool }, found) =
+                mcp_tool_check::resolve_tool(&name)
+                    .await
+                    .ok_or_else(|| format!("No MCP tool is named \"{name}\""))?;
             if mcp_tool_check::refusal(&found).is_some() {
                 self.act().await;
             }
@@ -395,10 +393,6 @@ impl StepHost for TaskStepHost {
             self.record(SEND_MESSAGE_TOOL_NAME, input, &sent);
             sent
         })
-    }
-
-    fn log(&self, line: &str) {
-        log_info!("[CronScheduler] \"{}\" code step: {}", self.task_name, line);
     }
 }
 

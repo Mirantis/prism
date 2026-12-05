@@ -184,6 +184,9 @@ pub struct ListedCronTask {
     /// The steps a run goes through: the stored workflow, else one agent step on
     /// the instruction.
     pub workflow: Workflow,
+    /// Whether the task stores a workflow of its own; when it does, it runs those steps
+    /// and the instruction only describes it.
+    pub has_workflow: bool,
 }
 
 /// A task as the list shows it.
@@ -220,6 +223,7 @@ pub fn to_listed_task(task: &CronTask) -> ListedCronTask {
         failed_checks: task.failed_checks,
         recurring,
         workflow: Workflow::of_task(task.workflow.as_deref(), &task.instruction),
+        has_workflow: Workflow::from_stored(task.workflow.as_deref()).is_some(),
     }
 }
 

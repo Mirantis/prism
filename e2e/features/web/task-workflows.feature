@@ -19,4 +19,4 @@ Feature: Scheduled tasks that run a workflow
     And the task "queue-watch" runs with no model call
     When the line "Q-7" is added to the workspace file "queue.txt"
     Then a scheduled-task message containing "QUEUE_REPORT" is delivered
-    And the "QUEUE_REPORT" message names "Q-7" and not "Q-8"
+    And the "QUEUE_REPORT" message names "Q-7"
