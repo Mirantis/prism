@@ -97,7 +97,7 @@ describe('command output in the chat', () => {
       '▶ [active] first line # heading > quote 1. item - bullet (3/100 turns)',
       '[stopped] 1. second (3/100 turns)',
     ]);
-    expect(list.container.querySelectorAll('h1, h2, blockquote, ol, ul ul')).toHaveLength(0);
+    expect(list.container.querySelectorAll('h1, h2, h3, h4, h5, h6, blockquote, ol, ul ul')).toHaveLength(0);
     cleanup();
 
     mockGetThreadGoal.mockResolvedValue({ ...GOAL, objective, lastReason });
@@ -105,6 +105,14 @@ describe('command output in the chat', () => {
     expect(status.items).toHaveLength(5);
     expect(status.items[0]).toBe('Goal: first line # heading > quote 1. item - bullet');
     expect(status.items[4]).toBe('Last: blocked # why 2. because');
-    expect(status.container.querySelectorAll('h1, h2, blockquote, ol, ul ul')).toHaveLength(0);
+    expect(status.container.querySelectorAll('h1, h2, h3, h4, h5, h6, blockquote, ol, ul ul')).toHaveLength(0);
+  });
+
+  it('shows /goal list for one goal as a plain note with no list', async () => {
+    mockListGoals.mockResolvedValue([GOAL]);
+    const { container, items } = await renderNote('/goal', ['list']);
+    expect(items).toEqual([]);
+    expect(container.querySelector('ul')).toBeNull();
+    expect(container.textContent).toContain('▶ [active] make the tests pass (3/100 turns)');
   });
 });
