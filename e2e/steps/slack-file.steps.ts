@@ -133,7 +133,13 @@ Then(
       { timeoutMs: 30_000, intervalMs: 2_000, label: `bot reply showing ${before} and ${after}` },
     );
     expect(reply, `no bot reply in the thread shows "${before}" and "${after}"`).toBeTruthy();
-    expect(JSON.stringify(reply!.blocks)).toContain(description);
+    const shown = JSON.stringify(reply!.blocks);
+    const beforeAt = shown.indexOf(before);
+    expect(beforeAt, `"${before}" is not in the reply blocks`).toBeGreaterThanOrEqual(0);
+    const start = beforeAt + before.length;
+    const afterAt = shown.indexOf(after, start);
+    expect(afterAt, `"${after}" does not follow "${before}" in the reply blocks`).toBeGreaterThanOrEqual(0);
+    expect(shown.slice(start, afterAt)).toContain(description);
     const types = (reply!.blocks ?? []).map((block) => block.type);
     expect(types, 'the reply has an image block').not.toContain('image');
   },
