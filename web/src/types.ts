@@ -395,6 +395,8 @@ export interface CronTask {
   failedChecks: number;
   /** The steps a run goes through; a task without its own runs its instruction as one agent step. */
   workflow: Workflow;
+  /** Whether the task stores its own workflow; it then runs those steps, and the instruction only describes it. */
+  hasWorkflow: boolean;
 }
 
 /** A graph of steps, run from `start`. */

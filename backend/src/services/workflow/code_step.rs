@@ -2,14 +2,15 @@
 //! loader, file system or network of its own. The script reaches the outside only
 //! through the functions a [`StepHost`] gives it: the agent's MCP tools, shell
 //! commands and posts. A host call blocks the script's thread on the async runtime, so the
-//! script reads as `await tools.x.y()` and the calls run one at a time.
+//! script reads as `await tools.x(args)` (or `await tools["a__b"](args)`) and the calls run
+//! one at a time.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
-use rquickjs::{Context, Ctx, Function, Object, Promise, Runtime};
+use rquickjs::{Context, Ctx, Function, Module, Object, Promise, Runtime};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
@@ -30,7 +31,6 @@ pub trait StepHost: Send + Sync {
     fn call_tool(&self, name: String, args: Value) -> BoxFuture<'_, Result<Value, String>>;
     fn shell(&self, command: String, timeout: Duration) -> BoxFuture<'_, Result<Value, String>>;
     fn post(&self, target: String, text: String) -> BoxFuture<'_, Result<Value, String>>;
-    fn log(&self, line: &str);
 }
 
 /// What the script returned: the step to go to (`None` when it named none) and
@@ -43,7 +43,7 @@ pub struct CodeResult {
 
 /// The globals a script sees. One line, so a line number in an error is the
 /// script's own line plus one.
-const PRELUDE: &str = r#"const state = JSON.parse(__prism.state); const __call = (name, ...args) => { const reply = JSON.parse(__prism[name](...args)); if ("error" in reply) throw new Error(reply.error); return reply.ok; }; const tools = new Proxy({}, { get: (_, name) => typeof name !== "string" || name === "then" ? undefined : (args) => __call("tool", name, JSON.stringify(args ?? {})) }); const shell = (command) => __call("shell", String(command)); const post = (target, text) => __call("post", String(target), String(text)); const log = (...values) => __prism.log(values.map((value) => typeof value === "string" ? value : JSON.stringify(value)).join(" "));"#;
+const PRELUDE: &str = r#"const state = JSON.parse(__prism.state); const __call = (name, ...args) => { const reply = JSON.parse(__prism[name](...args)); if ("error" in reply) throw new Error(reply.error); return reply.ok; }; const tools = new Proxy({}, { get: (_, name) => typeof name !== "string" || name === "then" ? undefined : (args) => __call("tool", name, JSON.stringify(args ?? {})) }); const shell = (command) => __call("shell", String(command)); const post = (target, text) => __call("post", String(target), String(text));"#;
 
 fn source(code: &str) -> String {
     format!(
@@ -51,16 +51,32 @@ fn source(code: &str) -> String {
     )
 }
 
-/// Why `code` is not a script a code step can run, if it is not.
+/// Why `code` is not a script a code step can run, if it is not. QuickJS compiles the
+/// exact source a run evaluates and runs none of it (compile-only, as a module, so it is
+/// parsed as strict code), so code that closes the function body early, such as
+/// `}); while (true) {} (async function () {`, cannot run while the tool call waits: it
+/// runs only in a run, under the run's limits. The compile has a run's memory and stack
+/// limits too, and an interrupt handler that stops any code at once.
 pub fn compile_error(code: &str) -> Option<String> {
-    let runtime = Runtime::new().ok()?;
-    let context = Context::full(&runtime).ok()?;
-    context.with(|ctx| {
-        match ctx.eval::<rquickjs::Value, _>(format!("(async function () {{\n{code}\n}})")) {
-            Ok(_) => None,
-            Err(err) => Some(exception_text(&ctx, err)),
-        }
-    })
+    let compiled = limited_runtime(|| true).and_then(|runtime| {
+        let context = Context::full(&runtime)?;
+        Ok(context.with(|ctx| {
+            Module::declare(ctx.clone(), "code_step", source(code))
+                .err()
+                .map(|err| exception_text(&ctx, err))
+        }))
+    });
+    compiled.unwrap_or_else(|err| Some(err.to_string()))
+}
+
+/// A runtime with a code step's memory and stack limits, which interrupts the
+/// script once `stop` says so.
+fn limited_runtime(stop: impl Fn() -> bool + Send + 'static) -> rquickjs::Result<Runtime> {
+    let runtime = Runtime::new()?;
+    runtime.set_memory_limit(MEMORY_LIMIT_BYTES);
+    runtime.set_max_stack_size(STACK_LIMIT_BYTES);
+    runtime.set_interrupt_handler(Some(Box::new(stop)));
+    Ok(runtime)
 }
 
 /// Run `code` once with `state` as its `state` global. Fails with the reason, for
@@ -87,21 +103,19 @@ fn run_blocking(
     handle: Handle,
 ) -> Result<CodeResult, String> {
     let deadline = Instant::now() + TIME_LIMIT;
-    let runtime = Runtime::new().map_err(|err| err.to_string())?;
-    runtime.set_memory_limit(MEMORY_LIMIT_BYTES);
-    runtime.set_max_stack_size(STACK_LIMIT_BYTES);
     let interrupted = Arc::new(AtomicBool::new(false));
-    {
+    let runtime = {
         let interrupted = interrupted.clone();
         let abort = abort.clone();
-        runtime.set_interrupt_handler(Some(Box::new(move || {
+        limited_runtime(move || {
             let stop = abort.is_cancelled() || Instant::now() >= deadline;
             if stop {
                 interrupted.store(true, Ordering::SeqCst);
             }
             stop
-        })));
-    }
+        })
+        .map_err(|err| err.to_string())?
+    };
     let context = Context::full(&runtime).map_err(|err| err.to_string())?;
     let calls = HostCalls {
         host,
@@ -221,11 +235,6 @@ fn install<'js>(ctx: &Ctx<'js>, state: String, calls: HostCalls) -> rquickjs::Re
             post_calls.wait(post_calls.host.post(target, text))
         })?,
     )?;
-    let log_host = calls.host.clone();
-    prism.set(
-        "log",
-        Function::new(ctx.clone(), move |line: String| log_host.log(&line))?,
-    )?;
     ctx.globals().set("__prism", prism)
 }
 
@@ -286,10 +295,6 @@ mod tests {
             self.calls.lock().push(format!("post {target} {text}"));
             Box::pin(async { Ok(json!({ "sent": true })) })
         }
-
-        fn log(&self, line: &str) {
-            self.calls.lock().push(format!("log {line}"));
-        }
     }
 
     async fn run_code(code: &str, state: Value) -> (Result<CodeResult, String>, Vec<String>) {
@@ -307,7 +312,6 @@ mod tests {
             const open = prs.filter((pr) => !pr.draft).map((pr) => pr.number);
             const out = await shell("echo hi");
             await post("chat", `open: ${open.join(",")} ${out.stdout.trim()}`);
-            log("found", open);
             return { next: open.length ? "summarize" : "end", output: open };
             "#,
             json!({ "trigger": { "repo": "example-org/app" }, "steps": {} }),
@@ -326,7 +330,6 @@ mod tests {
                 r#"tool list_prs {"repo":"example-org/app"}"#.to_string(),
                 "shell echo hi".to_string(),
                 "post chat open: 7 hi".to_string(),
-                "log found [7]".to_string(),
             ]
         );
     }
@@ -389,5 +392,33 @@ mod tests {
     fn a_syntax_error_is_a_compile_error() {
         assert_eq!(compile_error("return { next: 'end' };"), None);
         assert!(compile_error("return {").is_some());
+    }
+
+    /// The check of the code runs none of it: neither a loop in the code nor code that
+    /// closes the function body early runs while the tool call waits. Either would hang
+    /// this test if it ran.
+    #[test]
+    fn the_compile_check_runs_none_of_the_code() {
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let results = [
+                compile_error("while (true) {}"),
+                compile_error("}); while (true) {} (async function () {"),
+                compile_error("})(); while (true) {} (async () => {"),
+            ];
+            let _ = sent.send(results);
+        });
+        received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the compile check returns without running the code");
+    }
+
+    /// A script has no log: its text would reach only the operator's log, tool output and
+    /// credentials included.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_script_has_no_log() {
+        let (result, calls) = run_code("log('secret'); return { output: 1 };", json!({})).await;
+        assert!(result.unwrap_err().contains("log"));
+        assert!(calls.is_empty());
     }
 }

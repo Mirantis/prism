@@ -51,7 +51,7 @@ const RISK_EVALUATION_MAX_OUTPUT_TOKENS: i64 = 500;
 const MAX_INITIAL_PROMPT_CHARS: usize = 4_000;
 const MAX_EARLIER_MESSAGES_CHARS: usize = 6_000;
 const MAX_TOOL_DESCRIPTION_CHARS: usize = 1_000;
-const MAX_TOOL_INPUT_CHARS: usize = 8_000;
+pub(crate) const MAX_TOOL_INPUT_CHARS: usize = 8_000;
 /// The guide is an operating manual rather than a policy file, so it is longer than
 /// any other field here and mostly irrelevant to a given call. This gate runs no
 /// prompt cache, so the operator's guide is billed on every gated call.
@@ -1012,6 +1012,12 @@ fn user_message_text(message: &Value) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+/// The length of a tool input as the gate measures it. An input longer than
+/// [`MAX_TOOL_INPUT_CHARS`] reaches the classifier with its middle cut out.
+pub(crate) fn tool_input_chars(input: &Value) -> usize {
+    len16(&js_stringify(input))
 }
 
 /// Preserve both ends: destructive shell suffixes often matter as much as prefixes.

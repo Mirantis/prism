@@ -31,6 +31,8 @@ interface ScheduledTaskFieldsProps {
   continuesConversation?: boolean;
   /** For a task triggered by event, which shows its check and has a check interval in place of a schedule. */
   checkInterval?: { task: CronTask; value: string; onChange: (value: string) => void };
+  /** True for a task with its own workflow: it runs those steps, so its instruction only describes it. */
+  runsWorkflow?: boolean;
 }
 
 /** Name, schedule, instruction and delivery of a scheduled task, as the task dialog asks for them. */
@@ -41,6 +43,7 @@ export function ScheduledTaskFields({
   runsOnceAt,
   continuesConversation = false,
   checkInterval,
+  runsWorkflow = false,
 }: ScheduledTaskFieldsProps) {
   const agent = useAgent();
 
@@ -128,7 +131,15 @@ export function ScheduledTaskFields({
           placeholder="What should the agent do each time?"
           rows={3}
         />
-        {fieldErrors.instruction && <FieldError>{fieldErrors.instruction}</FieldError>}
+        {fieldErrors.instruction ? (
+          <FieldError>{fieldErrors.instruction}</FieldError>
+        ) : (
+          runsWorkflow && (
+            <FieldDescription data-testid="instruction-help">
+              This task runs its workflow. The instruction only describes it.
+            </FieldDescription>
+          )
+        )}
       </Field>
       {continuesConversation ? (
         <FieldDescription>The task replies in the conversation that scheduled it.</FieldDescription>

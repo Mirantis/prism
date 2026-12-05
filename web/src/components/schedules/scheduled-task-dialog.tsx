@@ -94,6 +94,7 @@ export function ScheduledTaskDialog({ task, onClose }: ScheduledTaskDialogProps)
         fieldErrors={fieldErrors}
         runsOnceAt={keepsRunTime ? task.nextRunAt : null}
         continuesConversation={Boolean(task?.threadId)}
+        runsWorkflow={Boolean(task?.hasWorkflow)}
         checkInterval={
           isEvent
             ? {

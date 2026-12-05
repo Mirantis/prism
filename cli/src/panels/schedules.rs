@@ -456,6 +456,12 @@ impl SchedulesPanel {
         {
             children.push(event_status(task, check));
         }
+        if self.editing.as_ref().is_some_and(|task| task.has_workflow) {
+            children.push(styled(
+                "This task runs its workflow (w). The instruction only describes it.",
+                Style::new().dim(),
+            ));
+        }
         for (i, label) in labels.iter().enumerate() {
             let focused = self.focused == i;
             let style = if focused {

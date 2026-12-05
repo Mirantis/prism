@@ -269,8 +269,11 @@ mod tests {
             instruction: Some("unused".into()),
             is_active: true,
             next_run_at: None,
+            last_run_at: None,
             check: None,
             check_interval_minutes: None,
+            failed_checks: 0,
+            has_workflow: true,
             workflow: workflow(
                 "fetch",
                 vec![step("fetch", StepKind::Code, &["sum"]), summarize],

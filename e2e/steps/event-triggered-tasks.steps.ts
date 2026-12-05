@@ -60,18 +60,27 @@ When('I pause and resume the task {string}', async ({ page }, name: string) => {
   await expect(row).toContainText('Active');
 });
 
+/** The scheduled-task message of the current agent that contains `marker`. */
+async function cronMessage(marker: string) {
+  return dbHelper.getPrisma().conversationMessage.findFirst({
+    where: {
+      role: 'AGENT',
+      triggeredBy: 'CRON_TASK',
+      internalStep: false,
+      content: { contains: marker },
+      thread: { agentId: getCurrentAgentId() },
+    },
+  });
+}
+
+Then('the {string} message names {string}', async ({}, marker: string, named: string) => {
+  expect((await cronMessage(marker))?.content).toContain(named);
+});
+
 Then(
   'the {string} message names {string} and not {string}',
   async ({}, marker: string, named: string, notNamed: string) => {
-    const message = await dbHelper.getPrisma().conversationMessage.findFirst({
-      where: {
-        role: 'AGENT',
-        triggeredBy: 'CRON_TASK',
-        internalStep: false,
-        content: { contains: marker },
-        thread: { agentId: getCurrentAgentId() },
-      },
-    });
+    const message = await cronMessage(marker);
     expect(message?.content).toContain(named);
     expect(message?.content).not.toContain(notNamed);
   },
