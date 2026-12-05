@@ -36,9 +36,11 @@ export const goalCommand: SlashCommand = {
       if (single === 'list') {
         const goals = await runtimeApi.listGoals();
         if (goals.length === 0) return 'No goals yet.';
-        return goals
-          .map((g) => `- ${g.status === 'active' ? '▶ ' : ''}[${g.status}] ${oneLine(g.objective)} (${g.turnCount}/${g.maxTurns} turns)`)
-          .join('\n');
+        const lines = goals.map(
+          (g) => `${g.status === 'active' ? '▶ ' : ''}[${g.status}] ${oneLine(g.objective)} (${g.turnCount}/${g.maxTurns} turns)`,
+        );
+        // One goal is a one-line note, which the chat centers; a list marker there leaves a detached bullet.
+        return lines.length === 1 ? lines[0] : lines.map((line) => `- ${line}`).join('\n');
       }
 
       if (isManagement) {
