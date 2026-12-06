@@ -593,6 +593,15 @@ mod http {
                 "resultType": "complete",
                 "content": [{ "type": "text", "text": "echoed" }],
             }),
+            // A client whose probe missed its deadline falls back to `initialize`, which
+            // this server refuses at once.
+            "initialize" => {
+                let error = json!({ "code": -32601, "message": "stateless protocol only" });
+                return axum::Json(
+                    json!({ "jsonrpc": "2.0", "id": message["id"], "error": error }),
+                )
+                .into_response();
+            }
             _ => return StatusCode::ACCEPTED.into_response(),
         };
         let event = format!(

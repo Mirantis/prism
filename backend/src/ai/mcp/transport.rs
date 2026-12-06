@@ -90,6 +90,12 @@ pub enum MCPTransportConfig {
 
 /// `createMcpTransport`. Fails with `Invalid URL` for a URL that does not parse.
 pub fn create_mcp_transport(config: MCPTransportConfig) -> anyhow::Result<Arc<dyn MCPTransport>> {
+    // Building the client loads the system's root certificates: about 0.1 s on an idle
+    // Mac, more on a busy one. Built here, that time falls outside the first request's
+    // deadline, such as the one-second `server/discover` probe.
+    if !matches!(config, MCPTransportConfig::Custom(_)) {
+        LazyLock::force(&HTTP);
+    }
     Ok(match config {
         MCPTransportConfig::Http { url, headers } => HttpMCPTransport::new(
             &url,
