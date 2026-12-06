@@ -21,6 +21,12 @@ pub struct Subagent {
 pub type Invoker =
     Arc<dyn Fn(InvokeRequest) -> BoxFuture<'static, anyhow::Result<InvokeResponse>> + Send + Sync>;
 
+/// An invoker for a request whose task tool exists only for its wire schema: no
+/// call of it runs.
+pub fn never_invoke() -> Invoker {
+    Arc::new(|_request| Box::pin(async { Err(anyhow::anyhow!("Subagent tasks do not run here.")) }))
+}
+
 /// The Task tool's description, as the model reads it.
 const TASK_TOOL_DESCRIPTION: &str = "Launch a new agent to handle complex, multi-step tasks autonomously. Use a subagent whenever the task matches its description. Each invocation begins with a clean slate: the agent does not see this conversation, so give it clear and detailed instructions with all the context it needs, and say whether it should change anything or only research. Its output is not shown to the user, so tell the user the outcome.";
 

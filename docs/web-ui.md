@@ -59,7 +59,11 @@ The main conversation surface.
   contributes), the commands of enabled [extensions](extensions.md), **`/goal`** (set or manage a background goal — `/goal
   <objective>`, `status`, `list`, `pause`, `resume`, `stop`), **`/compact`**
   (summarize older history to free up context — see
-  **[Compaction](compaction.md)**), and **`/update`** (install a newer Prism
+  **[Compaction](compaction.md)**), **`/context`** (show how much of the
+  context window each part of the conversation fills, and the free space left),
+  **`/feedback`** (write to the Prism team or report a bug; listed when this
+  install sends feedback — see **[Tools](tools.md#feedback)**), and
+  **`/update`** (install a newer Prism
   release — see **[Automatic updates](installation.md#automatic-updates)**;
   native installs only). Commands run
   locally and call the runtime directly; their output appears as a system note

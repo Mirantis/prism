@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use chrono::{DateTime, Local};
 
+use super::context_report::{CONTEXT_REPORT, report_lines};
 use super::layout::{El, col};
 use super::render_cache::{CACHED_MESSAGES, ImageStore, MarkdownCache};
 use super::tool_call::{call_rows, count, fit, parse_calls};
@@ -237,7 +238,8 @@ fn agent_body(message: &TuiMessage, screen: &Screen<'_>, width: usize) -> Vec<Li
                 alt,
                 message.attachments.as_deref(),
                 screen,
-                image_columns(screen.columns),
+                // The chat column, which is narrower than the terminal beside the `/diff` panel.
+                image_columns(screen.columns).min(width as u32),
             )),
         }
     }
@@ -481,7 +483,20 @@ fn agent_row(
     out
 }
 
-fn system_row(message: &TuiMessage, width: usize) -> Vec<Line> {
+fn system_row(message: &TuiMessage, screen: &Screen<'_>, width: usize) -> Vec<Line> {
+    if message.triggered_by == CONTEXT_REPORT
+        && let Some(lines) = report_lines(message, screen, width.saturating_sub(GUTTER))
+    {
+        let margin = " ".repeat(GUTTER);
+        return lines
+            .into_iter()
+            .map(|line| {
+                let mut out = Line::plain(margin.clone());
+                out.append(line);
+                out
+            })
+            .collect();
+    }
     let (glyph, style) = match message.triggered_by.as_str() {
         TURN_END => (" ◇ ", theme::faint()),
         TURN_FAILED => (" ✗ ", theme::err()),
@@ -512,7 +527,7 @@ fn message_row(
     match entry.message.role {
         Role::User => user_row(entry, label, width),
         Role::Agent => agent_row(entry, agent_name, expanded, focus, screen, width),
-        Role::System => system_row(&entry.message, width),
+        Role::System => system_row(&entry.message, screen, width),
     }
 }
 

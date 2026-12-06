@@ -64,6 +64,7 @@ impl App {
                 Panel::Config(p) => p.handle_key(&ev, &ctx, self.columns, self.rows),
                 Panel::Webhooks(p) => p.handle_key(&ev, &ctx),
                 Panel::Extensions(p) => p.handle_key(&ev, &ctx),
+                Panel::Feedback(p) => p.handle_key(&ev, &ctx),
             };
             if action == PanelAction::Close {
                 self.close_panel();
@@ -170,9 +171,18 @@ impl App {
         self.resuming = true;
         let outs = self.adapter.resume_thread(&thread_id);
         self.apply_outs(outs);
+        self.refresh_diff();
     }
 
     fn on_chat_key(&mut self, ev: &KeyEvent) {
+        // PageUp and PageDown scroll the `/diff` panel by half its height.
+        if let Some(diff) = &mut self.diff
+            && (ev.key.page_up || ev.key.page_down)
+        {
+            let half = (self.rows / 4).max(1) as isize;
+            diff.scroll_by(if ev.key.page_up { -half } else { half });
+            return;
+        }
         let popup_open = (self.slash_mode() || self.attach_mode()) && self.popup_len() > 0;
         // While the user walks history, Up and Down stay with the walk, even on an entry
         // that opens the popup, so Down can still bring the draft back.
@@ -416,6 +426,7 @@ impl App {
             thread_id: self.active_thread_id.clone(),
             recent_attachments: latest_turn_attachments(&messages),
             staged_attachments: self.staged.clone(),
+            hidden: self.hidden_commands(),
         };
         let ctx = self.ctx.clone();
         tokio::spawn(async move {

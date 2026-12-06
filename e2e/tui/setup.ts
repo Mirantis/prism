@@ -180,6 +180,16 @@ export function countMessages(dbPath: string, role: 'USER' | 'AGENT'): number {
   }
 }
 
+/** How many of the agent's conversations are web conversations rather than chat-platform threads. */
+export function webThreadCount(dbPath: string): number {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return (db.prepare('SELECT COUNT(*) AS n FROM conversation_threads WHERE externalThreadId IS NULL').get() as { n: number }).n;
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * How many rows of `role` contain `text`.
  *

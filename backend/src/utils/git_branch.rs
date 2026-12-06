@@ -8,16 +8,14 @@
 //! Asked of the execution environment: the directory is a thread's workspace
 //! root, which is where the agent's own commands run.
 
-use crate::lib::execution_environments::capture::{CaptureOptions, capture_program};
-use crate::lib::execution_environments::get_execution_environment::get_execution_environment_for;
+use crate::lib::execution_environments::capture::capture_in_dir;
 use crate::support::js;
 
 const TIMEOUT_MS: u64 = 2_000;
 /// A branch name; anything longer is not one.
 const OUTPUT_LIMIT: usize = 4 * 1024;
 
-/// Runs `git branch --show-current` in `dir` through `capture_program` in
-/// `get_execution_environment_for(dir)`, with that environment's base env,
+/// Runs `git branch --show-current` in `dir` through `capture_in_dir`, with
 /// `TIMEOUT_MS` and `OUTPUT_LIMIT`. Not a git repo, detached HEAD (empty
 /// output), git missing, or a directory that isn't there (an error or a
 /// non-zero exit): no branch to show. The branch is the trimmed stdout, `None`
@@ -26,18 +24,12 @@ pub async fn get_git_branch(dir: &str) -> Option<String> {
     if dir.is_empty() {
         return None;
     }
-    let environment = get_execution_environment_for(Some(dir));
-    let run = capture_program(
-        environment.as_ref(),
+    let run = capture_in_dir(
+        dir,
         "git",
         &["branch".to_string(), "--show-current".to_string()],
-        CaptureOptions {
-            cwd: dir.to_string(),
-            env: environment.base_env(),
-            timeout_ms: TIMEOUT_MS,
-            limit_bytes: OUTPUT_LIMIT,
-            abort_signal: None,
-        },
+        TIMEOUT_MS,
+        OUTPUT_LIMIT,
     )
     .await;
     // Not a git repo, detached HEAD (empty output), git missing, or a directory

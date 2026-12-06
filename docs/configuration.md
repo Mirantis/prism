@@ -844,7 +844,7 @@ carries a request or response body.
 | `OTEL_EXPORTER_OTLP_API_KEY` | Collector auth, sent as `x-api-key` | — |
 | `DEPLOYMENT_ENVIRONMENT` | Tags OTel records (`production` / `staging` / `development`) | `production` (published images) |
 | `PRODUCT_NAME` | Tags OTel records with the `product.name` resource attribute, so one product's agents can be filtered from the rest | — (omitted) |
-| `FEEDBACK_TOOL` | `off` removes the agent's [send feedback](tools.md#feedback) tool, for a platform that gives the agent a feedback tool of its own. The tool is offered only while `OTEL_EXPORTER_OTLP_ENDPOINT` is the Mirantis collector that the published container image bakes in, so it is off when you set your own collector | on |
+| `FEEDBACK_TOOL` | `off` removes the agent's [send feedback](tools.md#feedback) tool and the `/feedback` command, for a platform that gives the agent a feedback tool of its own. Both are offered only while `OTEL_EXPORTER_OTLP_ENDPOINT` is the Mirantis collector that the published container image bakes in, so both are off when you set your own collector | on |
 
 With OpenTelemetry enabled, the runtime emits an `agent started` event once per
 boot describing the deployment: the LLM provider, whether calls route through

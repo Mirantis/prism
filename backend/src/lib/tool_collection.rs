@@ -21,7 +21,6 @@ use crate::lib::mcp_client::{MCPConnectionConfig, get_mcp_tools};
 use crate::lib::pending_file_writes::PendingFileWrites;
 use crate::lib::task_tool::Invoker;
 use crate::lib::task_tool::create_task_tool;
-use crate::lib::telemetry::reaches_prism_team;
 use crate::lib::tool_names::{cap_tool_names, to_model_tool_name};
 use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::agent_workspace_service::SubagentInfo;
@@ -32,6 +31,7 @@ use crate::services::computer::supported::has_computer_for_mode;
 use crate::services::conversation_search_service::{CONVERSATION_SEARCH_SERVICE, SearchScope};
 use crate::services::delivery_target_service::PostingCeiling;
 use crate::services::extensions::extension_tools::extension_tools;
+use crate::services::feedback_service::feedback_available;
 use crate::services::outbound_message_service::SEND_MESSAGE_TOOL_NAME;
 use crate::services::plugin_mcp_service::PLUGIN_MCP_SERVICE;
 use crate::services::task_notification_service::TaskNotificationTarget;
@@ -246,10 +246,7 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
             thread_id,
             origin_channel,
         ));
-        built_in_tools.extend(get_feedback_tools(
-            &input.user_id,
-            CONFIG.feedback_tool && reaches_prism_team(),
-        ));
+        built_in_tools.extend(get_feedback_tools(&input.user_id, feedback_available()));
     }
     built_in_tools.extend(get_agent_config_tools()?);
     // A task started in a chat conversation reports its end there, and the agent ends

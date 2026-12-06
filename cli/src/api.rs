@@ -5,6 +5,8 @@
 //! `error` or `detail` text when it has one.
 
 mod extensions;
+mod feedback;
+pub(crate) mod thread_reports;
 
 use std::path::Path;
 use std::time::Duration;
@@ -16,6 +18,7 @@ use crate::attachments::{MAX_ATTACHMENT_BYTES, format_file_size};
 use crate::protocol::AttachmentMeta;
 
 pub use extensions::{CommandRun, ExtensionCommand, ExtensionSummary};
+pub use thread_reports::{ContextBreakdown, WorkspaceDiff};
 
 #[derive(Clone, Debug)]
 pub struct ApiError {

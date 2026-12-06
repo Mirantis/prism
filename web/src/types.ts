@@ -84,6 +84,36 @@ export interface ContextUsage {
   usedPercent: number;
 }
 
+/** One part of a thread's context, as `GET /agents/threads/:id/context` lists it. */
+export interface ContextCategory {
+  id: string;
+  label: string;
+  tokens: number;
+}
+
+/** What fills a thread's context: the answer of `GET /agents/threads/:id/context`. */
+export interface ContextBreakdown {
+  modelId: string;
+  /** Null when the model's window is unknown. */
+  windowTokens: number | null;
+  usedTokens: number;
+  /** False when no turn has measured the thread yet, so `usedTokens` is an estimate. */
+  measured: boolean;
+  /** In display order. */
+  categories: ContextCategory[];
+  freeTokens: number | null;
+  /** Null when auto-compaction is off or the window is unknown. */
+  /** Null when auto-compaction is off. */
+  compactionThresholdPercent: number | null;
+  mcpTools: number;
+  /** The MCP tools the model loads on demand. */
+  deferredTools: number;
+  skills: number;
+}
+
+/** What a person's feedback to the Prism team is about. */
+export type FeedbackKind = 'feedback' | 'feature_request' | 'problem';
+
 /**
  * Compaction progress frame (WS `compaction` envelope): older history was (or
  * is being) folded into the thread's summary so the model's context shrinks.

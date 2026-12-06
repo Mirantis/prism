@@ -144,15 +144,7 @@ impl ImageStore {
             want(&mut s);
             return None;
         };
-        let id = match s.ids.get(&key) {
-            Some(id) => *id,
-            None => {
-                let id = s.next_id;
-                s.next_id += 1;
-                s.ids.insert(key, id);
-                id
-            }
-        };
+        let id = s.id_for(key);
         if s.sent.insert(id) {
             // At no more pixels than its cells show.
             let scale = 1f64
@@ -164,6 +156,38 @@ impl ImageStore {
             s.transmit.push(transmit(&pixels, id, cols, rows));
         }
         Some(placeholder_lines(id, cols, rows))
+    }
+
+    /// The placeholder lines of a picture this process draws, `cols` × `rows` cells.
+    /// `draw(width, height)` makes its pixels the first time `key` is shown at that size.
+    pub fn drawn(
+        &self,
+        key: &str,
+        cell: Cell,
+        cols: u32,
+        rows: u32,
+        draw: impl FnOnce(u32, u32) -> Bitmap,
+    ) -> Vec<Line> {
+        let mut s = self.state.borrow_mut();
+        let id = s.id_for((key.to_string(), cols, rows));
+        if s.sent.insert(id) {
+            let pixels = draw(cols * cell.width, rows * cell.height);
+            s.transmit.push(transmit(&pixels, id, cols, rows));
+        }
+        placeholder_lines(id, cols, rows)
+    }
+}
+
+impl ImageState {
+    /// The kitty image id of a picture at a size, taken the first time it is asked for.
+    fn id_for(&mut self, key: (String, u32, u32)) -> u32 {
+        if let Some(id) = self.ids.get(&key) {
+            return *id;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.ids.insert(key, id);
+        id
     }
 }
 

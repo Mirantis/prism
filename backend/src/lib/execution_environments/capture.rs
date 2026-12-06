@@ -17,6 +17,7 @@ use super::execution_environment::{
     ExecError, ExecOutput, ExecProcess, ExecutionEnvironment, ProcessEnv, RunOptions, Signal,
     StdinMode,
 };
+use super::get_execution_environment::get_execution_environment_for;
 use crate::lib::agent_processes::{AGENT_PROCESSES, AgentProcesses, AgentProcessesEvent};
 
 #[derive(Debug, Clone)]
@@ -63,6 +64,31 @@ pub async fn capture_shell(
         },
     );
     collect(proc, options).await
+}
+
+/// [`capture_program`] in `dir`, in the environment that serves `dir`, with that
+/// environment's base env and no abort signal.
+pub async fn capture_in_dir(
+    dir: &str,
+    program: &str,
+    args: &[String],
+    timeout_ms: u64,
+    limit_bytes: usize,
+) -> CaptureResult {
+    let environment = get_execution_environment_for(Some(dir));
+    capture_program(
+        environment.as_ref(),
+        program,
+        args,
+        CaptureOptions {
+            cwd: dir.to_string(),
+            env: environment.base_env(),
+            timeout_ms,
+            limit_bytes,
+            abort_signal: None,
+        },
+    )
+    .await
 }
 
 pub async fn capture_program(

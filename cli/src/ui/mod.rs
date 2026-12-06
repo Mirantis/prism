@@ -2,7 +2,9 @@
 
 pub mod card;
 pub mod command_popup;
+pub mod context_report;
 pub mod cursor_motion;
+pub mod diff_panel;
 pub mod generated_ui;
 pub mod header;
 pub mod layout;

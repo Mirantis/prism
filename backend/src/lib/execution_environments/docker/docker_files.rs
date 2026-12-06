@@ -3,8 +3,8 @@
 //! The agent's files live in named volumes, so this process cannot open them
 //! and every operation is one `docker exec`. That is a process launch per call,
 //! which is affordable because none of these paths is hot: the skill and plugin
-//! catalogs are cached on a directory's mtime, an oversized tool result is one
-//! write, and an attachment is a handful of calls. A resident helper speaking a
+//! catalogs check for changes at most once a second, an oversized tool result is
+//! one write, and an attachment is a handful of calls. A resident helper speaking a
 //! protocol would be faster and is not worth its lifecycle yet.
 //!
 //! A path is always a positional argument, never text inside the script, so a
@@ -125,6 +125,20 @@ impl ExecutionFiles for DockerFiles {
     async fn lstat(&self, path: &str) -> anyhow::Result<FileStat> {
         let script = format!("stat -c '{STAT_FORMAT}' -- {}", arg(1));
         parse_stat(&self.run(&script, &[path.to_string()], None).await?)
+    }
+
+    /// One call for every path: `stat -L` each, or `-` for one it cannot read.
+    async fn stat_all(&self, paths: &[String]) -> Vec<Option<FileStat>> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let script = format!(
+            r#"for p in "$@"; do stat -L -c '{STAT_FORMAT}' -- "$p" 2>/dev/null || echo -; done"#
+        );
+        let Ok(out) = self.run(&script, paths, None).await else {
+            return vec![None; paths.len()];
+        };
+        parse_stat_lines(&out, paths.len())
     }
 
     /// One call for names and kinds together. `%y` is the entry's own type, so
@@ -344,6 +358,19 @@ pub fn parse_stat(out: &[u8]) -> anyhow::Result<FileStat> {
     })
 }
 
+/// `count` stat lines, one per path, where `-` stands for one that could not be read.
+pub fn parse_stat_lines(out: &[u8], count: usize) -> Vec<Option<FileStat>> {
+    let text = String::from_utf8_lossy(out);
+    let mut lines = text.lines();
+    (0..count)
+        .map(|_| {
+            lines
+                .next()
+                .and_then(|line| parse_stat(line.as_bytes()).ok())
+        })
+        .collect()
+}
+
 /// `<type letter> <name>` records, each ended by a NUL.
 pub fn parse_dir_entries(out: &[u8]) -> Vec<DirEntry> {
     let text = String::from_utf8_lossy(out);
@@ -516,6 +543,19 @@ mod tests {
         );
         let silent = file_error("", Some(2), "/prism/x");
         assert_eq!(silent.to_string(), "the container exited 2 for /prism/x");
+    }
+
+    #[test]
+    fn reads_one_stat_line_per_path() {
+        let stats = parse_stat_lines(
+            b"12 1758470400 regular file\n-\n4096 1758470401 directory\n",
+            4,
+        );
+        assert_eq!(stats.len(), 4);
+        assert_eq!(stats[0].map(|s| s.size), Some(12));
+        assert_eq!(stats[1], None);
+        assert!(stats[2].is_some_and(|s| s.is_directory));
+        assert_eq!(stats[3], None);
     }
 
     #[test]

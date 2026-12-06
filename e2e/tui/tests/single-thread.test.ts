@@ -11,7 +11,7 @@ import Database from 'better-sqlite3';
 import { expect } from 'vitest';
 import { loadFeatureFromText, describeFeature } from '@amiceli/vitest-cucumber';
 import { BOOT_FRAME_TIMEOUT_MS, startPrism, type TuiSession } from '../harness';
-import { setupRuntime, runtimeRequest, type RuntimeTestEnv } from '../setup';
+import { setupRuntime, runtimeRequest, webThreadCount, type RuntimeTestEnv } from '../setup';
 
 /**
  * Store one message in a thread, as an earlier turn would have. It copies the
@@ -26,15 +26,6 @@ function seedMessage(dbPath: string, threadId: string, content: string): void {
        SELECT ?, id, 'AGENT', ?, 'USER_INPUT', 0, createdAt
        FROM conversation_threads WHERE id = ?`,
     ).run(`msg-${content}`, content, threadId);
-  } finally {
-    db.close();
-  }
-}
-
-function webThreadCount(dbPath: string): number {
-  const db = new Database(dbPath, { readonly: true });
-  try {
-    return (db.prepare('SELECT COUNT(*) AS n FROM conversation_threads WHERE externalThreadId IS NULL').get() as { n: number }).n;
   } finally {
     db.close();
   }
@@ -110,6 +101,23 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, AfterEachScen
     });
     And('the agent still has one conversation', () => {
       expect(webThreadCount(env.dbPath)).toBe(1);
+    });
+  });
+
+  Scenario('The command popup leaves out /clear', ({ Given, When, Then }) => {
+    Given("the agent's conversation holds \"single-thread-clear-marker\"", async () => {
+      await seedConversation('single-thread-clear-marker');
+    });
+    When('I launch the CLI and type "/c"', async () => {
+      session = startPrism({ env: env.prismEnv, runtime: env.runtime });
+      await session.waitForFrame(/single-thread-clear-marker/, BOOT_FRAME_TIMEOUT_MS);
+      session.send('/c');
+    });
+    Then('the popup lists "/compact" and not "/clear"', async () => {
+      // The popup lists /clear until the runtime has answered which mode it runs in.
+      await expect
+        .poll(() => session!.screen(), { timeout: 10_000 })
+        .toMatch(/^(?![\s\S]*\/clear\s)[\s\S]*\/compact\s/);
     });
   });
 });

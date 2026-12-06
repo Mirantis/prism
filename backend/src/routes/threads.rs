@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::config::CONFIG;
-use crate::db::models::ThreadSource;
+use crate::db::models::{ConversationThread, ThreadSource};
 use crate::lib::context_window::{ContextUsageSnapshot, build_context_snapshot};
 use crate::lib::log_redaction::err_json;
 use crate::log_error;
@@ -60,7 +60,7 @@ pub struct ThreadSummary {
 }
 
 /// The agent id, or the 503 a request answers before boot has one.
-fn agent_id() -> Result<String, Response> {
+pub(super) fn agent_id() -> Result<String, Response> {
     CONFIG
         .agent_id()
         .filter(|id| !id.is_empty())
@@ -68,11 +68,26 @@ fn agent_id() -> Result<String, Response> {
 }
 
 /// The answer, or 500 `{ error }` logged under `message`.
-fn answer(result: anyhow::Result<Response>, message: &str) -> Response {
+pub(super) fn answer(result: anyhow::Result<Response>, message: &str) -> Response {
     result.unwrap_or_else(|err| {
         log_error!(json!({ "err": err_json(&err) }), "{}", message);
         error_json(500, err.to_string())
     })
+}
+
+/// The owner's thread `requested` as a client may see it, or the 404 or 503 the
+/// request answers.
+pub(super) async fn owned_thread(
+    requested: &str,
+) -> anyhow::Result<Result<ConversationThread, Response>> {
+    let agent_id = match agent_id() {
+        Ok(agent_id) => agent_id,
+        Err(response) => return Ok(Err(response)),
+    };
+    let thread = CONVERSATION_SERVICE
+        .client_thread(&CONFIG.owner_user_id(), &agent_id, requested)
+        .await?;
+    Ok(thread.ok_or_else(|| error_json(404, "Thread not found")))
 }
 
 /// GET /latest-thread

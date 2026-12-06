@@ -98,6 +98,9 @@ impl Adapter {
     /// Make `thread_id` the one this session shows, and send what was submitted before it existed.
     pub fn adopt(&mut self, thread_id: &str) {
         self.thread_id = Some(thread_id.to_string());
+        // A history load or the events held for it belong to the conversation before.
+        self.sync_generation += 1;
+        self.held = None;
         for (id, content, attachment_ids) in std::mem::take(&mut self.unthreaded) {
             if let Some(c) = &self.client {
                 c.send(OutgoingMessage {

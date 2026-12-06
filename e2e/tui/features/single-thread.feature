@@ -20,3 +20,8 @@ Feature: An agent that keeps one conversation
     When I launch the CLI with --continue in another directory
     Then the CLI shows "single-thread-continue-marker"
     And the agent still has one conversation
+
+  Scenario: The command popup leaves out /clear
+    Given the agent's conversation holds "single-thread-clear-marker"
+    When I launch the CLI and type "/c"
+    Then the popup lists "/compact" and not "/clear"

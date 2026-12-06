@@ -3,12 +3,12 @@
 //! What is typed here goes to the runtime, which enters it in the agent's browser
 //! and submits the form. Nothing is written to the conversation.
 
-use super::{PanelAction, PanelMsg, spawn_request};
+use super::{PanelAction, PanelMsg, framed, spawn_request};
 use crate::event::Ctx;
 use crate::protocol::SignInRequest;
 use crate::term::input::KeyEvent;
 use crate::term::style::{Color, Style};
-use crate::ui::layout::{BorderKind, El, col, row, styled};
+use crate::ui::layout::{El, col, row, styled};
 use crate::ui::text_input::TextInput;
 
 pub enum Msg {
@@ -158,22 +158,11 @@ impl SignInPanel {
                 .margin_top(1)
                 .el(),
         );
-        if let Some(error) = &self.error {
-            children.push(styled(error.clone(), Style::new().fg(Color::Red)));
-        }
-        let footer = if self.submitting {
+        let hint = if self.submitting {
             "signing in…"
         } else {
             "tab to move · enter to sign in · esc to close"
         };
-        children.push(
-            row(vec![styled(footer, Style::new().dim())])
-                .margin_top(1)
-                .el(),
-        );
-        col(children)
-            .border(BorderKind::Round, Color::Cyan)
-            .pad_x(1)
-            .el()
+        framed(children, self.error.as_deref(), hint)
     }
 }

@@ -77,6 +77,7 @@ use crate::services::computer::computer_access::{ComputerCaller, ComputerUse, Id
 use crate::services::computer::computer_help_service::{COMPUTER_HELP_SERVICE, waits_for_answer};
 use crate::services::computer::computer_service::COMPUTER_SERVICE;
 use crate::services::computer::supported::has_computer_for_mode;
+use crate::services::context_breakdown_service::{SentRequest, record_sent};
 use crate::services::context_service::{AgentContextOptions, CONTEXT_SERVICE};
 use crate::services::context_usage_service::{CONTEXT_USAGE_SERVICE, RecordInput};
 use crate::services::conversation_service::{CONVERSATION_SERVICE, MessageInput};
@@ -730,13 +731,13 @@ impl RequestInputs {
             &deferred,
         );
         // The catalog and the replayed loads follow the tools block the request sends.
-        let tool_search_prompt = match &declared {
-            Some(declared) => (tool_search.prompt_for)(declared.tools.clone(), deferred).await,
-            None => ToolSearchPrompt {
-                catalog: tool_search.catalog.clone(),
-                replay_tool_call: tool_search.replay_tool_call.clone(),
-            },
-        };
+        let tool_search_prompt = tool_search
+            .prompt_for_sent(
+                declared
+                    .as_ref()
+                    .map(|declared| (&declared.tools, &declared.deferred)),
+            )
+            .await;
         // A summary request keeps the tools block when history names a declared or
         // loaded tool, or the API refuses the request. The Anthropic SDK drops the
         // block under tool choice 'none', so there the summary runs under 'auto' and
@@ -811,6 +812,41 @@ impl RequestInputs {
             cached_tools.len(),
             messages.len()
         );
+        // The conversation's last request is what `/context` reports.
+        if let Some(thread_id) = request
+            .thread_id
+            .as_deref()
+            .filter(|_| self.include_conversation)
+        {
+            let deferred: HashSet<&String> = match &declared {
+                Some(declared) => declared.deferred.iter().collect(),
+                None => tool_search.deferred.iter().collect(),
+            };
+            record_sent(
+                thread_id,
+                SentRequest {
+                    model_id: self.model_id.clone(),
+                    context: self.context.clone(),
+                    workspace_root: request.workspace_root.clone(),
+                    system_parts: turn_request.system_parts.clone(),
+                    catalog: tool_search_prompt.catalog.clone().unwrap_or_default(),
+                    tools: declared
+                        .as_ref()
+                        .map_or(&tool_search.tools, |declared| &declared.tools)
+                        .iter()
+                        .filter(|(name, _)| !deferred.contains(name))
+                        .map(|(name, tool)| (name.clone(), tool.clone()))
+                        .collect(),
+                    mcp_names: self.deferrable.clone(),
+                    deferred_tools: deferred.len(),
+                    messages: messages
+                        .iter()
+                        .chain(&turn_request.tool_change_messages)
+                        .cloned()
+                        .collect(),
+                },
+            );
+        }
         Ok(ModelRequest {
             tool_search_active: tool_search.active,
             deferred_count: tool_search.deferred.len(),

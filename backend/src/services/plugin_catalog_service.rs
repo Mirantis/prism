@@ -13,8 +13,8 @@
 //! ```
 //!
 //! Installation is deliberately out of band, exactly as it is for skills: drop a
-//! folder in and it appears; delete it and it is gone. Each scan is cached on the
-//! plugins dir's mtime so that costs one `stat` per turn.
+//! folder in and it appears; delete it and it is gone. Each scan is cached on a
+//! fingerprint of the plugins tree, which is taken at most once a second.
 //!
 //! Failures are graduated, per spec §11.3. A malformed manifest rejects only that
 //! plugin; a `skills` path that isn't a directory disables only that component
@@ -23,6 +23,7 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use regex::Regex;
@@ -34,10 +35,19 @@ use crate::log_warn;
 use crate::support::js::number_text;
 use serde_json::Value;
 
+/// How long a check for changes on disk holds. One turn asks the catalogs many
+/// times, and in a container each check is a process; a change made within the
+/// second shows on the next check.
+pub const CHECK_HOLDS_FOR: Duration = Duration::from_secs(1);
+
 /// The filesystem a command sees: the agent installs a plugin by writing there.
 fn files() -> Arc<dyn ExecutionFiles> {
     get_execution_environment().files()
 }
+
+/// A plugin's manifest and its MCP servers, in the plugin's directory.
+const MANIFEST_FILE: &str = "plugin.json";
+const MCP_FILE: &str = "mcp.json";
 
 /// The one Agent Plugins manifest schema this runtime implements.
 pub const PLUGIN_SCHEMA_1_0_0: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
@@ -100,6 +110,8 @@ pub struct PluginEntry {
 struct CachedScan {
     key: String,
     entries: Vec<PluginEntry>,
+    /// When `key` was last compared with the disk; `None` checks on the next call.
+    checked_at: Option<Instant>,
 }
 
 pub struct PluginCatalogService {
@@ -120,22 +132,32 @@ impl PluginCatalogService {
     /// No plugins dir (e.g. `PRISM_PLUGINS_DIR` points somewhere absent) caches
     /// an empty scan under the key `''` and returns no plugins.
     pub async fn get_plugins(&self) -> Vec<PluginEntry> {
+        if let Some(cache) = self.cache.lock().as_ref().filter(|c| {
+            c.checked_at
+                .is_some_and(|at| at.elapsed() < CHECK_HOLDS_FOR)
+        }) {
+            return cache.entries.clone();
+        }
         let dir = get_execution_environment().paths().plugins_dir;
+        let checked_at = Some(Instant::now());
         let Some(key) = cache_key(&dir).await else {
             // No plugins dir (e.g. PRISM_PLUGINS_DIR points somewhere absent).
             *self.cache.lock() = Some(CachedScan {
                 key: String::new(),
                 entries: Vec::new(),
+                checked_at,
             });
             return Vec::new();
         };
-        if let Some(cache) = self.cache.lock().as_ref().filter(|c| c.key == key) {
+        if let Some(cache) = self.cache.lock().as_mut().filter(|c| c.key == key) {
+            cache.checked_at = checked_at;
             return cache.entries.clone();
         }
         let entries = scan(&dir).await;
         *self.cache.lock() = Some(CachedScan {
             key,
             entries: entries.clone(),
+            checked_at,
         });
         entries
     }
@@ -148,6 +170,15 @@ impl PluginCatalogService {
     /// Force a rescan on the next `get_plugins()` call.
     pub fn invalidate(&self) {
         *self.cache.lock() = None;
+    }
+
+    /// Make the next `get_plugins()` call check the disk, as it does once the
+    /// last check is a second old.
+    #[cfg(test)]
+    pub fn expire_check(&self) {
+        if let Some(cache) = self.cache.lock().as_mut() {
+            cache.checked_at = None;
+        }
     }
 }
 
@@ -191,24 +222,28 @@ async fn cache_key(plugins_dir: &str) -> Option<String> {
         .collect();
     names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
 
-    // Guarded: a path that is missing, or present but unreadable, stamps the same
-    // — either way there is nothing here to fingerprint, and this runs on every
-    // prompt build.
-    async fn stamp(files: &Arc<dyn ExecutionFiles>, path: &str) -> String {
-        match files.stat(path).await {
-            Ok(st) => format!("{}:{}", number_text(st.mtime_ms), st.size),
-            Err(_) => "-".to_string(),
-        }
-    }
-
+    // One call stats every child: in a container each call is a process.
+    let paths: Vec<String> = names
+        .iter()
+        .flat_map(|name| {
+            let dir = join(plugins_dir, name);
+            [join(&dir, MANIFEST_FILE), join(&dir, MCP_FILE), dir]
+        })
+        .collect();
+    let stats = files.stat_all(&paths).await;
+    // A path that is missing, or present but unreadable, stamps the same: either
+    // way there is nothing here to fingerprint.
+    let stamp = |st: &Option<FileStat>| match st {
+        Some(st) => format!("{}:{}", number_text(st.mtime_ms), st.size),
+        None => "-".to_string(),
+    };
     let mut parts = vec![number_text(root_mtime)];
-    for name in names {
-        let dir = join(plugins_dir, &name);
+    for (name, stats) in names.iter().zip(stats.chunks(3)) {
         parts.push(format!(
             "{name}:{}:{}:{}",
-            stamp(&files, &dir).await,
-            stamp(&files, &join(&dir, "plugin.json")).await,
-            stamp(&files, &join(&dir, "mcp.json")).await
+            stamp(&stats[2]),
+            stamp(&stats[0]),
+            stamp(&stats[1])
         ));
     }
     Some(parts.join("|"))
@@ -255,7 +290,7 @@ async fn scan(plugins_dir: &str) -> Vec<PluginEntry> {
 /// diagnostic is logged `[Plugins] "<id>": <diagnostic>`.
 async fn load_plugin(plugins_dir: &str, id: &str) -> Option<PluginEntry> {
     let dir = join(plugins_dir, id);
-    let manifest_path = join(&dir, "plugin.json");
+    let manifest_path = join(&dir, MANIFEST_FILE);
     let files = files();
 
     // lstat the final component so a symlinked plugin.json is rejected — that
@@ -315,8 +350,8 @@ async fn load_plugin(plugins_dir: &str, id: &str) -> Option<PluginEntry> {
         }
     }
 
-    let mcp_path = join(&dir, "mcp.json");
-    if present.contains("mcp.json") {
+    let mcp_path = join(&dir, MCP_FILE);
+    if present.contains(MCP_FILE) {
         match component_stat(&mcp_path).await {
             None => diagnostics.push("mcp.json cannot be read — no MCP servers loaded".to_string()),
             Some(st) if st.is_file => entry.mcp_config_path = Some(mcp_path),
@@ -769,7 +804,19 @@ mod tests {
         assert_eq!(PLUGIN_CATALOG_SERVICE.get_plugins().await.len(), 1);
 
         data.write_plugin("two", &manifest("two", json!({})));
+        PLUGIN_CATALOG_SERVICE.expire_check();
         assert_eq!(PLUGIN_CATALOG_SERVICE.get_plugins().await.len(), 2);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn reuses_a_check_made_within_the_second() {
+        let data = TestDataDir::new();
+        data.write_plugin("one", &manifest("one", json!({})));
+        assert_eq!(PLUGIN_CATALOG_SERVICE.get_plugins().await.len(), 1);
+
+        data.write_plugin("two", &manifest("two", json!({})));
+        assert_eq!(PLUGIN_CATALOG_SERVICE.get_plugins().await.len(), 1);
     }
 
     #[tokio::test]
@@ -780,6 +827,7 @@ mod tests {
         assert!(PLUGIN_CATALOG_SERVICE.get_plugins().await.is_empty());
 
         std::fs::write(format!("{dir}/plugin.json"), manifest("demo", json!({}))).unwrap();
+        PLUGIN_CATALOG_SERVICE.expire_check();
 
         assert_eq!(
             ids(&PLUGIN_CATALOG_SERVICE.get_plugins().await),
@@ -798,6 +846,7 @@ mod tests {
         );
 
         std::fs::write(format!("{dir}/mcp.json"), "{}").unwrap();
+        PLUGIN_CATALOG_SERVICE.expire_check();
 
         assert_eq!(
             PLUGIN_CATALOG_SERVICE.get_plugins().await[0].mcp_config_path,

@@ -833,7 +833,7 @@ impl ConversationService {
 
     /// The web thread `thread_id` when it belongs to the agent and the user and a
     /// client may see it.
-    async fn client_thread(
+    pub async fn client_thread(
         &self,
         user_id: &str,
         agent_id: &str,

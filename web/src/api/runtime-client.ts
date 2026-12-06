@@ -8,6 +8,7 @@ import type {
   CodingAgentSummary,
   ChatGptAuthStatus,
   ChatGptSignInStart,
+  ContextBreakdown,
   ConversationMessage,
   ConversationThread,
   CronTask,
@@ -35,6 +36,7 @@ import type {
   ExtensionCommand,
   ExtensionCommandResult,
   ExtensionSummary,
+  FeedbackKind,
   QuestionCardAnswer,
   QuestionCardBlock,
   GeneratedUiBlock,
@@ -490,6 +492,16 @@ export const runtimeApi = {
       `/agents/threads/${encodeURIComponent(threadId)}/compact`,
       { method: 'POST' },
     ),
+  getContextBreakdown: (threadId: string) =>
+    request<ContextBreakdown>(`/agents/threads/${encodeURIComponent(threadId)}/context`),
+
+  // Feedback to the Prism team. `available` is false when this install does not send it.
+  getFeedbackAvailability: () => request<{ available: boolean }>('/agents/feedback'),
+  sendFeedback: (kind: FeedbackKind, text: string) =>
+    request<{ sent: true }>('/agents/feedback', {
+      method: 'POST',
+      body: JSON.stringify({ kind, text }),
+    }),
 
   // Goals (background objectives the agent works toward across turns). Goal-turn
   // output streams back over the WebSocket channel, so create tags originChannel.

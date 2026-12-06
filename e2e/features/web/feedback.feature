@@ -17,3 +17,12 @@ Feature: The agent sends feedback to the Prism team
     And I send the message
     Then a "problem" feedback telemetry event holds "FB-7Q2"
     And the agent has finished its turn
+
+  Scenario: I report a bug with /feedback
+    When I navigate to the agent chat page
+    And I type "/feedback" in the chat input
+    Then the command popup should list "/feedback"
+    When I send the message
+    And I send a "Bug report" saying "The CSV export drops the header row (FB-9K4)." in the feedback dialog
+    Then I should see the message "Sent to the Prism team." in the conversation
+    And a "problem" feedback telemetry event holds "FB-9K4"

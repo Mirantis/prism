@@ -10,6 +10,7 @@ use crate::term::style::{Color, Style};
 use crate::term::text::{Line, Span, wrap_lines};
 use crate::term::theme::{self, spectrum_at};
 use crate::ui::command_popup::{PopupItem, command_popup};
+use crate::ui::diff_panel::SIDE_BY_SIDE_COLUMNS;
 use crate::ui::generated_ui;
 use crate::ui::header::{HeaderProps, header};
 use crate::ui::layout::{El, col, drawn_text_width, frame, row, styled};
@@ -46,6 +47,22 @@ fn rule(columns: usize, working: Option<usize>) -> Line {
         line.push(Span::new("━", Style::new().fg(Color::Rgb(r, g, b))));
     }
     line
+}
+
+/// The chat's lines with the panel beside its last ones, behind a faint bar.
+fn beside(mut chat: Vec<Line>, panel: Vec<Line>, chat_columns: usize) -> Vec<Line> {
+    if chat.len() < panel.len() {
+        let mut padded = vec![Line::new(); panel.len() - chat.len()];
+        padded.append(&mut chat);
+        chat = padded;
+    }
+    let start = chat.len() - panel.len();
+    for (line, side) in chat[start..].iter_mut().zip(panel) {
+        line.pad_to(chat_columns);
+        line.push(Span::new(" │ ", theme::faint()));
+        line.append(side);
+    }
+    chat
 }
 
 impl App {
@@ -86,6 +103,7 @@ impl App {
                     Panel::Config(p) => p.view(self.columns, self.rows, self.spinner_frame),
                     Panel::Webhooks(p) => p.view(true, self.spinner_frame),
                     Panel::Extensions(p) => p.view(self.spinner_frame),
+                    Panel::Feedback(p) => p.view(),
                 };
                 children.push(col(vec![view]).pad_x(1).el());
             }
@@ -203,7 +221,7 @@ impl App {
         }
     }
 
-    fn chat_view(&self) -> Vec<El> {
+    fn chat_view(&mut self) -> Vec<El> {
         let screen = Screen {
             columns: self.columns,
             rows: self.rows,
@@ -213,7 +231,14 @@ impl App {
             rows_cache: &self.rows_cache,
         };
         let focus = self.ui_focus.as_ref().map(|(id, at)| (id.as_str(), *at));
-        let mut out = vec![message_list(
+        let side = self.diff.is_some() && self.columns >= SIDE_BY_SIDE_COLUMNS;
+        // Beside the panel the chat takes three fifths of the row.
+        let chat_columns = if side {
+            self.columns * 3 / 5
+        } else {
+            self.columns.saturating_sub(1)
+        };
+        let list = message_list(
             MessageListProps {
                 agent_name: self.agent_name(),
                 me: self.me.as_ref(),
@@ -222,8 +247,31 @@ impl App {
                 focus,
             },
             &screen,
-            self.columns.saturating_sub(1),
-        )];
+            chat_columns,
+        );
+        // The panel fills the screen above the composer, its rule and the status bar.
+        let panel_rows = if side {
+            self.rows.saturating_sub(6).max(5)
+        } else {
+            (self.rows / 2).max(5)
+        };
+        let mut out = match self.diff.as_mut() {
+            None => vec![list],
+            Some(diff) if side => {
+                let panel_columns = self.columns.saturating_sub(chat_columns + 4);
+                let panel = diff.view(panel_columns, panel_rows);
+                vec![El::Raw(beside(
+                    frame(&list, chat_columns),
+                    panel,
+                    chat_columns,
+                ))]
+            }
+            Some(diff) => {
+                let mut panel = vec![rule(self.columns, None)];
+                panel.extend(diff.view(self.columns.saturating_sub(1), panel_rows));
+                vec![list, El::Raw(panel)]
+            }
+        };
         if !self.staged.is_empty() {
             let mut line = Line::from_spans(vec![Span::plain(" ")]);
             for a in &self.staged {

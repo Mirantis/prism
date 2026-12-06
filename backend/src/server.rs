@@ -106,8 +106,13 @@ fn api_routes() -> Router {
         // Thread and message routes: /threads, /latest-thread and /messages.
         .merge(routes::threads::router())
         .merge(routes::messages::router())
+        // What fills a thread's context, and its workspace's uncommitted changes.
+        .merge(routes::thread_context::router())
+        .merge(routes::thread_diff::router())
         // Git worktrees for `prism --worktree` (/agents/worktrees).
         .merge(routes::worktrees::router())
+        // The person's feedback to the Prism team (/agents/feedback).
+        .merge(routes::feedback::router())
 }
 
 /// The main app.
