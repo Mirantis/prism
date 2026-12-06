@@ -388,6 +388,7 @@ async fn refuses_the_backends_calls_and_hears_silence_during_a_secure_sign_in() 
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn plays_a_recordings_narration_to_the_voice_model_after_the_pictures() {
     let h = harness().await;
     assert!(h.conversation.show_recording(
@@ -426,6 +427,7 @@ async fn plays_a_recordings_narration_to_the_voice_model_after_the_pictures() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn asks_the_backend_about_a_recording_nobody_spoke_over() {
     let h = harness().await;
     // The microphone is recorded the whole time, so a silent recording still has audio:
