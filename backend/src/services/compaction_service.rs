@@ -81,13 +81,11 @@ use crate::lib::model_catalog::MIN_PLAUSIBLE_CONTEXT;
 use crate::lib::model_routing::{compaction_model, compaction_model_for};
 use crate::lib::model_selection::{StoredModelSelection, resolve_model_selection};
 use crate::lib::spend_context::carried;
-use crate::lib::task_tool::{Invoker, Subagent};
+use crate::lib::task_tool::{Subagent, never_invoke};
 use crate::lib::telemetry::{langfuse_telemetry, track_event};
 use crate::lib::tool_collection::{CollectToolsInput, collect_tools, with_tools_cache_control};
 use crate::lib::tool_output_limiter::{ToolOutputCaptureOptions, with_tool_output_capture};
-use crate::lib::tool_search::plan::{
-    PlanToolSearchInput, ToolSearchPrompt, ToolSearchTelemetry, plan_tool_search,
-};
+use crate::lib::tool_search::plan::{PlanToolSearchInput, ToolSearchTelemetry, plan_tool_search};
 use crate::prompts::channel_prompt::get_channel_behavior_instructions;
 use crate::prompts::compaction_prompt::COMPACTION_PROMPT;
 use crate::prompts::context_builder::ConversationMessage as HistoryRow;
@@ -398,7 +396,7 @@ fn stored_chars(rows: &[StoredRowChars]) -> i64 {
 }
 
 /// A rough characters-per-token ratio for rows no provider has counted.
-const STORED_CHARS_PER_TOKEN: i64 = 4;
+pub(crate) const STORED_CHARS_PER_TOKEN: i64 = 4;
 
 /// A DATABASE thread's size as its last measurement plus the rows stored after it,
 /// at `STORED_CHARS_PER_TOKEN`, when that reaches the threshold: `Some` with the
@@ -1090,6 +1088,8 @@ impl CompactionService {
                     heartbeat_triggered: false,
                     search_scope_limit: SearchScope::All,
                     workspace_root: workspace_root.clone(),
+                    // Tool choice 'none' sends no call, so the task tool exists only for
+                    // its wire schema.
                     task_invoker: never_invoke(),
                     register_attachment_injection: None,
                     pending_file_writes: None,
@@ -1198,19 +1198,13 @@ impl CompactionService {
             .await?
             .channel_label
             .filter(|label| !label.is_empty());
-        let tool_search_prompt = match &declared {
-            Some(declared) => {
-                (tool_search.prompt_for)(
-                    declared.tools.clone(),
-                    declared.deferred.iter().cloned().collect(),
-                )
-                .await
-            }
-            None => ToolSearchPrompt {
-                catalog: tool_search.catalog.clone(),
-                replay_tool_call: tool_search.replay_tool_call.clone(),
-            },
-        };
+        let tool_search_prompt = tool_search
+            .prompt_for_sent(
+                declared
+                    .as_ref()
+                    .map(|declared| (&declared.tools, &declared.deferred)),
+            )
+            .await;
         if let Some(stable_part) = system_parts.iter_mut().find(|part| part.cacheable) {
             if let Some(label) = &channel_label {
                 stable_part.text += "\n\n";
@@ -2014,19 +2008,6 @@ fn js_parse_float(text: &str) -> f64 {
         }
         None => f64::NAN,
     }
-}
-
-/// Task-tool invoker for compaction requests. They send tool choice 'none', so
-/// the tool's execute can never run; this exists only so the tool's wire schema
-/// matches a chat turn's.
-fn never_invoke() -> Invoker {
-    Arc::new(|_request| {
-        Box::pin(async {
-            Err(anyhow::anyhow!(
-                "Subagent tasks cannot run during compaction"
-            ))
-        })
-    })
 }
 
 /// Drop the oldest quarter of a summarize history that did not fit, then

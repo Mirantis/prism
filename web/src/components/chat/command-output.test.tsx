@@ -39,7 +39,7 @@ async function renderOutput(name: string, args: string[]): Promise<string[]> {
 }
 
 async function renderNote(name: string, args: string[]) {
-  const content = await findExact(name)!.run({ args, rawArgs: args.join(' '), threadId: 't1' });
+  const content = await findExact(name)!.run({ openDialog: () => {}, args, rawArgs: args.join(' '), threadId: 't1' });
   const note: TranscriptMessage = {
     id: 'cmd-1',
     threadId: 't1',

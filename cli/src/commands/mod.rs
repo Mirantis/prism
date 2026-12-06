@@ -3,6 +3,7 @@
 //! SYSTEM line; an empty text shows nothing.
 
 mod catalog;
+mod conversation;
 mod extension_commands;
 mod files;
 mod goal;
@@ -13,6 +14,7 @@ mod settings;
 use crate::event::{AppEvent, Ctx, PanelId};
 use crate::protocol::AttachmentMeta;
 
+pub use conversation::new_conversation;
 pub use extension_commands::{SlashTarget, list_commands, resolve_slash, run_extension};
 pub use session::reason_text;
 
@@ -22,6 +24,10 @@ pub const ATTACH_COMMAND: &str = "/attach";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandId {
     Copy,
+    Clear,
+    Context,
+    Diff,
+    Feedback,
     Schedules,
     Webhooks,
     Config,
@@ -93,6 +99,20 @@ pub const COMMANDS: &[SlashCommand] = &[
         id: CommandId::Compact,
         name: "/compact",
         description: "Summarize older history to free up context",
+        args: "",
+        group: Group::Conversation,
+    },
+    SlashCommand {
+        id: CommandId::Clear,
+        name: "/clear",
+        description: "Start a new conversation with empty context",
+        args: "",
+        group: Group::Conversation,
+    },
+    SlashCommand {
+        id: CommandId::Context,
+        name: "/context",
+        description: "Show what fills the context",
         args: "",
         group: Group::Conversation,
     },
@@ -216,6 +236,13 @@ pub const COMMANDS: &[SlashCommand] = &[
         group: Group::Files,
     },
     SlashCommand {
+        id: CommandId::Diff,
+        name: "/diff",
+        description: "Show or hide the uncommitted changes beside the chat",
+        args: "",
+        group: Group::Files,
+    },
+    SlashCommand {
         id: CommandId::Theme,
         name: "/theme",
         description: "Choose the colour theme, with a live preview",
@@ -226,6 +253,13 @@ pub const COMMANDS: &[SlashCommand] = &[
         id: CommandId::Update,
         name: "/update",
         description: "Check for a newer Prism release and install it",
+        args: "",
+        group: Group::App,
+    },
+    SlashCommand {
+        id: CommandId::Feedback,
+        name: "/feedback",
+        description: "Send feedback to the Prism team or report a bug",
         args: "",
         group: Group::App,
     },
@@ -249,13 +283,14 @@ pub fn find_exact(name: &str) -> Option<&'static SlashCommand> {
     COMMANDS.iter().find(|c| c.name == name)
 }
 
-pub fn filter_by_prefix(prefix: &str) -> Vec<&'static SlashCommand> {
+/// The commands that start with `prefix`, less the `hidden` ones.
+pub fn filter_by_prefix(prefix: &str, hidden: &[CommandId]) -> Vec<&'static SlashCommand> {
     if !prefix.starts_with('/') {
         return Vec::new();
     }
     COMMANDS
         .iter()
-        .filter(|c| c.name.starts_with(prefix))
+        .filter(|c| c.name.starts_with(prefix) && !hidden.contains(&c.id))
         .collect()
 }
 
@@ -292,6 +327,8 @@ pub struct CommandContext {
     /// The files of the latest turn that delivered any: the `/save` candidates.
     pub recent_attachments: Vec<AttachmentMeta>,
     pub staged_attachments: Vec<AttachmentMeta>,
+    /// The commands this runtime does not offer, which `/help` leaves out.
+    pub hidden: Vec<CommandId>,
 }
 
 impl CommandContext {
@@ -303,6 +340,16 @@ impl CommandContext {
 pub async fn run(id: CommandId, c: CommandContext) -> String {
     match id {
         CommandId::Copy => files::copy(&c).await,
+        CommandId::Clear => conversation::clear(&c).await,
+        CommandId::Context => conversation::context(&c).await,
+        CommandId::Diff => {
+            c.ctx.send(AppEvent::ToggleDiff);
+            String::new()
+        }
+        CommandId::Feedback => {
+            c.open_panel(PanelId::Feedback);
+            String::new()
+        }
         CommandId::Schedules => {
             c.open_panel(PanelId::Schedules);
             String::new()
@@ -340,6 +387,7 @@ pub async fn run(id: CommandId, c: CommandContext) -> String {
         CommandId::Update => session::update(&c).await,
         CommandId::Help => COMMANDS
             .iter()
+            .filter(|command| !c.hidden.contains(&command.id))
             .map(|c| {
                 let args = if c.args.is_empty() {
                     String::new()
@@ -387,10 +435,21 @@ mod tests {
 
     #[test]
     fn filters_by_prefix() {
-        let names: Vec<_> = filter_by_prefix("/he").iter().map(|c| c.name).collect();
+        let names: Vec<_> = filter_by_prefix("/he", &[])
+            .iter()
+            .map(|c| c.name)
+            .collect();
         assert_eq!(names, vec!["/heartbeat", "/heartbeat-model", "/help"]);
-        assert!(filter_by_prefix("x").is_empty());
-        assert_eq!(filter_by_prefix("/").len(), COMMANDS.len());
+        assert!(filter_by_prefix("x", &[]).is_empty());
+        assert_eq!(filter_by_prefix("/", &[]).len(), COMMANDS.len());
+        let names: Vec<_> = filter_by_prefix("/c", &[CommandId::Clear])
+            .iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec!["/copy", "/compact", "/context", "/cron-model", "/config"]
+        );
     }
 
     #[test]

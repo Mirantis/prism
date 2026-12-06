@@ -4,6 +4,7 @@
 
 pub mod config;
 pub mod extensions;
+pub mod feedback;
 pub mod resume;
 pub mod schedules;
 pub mod sign_in;
@@ -25,6 +26,7 @@ pub enum PanelMsg {
     Config(config::Msg),
     Webhooks(webhooks::Msg),
     Extensions(extensions::Msg),
+    Feedback(feedback::Msg),
     SignIn(sign_in::Msg),
 }
 
@@ -151,19 +153,24 @@ impl ListPanel<'_> {
             }
             children.push(row(line).el());
         }
-        if let Some(error) = self.error {
-            children.push(styled(error, Style::new().fg(Color::Red)));
-        }
-        children.push(
-            row(vec![styled(self.hint, Style::new().dim())])
-                .margin_top(1)
-                .el(),
-        );
-        col(children)
-            .border(BorderKind::Round, Color::Cyan)
-            .pad_x(1)
-            .el()
+        framed(children, self.error, self.hint)
     }
+}
+
+/// A panel's rows in a rounded box, ending with its error, if any, and the key hint.
+pub fn framed(mut children: Vec<El>, error: Option<&str>, hint: &str) -> El {
+    if let Some(error) = error {
+        children.push(styled(error.to_string(), Style::new().fg(Color::Red)));
+    }
+    children.push(
+        row(vec![styled(hint.to_string(), Style::new().dim())])
+            .margin_top(1)
+            .el(),
+    );
+    col(children)
+        .border(BorderKind::Round, Color::Cyan)
+        .pad_x(1)
+        .el()
 }
 
 /// An ISO time as `Date.prototype.toLocaleString()` shows it in en-US, or `None` if it does not parse.

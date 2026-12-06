@@ -7,6 +7,13 @@
  * back to the user as a synthetic SYSTEM message in the chat.
  */
 
+import type { ContextBreakdown } from '@/types';
+
+/** A dialog a command opens over the chat. */
+export type CommandDialog =
+  | { kind: 'feedback' }
+  | { kind: 'context'; threadId: string; breakdown: ContextBreakdown };
+
 export interface CommandContext {
   /** Whitespace-split arguments after the command word (empty if none). */
   args: string[];
@@ -14,6 +21,7 @@ export interface CommandContext {
   rawArgs: string;
   /** The thread currently being viewed (undefined before the first turn). */
   threadId?: string;
+  openDialog: (dialog: CommandDialog) => void;
 }
 
 export interface SlashCommand {

@@ -120,10 +120,14 @@ complete the selection, then **Enter** to run. The available commands:
 | `/plugins` | List installed [plugins](plugins.md) and what each contributes |
 | `/extensions` | Manage [extensions](extensions.md): space turns one on or off, `i` installs, `u` uninstalls |
 | `/compact` | Summarize older history to free up context — see [Compaction](compaction.md) |
+| `/clear` | Start a new conversation with empty context; `prism --resume` still opens the last one. Not listed for an agent that keeps one conversation |
+| `/context` | Show what fills the context window, as a pie chart on a terminal that draws images |
+| `/diff` | Show or hide the uncommitted changes in the conversation's folder beside the chat; **PageUp** and **PageDown** scroll them |
 | `/schedules` | Open the scheduled-tasks panel |
 | `/webhooks` | Open the webhooks panel |
 | `/config` | Open the identity/config viewer panel |
 | `/theme` | Choose the colour theme — see [Themes](#themes) |
+| `/feedback` | Write to the Prism team or report a bug; listed when this install sends feedback — see [Tools](tools.md#feedback) |
 | `/exit` | Shut down the TUI |
 
 ### `/heartbeat`

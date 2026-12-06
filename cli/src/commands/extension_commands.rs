@@ -1,7 +1,7 @@
 //! The slash commands that extensions provide: listed after the built-ins and
 //! run on the runtime.
 
-use super::{Group, SlashCommand, filter_by_prefix, find_exact};
+use super::{CommandId, Group, SlashCommand, filter_by_prefix, find_exact};
 use crate::api::{ApiClient, ApiResult, CommandRun, ExtensionCommand};
 use crate::ui::command_popup::PopupItem;
 
@@ -16,10 +16,14 @@ impl From<&SlashCommand> for PopupItem {
     }
 }
 
-/// The built-ins that start with `prefix`, then the extension commands that do.
-/// An extension command with a built-in's name is left out.
-pub fn list_commands(prefix: &str, extensions: &[ExtensionCommand]) -> Vec<PopupItem> {
-    let mut listed: Vec<PopupItem> = filter_by_prefix(prefix)
+/// The built-ins that start with `prefix`, less the `hidden` ones, then the extension
+/// commands that do. An extension command with a built-in's name is left out.
+pub fn list_commands(
+    prefix: &str,
+    extensions: &[ExtensionCommand],
+    hidden: &[CommandId],
+) -> Vec<PopupItem> {
+    let mut listed: Vec<PopupItem> = filter_by_prefix(prefix, hidden)
         .into_iter()
         .map(PopupItem::from)
         .collect();
@@ -116,7 +120,7 @@ mod tests {
     #[test]
     fn lists_extension_commands_after_the_built_ins() {
         let extensions = [command("hello"), command("hello-agent")];
-        let names: Vec<String> = list_commands("/he", &extensions)
+        let names: Vec<String> = list_commands("/he", &extensions, &[])
             .into_iter()
             .map(|c| c.name)
             .collect();
@@ -130,7 +134,7 @@ mod tests {
                 "/hello-agent"
             ]
         );
-        let all = list_commands("/", &extensions);
+        let all = list_commands("/", &extensions, &[]);
         assert_eq!(all.len(), COMMANDS.len() + 2);
         let hello = all.iter().find(|c| c.name == "/hello").unwrap();
         assert_eq!(hello.group, Some("Extensions"));
@@ -175,7 +179,7 @@ mod tests {
     #[test]
     fn leaves_out_an_extension_command_named_like_a_built_in() {
         let extensions = [command("help"), command("hello")];
-        let listed = list_commands("/hel", &extensions);
+        let listed = list_commands("/hel", &extensions, &[]);
         let names: Vec<&str> = listed.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["/help", "/hello"]);
         assert_eq!(listed[0].group, Some("App"));
@@ -185,6 +189,6 @@ mod tests {
             Some("hello")
         );
         assert!(find_extension("/nope", &extensions).is_none());
-        assert!(list_commands("hel", &extensions).is_empty());
+        assert!(list_commands("hel", &extensions, &[]).is_empty());
     }
 }

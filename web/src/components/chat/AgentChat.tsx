@@ -24,8 +24,16 @@ import ChatMessageList from './ChatMessageList';
 import ChatInput from './ChatInput';
 import VoiceCallBar from './voice-call-bar';
 import VoiceCallControl from './voice-call-control';
+import FeedbackDialog from './feedback-dialog';
+import ContextBreakdownDialog from './context-breakdown-dialog';
 import type { PendingAttachment } from './ChatAttachmentChip';
-import { findExact, parseCommandLine, withExtensionCommands, type SlashCommand } from './commands';
+import {
+  findExact,
+  parseCommandLine,
+  withExtensionCommands,
+  type CommandDialog,
+  type SlashCommand,
+} from './commands';
 
 let attachmentSeq = 0;
 let noteSeq = 0;
@@ -53,6 +61,7 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
   const [compactionNotice, setCompactionNotice] = useState<CompactionEvent | null>(null);
   // A failed turn on the thread on screen, pending its note, for the same reason.
   const [turnError, setTurnError] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<CommandDialog | null>(null);
 
   // The socket hands out the senders and the call and the dictation hand back the
   // handlers, so one of the two is read late, through refs.
@@ -99,7 +108,16 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
     queryKey: EXTENSION_COMMANDS_QUERY_KEY,
     queryFn: () => runtimeApi.listExtensionCommands(),
   });
-  const commands = useMemo(() => withExtensionCommands(extensionCommands ?? []), [extensionCommands]);
+  // /feedback is listed only once the runtime says it sends feedback.
+  const { data: feedbackAvailability } = useQuery({
+    queryKey: ['feedback-availability'],
+    queryFn: () => runtimeApi.getFeedbackAvailability(),
+  });
+  const feedback = feedbackAvailability?.available === true;
+  const commands = useMemo(
+    () => withExtensionCommands(extensionCommands ?? [], { feedback }),
+    [extensionCommands, feedback],
+  );
   const handleCommandListOpen = useCallback(() => void refetchExtensionCommands(), [refetchExtensionCommands]);
 
   // Only resolve/create the latest thread when no specific thread is in the URL
@@ -131,6 +149,7 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
     setIsCompacting(false);
     setCompactionNotice(null);
     setTurnError(null);
+    setDialog((open) => (open?.kind === 'context' ? null : open));
     seededUsageFor.current = undefined;
   }, [activeThreadId]);
 
@@ -336,7 +355,7 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
     async (cmd: SlashCommand, args: string[], rawArgs: string) => {
       let result: string;
       try {
-        result = await cmd.run({ args, rawArgs, threadId: activeThreadId });
+        result = await cmd.run({ args, rawArgs, threadId: activeThreadId, openDialog: setDialog });
       } catch (err) {
         result = err instanceof Error ? err.message : String(err);
       }
@@ -391,7 +410,7 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
       appendSystemMessage(`Could not load the extension commands: ${fresh.error.message}`);
       return;
     }
-    const cmd = findExact(headWord, withExtensionCommands(fresh.data ?? []));
+    const cmd = findExact(headWord, withExtensionCommands(fresh.data ?? [], { feedback }));
     clearDraft();
     if (cmd) {
       void runSlashCommand(cmd, args, rawArgs);
@@ -501,6 +520,19 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
           onCommandListOpen={handleCommandListOpen}
         />
       </div>
+      <FeedbackDialog
+        isOpen={dialog?.kind === 'feedback'}
+        onClose={() => setDialog(null)}
+        onSent={() => {
+          setDialog(null);
+          appendSystemMessage('Sent to the Prism team.');
+        }}
+      />
+      <ContextBreakdownDialog
+        // An answer that arrives after a switch belongs to the conversation it was asked in.
+        breakdown={dialog?.kind === 'context' && dialog.threadId === activeThreadId ? dialog.breakdown : null}
+        onClose={() => setDialog(null)}
+      />
     </div>
   );
 }

@@ -22,13 +22,14 @@ use tokio::time::{Instant, sleep_until};
 use self::adapter::{Adapter, Out};
 use crate::api::{ApiClient, ExtensionCommand, LlmProviderStatus};
 use crate::attachments::{PathSuggestion, list_path_suggestions};
-use crate::commands::{ATTACH_COMMAND, list_commands};
+use crate::commands::{ATTACH_COMMAND, CommandId, list_commands, new_conversation};
 use crate::config::{PrismConfig, ws_url_from_http_url};
 use crate::event::LifeReport;
-use crate::event::{AppEvent, AppTx, Ctx, Opened, PanelId};
+use crate::event::{AppEvent, AppTx, Ctx, Offered, Opened, PanelId};
 use crate::images::graphics::TerminalGraphics;
 use crate::panels::config::ConfigPanel;
 use crate::panels::extensions::ExtensionsPanel;
+use crate::panels::feedback::FeedbackPanel;
 use crate::panels::resume::ResumeList;
 use crate::panels::schedules::SchedulesPanel;
 use crate::panels::sign_in::SignInPanel;
@@ -49,6 +50,8 @@ use crate::theming::session::ThemeSession;
 use crate::theming::terminal_colors;
 use crate::transcript::{ChatEntry, append_local, mark_failed, upsert_message, with_history};
 use crate::ui::command_popup::PopupItem;
+use crate::ui::context_report::{CONTEXT_REPORT, report_text};
+use crate::ui::diff_panel::DiffPanel;
 use crate::ui::logo::LogoImage;
 use crate::ui::message_list::{RowCache, TURN_END, TURN_FAILED, is_turn_marker};
 use crate::ui::question_card::{Card, QuestionPanel, card_of};
@@ -73,6 +76,7 @@ pub enum Panel {
     Config(ConfigPanel),
     Webhooks(WebhooksPanel),
     Extensions(ExtensionsPanel),
+    Feedback(FeedbackPanel),
 }
 
 pub struct Options {
@@ -109,6 +113,9 @@ pub struct App {
     /// A conversation was picked and its history is loading.
     resuming: bool,
     active_thread_id: Option<String>,
+    /// The latest read of the `/diff` panel's changes; an answer to an earlier one
+    /// is out of date.
+    diff_request: u64,
     status_error: Option<Option<String>>,
     last_turn: Option<TurnEvent>,
     me: Option<Viewer>,
@@ -125,6 +132,9 @@ pub struct App {
     path_cache: RefCell<Option<(String, Arc<Vec<PathSuggestion>>)>>,
     expanded_message_id: Option<String>,
     panel: Option<Panel>,
+    /// The `/diff` panel, while it is shown.
+    diff: Option<DiffPanel>,
+    offered: Offered,
     sign_in: Option<SignInRequest>,
     closed_sign_in_id: Option<String>,
     sign_in_panel: Option<SignInPanel>,
@@ -259,6 +269,7 @@ impl App {
             reported: (None, false),
             resuming: false,
             active_thread_id: None,
+            diff_request: 0,
             status_error: None,
             last_turn: None,
             me: None,
@@ -271,6 +282,8 @@ impl App {
             path_cache: RefCell::default(),
             expanded_message_id: None,
             panel: None,
+            diff: None,
+            offered: Offered::default(),
             sign_in: None,
             closed_sign_in_id: None,
             sign_in_panel: None,
@@ -331,6 +344,15 @@ impl App {
             {
                 ctx.send(AppEvent::UpdateHint(version));
             }
+        });
+        let ctx = self.ctx.clone();
+        tokio::spawn(async move {
+            let (mode, feedback) =
+                tokio::join!(ctx.api.thread_mode(), ctx.api.feedback_available());
+            ctx.send(AppEvent::Offered(Offered {
+                single_thread: mode == Some(ThreadMode::Single),
+                feedback,
+            }));
         });
         let ctx = self.ctx.clone();
         tokio::spawn(async move {
@@ -450,11 +472,7 @@ impl App {
             let opened = async {
                 match ctx.api.thread_mode().await? {
                     ThreadMode::Multi => {
-                        let cwd = std::env::current_dir()
-                            .unwrap_or_else(|_| PathBuf::from("."))
-                            .display()
-                            .to_string();
-                        let thread_id = ctx.api.create_thread(&cwd).await?;
+                        let thread_id = new_conversation(&ctx.api).await?;
                         Some(Opened {
                             thread_id,
                             existing: false,
@@ -565,7 +583,23 @@ impl App {
             return Vec::new();
         }
         let v = &self.composer.value;
-        list_commands(if v.len() == 1 { "/" } else { v }, &self.extension_commands)
+        list_commands(
+            if v.len() == 1 { "/" } else { v },
+            &self.extension_commands,
+            &self.hidden_commands(),
+        )
+    }
+
+    /// The commands this runtime does not offer.
+    pub(super) fn hidden_commands(&self) -> Vec<CommandId> {
+        let mut hidden = Vec::new();
+        if self.offered.single_thread {
+            hidden.push(CommandId::Clear);
+        }
+        if !self.offered.feedback {
+            hidden.push(CommandId::Feedback);
+        }
+        hidden
     }
 
     /// Read the extension commands again, for a draft that just started a command.
@@ -668,6 +702,42 @@ impl App {
             }
             AppEvent::SendMessage(text) => self.send_message(text, Vec::new()),
             AppEvent::OpenThemePicker => self.open_theme_picker(),
+            AppEvent::Cleared(thread_id) => self.clear_conversation(thread_id),
+            AppEvent::ContextReport {
+                thread_id,
+                breakdown,
+            } => {
+                // `/clear` or `/resume` can open another conversation before the answer.
+                if self.active_thread_id.as_ref() != Some(&thread_id) {
+                    return;
+                }
+                let mut message = system_message(&report_text(&breakdown));
+                message.triggered_by = CONTEXT_REPORT.into();
+                message.blocks = serde_json::to_value(&breakdown).unwrap_or_default();
+                append_local(&mut self.entries, message);
+            }
+            AppEvent::ToggleDiff => {
+                self.diff = match self.diff {
+                    Some(_) => None,
+                    None => Some(DiffPanel::new()),
+                };
+                self.refresh_diff();
+            }
+            AppEvent::DiffLoaded {
+                thread_id,
+                request,
+                diff,
+            } => {
+                let current = request == self.diff_request
+                    && self.active_thread_id.as_ref() == Some(&thread_id);
+                if let Some(panel) = self.diff.as_mut().filter(|_| current) {
+                    panel.loaded(diff);
+                }
+            }
+            AppEvent::Offered(offered) => {
+                self.offered = offered;
+                self.clamp_command_index();
+            }
             AppEvent::ThemesChanged => self.on_themes_changed(),
             AppEvent::OpenPanel(id) => {
                 self.ctx.open_panel.fetch_add(1, Ordering::Relaxed);
@@ -676,6 +746,7 @@ impl App {
                     PanelId::Config => Panel::Config(ConfigPanel::open(&self.ctx)),
                     PanelId::Webhooks => Panel::Webhooks(WebhooksPanel::open(&self.ctx)),
                     PanelId::Extensions => Panel::Extensions(ExtensionsPanel::open(&self.ctx)),
+                    PanelId::Feedback => Panel::Feedback(FeedbackPanel::open()),
                 });
             }
             AppEvent::SlashDiscovered { draft, commands } => {
@@ -782,13 +853,19 @@ impl App {
                 PanelMsg::Schedules(_)
                 | PanelMsg::Config(_)
                 | PanelMsg::Webhooks(_)
-                | PanelMsg::Extensions(_),
+                | PanelMsg::Extensions(_)
+                | PanelMsg::Feedback(_),
                 _,
             ) if !current => {}
             (PanelMsg::Schedules(m), Some(Panel::Schedules(p))) => p.on_msg(m, &ctx),
             (PanelMsg::Config(m), Some(Panel::Config(p))) => p.on_msg(m),
             (PanelMsg::Webhooks(m), Some(Panel::Webhooks(p))) => p.on_msg(m),
             (PanelMsg::Extensions(m), Some(Panel::Extensions(p))) => p.on_msg(m, &ctx),
+            (PanelMsg::Feedback(m), Some(Panel::Feedback(p))) => {
+                if p.on_msg(m, &ctx) == PanelAction::Close {
+                    self.close_panel();
+                }
+            }
             (PanelMsg::SignIn(m), _) => {
                 if let Some(p) = &mut self.sign_in_panel
                     && p.on_msg(m) == PanelAction::Close
@@ -939,7 +1016,57 @@ impl App {
         if !working {
             self.turn_from = None;
             self.refresh_life();
+            // A turn can change the files.
+            self.refresh_diff();
         }
+    }
+
+    /// Read the changes the `/diff` panel shows, while it is shown.
+    fn refresh_diff(&mut self) {
+        let (Some(_), Some(thread_id)) = (&self.diff, self.active_thread_id.clone()) else {
+            return;
+        };
+        self.diff_request += 1;
+        let request = self.diff_request;
+        let ctx = self.ctx.clone();
+        tokio::spawn(async move {
+            let diff = ctx
+                .api
+                .thread_diff(&thread_id)
+                .await
+                .map_err(|e| e.detail_or_message());
+            ctx.send(AppEvent::DiffLoaded {
+                thread_id,
+                request,
+                diff,
+            });
+        });
+    }
+
+    /// Show the conversation `/clear` started in place of this one, which stays
+    /// on the runtime for `--resume`.
+    fn clear_conversation(&mut self, thread_id: String) {
+        let mut out = String::new();
+        self.renderer.clear(&mut out);
+        terminal::write(&out);
+        self.entries.clear();
+        self.context_usage = None;
+        self.last_turn = None;
+        self.turn_started = None;
+        self.turn_from = None;
+        self.compacting = false;
+        self.compact_started = None;
+        self.expanded_message_id = None;
+        self.question = None;
+        self.offered_cards.clear();
+        self.ui_focus = None;
+        self.pressed_uis.clear();
+        self.open(Opened {
+            thread_id,
+            existing: false,
+            context_usage: None,
+        });
+        self.refresh_diff();
     }
 
     /// A line of this client's, drawn as `kind` (`TURN_END`, `TURN_FAILED`).
@@ -1006,6 +1133,7 @@ impl App {
                 Panel::Config(p) => p.busy(),
                 Panel::Webhooks(p) => p.busy(),
                 Panel::Extensions(p) => p.busy(),
+                Panel::Feedback(_) => false,
             };
         }
         !self.show_sign_in() && (self.turn_state() != TurnState::Idle || self.compacting)

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use serde_json::Value;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::ai::{Tool, ToolSet};
 use crate::config::{CONFIG, ToolSearchMode};
@@ -75,6 +75,26 @@ pub struct ToolSearchPlan {
     pub prompt_for: PromptFor,
 }
 
+impl ToolSearchPlan {
+    /// The catalog and the replayed loads for the tools a request sends: a
+    /// conversation's declared list, given as its tools and the names it defers, or
+    /// this plan's own.
+    pub async fn prompt_for_sent(
+        &self,
+        declared: Option<(&ToolSet, &IndexSet<String>)>,
+    ) -> ToolSearchPrompt {
+        match declared {
+            Some((tools, deferred)) => {
+                (self.prompt_for)(tools.clone(), deferred.iter().cloned().collect()).await
+            }
+            None => ToolSearchPrompt {
+                catalog: self.catalog.clone(),
+                replay_tool_call: self.replay_tool_call.clone(),
+            },
+        }
+    }
+}
+
 /// Who the `tools loaded` event is for.
 #[derive(Debug, Clone, Default)]
 pub struct ToolSearchTelemetry {
@@ -94,7 +114,7 @@ pub struct PlanToolSearchInput {
 
 /// A tool's definition as a deferred load names it: its name, its description when
 /// it is a string (else empty), and its input schema as JSON schema.
-async fn definition_of(name: &str, tool: &Tool) -> DeferredToolDefinition {
+pub async fn definition_of(name: &str, tool: &Tool) -> DeferredToolDefinition {
     DeferredToolDefinition {
         name: name.to_string(),
         description: tool.description.clone().unwrap_or_default(),

@@ -141,7 +141,7 @@ mod tests {
         let lines = texts(&command_popup(&commands(), 0, "/", 100));
         assert_eq!(lines[0], "  CONVERSATION");
         assert!(lines[1].starts_with(" ▸ /copy"), "{lines:?}");
-        assert!(lines[3].starts_with("  AUTOMATION"), "{lines:?}");
+        assert!(lines[5].starts_with("  AUTOMATION"), "{lines:?}");
         assert!(
             lines.iter().any(|l| l.starts_with("   /schedules")),
             "{lines:?}"

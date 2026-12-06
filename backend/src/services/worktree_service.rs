@@ -7,10 +7,8 @@ use indexmap::IndexMap;
 use serde::Serialize;
 
 use crate::config::CONFIG;
-use crate::lib::execution_environments::capture::{CaptureOptions, CaptureResult, capture_program};
-use crate::lib::execution_environments::get_execution_environment::{
-    files_for, get_execution_environment_for,
-};
+use crate::lib::execution_environments::capture::{CaptureResult, capture_in_dir};
+use crate::lib::execution_environments::get_execution_environment::files_for;
 use crate::lib::telemetry::{agent_props, track_event};
 
 /// Where a repository keeps its worktrees, relative to its main worktree.
@@ -388,20 +386,7 @@ async fn git(dir: &str, args: &[&str]) -> CaptureResult {
 }
 
 async fn run(dir: &str, program: &str, args: &[String]) -> CaptureResult {
-    let environment = get_execution_environment_for(Some(dir));
-    capture_program(
-        environment.as_ref(),
-        program,
-        args,
-        CaptureOptions {
-            cwd: dir.to_string(),
-            env: environment.base_env(),
-            timeout_ms: TIMEOUT_MS,
-            limit_bytes: OUTPUT_LIMIT,
-            abort_signal: None,
-        },
-    )
-    .await
+    capture_in_dir(dir, program, args, TIMEOUT_MS, OUTPUT_LIMIT).await
 }
 
 /// The command's stdout, or its stderr as the error.

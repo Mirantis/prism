@@ -5,3 +5,4 @@ pub mod bitmap;
 pub mod decode;
 pub mod graphics;
 pub mod kitty;
+pub mod pie;

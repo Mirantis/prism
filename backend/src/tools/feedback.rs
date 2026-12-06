@@ -1,25 +1,17 @@
 //! `send_feedback`: the agent sends the Prism team what the person wants them to
 //! know, once the person has read the text and agreed to send it. Chat only,
-//! since a person is there to agree.
-//!
-//! The feedback goes out as the `feedback sent` product event. Its `feedback.text`
-//! attribute is the person's own words, the one event that holds free text: the
-//! person approved that exact text for the Prism team to read. The tool is
-//! offered only while product telemetry goes to the Prism team's collector, so
-//! the text never lands in an operator's own collector under the team's name.
+//! since a person is there to agree. `feedback_service` sends it.
 
-use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::ai::{Tool, ToolSet, execute_fn, tool, zod_schema};
-use crate::lib::telemetry::{agent_props, track_event_and_flush};
+use crate::services::feedback_service::{
+    FEEDBACK_KINDS, FEEDBACK_TEXT_LIMIT, FeedbackSource, send_feedback as send_to_team,
+};
 
 const SEND_FEEDBACK_TOOL_NAME: &str = "send_feedback";
 const SEND_FEEDBACK_DESCRIPTION: &str = "Send feedback to the Prism team: a feature the person wants, something that does not work as they expected, or another comment about Prism. It also takes feedback on the Prism Extension API, such as an extension point or a call that an extension needs. Offer it when the person says something is missing or does not work, or when they ask to send feedback. Before you call it, write the exact text you will send in your reply and ask in words whether to send it; call it only after they agree. Leave out secrets such as passwords and codes, personal data such as names and email addresses, and customer names or data. The team reads it but does not reply in this conversation.";
-
-/// The longest feedback text, in UTF-16 code units as the schema counts them.
-const FEEDBACK_TEXT_LIMIT: usize = 4000;
 
 const NOT_SENT: &str = "Not sent: the feedback did not reach the Prism team. Tell the person it was not sent, and offer to try again later.";
 
@@ -36,7 +28,7 @@ fn send_feedback_input_schema() -> Value {
         "properties": {
             "kind": {
                 "type": "string",
-                "enum": ["feedback", "feature_request", "problem"],
+                "enum": FEEDBACK_KINDS,
                 "description": "feature_request for something Prism cannot do yet, problem for something that does not work as expected, feedback for anything else."
             },
             "text": {
@@ -89,10 +81,7 @@ async fn send_feedback(user_id: &str, kind: String, text: &str) -> Value {
     if text.is_empty() {
         return json!({ "success": false, "error": "Not sent: the text is empty. Ask the person what they want to tell the Prism team." });
     }
-    let mut props: IndexMap<String, String> = agent_props();
-    props.insert("feedback.kind".to_string(), kind);
-    props.insert("feedback.text".to_string(), text.to_string());
-    if !track_event_and_flush("feedback sent", Some(user_id), Some(props)).await {
+    if !send_to_team(user_id, &kind, text, FeedbackSource::Agent).await {
         return json!({ "success": false, "error": NOT_SENT });
     }
     json!({ "success": true, "message": "Sent. Tell the person their feedback went to the Prism team." })

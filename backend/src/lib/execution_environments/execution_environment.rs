@@ -388,6 +388,14 @@ pub trait ExecutionFiles: Send + Sync {
     /// Follows symlinks.
     async fn stat(&self, path: &str) -> anyhow::Result<FileStat>;
     async fn lstat(&self, path: &str) -> anyhow::Result<FileStat>;
+    /// `stat` of each path, `None` for one that cannot be read.
+    async fn stat_all(&self, paths: &[String]) -> Vec<Option<FileStat>> {
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            out.push(self.stat(path).await.ok());
+        }
+        out
+    }
     async fn read_dir(&self, path: &str) -> anyhow::Result<Vec<DirEntry>>;
     /// Recursive, and succeeds on a path that is already gone.
     async fn remove(&self, path: &str) -> anyhow::Result<()>;

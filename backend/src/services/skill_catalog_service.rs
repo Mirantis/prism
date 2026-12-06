@@ -22,10 +22,12 @@
 //! frontmatter. Only `name` and `description` are required by the standard.
 //! Parsing is deliberately lenient (see `parse_frontmatter`) so one malformed
 //! skill never breaks the catalog. Each scanned directory is cached and refreshed
-//! when its mtime changes, so a skill the user drops in appears without a restart.
+//! when its mtime changes, read at most once a second, so a skill the user drops
+//! in appears without a restart.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::time::Instant;
 
 use parking_lot::Mutex;
 use regex::Regex;
@@ -36,7 +38,7 @@ use crate::lib::execution_environments::get_execution_environment::{
     files_for, get_execution_environment,
 };
 use crate::log_warn;
-use crate::services::plugin_catalog_service::PLUGIN_CATALOG_SERVICE;
+use crate::services::plugin_catalog_service::{CHECK_HOLDS_FOR, PLUGIN_CATALOG_SERVICE};
 use crate::support::js;
 use indexmap::IndexMap;
 
@@ -91,6 +93,8 @@ struct CachedDir {
     /// `-1` for a directory that does not exist.
     mtime_ms: f64,
     entries: Vec<SkillEntry>,
+    /// When `mtime_ms` was last read from the disk.
+    checked_at: Instant,
 }
 
 /// A directory to scan, paired with the source label its skills get.
@@ -214,6 +218,15 @@ impl SkillCatalogService {
     /// directory that doesn't exist (e.g. a repo with no `.agents/skills`) caches
     /// `{ mtime_ms: -1, entries: [] }` and scans as empty.
     async fn scan_cached(&self, root: &SkillRoot) -> Vec<SkillEntry> {
+        if let Some(cached) = self
+            .cache
+            .lock()
+            .get(&root.dir)
+            .filter(|c| c.checked_at.elapsed() < CHECK_HOLDS_FOR)
+        {
+            return cached.entries.clone();
+        }
+        let checked_at = Instant::now();
         let mtime_ms = match files_for(&root.dir).stat(&root.dir).await {
             Ok(st) => st.mtime_ms,
             Err(_) => {
@@ -222,6 +235,7 @@ impl SkillCatalogService {
                     CachedDir {
                         mtime_ms: -1.0,
                         entries: Vec::new(),
+                        checked_at,
                     },
                 );
                 return Vec::new();
@@ -230,9 +244,10 @@ impl SkillCatalogService {
         if let Some(cached) = self
             .cache
             .lock()
-            .get(&root.dir)
+            .get_mut(&root.dir)
             .filter(|c| c.mtime_ms == mtime_ms)
         {
+            cached.checked_at = checked_at;
             return cached.entries.clone();
         }
         let entries = self.scan(root).await;
@@ -241,6 +256,7 @@ impl SkillCatalogService {
             CachedDir {
                 mtime_ms,
                 entries: entries.clone(),
+                checked_at,
             },
         );
         entries

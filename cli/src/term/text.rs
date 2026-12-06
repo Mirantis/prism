@@ -97,6 +97,12 @@ impl Line {
         head.append(tail);
         *self = head;
     }
+    /// Keep the cells before column `width`.
+    pub fn truncate_to(&mut self, width: usize) {
+        if self.width() > width {
+            *self = self.split_at_column(width).0;
+        }
+    }
     /// The cells before column `at` and the cells from it on. A wide character cut
     /// in two becomes spaces on both sides.
     fn split_at_column(&self, at: usize) -> (Line, Line) {

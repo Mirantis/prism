@@ -19,27 +19,39 @@ import { skillsCommand } from './commands/skills';
 import { pluginsCommand } from './commands/plugins';
 import { goalCommand } from './commands/goal';
 import { compactCommand } from './commands/compact';
+import { contextCommand } from './commands/context';
+import { feedbackCommand } from './commands/feedback';
 import { updateCommand } from './commands/update';
 import { makeHelpCommand } from './commands/help';
 import { extensionSlashCommand } from './commands/extension';
 
-export type { CommandContext, SlashCommand } from './commands/types';
+export type { CommandContext, CommandDialog, SlashCommand } from './commands/types';
 export { parseCommandLine, isSlashMode } from './commands/parse';
 
-const BUILT_INS: SlashCommand[] = [skillsCommand, pluginsCommand, goalCommand, compactCommand, updateCommand];
+const BUILT_INS: SlashCommand[] = [skillsCommand, pluginsCommand, goalCommand, compactCommand, contextCommand, updateCommand];
+
+/** What the runtime offers that decides which built-ins the registry lists. */
+export interface RegistryOptions {
+  /** The runtime sends feedback to the Prism team. */
+  feedback: boolean;
+}
 
 /** The built-in commands, `/help`, then the extensions' commands. `/help` lists the whole registry it is part of. */
-function buildRegistry(extensionCommands: SlashCommand[]): SlashCommand[] {
-  const registry: SlashCommand[] = [...BUILT_INS, makeHelpCommand(() => registry), ...extensionCommands];
+function buildRegistry(extensionCommands: SlashCommand[], options: RegistryOptions): SlashCommand[] {
+  const builtIns = options.feedback ? [...BUILT_INS, feedbackCommand] : BUILT_INS;
+  const registry: SlashCommand[] = [...builtIns, makeHelpCommand(() => registry), ...extensionCommands];
   return registry;
 }
 
-export const COMMANDS: SlashCommand[] = buildRegistry([]);
+export const COMMANDS: SlashCommand[] = buildRegistry([], { feedback: false });
 
 /** The registry with the extensions' commands. An extension command with a built-in's name is left out. */
-export function withExtensionCommands(extensionCommands: ExtensionCommand[]): SlashCommand[] {
-  const builtIn = new Set(COMMANDS.map((c) => c.name));
-  return buildRegistry(extensionCommands.map(extensionSlashCommand).filter((c) => !builtIn.has(c.name)));
+export function withExtensionCommands(
+  extensionCommands: ExtensionCommand[],
+  options: RegistryOptions = { feedback: false },
+): SlashCommand[] {
+  const builtIn = new Set(buildRegistry([], { feedback: true }).map((c) => c.name));
+  return buildRegistry(extensionCommands.map(extensionSlashCommand).filter((c) => !builtIn.has(c.name)), options);
 }
 
 export function findExact(name: string, commands: SlashCommand[] = COMMANDS): SlashCommand | undefined {

@@ -6,7 +6,9 @@ use std::sync::atomic::AtomicU64;
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::api::{ApiClient, ExtensionCommand, Goal, LlmProviderStatus};
+use crate::api::{
+    ApiClient, ContextBreakdown, ExtensionCommand, Goal, LlmProviderStatus, WorkspaceDiff,
+};
 use crate::images::bitmap::Bitmap;
 use crate::panels::PanelMsg;
 use crate::protocol::{AttachmentMeta, ContextUsage, TuiMessage};
@@ -20,6 +22,7 @@ pub enum PanelId {
     Config,
     Webhooks,
     Extensions,
+    Feedback,
 }
 
 /// The conversation the session opened at launch.
@@ -51,6 +54,24 @@ pub enum AppEvent {
     OpenPanel(PanelId),
     /// Open the `/theme` picker in the composer's place.
     OpenThemePicker,
+    /// `/clear` started this conversation: show it in place of the current one.
+    Cleared(String),
+    /// What fills a conversation's context, for `/context`.
+    ContextReport {
+        thread_id: String,
+        breakdown: ContextBreakdown,
+    },
+    /// Show or hide the `/diff` panel.
+    ToggleDiff,
+    /// The uncommitted changes the `/diff` panel shows, or why there are none, as
+    /// read for the panel's request `request` in conversation `thread_id`.
+    DiffLoaded {
+        thread_id: String,
+        request: u64,
+        diff: Result<WorkspaceDiff, String>,
+    },
+    /// Which optional commands the runtime offers.
+    Offered(Offered),
     /// A file in `~/.prism/themes/` was added, changed or removed.
     ThemesChanged,
     /// The commands of the loaded, enabled extensions, read when the command popup opens.
@@ -88,6 +109,15 @@ pub enum AppEvent {
         card_id: String,
         error: Option<String>,
     },
+}
+
+/// Which optional commands the runtime offers.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Offered {
+    /// The agent keeps one conversation, so `/clear` cannot start another.
+    pub single_thread: bool,
+    /// Feedback reaches the Prism team, so `/feedback` can send it.
+    pub feedback: bool,
 }
 
 /// What the agent runs on its own, as the runtime reported it.
