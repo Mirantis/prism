@@ -362,8 +362,7 @@ def export_skills(home, config, to):
     skills_dir = home / "skills"
     manifest = read_manifest(skills_dir / ".bundled_manifest")
     hub = hub_install_paths(skills_dir)
-    external = [Path(os.path.expandvars(str(d))).expanduser()
-                for d in (dict_of(config.get("skills")).get("external_dirs") or [])]
+    external = external_skill_dirs(home, config)
     found = []
     bundled = 0
     for root in [skills_dir] + external:
@@ -384,6 +383,27 @@ def export_skills(home, config, to):
             found.append({"dir": skill_dir.name, "name": name, "from": str(skill_dir), "origin": origin,
                           **({"hub": hub[rel]} if rel in hub else {})})
     return found, bundled
+
+
+def external_skill_dirs(home, config):
+    """`skills.external_dirs` as Hermes reads it (agent/skill_utils.py): one path or a
+    list, `~` and `${VAR}` expanded, a relative path taken from the profile's home, the
+    local skills folder and repeats left out."""
+    entries = dict_of(config.get("skills")).get("external_dirs")
+    if isinstance(entries, str):
+        entries = [entries]
+    if not isinstance(entries, list):
+        return []
+    local = (home / "skills").resolve()
+    result = []
+    for entry in (str(e).strip() for e in entries):
+        if not entry:
+            continue
+        path = Path(os.path.expanduser(os.path.expandvars(entry)))
+        path = (path if path.is_absolute() else home / path).resolve()
+        if path != local and path not in result:
+            result.append(path)
+    return result
 
 
 def find_skill_dirs(root):
@@ -686,8 +706,10 @@ def hermes_pythons():
     command = shutil.which("hermes")
     if command:
         first = (read_text(Path(command).resolve()) or "").split("\n", 1)[0]
-        if first.startswith("#!") and "env " not in first:
-            candidates.append(first[2:].strip().split()[0])
+        interpreter = first[2:].strip().split()[0] if first.startswith("#!") and first[2:].strip() else ""
+        # A shell launcher (`#!/bin/sh`) or `#!/usr/bin/env` is not Hermes's Python.
+        if Path(interpreter).name.startswith("python"):
+            candidates.append(interpreter)
     root = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
     for venv in ("hermes-agent/venv", "hermes-agent/.venv"):
         candidates.append(str(root / venv / "bin" / "python"))

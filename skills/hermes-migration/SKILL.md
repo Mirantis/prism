@@ -159,13 +159,17 @@ jq -Rs '{content: ., reason: "Carried over from Hermes Agent"}' "$STAGING/$DOC.m
 Read the import report and tell the user:
 
 - **Refused writes.** `refused` lists each write that Prism answered with an
-  error, such as a task for a Slack channel that is not linked to Prism. The
-  import went on after it. Fix the cause, then rerun the import: what is
-  already in Prism is skipped.
+  error, such as a task for a Slack channel that is not linked to Prism, and
+  each skill or archive copy that failed. The import went on after it, and a
+  failed copy left no folder behind. Fix the cause, then rerun the import:
+  what is already in Prism is skipped.
 - **Skipped jobs.** A script-only job, a job that runs a script first and a
   job with a monitor have no direct Prism task. Their scripts are in
-  `hermes/scripts/`. Offer to ask the Prism agent to recreate each one, for
-  example as a task that runs when something new appears.
+  `hermes/scripts/`. A cron schedule that names a year, or one that runs on a
+  day of the month or a day of the week, has no Prism schedule that runs at
+  the same times: Prism runs a task only on a day that matches both. Offer to
+  ask the Prism agent to recreate each one, for example as a task that runs
+  when something new appears.
 - **Changed jobs.** The warnings name each job that stopped after a number of
   runs, read another job's output, ran in a folder of its own or posted
   somewhere the task does not. A job for a platform Prism does not have posts
