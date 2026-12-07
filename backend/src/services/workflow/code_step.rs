@@ -29,7 +29,10 @@ const ERROR_CHARS: usize = 1000;
 pub trait StepHost: Send + Sync {
     /// Call the MCP tool the agent's tool list names `name`.
     fn call_tool(&self, name: String, args: Value) -> BoxFuture<'_, Result<Value, String>>;
-    fn shell(&self, command: String, timeout: Duration) -> BoxFuture<'_, Result<Value, String>>;
+    /// Run `command`. The host ends it at `deadline` or when the step is stopped and
+    /// answers once the command has ended: the step waits for the answer, so a
+    /// command is never left running after its step.
+    fn shell(&self, command: String, deadline: Instant) -> BoxFuture<'_, Result<Value, String>>;
     fn post(&self, target: String, text: String) -> BoxFuture<'_, Result<Value, String>>;
 }
 
@@ -200,10 +203,20 @@ impl HostCalls {
                 _ = abort.cancelled() => Err("The code step was stopped".to_string()),
             }
         });
-        match reply {
-            Ok(value) => json!({ "ok": value }).to_string(),
-            Err(error) => json!({ "error": error }).to_string(),
-        }
+        reply_text(reply)
+    }
+
+    /// Wait for `call` to its end. For a call that ends itself at the step's deadline
+    /// and on its stop: dropping it early would leave its work running.
+    fn wait_to_end(&self, call: BoxFuture<'_, Result<Value, String>>) -> String {
+        reply_text(self.handle.block_on(call))
+    }
+}
+
+fn reply_text(reply: Result<Value, String>) -> String {
+    match reply {
+        Ok(value) => json!({ "ok": value }).to_string(),
+        Err(error) => json!({ "error": error }).to_string(),
     }
 }
 
@@ -222,10 +235,7 @@ fn install<'js>(ctx: &Ctx<'js>, state: String, calls: HostCalls) -> rquickjs::Re
     prism.set(
         "shell",
         Function::new(ctx.clone(), move |command: String| -> String {
-            let remaining = shell_calls
-                .deadline
-                .saturating_duration_since(Instant::now());
-            shell_calls.wait(shell_calls.host.shell(command, remaining))
+            shell_calls.wait_to_end(shell_calls.host.shell(command, shell_calls.deadline))
         })?,
     )?;
     let post_calls = calls.clone();
@@ -286,7 +296,7 @@ mod tests {
             })
         }
 
-        fn shell(&self, command: String, _: Duration) -> BoxFuture<'_, Result<Value, String>> {
+        fn shell(&self, command: String, _: Instant) -> BoxFuture<'_, Result<Value, String>> {
             self.calls.lock().push(format!("shell {command}"));
             Box::pin(async { Ok(json!({ "exitCode": 0, "stdout": "hi\n", "stderr": "" })) })
         }
@@ -373,6 +383,57 @@ mod tests {
         )
         .await;
         assert_eq!(result.unwrap_err(), "The code step was stopped");
+    }
+
+    /// A host whose command, like `capture_shell`'s, ends itself when the step stops.
+    struct StoppingCommandHost {
+        stop: CancellationToken,
+        ended: AtomicBool,
+    }
+
+    impl StepHost for StoppingCommandHost {
+        fn call_tool(&self, _: String, _: Value) -> BoxFuture<'_, Result<Value, String>> {
+            Box::pin(async { Err("no tools".to_string()) })
+        }
+
+        fn shell(&self, _: String, _: Instant) -> BoxFuture<'_, Result<Value, String>> {
+            Box::pin(async move {
+                self.stop.cancelled().await;
+                // The time a process takes to exit after SIGTERM.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                self.ended.store(true, Ordering::SeqCst);
+                Ok(json!({ "exitCode": null, "timedOut": false }))
+            })
+        }
+
+        fn post(&self, _: String, _: String) -> BoxFuture<'_, Result<Value, String>> {
+            Box::pin(async { Err("no posts".to_string()) })
+        }
+    }
+
+    /// A stop does not drop a running command: the step waits until the host has
+    /// ended it, so no process outlives its step.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_step_waits_for_its_command_to_end() {
+        let abort = CancellationToken::new();
+        let host = Arc::new(StoppingCommandHost {
+            stop: abort.clone(),
+            ended: AtomicBool::new(false),
+        });
+        let stopper = abort.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stopper.cancel();
+        });
+        let result = run(
+            "await shell('long-sync.sh'); while (true) {}",
+            &json!({}),
+            host.clone(),
+            abort,
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), "The code step was stopped");
+        assert!(host.ended.load(Ordering::SeqCst));
     }
 
     #[tokio::test(flavor = "multi_thread")]

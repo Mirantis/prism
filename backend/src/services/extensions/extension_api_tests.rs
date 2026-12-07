@@ -26,7 +26,7 @@ use crate::services::extensions::extension_service::{
 use crate::services::extensions::extension_tools::extension_tools;
 use crate::services::extensions::host::triggers;
 use crate::services::extensions::tool_hooks::{
-    ToolHookRun, with_extension_result_filter, with_extension_tool_policy,
+    ToolHookRun, with_extension_hooks_on, with_extension_result_filter, with_extension_tool_policy,
 };
 use crate::services::extensions::trigger_service::{poll_due, receive_webhook};
 use crate::types::{InvokeRequest, InvokeStep, PromptSource};
@@ -220,6 +220,33 @@ async fn a_tool_policy_refuses_a_call_before_it_runs() {
     assert_eq!(
         refused.to_string(),
         "The extension toolkit refused this call: toolkit refuses commands that delete the root directory."
+    );
+    let passed = execute(json!({ "command": "ls" }), call("call-2"))
+        .await
+        .unwrap();
+    assert_eq!(passed, json!("ran"));
+
+    EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
+}
+
+/// A call made outside a turn's tool set, such as a workflow code step's command,
+/// is asked of the tool policies too.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_tool_policy_refuses_a_call_made_outside_a_turn() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
+
+    let ran = execute_fn(|_input, _options| async { Ok(json!("ran")) });
+    let execute = with_extension_hooks_on("shell_exec", ran, run());
+    let refused = execute(json!({ "command": "rm -rf /" }), call("call-1"))
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("The extension toolkit refused this call")
     );
     let passed = execute(json!({ "command": "ls" }), call("call-2"))
         .await

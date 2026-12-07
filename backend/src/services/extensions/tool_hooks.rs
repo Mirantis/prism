@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::extension_service::{EXTENSION_SERVICE, LoadedExtension, extension_props};
 use super::extension_tools::missing;
 use super::host::tool_policy;
-use crate::ai::{ToolExecuteFunction, ToolExecutionOptions, ToolSet};
+use crate::ai::{Tool, ToolExecuteFunction, ToolExecutionOptions, ToolSet};
 use crate::config::CONFIG;
 use crate::lib::telemetry::track_event;
 use crate::types::PromptSource;
@@ -30,6 +30,27 @@ const WITHHELD: &str = "The result was withheld: the extension that filters tool
 /// filters on each result.
 pub fn with_extension_hooks(tools: ToolSet, run: ToolHookRun) -> ToolSet {
     with_extension_tool_policy(with_extension_result_filter(tools, run.clone()), run)
+}
+
+/// `execute`, as the tool `name`, with both hooks: for a call made outside a turn's
+/// tool set, such as a workflow's code step calling a tool or running a command.
+pub fn with_extension_hooks_on(
+    name: &str,
+    execute: ToolExecuteFunction,
+    run: ToolHookRun,
+) -> ToolExecuteFunction {
+    let mut tools = ToolSet::new();
+    tools.insert(
+        name.to_string(),
+        Tool {
+            execute: Some(execute),
+            ..Tool::default()
+        },
+    );
+    with_extension_hooks(tools, run)
+        .swap_remove(name)
+        .and_then(|tool| tool.execute)
+        .expect("the hooks keep the tool's execute")
 }
 
 /// `tools` with every enabled tool policy asked before each call.
