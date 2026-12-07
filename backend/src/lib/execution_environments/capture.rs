@@ -187,23 +187,21 @@ async fn collect_on(
     }
 }
 
-/// SIGTERM, then SIGKILL to the group if the output has not closed shortly
-/// after. Shared by the timeout and the cancel paths.
+/// SIGTERM, then SIGKILL to the group after the grace. Shared by the timeout
+/// and the cancel paths.
 ///
-/// The test is `closed`, not the leader's exit code: a shell that has already
-/// exited can leave a child that ignores SIGTERM holding its pipes, and the
-/// caller waits on `closed`, so only a SIGKILL to the group ends that wait.
+/// The SIGKILL always goes out: neither the leader's exit nor `closed` shows
+/// that the group has ended. A shell that has already exited can leave a child
+/// that ignores SIGTERM holding its pipes, which only the SIGKILL lets `closed`
+/// end; and a child that ignores SIGTERM after closing its copies of the pipes
+/// lets `closed` end at once, but keeps running until the SIGKILL. A group that
+/// has already ended answers ESRCH. The caller waits on `closed` itself.
 fn terminate(proc: &Arc<dyn ExecProcess>) {
     proc.kill(Signal::SIGTERM);
     let proc = proc.clone();
     tokio::spawn(async move {
-        let grace = tokio::time::sleep(Duration::from_millis(KILL_GRACE_MS));
-        tokio::select! {
-            _ = proc.closed() => {}
-            _ = grace => {
-                proc.kill(Signal::SIGKILL);
-            }
-        }
+        tokio::time::sleep(Duration::from_millis(KILL_GRACE_MS)).await;
+        proc.kill(Signal::SIGKILL);
     });
 }
 
@@ -466,6 +464,30 @@ mod tests {
         assert!(result.timed_out);
         assert_eq!(result.stdout.trim(), "started");
         assert!(started.elapsed() < Duration::from_millis(300 + KILL_GRACE_MS + 5_000));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kills_a_child_that_ignores_sigterm_after_closing_its_pipes() {
+        // SIGTERM ends the shell, and the child has already closed its copies of
+        // the pipes, so the output closes at once. The child keeps running until
+        // the SIGKILL to the group after the grace.
+        let processes = AgentProcesses::new();
+        let proc = start(
+            &processes,
+            "(trap '' TERM; exec >/dev/null 2>&1; sleep 60) & echo $!; wait",
+        );
+        let result = collect_on(&processes, proc, options(300, None)).await;
+        assert!(result.timed_out);
+        let child: libc::pid_t = result.stdout.trim().parse().expect("the child's pid");
+        // SAFETY: signal 0 only checks that the pid exists.
+        let alive = || unsafe { libc::kill(child, 0) } == 0;
+        assert!(alive(), "the child outlives SIGTERM");
+        let deadline = Instant::now() + Duration::from_millis(KILL_GRACE_MS + 5_000);
+        while alive() {
+            assert!(Instant::now() < deadline, "the child got no SIGKILL");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     #[tokio::test]
