@@ -27,6 +27,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a PR cancels the PR's older run. Every other run, a release
+# build included, has a group of its own, so no such run is cancelled or replaced.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     strategy:
