@@ -12,6 +12,7 @@ impl From<&SlashCommand> for PopupItem {
             description: c.description.into(),
             args: c.args.into(),
             group: Some(c.group.title()),
+            needs_args: c.needs_args,
         }
     }
 }
@@ -40,6 +41,9 @@ pub fn list_commands(
                 description: e.description.clone(),
                 args: e.argument_hint.clone().unwrap_or_default(),
                 group: Some(Group::Extensions.title()),
+                // The argument hint may name an optional argument, so Enter on
+                // the full name runs the command.
+                needs_args: false,
             }),
     );
     listed
@@ -139,6 +143,45 @@ mod tests {
         let hello = all.iter().find(|c| c.name == "/hello").unwrap();
         assert_eq!(hello.group, Some("Extensions"));
         assert_eq!(hello.args, "<name>");
+    }
+
+    /// Whether Enter on `draft` completes the first listed row instead of running.
+    fn enter_completes(draft: &str, extensions: &[ExtensionCommand]) -> bool {
+        list_commands(draft, extensions)
+            .first()
+            .unwrap_or_else(|| panic!("nothing listed for {draft}"))
+            .completes_on_enter(draft)
+    }
+
+    #[test]
+    fn enter_runs_a_full_name_unless_the_command_needs_an_argument() {
+        let extensions = [command("hello")];
+        // A partial name completes to the highlighted row.
+        assert!(enter_completes("/cop", &extensions));
+        assert!(enter_completes("/hea", &extensions));
+        assert!(enter_completes("/hell", &extensions));
+        // A full name runs when the command works without an argument,
+        // including one whose arguments are optional.
+        assert!(!enter_completes("/copy", &extensions));
+        assert!(!enter_completes("/goal", &extensions));
+        assert!(!enter_completes("/save", &extensions));
+        // A full name completes when the command needs an argument.
+        for name in ["/heartbeat", "/model", "/rename", "/attach"] {
+            assert!(enter_completes(name, &extensions), "{name}");
+        }
+        // An extension command runs on its full name, even with an argument hint.
+        let hello = list_commands("/hello", &extensions);
+        assert_eq!(hello[0].args, "<name>");
+        assert!(!hello[0].needs_args);
+        assert!(!enter_completes("/hello", &extensions));
+    }
+
+    #[test]
+    fn every_built_in_carries_its_needs_args_flag_into_the_popup() {
+        for c in COMMANDS {
+            let item = PopupItem::from(c);
+            assert_eq!(item.needs_args, c.needs_args, "{}", c.name);
+        }
     }
 
     #[test]

@@ -13,6 +13,8 @@ Feature: Extensions
     When I close the panel
     And I run "/hello Ada"
     Then I see "Hello, Ada!"
+    When I type "/hello" and press Enter once
+    Then I see "Hello, world!"
     When I run "prism extension uninstall hello-command"
     Then the command prints "Uninstalled hello-command" and exits 0
     When I run "prism extension list"

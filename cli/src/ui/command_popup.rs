@@ -14,6 +14,18 @@ pub struct PopupItem {
     pub args: String,
     /// The group heading the item sits under, for slash commands.
     pub group: Option<&'static str>,
+    /// Enter on the item's exact name completes it, so the argument can be typed.
+    /// Always false for extension commands and path suggestions.
+    pub needs_args: bool,
+}
+
+impl PopupItem {
+    /// Whether Enter on `draft`, with this item highlighted, completes the item
+    /// into the composer instead of running the draft: the draft is only part
+    /// of the name, or the command needs an argument.
+    pub fn completes_on_enter(&self, draft: &str) -> bool {
+        self.name != draft || self.needs_args
+    }
 }
 
 const MAX_VISIBLE: usize = 8;
@@ -125,6 +137,7 @@ mod tests {
                 description: c.description.into(),
                 args: c.args.into(),
                 group: Some(c.group.title()),
+                needs_args: c.needs_args,
             })
             .collect()
     }
@@ -169,6 +182,7 @@ mod tests {
             description: String::new(),
             args: String::new(),
             group: None,
+            needs_args: false,
         };
         let lines = command_popup(&[item], 0, "", 40);
         assert!(lines.iter().all(|l| l.width() <= 40), "{:?}", texts(&lines));

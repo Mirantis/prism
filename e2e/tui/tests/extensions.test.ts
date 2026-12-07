@@ -99,6 +99,14 @@ describeFeature(
         await command!.waitForFrame(text, 30_000);
         expect(await command!.waitForExit(10_000)).toBe(code);
       });
+      Step('I type {string} and press Enter once', async (_ctx, name: string) => {
+        // No trailing space: the popup stays open on the extension's row, and
+        // Enter on its full name runs it.
+        const tui = await openTui();
+        tui.send(name);
+        await tui.waitForFrame(new RegExp(`▸\\s*${name}\\s`), 15_000);
+        tui.send(KEYS.ENTER);
+      });
       Step('I open the extensions panel', async () => {
         await dispatch('/extensions');
       });

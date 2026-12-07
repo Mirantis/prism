@@ -338,6 +338,7 @@ impl App {
                         name: s.display.clone(),
                         args: String::new(),
                         group: None,
+                        needs_args: false,
                     })
                     .collect()
             };

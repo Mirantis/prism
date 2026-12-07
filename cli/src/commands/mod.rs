@@ -83,7 +83,7 @@ pub struct SlashCommand {
     pub description: &'static str,
     /// What follows the name, as the popup and `/help` show it.
     pub args: &'static str,
-    /// The command does nothing useful without an argument, so Enter on its name completes it.
+    /// Enter on the command's exact name completes it, so the argument can be typed.
     pub needs_args: bool,
     pub group: Group,
 }

@@ -318,7 +318,7 @@ impl App {
         // unless the draft already names that row and the command runs without an argument.
         if self.slash_mode()
             && let Some(chosen) = self.filtered_commands().get(self.safe_index())
-            && (chosen.name != text || find_exact(&chosen.name).is_some_and(|c| c.needs_args))
+            && chosen.completes_on_enter(text)
         {
             self.accept_highlighted_command();
             return;
