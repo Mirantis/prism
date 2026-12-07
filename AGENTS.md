@@ -281,9 +281,9 @@ actually need a second pair of eyes.
 A change to what a screen shows — in the web SPA, the TUI, or a chat — needs
 before-and-after screenshots or a short video from a real running surface. A
 change that leaves every screen looking the same needs no capture. A non-trivial
-web UI change, such as a new feature with a clearly
-different screen, needs a video recording. Sanitize every frame first: no real
-names, no tokens, no customer data.
+web UI change, such as a new feature with a clearly different screen, needs a
+video recording. Sanitize every frame first: no real names, no tokens, no
+customer data.
 
 Upload the assets to GitHub. Never commit them to a branch, and never create a
 `.github/pr-assets` directory:

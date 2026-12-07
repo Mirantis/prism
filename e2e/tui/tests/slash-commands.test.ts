@@ -21,6 +21,28 @@ const feature = loadFeatureFromText(
 let env: RuntimeTestEnv;
 let session: TuiSession;
 
+/**
+ * Enter completed `name`: one screen holds `name ` in the composer with the
+ * popup closed, and that screen and the ones after it show no sign that the
+ * command ran (`ranNotice`).
+ */
+async function expectCompleted(name: string, ranNotice: RegExp): Promise<void> {
+  const composer = new RegExp(`› ${name}\\s`);
+  const row = new RegExp(`▸\\s*${name}`);
+  await expect
+    .poll(
+      () => {
+        const screen = session.screen();
+        return composer.test(screen) && !row.test(screen) && !ranNotice.test(screen);
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(true);
+  // A dispatched command answers locally within a few frames; give it time to show.
+  await new Promise((r) => setTimeout(r, 1_000));
+  expect(session.screen()).not.toMatch(ranNotice);
+}
+
 describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachScenario, AfterEachScenario, Scenario }) => {
   BeforeAllScenarios(async () => {
     env = await setupRuntime();
@@ -58,9 +80,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       session.send(KEYS.ENTER);
     });
     Then('the composer holds "/copy " with the popup closed', async () => {
-      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/› \/copy\s/);
-      await expect.poll(() => session.screen(), { timeout: 5_000 }).not.toMatch(/▸\s*\/copy/);
-      expect(session.screen()).not.toMatch(/No message to copy yet/);
+      await expectCompleted('/copy', /No message to copy yet/);
     });
     When('I press Enter again', () => {
       session.send(KEYS.ENTER);
@@ -88,9 +108,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       session.send(KEYS.ENTER);
     });
     Then('the composer holds "/heartbeat " with the popup closed and no usage notice', async () => {
-      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/› \/heartbeat\s/);
-      await expect.poll(() => session.screen(), { timeout: 5_000 }).not.toMatch(/▸\s*\/heartbeat/);
-      expect(session.screen()).not.toMatch(/Usage: \/heartbeat/);
+      await expectCompleted('/heartbeat', /Usage: \/heartbeat/);
     });
   });
 
