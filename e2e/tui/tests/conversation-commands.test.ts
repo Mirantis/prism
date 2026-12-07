@@ -31,6 +31,16 @@ async function launch(opts: { terminal?: 'kitty'; cwd?: string } = {}): Promise<
   return session;
 }
 
+/**
+ * Press `key` and wait until the TUI redraws the row holding `row`. Keys written
+ * back to back can reach the TUI in one read, which it takes as pasted text.
+ */
+async function pressUntilRedrawn(key: string, row: string): Promise<void> {
+  const before = session!.output().length;
+  session!.send(key);
+  await expect.poll(() => session!.output().slice(before), { timeout: 5_000 }).toContain(row);
+}
+
 /** Type a command, accept it from the popup, and run it. */
 async function run(command: string): Promise<void> {
   session!.send(`${command} `);
@@ -153,8 +163,8 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, AfterEachScen
       await session!.waitForFrame('Send feedback to the Prism team', 10_000);
     });
     And('I choose "Bug report" and send {string}', async (_ctx, text: string) => {
-      session!.send(KEYS.TAB);
-      session!.send(KEYS.TAB);
+      await pressUntilRedrawn(KEYS.TAB, 'Kind');
+      await pressUntilRedrawn(KEYS.TAB, 'Kind');
       session!.send(text);
       await session!.waitForFrame(text, 5_000);
       session!.send(KEYS.ENTER);
