@@ -22,8 +22,9 @@ const STEPS = ["documents", "name", "heartbeat", "tasks", "skills", "archive"];
 const MIN_HEARTBEAT_MS = 60_000;
 const MAX_HEARTBEAT_MS = 7 * 24 * 3_600_000;
 const REASON = "Imported from OpenClaw";
-// A new agent's values (prisma/sqlite/schema.prisma, DEFAULT_HEARTBEAT_INTERVAL_MS).
-const DEFAULT_NAME = "Prism Agent";
+// A new agent's values: AGENT_NAME's default in backend/src/config.rs and the column
+// default in prisma/sqlite/schema.prisma, and DEFAULT_HEARTBEAT_INTERVAL_MS.
+const DEFAULT_NAMES = ["Prism", "Prism Agent"];
 const DEFAULT_HEARTBEAT_MS = 28_800_000;
 // SEED_REASON in backend/src/services/document_revision_service.rs. The upgrade
 // baseline is a `seed` revision too, but it holds whatever the user wrote before it.
@@ -91,7 +92,7 @@ async function documents() {
 async function name() {
   const wanted = plan.agent.name?.trim();
   if (!wanted || wanted === agent.name) return;
-  if (agent.name !== DEFAULT_NAME && !args["overwrite-settings"]) {
+  if (!DEFAULT_NAMES.includes(agent.name) && !args["overwrite-settings"]) {
     report.skipped.push(`name: Prism's agent is already named ${agent.name}; rerun with --overwrite-settings to rename it ${wanted}`);
     return;
   }
