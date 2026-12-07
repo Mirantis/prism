@@ -223,6 +223,11 @@ fn calls_after(entries: &[ChatEntry], from: Option<&str>) -> usize {
         .sum()
 }
 
+/// The popup row that `draft` names in full, if any.
+fn exact_row(rows: &[PopupItem], draft: &str) -> Option<usize> {
+    rows.iter().position(|r| r.name == draft)
+}
+
 /// What `/copy` copies: the newest message, past the lines that end a turn.
 fn last_message_content(entries: &[ChatEntry]) -> Option<String> {
     entries
@@ -654,6 +659,17 @@ impl App {
         if self.command_index >= self.popup_len() {
             self.command_index = 0;
         }
+    }
+
+    /// After an edit, highlight the row the draft now names in full, else keep the
+    /// selection inside the list. The list can reorder as the user types, so the
+    /// edit that finishes a command's name selects that command rather than the
+    /// row that now sits at the old index.
+    fn select_after_edit(&mut self) {
+        if let Some(row) = exact_row(&self.filtered_commands(), &self.composer.value) {
+            self.command_index = row;
+        }
+        self.clamp_command_index();
     }
 
     // ---- events ----
@@ -1309,6 +1325,29 @@ mod tests {
             last_message_content(&entries).as_deref(),
             Some("Here is the plan.")
         );
+    }
+
+    #[test]
+    fn finishing_a_commands_name_highlights_it_after_the_list_reorders() {
+        let ext = |name: &str| ExtensionCommand {
+            name: name.into(),
+            description: String::new(),
+            argument_hint: None,
+        };
+        let extensions = [ext("web"), ext("web-search")];
+        let names = |rows: &[PopupItem]| rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        // `/we` lists the built-in first; Down highlights `/web`.
+        let rows = list_commands("/we", &extensions, &[]);
+        assert_eq!(names(&rows), ["/webhooks", "/web", "/web-search"]);
+        let mut index = 1;
+        assert_eq!(exact_row(&rows, "/we"), None);
+        // Typing `b` puts `/web` first; the old index would now be `/web-search`.
+        let rows = list_commands("/web", &extensions, &[]);
+        assert_eq!(names(&rows), ["/web", "/web-search", "/webhooks"]);
+        if let Some(row) = exact_row(&rows, "/web") {
+            index = row;
+        }
+        assert_eq!(rows[index].name, "/web");
     }
 
     #[test]
