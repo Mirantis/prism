@@ -11,6 +11,9 @@
 // an existing openclaw/ archive folder. --overwrite-docs and --overwrite-settings
 // replace the first two, with the user's agreement. Running it twice changes nothing
 // the second time.
+//
+// skills/hermes-migration/scripts/import.py is the same importer for Hermes Agent: a fix
+// to a route, a field or a delivery target here belongs there too.
 
 import fs from "node:fs";
 import os from "node:os";

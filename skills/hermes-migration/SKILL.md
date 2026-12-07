@@ -31,11 +31,12 @@ when a script reports something it could not find.
 The bundled skills that Hermes installs and the user never changed stay
 behind: they are written for Hermes's own tools.
 
-The scripts never copy secrets: `.env`, `auth.json`, `config.yaml`, and key
-files, `.env` files, credential folders and symlinks that lead out of a skill
-or a copied folder. Each file left out is a warning in the plan. The plan lists
-the channels and MCP servers by name, so you can tell the user what to set up
-again.
+The scripts leave out files and folders named like credentials (`.env`,
+`auth.json`, `config.yaml`, key files and credential folders), and symlinks
+that lead out of a copied folder or to a left-out file. Each one left out is a
+warning in the plan. Scripts, cron output and chat transcripts are copied as
+they are, so a token written in them comes along. The plan lists the channels
+and MCP servers by name, so you can tell the user what to set up again.
 
 ## Steps
 
@@ -79,6 +80,12 @@ Read `$STAGING/documents/SOUL.md`. If it says the agent is Hermes Agent or was
 built by Nous Research, ask the user whether to keep those lines, and edit the
 staged file as they decide.
 
+Tell the user that `$STAGING/archive/scripts`, the cron output in
+`$STAGING/archive/cron` and the transcripts in `$STAGING/archive/transcripts`
+go into Prism's workspace as they are, where the agent and its commands can
+read them. A token in a job script or a key pasted into a chat comes along.
+Delete the folders the user wants left out before the import.
+
 ### 4. Import
 
 Prism must be running (`curl -s http://localhost:3003/health`). Run a dry run
@@ -97,9 +104,11 @@ The import keeps everything that Prism already has:
   rerun with `--overwrite-docs`.
 - **The agent's name** is kept when the user has already set it in Prism. The
   dry run shows it. With the user's agreement, rerun with
-  `--overwrite-settings`.
-- **A task** with the same name as a job is skipped.
-- **A skill** that is already installed is skipped.
+  `--overwrite-settings`. A profile title that Prism's name rule refuses is
+  skipped: ask the user for a name.
+- **A task** with the same name as a job is skipped. A paused job becomes a
+  paused task.
+- **A skill** whose folder or name Prism already has is skipped.
 - **An existing `hermes/` folder** in the workspace means the archive is
   skipped.
 
@@ -149,13 +158,18 @@ jq -Rs '{content: ., reason: "Carried over from Hermes Agent"}' "$STAGING/$DOC.m
 
 Read the import report and tell the user:
 
+- **Refused writes.** `refused` lists each write that Prism answered with an
+  error, such as a task for a Slack channel that is not linked to Prism. The
+  import went on after it. Fix the cause, then rerun the import: what is
+  already in Prism is skipped.
 - **Skipped jobs.** A script-only job, a job that runs a script first and a
   job with a monitor have no direct Prism task. Their scripts are in
   `hermes/scripts/`. Offer to ask the Prism agent to recreate each one, for
   example as a task that runs when something new appears.
 - **Changed jobs.** The warnings name each job that stopped after a number of
-  runs, read another job's output or ran in a folder of its own. Offer to edit
-  the task.
+  runs, read another job's output, ran in a folder of its own or posted
+  somewhere the task does not. A job for a platform Prism does not have posts
+  to the web chat. Offer to edit the task.
 - **Skills.** A skill written for Hermes can name Hermes's tools. A task that
   used a bundled Hermes skill names a skill that Prism does not have. Offer to
   adapt each one.

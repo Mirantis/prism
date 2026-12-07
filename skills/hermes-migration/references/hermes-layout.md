@@ -62,7 +62,8 @@ home. They stay with the project.
 
 - **`schedule`.** `{ kind: "cron", expr }`, `{ kind: "interval", minutes }` or
   `{ kind: "once", run_at }`. `timezone` pins a job to a zone; without it the
-  job runs in the profile's `timezone`.
+  job runs in the profile's zone: `HERMES_TIMEZONE`, then `timezone` in
+  `config.yaml`, else the host's local time.
 - **What runs.** `prompt` and `skills`. A job with `no_agent: true` runs only
   its `script`. A job with `script` runs it first and gives its output to the
   agent. A job with `monitor_script` or `monitor_url` runs the agent only when
