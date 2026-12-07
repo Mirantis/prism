@@ -657,6 +657,18 @@ fn describe_shared_files(files: &[SlackFileMeta]) -> String {
 }
 
 /// A string field of a JSON object, when it is a non-empty string.
+/// The fields of the log line for an envelope Slack sent again, or `None` for
+/// a first delivery. Slack sends an event again when no socket acknowledged it,
+/// for example while the runtime restarts; the attempt explains a late reply.
+fn retry_log_fields(envelope: &SocketEnvelope) -> Option<Value> {
+    let attempt = envelope.retry_num.filter(|attempt| *attempt > 0)?;
+    Some(json!({
+        "retryAttempt": attempt,
+        "retryReason": envelope.retry_reason,
+        "eventId": str_field(&envelope.body, "event_id"),
+    }))
+}
+
 fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value
         .get(key)
@@ -2202,17 +2214,8 @@ impl SlackAdapterService {
         socket: Arc<SocketModeClient>,
         envelope: SocketEnvelope,
     ) {
-        // Slack sends an event again when no socket acknowledged it, for example
-        // while the runtime restarts. The attempt explains a late reply.
-        if let Some(attempt) = envelope.retry_num.filter(|attempt| *attempt > 0) {
-            log_info!(
-                json!({
-                    "retryAttempt": attempt,
-                    "retryReason": envelope.retry_reason,
-                    "eventId": str_field(&envelope.body, "event_id"),
-                }),
-                "Slack sent an event again"
-            );
+        if let Some(fields) = retry_log_fields(&envelope) {
+            log_info!(fields, "Slack sent an event again");
         }
         let envelope_id = envelope.envelope_id.clone();
         let ack = move || socket.ack(envelope_id.as_deref());

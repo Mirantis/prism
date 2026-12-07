@@ -23,6 +23,27 @@ fn reads_a_link_code_through_slack_formatting() {
     assert_eq!(adapter().parse_link_code("hello!"), None);
 }
 
+fn envelope_with_retry(retry_num: Option<i64>, retry_reason: Option<&str>) -> SocketEnvelope {
+    SocketEnvelope {
+        kind: "events_api".into(),
+        envelope_id: Some("env-1".into()),
+        body: json!({ "event_id": "Ev1", "event": { "type": "message" } }),
+        retry_num,
+        retry_reason: retry_reason.map(str::to_owned),
+        accepts_response_payload: None,
+    }
+}
+
+#[test]
+fn logs_an_event_that_slack_sends_again_and_not_a_first_delivery() {
+    assert_eq!(
+        retry_log_fields(&envelope_with_retry(Some(2), Some("timeout"))),
+        Some(json!({ "retryAttempt": 2, "retryReason": "timeout", "eventId": "Ev1" }))
+    );
+    assert_eq!(retry_log_fields(&envelope_with_retry(Some(0), None)), None);
+    assert_eq!(retry_log_fields(&envelope_with_retry(None, None)), None);
+}
+
 #[test]
 fn tags_the_sender_and_strips_marker_characters_from_the_name() {
     assert_eq!(
