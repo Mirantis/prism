@@ -9,7 +9,11 @@ Usage: python3 import.py --from <staging> [--dry-run] [--url <runtime url>]
 Every step leaves what Prism already has: a document the user has edited, a name other
 than the default, a skill or a task with the same name, and an existing hermes/ archive
 folder. --overwrite-docs and --overwrite-settings replace the first two, with the user's
-agreement. Running it twice changes nothing the second time.
+agreement. Running it twice changes nothing the second time. A write Prism refuses is
+listed in the report's `refused`, and the import goes on with the next one.
+
+skills/openclaw-migration/scripts/import.mjs is the same importer for OpenClaw: a fix to a
+route, a field or a delivery target here belongs there too.
 """
 
 import hashlib
@@ -20,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -35,6 +40,15 @@ DEFAULT_NAMES = {"Prism", "Prism Agent"}
 SEED_REASON = "Created with the agent."
 # The Prism delivery targets that name a chat platform (DELIVER_TARGETS).
 PRISM_PLATFORMS = {"slack", "teams"}
+# Hermes's own chat surfaces, which are Prism's web chat.
+CHAT_SURFACES = {"inbox", "bot-chat", "desktop", "webapp", "web"}
+# backend/src/lib/agent_name.rs: the longest name in UTF-16 units, and the punctuation allowed.
+AGENT_NAME_MAX = 64
+AGENT_NAME_PUNCTUATION = set("-'\u2019.&")
+
+
+class ApiError(Exception):
+    """Prism answered an error status."""
 
 
 def main():
@@ -50,15 +64,23 @@ def main():
     unknown = [s for s in steps if s not in STEPS]
     if unknown:
         fail(f"unknown step {', '.join(unknown)}; the steps are {', '.join(STEPS)}")
-    report = {"dryRun": dry_run, "done": [], "skipped": [], "warnings": []}
+    report = {"dryRun": dry_run, "done": [], "skipped": [], "refused": [], "warnings": []}
 
-    api("GET", "/health")
-    agent = api("GET", "/agents/details")["agent"]
+    try:
+        api("GET", "/health")
+        agent = api("GET", "/agents/details")["agent"]
+    except ApiError as err:
+        fail(str(err))
     target = resolve_file_target()
     actions = {"documents": documents, "name": name, "tasks": tasks, "skills": skills, "archive": archive}
-    for step in steps:
-        actions[step]()
+    try:
+        for step in steps:
+            actions[step]()
+    except ApiError as err:
+        report["error"] = str(err)
     print(json.dumps({"target": target.describe, **report}, indent=2, ensure_ascii=False))
+    if report.get("error"):
+        sys.exit(1)
 
 
 # ---------------------------------------------------------------------------
@@ -93,8 +115,16 @@ def documents():
 
 
 def name():
-    wanted = (plan["agent"].get("name") or "").strip()
-    if not wanted or wanted == agent["name"]:
+    title = (plan["agent"].get("name") or "").strip()
+    if not title:
+        return
+    wanted = agent_name(title)
+    if not wanted:
+        report["skipped"].append(
+            f"name: Prism refuses the name {title}; it takes up to {AGENT_NAME_MAX} letters, digits and spaces, "
+            "and - ' . &. Ask the user for a name, and set it on the Profile page")
+        return
+    if wanted == agent["name"]:
         return
     if agent["name"] not in DEFAULT_NAMES and not args.get("overwrite-settings"):
         report["skipped"].append(
@@ -105,10 +135,16 @@ def name():
 
 def tasks():
     existing = {t["name"] for t in api("GET", "/agents/cron-tasks")}
+    prism_zone = agent.get("timezone")
+    # The export records the zone Hermes used, its host's zone included.
     profile_zone = plan.get("timezone")
-    if profile_zone and profile_zone != agent.get("timezone") and plan["cronJobs"]:
+    if profile_zone and profile_zone != prism_zone and plan["cronJobs"]:
         report["warnings"].append(
-            f"the jobs ran in {profile_zone}; Prism runs them in the agent's timezone {agent.get('timezone')}")
+            f"the jobs ran in {profile_zone}; Prism runs them in the agent's timezone {prism_zone}")
+    elif not profile_zone and plan["cronJobs"]:
+        report["warnings"].append(
+            f"the jobs ran in the Hermes host's local time, which the export could not read; "
+            f"Prism runs them in the agent's timezone {prism_zone}")
     for job in plan["cronJobs"]:
         task = to_prism_task(job)
         if "skip" in task:
@@ -118,30 +154,51 @@ def tasks():
         if body["name"] in existing:
             report["skipped"].append(f"task \"{job['name']}\": a task with this name exists")
             continue
+        existing.add(body["name"])
         zone = job.get("timezone")
-        if zone and zone != profile_zone and zone != agent.get("timezone"):
+        if zone and zone != profile_zone and zone != prism_zone:
             report["warnings"].append(
-                f"task \"{job['name']}\" ran in {zone}; Prism runs it in the agent's timezone {agent.get('timezone')}")
+                f"task \"{job['name']}\" ran in {zone}; Prism runs it in the agent's timezone {prism_zone}")
         for note in task["notes"]:
             report["warnings"].append(f"task \"{job['name']}\": {note}")
+        target = body["deliverTo"] + (f" ({', '.join(body['channelIds'])})" if body.get("channelIds") else "")
+        paused = "" if task["enabled"] else ", paused"
+        write(f"task \"{body['name']}\": {body['schedule']} -> {target}{paused}",
+              lambda b=body, e=task["enabled"]: create_task(b, e))
 
-        def create(body=body, enabled=job["enabled"]):
-            created = api("POST", "/agents/cron-tasks", body)
-            if not enabled:
-                api("PATCH", f"/agents/cron-tasks/{created['id']}", {"isActive": False})
 
-        write(f"task \"{body['name']}\": {body['schedule']} -> {body['deliverTo']}", create)
+def create_task(body, enabled):
+    """Prism creates a task active. A paused job's task is paused at once, and removed
+    when the pause is refused, so no paused job runs in Prism. A process killed between
+    the two requests leaves the task active: the trade for using the public routes."""
+    created = api("POST", "/agents/cron-tasks", body)
+    if enabled:
+        return
+    try:
+        api("PATCH", f"/agents/cron-tasks/{created['id']}", {"isActive": False})
+    except ApiError:
+        api("DELETE", f"/agents/cron-tasks/{created['id']}")
+        raise
 
 
 def skills():
+    """Prism finds a skill by its frontmatter name, case ignored, so a skill whose name
+    Prism already has is skipped like one whose folder exists."""
     folder = staging / "skills"
     if not folder.is_dir():
         return
+    names = {s["name"].lower() for s in api("GET", "/agents/skills")}
+    skill_names = {s["dir"]: s.get("name") or s["dir"] for s in plan.get("skills") or []}
     for skill in sorted(os.listdir(folder)):
         dest = f"{target.skills_dir}/{skill}"
+        skill_name = skill_names.get(skill, skill)
         if target.exists(dest):
             report["skipped"].append(f"skill {skill}: already installed")
             continue
+        if skill_name.lower() in names:
+            report["skipped"].append(f"skill {skill}: Prism already has a skill named {skill_name}")
+            continue
+        names.add(skill_name.lower())
         write(f"skill {skill} -> {dest}", lambda s=skill, d=dest: target.copy(folder / s, d))
 
 
@@ -173,8 +230,9 @@ def to_prism_task(job):
 
     s = job["schedule"]
     notes = []
+    enabled = job["enabled"]
     if job.get("state") == "error":
-        job["enabled"] = False
+        enabled = False
         notes.append("it had stopped with an error in Hermes, so the task is paused")
     if s["kind"] == "cron" and s.get("expr"):
         schedule = s["expr"]
@@ -190,8 +248,9 @@ def to_prism_task(job):
     else:
         return {"skip": f"schedule kind {s['kind']} has no Prism equivalent; ask the agent to recreate it"}
 
-    if times and times > 1 and s["kind"] != "once":
-        notes.append(f"it stopped after {times} runs in Hermes; in Prism it runs until stopped")
+    if times and s["kind"] != "once":
+        runs = "1 run" if times == 1 else f"{times} runs"
+        notes.append(f"it stopped after {runs} in Hermes; in Prism it runs until stopped")
     if job.get("contextFrom"):
         notes.append("it read the output of another job in Hermes; Prism runs it on its own")
     if job.get("workdir"):
@@ -200,8 +259,11 @@ def to_prism_task(job):
     if job["skills"]:
         names = ", ".join(job["skills"])
         instruction = f"{instruction}\n\nUse the skill {names}." if instruction else f"Use the skill {names}."
-    return {"body": {"name": job["name"], "schedule": schedule, "instruction": instruction,
-                     "deliverTo": deliver_to(job)}, "notes": notes}
+    deliver, channels, delivery_notes = delivery(job)
+    body = {"name": job["name"], "schedule": schedule, "instruction": instruction, "deliverTo": deliver}
+    if channels:
+        body["channelIds"] = channels
+    return {"body": body, "enabled": enabled, "notes": notes + delivery_notes}
 
 
 def every_schedule(minutes):
@@ -221,25 +283,53 @@ def every_schedule(minutes):
     return None
 
 
-def deliver_to(job):
-    """Hermes's `deliver` is a comma-separated list. `local` keeps the output in Hermes's
-    files, which is Prism's `none`; the desktop inbox and Bot Chat are Prism's web chat."""
-    found = set()
+def delivery(job):
+    """The Prism target, its channel ids and the notes for one job. Hermes's `deliver` is a
+    comma-separated list of `platform[:chat_id[:thread_id]]`. `local` keeps the output in
+    Hermes's files, which is Prism's `none`; the desktop inbox and Bot Chat are Prism's web
+    chat. Only Hermes's own `all` becomes `all`: a platform Prism does not have goes to the
+    web chat, which only the user reads. A Prism task posts to one target, the first one."""
+    targets = []
+    channels = {}
+    unsupported = []
     for token in str(job["deliver"]).split(","):
-        platform = token.strip().split(":", 1)[0]
+        platform, _, rest = token.strip().partition(":")
+        platform = platform.lower()
+        chat_id = rest.split(":", 1)[0]
         if platform == "origin":
-            platform = job.get("originPlatform") or "local"
+            platform = (job.get("originPlatform") or "local").lower()
+            chat_id = str(job.get("originChatId") or "")
         if platform in ("local", "cli", ""):
-            found.add("none")
-        elif platform in ("inbox", "bot-chat", "desktop", "webapp", "web"):
-            found.add("chat")
-        elif platform in PRISM_PLATFORMS:
-            found.add(platform)
+            continue
+        if platform in CHAT_SURFACES:
+            kind = "chat"
+        elif platform == "all" or platform in PRISM_PLATFORMS:
+            kind = platform
         else:
-            found.add("all")
-    if len(found) > 1:
-        found.discard("none")
-    return found.pop() if len(found) == 1 else "all"
+            unsupported.append(platform)
+            continue
+        if kind not in targets:
+            targets.append(kind)
+        if chat_id and kind in PRISM_PLATFORMS:
+            channels.setdefault(kind, [])
+            if chat_id not in channels[kind]:
+                channels[kind].append(chat_id)
+    notes = [f"it was delivered to {p}, which Prism does not have" for p in unsupported]
+    if "all" in targets:
+        return "all", None, notes
+    if not targets:
+        if not unsupported:
+            return "none", None, notes
+        notes.append("the task posts to the web chat")
+        return "chat", None, notes
+    first = targets[0]
+    if len(targets) > 1:
+        label = lambda kind: "the web chat" if kind == "chat" else kind
+        notes.append(f"it was also delivered to {', '.join(map(label, targets[1:]))}; "
+                     f"the task posts to {label(first)} only")
+    if first in PRISM_PLATFORMS and first not in channels:
+        notes.append(f"it went to the {first} home channel in Hermes; the task posts to every linked {first} channel")
+    return first, channels.get(first), notes
 
 
 def may_replace(field):
@@ -338,9 +428,42 @@ def run(argv, check=True):
 # Helpers
 
 
+def agent_name(title):
+    """The title as Prism's name rule (backend/src/lib/agent_name.rs) normalises it, or None
+    when the rule refuses it."""
+    value = " ".join(unicodedata.normalize("NFC", title).split())
+    if not value or len(value.encode("utf-16-le")) // 2 > AGENT_NAME_MAX:
+        return None
+    marks = 0
+    after_letter = False
+    has_letter_or_digit = False
+    for ch in value:
+        category = unicodedata.category(ch)
+        if category == "Cf":
+            return None
+        if category.startswith("L"):
+            after_letter, marks, has_letter_or_digit = True, 0, True
+        elif category.startswith("M"):
+            marks += 1
+            if not after_letter or marks > 3:
+                return None
+        elif category == "Nd":
+            after_letter, marks, has_letter_or_digit = False, 0, True
+        elif ch == " " or ch in AGENT_NAME_PUNCTUATION:
+            after_letter, marks = False, 0
+        else:
+            return None
+    return value if has_letter_or_digit else None
+
+
 def write(description, action):
+    """Runs one write. A write Prism refuses is reported, and the import goes on."""
     if not dry_run:
-        action()
+        try:
+            action()
+        except ApiError as err:
+            report["refused"].append(f"{description}: {err}")
+            return
     report["done"].append(description)
 
 
@@ -352,7 +475,7 @@ def api(method, route, body=None):
         with urllib.request.urlopen(request) as response:
             text = response.read().decode()
     except urllib.error.HTTPError as err:
-        fail(f"{method} {route} answered {err.code}: {err.read().decode(errors='replace')}")
+        raise ApiError(f"{method} {route} answered {err.code}: {err.read().decode(errors='replace')}") from err
     except urllib.error.URLError as err:
         fail(f"{url} is not answering ({err.reason}); start Prism first")
     return json.loads(text) if text else None

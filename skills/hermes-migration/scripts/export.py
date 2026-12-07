@@ -12,9 +12,10 @@ Staging layout:
   archive/transcripts/  one Markdown file per session
   skills/<name>/        the user's own skills, without secrets
 
-Secrets stay behind: `.env`, `auth.json`, `config.yaml`, key files, credential folders,
-and symlinks that lead out of the folder being copied. Each one left out of a copied
-folder is listed in the warnings.
+Files and folders named like credentials stay behind (`.env`, `auth.json`, `config.yaml`,
+key files, credential folders), and so do symlinks that lead out of the folder being
+copied or to a left-out file. Each one left out is listed in the warnings. Scripts, cron
+output and transcripts are copied as they are.
 """
 
 import hashlib
@@ -35,6 +36,7 @@ SECRET_NAMES = [
     re.compile(r"^\.(ssh|aws|gnupg|kube|docker)$"),
     re.compile(r"^(credentials|secrets)$", re.I),
     re.compile(r"^(credentials|auth|token|tokens)\.json$", re.I),
+    re.compile(r"^config\.ya?ml$", re.I),
     re.compile(r"\.(pem|key|p12|pfx|keystore|jks)$", re.I),
     re.compile(r"^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$"),
 ]
@@ -154,7 +156,7 @@ def main():
         "skills": skills,
         "bundledSkillsLeftOut": bundled,
         "transcripts": transcripts,
-        "timezone": str(config.get("timezone") or "").strip() or None,
+        "timezone": profile_timezone(config),
         "memoryProvider": (memory_config.get("provider") or None),
         "channels": channels(home, config, transcripts.get("sources", [])),
         # Name and transport only: commands, URLs, headers and env can hold credentials.
@@ -211,6 +213,26 @@ def list_profiles(root):
     return found
 
 
+def profile_timezone(config):
+    """The zone Hermes runs the profile's jobs in (hermes_time.py): HERMES_TIMEZONE, then
+    `timezone` in config.yaml, else the host's zone."""
+    configured = os.environ.get("HERMES_TIMEZONE", "").strip() or str(config.get("timezone") or "").strip()
+    return configured or host_timezone()
+
+
+def host_timezone():
+    """The host's IANA zone: TZ, else the zone /etc/localtime links to."""
+    zone = os.environ.get("TZ", "").strip().lstrip(":")
+    if zone:
+        return zone
+    try:
+        target = os.readlink("/etc/localtime")
+    except OSError:
+        return None
+    _, found, zone = target.partition("zoneinfo/")
+    return zone if found and zone else None
+
+
 def profile_name(meta):
     bots = dict_of(dict_of(meta.get("ui_meta")).get("hermes-bots"))
     return (str(bots.get("title") or "").strip() or str(meta.get("display_name") or "").strip() or None)
@@ -223,14 +245,15 @@ def profile_name(meta):
 def export_documents(home, to):
     to.mkdir(parents=True)
     result = {}
-    soul = read_text(home / "SOUL.md")
+    soul = read_text(home / "SOUL.md") if safe_to_read(home, home / "SOUL.md") else None
     if soul is not None:
         stock = normalize(soul) in {normalize(s) for s in STOCK_SOULS}
         result["SOUL"] = {"chars": len(soul), "stock": stock}
         if not stock and soul.strip():
             (to / "SOUL.md").write_text(soul.strip() + "\n")
     for name in ("USER", "MEMORY"):
-        text = read_text(home / "memories" / f"{name}.md")
+        path = home / "memories" / f"{name}.md"
+        text = read_text(path) if safe_to_read(home, path) else None
         if text is None:
             result[name] = None
             continue
@@ -263,16 +286,44 @@ def normalize(text):
 
 def archive(home, to):
     to.mkdir(parents=True, exist_ok=True)
-    if (home / "SOUL.md").is_file():
+    if (home / "SOUL.md").is_file() and safe_to_read(home, home / "SOUL.md"):
         shutil.copy2(home / "SOUL.md", to / "SOUL.md")
     for folder in ("memories", "cron", "scripts"):
         if (home / folder).is_dir():
             copy_without_secrets(home / folder, to / folder)
 
 
+def is_secret_name(name):
+    return any(p.search(name) for p in SECRET_NAMES)
+
+
+def link_refusal(path, root):
+    """Why `path`, reached through a symlink, may not be copied out of `root`, or None. Its
+    final target must be inside `root` and must not be, or be inside, a left-out file."""
+    target = path.resolve()
+    if target != root and root not in target.parents:
+        return f"a symlink to {target}, outside the copied folder"
+    if any(is_secret_name(part) or part in SKIP_DIRS for part in target.relative_to(root).parts):
+        return f"a symlink to {target}, a file that may hold a secret"
+    return None
+
+
+def safe_to_read(home, path):
+    """A document reached through a symlink is read only when the copy would keep its
+    target, inside the Hermes home."""
+    root = home.resolve()
+    if path.resolve() == root / path.relative_to(home):
+        return True
+    refusal = link_refusal(path, root)
+    if refusal:
+        warnings.append(f"left out {path}: {refusal}")
+    return refusal is None
+
+
 def copy_without_secrets(src, dest):
-    """Copies a folder, leaving out SKIP_DIRS, the secret names above and symlinks that
-    point outside `src`. Every left-out secret becomes a warning."""
+    """Copies a folder, leaving out SKIP_DIRS, the secret names above and the symlinks
+    `link_refusal` refuses. Every left-out secret becomes a warning. An absolute symlink
+    is written relative, so the copy never points back into the Hermes home."""
     root = src.resolve()
 
     def ignore(directory, names):
@@ -281,17 +332,24 @@ def copy_without_secrets(src, dest):
             path = Path(directory) / name
             if name in SKIP_DIRS or name.endswith(".lock"):
                 left_out.add(name)
-            elif any(p.search(name) for p in SECRET_NAMES):
+            elif is_secret_name(name):
                 warnings.append(f"left out {path}: it may hold a secret")
                 left_out.add(name)
             elif path.is_symlink():
-                target = path.resolve()
-                if target != root and root not in target.parents:
-                    warnings.append(f"left out {path}: a symlink to {os.readlink(path)}, outside the copied folder")
+                refusal = link_refusal(path, root)
+                if refusal:
+                    warnings.append(f"left out {path}: {refusal}")
                     left_out.add(name)
         return left_out
 
     shutil.copytree(src, dest, symlinks=True, ignore=ignore)
+    for current, dirs, files in os.walk(dest):
+        for name in dirs + files:
+            link = Path(current) / name
+            if link.is_symlink() and os.path.isabs(os.readlink(link)):
+                source = root / link.relative_to(dest)
+                link.unlink()
+                link.symlink_to(os.path.relpath(source.resolve(), source.parent))
 
 
 # ---------------------------------------------------------------------------
@@ -545,7 +603,8 @@ def normalize_job(job):
     return {
         "id": job.get("id"),
         "name": job.get("name") or job.get("id"),
-        "enabled": job.get("enabled") is not False,
+        # cron/jobs.py, is_job_runnable: `enabled`, and no pause marker.
+        "enabled": job.get("enabled") is not False and job.get("state") != "paused" and not job.get("paused_at"),
         "state": job.get("state"),
         "schedule": {
             "kind": s.get("kind"),
@@ -564,6 +623,7 @@ def normalize_job(job):
         "workdir": job.get("workdir") or None,
         "deliver": job.get("deliver") or "local",
         "originPlatform": origin.get("platform"),
+        "originChatId": origin.get("chat_id"),
         "repeat": {"times": repeat.get("times"), "completed": repeat.get("completed") or 0},
         "lastRunAt": job.get("last_run_at"),
     }
