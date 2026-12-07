@@ -2202,6 +2202,18 @@ impl SlackAdapterService {
         socket: Arc<SocketModeClient>,
         envelope: SocketEnvelope,
     ) {
+        // Slack sends an event again when no socket acknowledged it, for example
+        // while the runtime restarts. The attempt explains a late reply.
+        if let Some(attempt) = envelope.retry_num.filter(|attempt| *attempt > 0) {
+            log_info!(
+                json!({
+                    "retryAttempt": attempt,
+                    "retryReason": envelope.retry_reason,
+                    "eventId": str_field(&envelope.body, "event_id"),
+                }),
+                "Slack sent an event again"
+            );
+        }
         let envelope_id = envelope.envelope_id.clone();
         let ack = move || socket.ack(envelope_id.as_deref());
         self.process_body(context, &envelope.body, &ack, None).await;
