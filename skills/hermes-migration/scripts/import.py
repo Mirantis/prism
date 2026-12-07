@@ -9,8 +9,9 @@ Usage: python3 import.py --from <staging> [--dry-run] [--url <runtime url>]
 Every step leaves what Prism already has: a document the user has edited, a name other
 than the default, a skill or a task with the same name, and an existing hermes/ archive
 folder. --overwrite-docs and --overwrite-settings replace the first two, with the user's
-agreement. Running it twice changes nothing the second time. A write Prism refuses is
-listed in the report's `refused`, and the import goes on with the next one.
+agreement. Running it twice changes nothing the second time. A write Prism refuses, and
+a copy that fails, is listed in the report's `refused`, and the import goes on with the
+next one.
 
 skills/openclaw-migration/scripts/import.mjs is the same importer for OpenClaw: a fix to a
 route, a field or a delivery target here belongs there too.
@@ -49,6 +50,10 @@ AGENT_NAME_PUNCTUATION = set("-'\u2019.&")
 
 class ApiError(Exception):
     """Prism answered an error status."""
+
+
+class CopyError(Exception):
+    """A folder could not be copied into Prism's skills or workspace."""
 
 
 def main():
@@ -235,7 +240,9 @@ def to_prism_task(job):
         enabled = False
         notes.append("it had stopped with an error in Hermes, so the task is paused")
     if s["kind"] == "cron" and s.get("expr"):
-        schedule = s["expr"]
+        schedule, skip = cron_expression(s["expr"])
+        if skip:
+            return {"skip": f"{skip}; ask the agent to recreate it"}
     elif s["kind"] == "interval" and s.get("minutes"):
         schedule = every_schedule(int(s["minutes"]))
         if not schedule:
@@ -264,6 +271,25 @@ def to_prism_task(job):
     if channels:
         body["channelIds"] = channels
     return {"body": body, "enabled": enabled, "notes": notes + delivery_notes}
+
+
+def cron_expression(expr):
+    """Hermes's expression in Prism's dialect, or the reason it has none. Hermes reads a
+    cron expression with croniter's defaults (cron/jobs.py): a sixth field is seconds at
+    the end, a seventh is the year, and a day-of-month and a day-of-week that are both
+    restricted match on either day. Prism reads it as node-cron does
+    (backend/src/services/cron_schedule.rs): seconds come first, and both day fields
+    must match."""
+    fields = str(expr).split()
+    if len(fields) == 7:
+        return None, f"its schedule {expr} names a year, which Prism's schedules do not have"
+    if len(fields) == 6:
+        fields = fields[5:] + fields[:5]
+    day_of_month, day_of_week = fields[-3], fields[-1]
+    if day_of_month not in ("*", "?") and day_of_week not in ("*", "?"):
+        return None, (f"its schedule {expr} runs on a day of the month or a day of the week, "
+                      "and Prism runs a task only on a day that is both")
+    return " ".join(fields), None
 
 
 def every_schedule(minutes):
@@ -386,12 +412,16 @@ def resolve_file_target():
         t.workspace = args.get("workspace") or "/prism/workspace"
         t.skills_dir = args.get("skills-dir") or "/prism/skills"
         t.describe = {"container": container, "workspace": t.workspace, "skillsDir": t.skills_dir}
-        t.exists = lambda p: run(["docker", "exec", container, "test", "-e", p], check=False)
+        t.exists = lambda p: run(["docker", "exec", container, "test", "-e", p])
 
         # -a keeps the file owner, which is the runtime's uid inside the container.
         def copy(src, dest):
-            run(["docker", "exec", container, "mkdir", "-p", os.path.dirname(dest)])
-            run(["docker", "cp", "-a", str(src), f"{container}:{dest}"])
+            for argv in (["docker", "exec", container, "mkdir", "-p", os.path.dirname(dest)],
+                         ["docker", "cp", "-a", str(src), f"{container}:{dest}"]):
+                result = subprocess.run(argv, capture_output=True, text=True)
+                if result.returncode != 0:
+                    subprocess.run(["docker", "exec", container, "rm", "-rf", dest], capture_output=True)
+                    raise CopyError(f"{' '.join(argv)} failed: {result.stderr.strip()}")
 
         t.copy = copy
         return t
@@ -405,8 +435,16 @@ def resolve_file_target():
         fail(f"workspace {t.workspace} does not exist; pass --workspace")
     t.describe = {"workspace": t.workspace, "skillsDir": t.skills_dir}
     t.exists = os.path.exists
-    t.copy = lambda src, dest: shutil.copytree(src, dest, symlinks=True)
+    t.copy = copy_tree
     return t
+
+
+def copy_tree(src, dest):
+    try:
+        shutil.copytree(src, dest, symlinks=True)
+    except OSError as err:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise CopyError(f"copying {src} to {dest} failed: {err}") from err
 
 
 def container_running(name):
@@ -417,11 +455,8 @@ def container_running(name):
     return result.returncode == 0 and result.stdout.strip() == "true"
 
 
-def run(argv, check=True):
-    result = subprocess.run(argv, capture_output=True, text=True)
-    if check and result.returncode != 0:
-        fail(f"{' '.join(argv)} failed: {result.stderr.strip()}")
-    return result.returncode == 0
+def run(argv):
+    return subprocess.run(argv, capture_output=True, text=True).returncode == 0
 
 
 # ---------------------------------------------------------------------------
@@ -457,11 +492,12 @@ def agent_name(title):
 
 
 def write(description, action):
-    """Runs one write. A write Prism refuses is reported, and the import goes on."""
+    """Runs one write. A write Prism refuses, or a copy that fails, is reported, and the
+    import goes on. A failed copy leaves no folder behind, so a rerun copies it again."""
     if not dry_run:
         try:
             action()
-        except ApiError as err:
+        except (ApiError, CopyError) as err:
             report["refused"].append(f"{description}: {err}")
             return
     report["done"].append(description)

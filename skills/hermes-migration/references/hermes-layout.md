@@ -53,7 +53,9 @@ home. They stay with the project.
 - **Hub skills.** `skills/.hub/lock.json` lists them under `installed`, each
   with `source`, `identifier` and `install_path`.
 - **Agent-created skills** have no record in either file.
-- **External folders.** `skills.external_dirs` in `config.yaml`.
+- **External folders.** `skills.external_dirs` in `config.yaml`: one path or a
+  list. A relative path is taken from the profile's home
+  (`agent/skill_utils.py`).
 - `.archive/`, `.hub/` and `.curator_backups/` hold no active skill.
 
 ## Scheduled jobs
@@ -63,7 +65,10 @@ home. They stay with the project.
 - **`schedule`.** `{ kind: "cron", expr }`, `{ kind: "interval", minutes }` or
   `{ kind: "once", run_at }`. `timezone` pins a job to a zone; without it the
   job runs in the profile's zone: `HERMES_TIMEZONE`, then `timezone` in
-  `config.yaml`, else the host's local time.
+  `config.yaml`, else the host's local time. Hermes reads `expr` with
+  croniter's defaults: a sixth field is seconds at the end, a seventh is the
+  year, and a job whose day-of-month and day-of-week are both restricted runs
+  on either day. Prism puts seconds first and needs both days to match.
 - **What runs.** `prompt` and `skills`. A job with `no_agent: true` runs only
   its `script`. A job with `script` runs it first and gives its output to the
   agent. A job with `monitor_script` or `monitor_url` runs the agent only when
