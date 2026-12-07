@@ -56,18 +56,25 @@ fn server_tool_name(name: &str, tool: &Tool) -> String {
 
 /// The MCP tool the agent calls `name` in its tool list.
 pub async fn resolve(name: &str) -> Option<McpToolRef> {
-    resolve_tool(name).await.map(|(found, _)| found)
+    resolve_tool(name).await.map(|(found, _, _)| found)
 }
 
-/// [`resolve`], with the tool it found, from one listing of the tools.
-pub async fn resolve_tool(name: &str) -> Option<(McpToolRef, Tool)> {
+/// Whether `name` names the platform tool at `key`: by the key itself or by the
+/// name a turn shows the model for it.
+fn names_platform_tool(key: &str, name: &str) -> bool {
+    key == name || to_model_tool_name(key) == name
+}
+
+/// [`resolve`], with the name a turn shows the model for the tool (the name its
+/// extension hooks know it by) and the tool, from one listing of the tools.
+pub async fn resolve_tool(name: &str) -> Option<(McpToolRef, String, Tool)> {
     for (key, tool) in platform_tools().await {
-        if key == name || to_model_tool_name(&key) == name {
+        if names_platform_tool(&key, name) {
             let found = McpToolRef {
                 server: PLATFORM_SERVER.to_string(),
                 tool: server_tool_name(&key, &tool),
             };
-            return Some((found, tool));
+            return Some((found, to_model_tool_name(&key), tool));
         }
     }
     let plugin_tools = PLUGIN_MCP_SERVICE.get_tools().await;
@@ -84,7 +91,8 @@ pub async fn resolve_tool(name: &str) -> Option<(McpToolRef, Tool)> {
                 server: format!("{}/{}", configured.plugin_id, configured.server.name()),
                 tool: tool_name,
             };
-            (found, tool.clone())
+            // A plugin tool's key is already the name the model is shown.
+            (found, key.clone(), tool.clone())
         })
 }
 
@@ -246,6 +254,19 @@ pub async fn run(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A platform key too long for a model is shortened in a turn. A script can name
+    /// the tool by either form, and both lead to the one name its hooks know.
+    #[test]
+    fn a_platform_tool_is_named_by_its_key_or_its_model_name() {
+        let key =
+            "0f8fad5b-d9cb-469f-a165-70867728950e__connector__list_open_issues_for_repository";
+        let model_name = to_model_tool_name(key);
+        assert_ne!(model_name, key);
+        assert!(names_platform_tool(key, key));
+        assert!(names_platform_tool(key, &model_name));
+        assert!(!names_platform_tool(key, "list_open_issues_for_repository"));
+    }
 
     #[test]
     fn reads_structured_content_before_text() {
