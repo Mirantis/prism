@@ -69,6 +69,15 @@ Start the agent and boot into terminal ui:
 docker run -it -p 3003:3003 -v prism-data:/home/node -e AWS_BEARER_TOKEN_BEDROCK ghcr.io/mirantis/prism:latest /bin/sh -c './start.sh > /dev/null 2>&1 & exec prism'
 ```
 
+### Using Kubernetes
+
+Install the Helm chart, with your model credential in a Secret; see
+[Run on Kubernetes](docs/kubernetes.md):
+
+```bash
+helm install prism oci://ghcr.io/mirantis/charts/prism --namespace prism --set existingSecret=prism-env
+```
+
 ### Using Mirantis Agent Platform
 
 Create the agent from the platform's Prism template. The platform supplies

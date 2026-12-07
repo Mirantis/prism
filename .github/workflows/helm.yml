@@ -1,0 +1,49 @@
+name: Helm
+
+# Lints the chart and installs it on a kind cluster, where the agent must come up
+# ready on its health check and answer through the chart's Service.
+
+on:
+  pull_request:
+    paths:
+      - charts/**
+      - .github/workflows/helm.yml
+  push:
+    branches: [main]
+    paths:
+      - charts/**
+      - .github/workflows/helm.yml
+
+permissions:
+  contents: read
+
+jobs:
+  chart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Lint
+        run: helm lint --strict charts/prism
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+
+      - name: Install
+        run: helm install prism charts/prism --namespace prism --create-namespace --wait --timeout 20m
+
+      - name: Reach the Web UI through the Service
+        run: |
+          set -euo pipefail
+          kubectl --namespace prism port-forward svc/prism 3003:3003 &
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:3003/health && exit 0
+            sleep 1
+          done
+          exit 1
+
+      - name: Show the agent's state
+        if: failure()
+        run: |
+          kubectl --namespace prism describe pod prism-0 || true
+          kubectl --namespace prism logs prism-0 --tail=200 || true

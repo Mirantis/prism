@@ -1,0 +1,18 @@
+image:
+  repository: ghcr.io/mirantis/prism
+  # Defaults to the chart's appVersion, the release the chart was published with.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Name of a Secret in the release namespace. Each of its keys becomes an
+# environment variable of the agent, such as AWS_BEARER_TOKEN_BEDROCK or
+# SLACK_BOT_TOKEN. See docs/configuration.md for the variables.
+existingSecret: ""
+
+# The volume at /home/node: the agent's database, workspace, skills and the
+# tools it installs.
+persistence:
+  size: 20Gi
+  storageClass: ""
+
+resources: {}
