@@ -448,6 +448,23 @@ Never list a function's call sites or its callers in the comment or the doc for
 that function. The list is one search away, and it is wrong the first time
 somebody adds a caller.
 
+## Website
+
+The project website lives in `site/` and is published to GitHub Pages by
+`.github/workflows/pages.yml`. Its animated windows are HTML replicas of the web
+UI (`site/assets/webui.js`, `webui.css`) and the terminal UI (`tui.js`,
+`tui.css`), playing the scenes in `scenes.js`. The pages a visitor opens from the
+web UI replica's sidebar (`site/assets/app/`) are captures of the real web UI
+with invented data: `npm run site:pages` captures them again from this checkout's
+release runtime and built web UI.
+
+**The replicas stay in sync with the real clients.** A change in `web/` or
+`cli/` that alters what a replica shows updates the replica in the same PR. That
+covers layout, colours, type, spacing, icons, navigation items, labels and the
+look of messages, tool calls, the composer and the status bar. Take the values
+from the running client, not from memory, and compare a screenshot of the
+replica with one of the real screen before you ask for review.
+
 ## Code conventions
 
 - **One component per file.** Each React (`web/`) component and each

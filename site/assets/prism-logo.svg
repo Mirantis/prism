@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 19 17" fill="none">
+  <defs>
+    <linearGradient id="prism-rainbow" x1="18" y1="2" x2="1.5" y2="17.5" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#E04150" />
+      <stop offset="0.225962" stop-color="#FFA545" />
+      <stop offset="0.456731" stop-color="#E98F46" />
+      <stop offset="0.658969" stop-color="#E03256" />
+      <stop offset="0.816946" stop-color="#B62C7F" />
+      <stop offset="1" stop-color="#5C6CC3" />
+    </linearGradient>
+  </defs>
+  <path d="M16.6807 12.8477L14.3613 17.001H10.1729L12.4863 12.8477L10.1729 8.70117H14.3613L16.6807 12.8477ZM19 17.001H15.2549L17.124 13.6484L19 17.001ZM3.74512 17H0L1.86914 13.6484L3.74512 17ZM6.73438 13.248H11.373L9.27246 17H4.63965L2.31934 12.8477L4.41504 9.10156L6.73438 13.248ZM13.9111 7.89941H9.27832L6.95898 12.0459L4.86426 8.2998L7.17773 4.14746H11.8164L13.9111 7.89941ZM11.373 3.3457H7.62695L9.49707 0L11.373 3.3457Z" fill="url(#prism-rainbow)" />
+</svg>

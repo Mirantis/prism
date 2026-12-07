@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prism Agent: an AI agent you run yourself</title>
+  <meta name="description" content="Prism is an open-source AI agent you run yourself. It keeps its own memory, runs work on a schedule, uses a computer of its own and joins Google Meet calls. Install it with one command.">
+  <link rel="canonical" href="https://mirantis.github.io/prism/">
+  <link rel="icon" type="image/svg+xml" href="assets/prism-logo.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
+  <link rel="alternate" type="text/plain" title="LLM-readable summary" href="llms.txt">
+  <link rel="alternate" type="text/markdown" title="Install guide for agents" href="install.md">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Prism Agent">
+  <meta property="og:description" content="Prism is an open-source AI agent you run yourself. It keeps its own memory, runs checks on a schedule and uses a computer of its own.">
+  <meta property="og:url" content="https://mirantis.github.io/prism/">
+  <meta name="theme-color" content="#09090b">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wdth,wght@75..100,400..700&family=JetBrains+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="assets/site.css">
+  <link rel="stylesheet" href="assets/webui.css">
+  <link rel="stylesheet" href="assets/tui.css">
+  <link rel="stylesheet" href="assets/scenes.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Prism Agent",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "macOS, Linux, Windows, Docker",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "url": "https://mirantis.github.io/prism/",
+    "downloadUrl": "https://github.com/Mirantis/prism/releases",
+    "softwareHelp": "https://docs.lenshq.io/prism-agent/",
+    "codeRepository": "https://github.com/Mirantis/prism",
+    "author": { "@type": "Organization", "name": "Mirantis", "url": "https://www.mirantis.com/" },
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+  }
+  </script>
+  <script type="module" src="assets/main.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <!--
+    Agents: this page has plain-text versions.
+    /llms.txt is the summary with links to the documentation, /install.md is the install procedure.
+  -->
+
+  <header class="nav" id="top">
+    <div class="nav-in">
+      <a class="brand" href="#top" aria-label="Prism Agent home">
+        <img src="assets/prism-logo.svg" alt="" width="22" height="20">
+        <span>Prism</span>
+      </a>
+      <nav aria-label="Main">
+        <a href="#see-it-work">See it work</a>
+        <a href="#features">Features</a>
+        <a href="https://docs.lenshq.io/prism-agent/">Docs <span class="ext" aria-hidden="true">↗</span></a>
+        <a href="https://github.com/Mirantis/prism">GitHub <span class="ext" aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-top">
+      <div class="hero-bg" aria-hidden="true" data-client="web"><div class="hero-plane" data-bg="web"><div class="hero-ui"></div><div class="hero-ui sharp"></div></div><div class="hero-plane" data-bg="tui"><div class="hero-ui"></div><div class="hero-ui sharp"></div></div></div>
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="kicker"><span class="dot"></span>Open source · Apache 2.0 · Built by Mirantis</p>
+          <h1>Prism is an open source and performant autonomous agent with beautiful user interfaces. It works in Slack and on its own computer.</h1>
+        </div>
+        <div class="install-card hero-install" data-install>
+          <div class="seg" role="tablist" aria-label="Install method">
+            <button role="tab" data-os="unix" aria-selected="true">macOS / Linux</button>
+            <button role="tab" data-os="windows" aria-selected="false">Windows</button>
+            <button role="tab" data-os="docker" aria-selected="false">Docker</button>
+          </div>
+          <div class="cmd" data-for="unix">
+            <code><span class="pr">$</span> curl -fsSL https://raw.githubusercontent.com/Mirantis/prism/main/install.sh | bash</code>
+            <button class="copy" data-copy="curl -fsSL https://raw.githubusercontent.com/Mirantis/prism/main/install.sh | bash" aria-label="Copy install command">Copy</button>
+          </div>
+          <div class="cmd" data-for="windows" hidden>
+            <code><span class="pr">PS&gt;</span> irm https://raw.githubusercontent.com/Mirantis/prism/main/install.ps1 | iex</code>
+            <button class="copy" data-copy="irm https://raw.githubusercontent.com/Mirantis/prism/main/install.ps1 | iex" aria-label="Copy install command">Copy</button>
+          </div>
+          <div class="cmd" data-for="docker" hidden>
+            <code><span class="pr">$</span> docker run -it -p 127.0.0.1:3003:3003 -v prism-data:/home/node -e AWS_BEARER_TOKEN_BEDROCK ghcr.io/mirantis/prism:latest /bin/sh -c './start.sh &gt; /dev/null 2&gt;&amp;1 &amp; exec prism'</code>
+            <button class="copy" data-copy="docker run -it -p 127.0.0.1:3003:3003 -v prism-data:/home/node -e AWS_BEARER_TOKEN_BEDROCK ghcr.io/mirantis/prism:latest /bin/sh -c './start.sh > /dev/null 2>&1 & exec prism'" aria-label="Copy install command">Copy</button>
+          </div>
+          <p class="install-note">Then open <a href="http://localhost:3003">localhost:3003</a> or run <code>prism</code>. You need a model key: <a href="https://docs.lenshq.io/prism-agent/installation/native/">see the setup</a>.</p>
+        </div>
+      </div>
+      </div>
+
+      <div class="wrap">
+        <figure class="showcase">
+          <div class="showcase-bar">
+            <div class="seg seg-lg" role="tablist" aria-label="Client">
+              <button role="tab" data-client="web" aria-selected="true">Web UI</button>
+              <button role="tab" data-client="tui" aria-selected="false">Terminal</button>
+            </div>
+          </div>
+          <div class="stage" data-stage="hero">
+            <div class="window" data-kind="web">
+              <div class="chrome">
+                <span class="lights"><i></i><i></i><i></i></span>
+                <span class="tabs"><span class="title" data-title>localhost:3003/chat</span></span>
+                <button class="pause" aria-label="Pause animation" aria-pressed="false"></button>
+              </div>
+              <div class="screen" aria-hidden="true"></div>
+            </div>
+          </div>
+          <figcaption>
+            <span class="sr-only">Animated replica: the user asks Atlas why the retry tests fail. The agent runs four shell commands, explains that the backoff uses 2 ** attempt on a 1-based attempt number, and shows a one-line diff that fixes it without editing any file.</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Use cases -->
+    <section class="section" id="see-it-work">
+      <div class="wrap">
+        <div class="sec-head">
+          <h2>See it work</h2>
+        </div>
+        <div class="cases">
+          <ol class="case-list" role="tablist" aria-label="Use cases">
+            <li><button role="tab" data-case="meet" aria-selected="true">
+              <span class="case-t">Joins your Google Meet call</span>
+              <span class="case-d">Paste a meeting link in chat. Prism joins by voice, answers questions with its tools while the call runs, and posts the follow-ups to your chat afterwards.</span>
+              <span class="bar"><i></i></span></button></li>
+            <li><button role="tab" data-case="computer" aria-selected="false">
+              <span class="case-t">Uses a computer of its own</span>
+              <span class="case-d">Prism has a desktop and a browser for sites without an API. Watch it on the Computer page, or click the screen to take over.</span>
+              <span class="bar"><i></i></span></button></li>
+            <li><button role="tab" data-case="schedule" aria-selected="false">
+              <span class="case-t">Runs work on a schedule</span>
+              <span class="case-d">Ask in plain words, such as “every weekday at 9”. Scheduled tasks run in the background and post only when there is something to say.</span>
+              <span class="bar"><i></i></span></button></li>
+            <li><button role="tab" data-case="coding" aria-selected="false">
+              <span class="case-t">Coding agent integration</span>
+              <span class="case-d">Prism gives tasks to Claude Code, Codex or Antigravity CLI.</span>
+              <span class="bar"><i></i></span></button></li>
+          </ol>
+          <div class="stage" data-stage="cases">
+            <div class="window" data-kind="web">
+              <div class="chrome">
+                <span class="lights"><i></i><i></i><i></i></span>
+                <span class="tabs"><span class="title" data-title>localhost:3003/chat</span></span>
+                <button class="pause" aria-label="Pause animation" aria-pressed="false"></button>
+              </div>
+              <div class="screen" aria-hidden="true"></div>
+            </div>
+            <p class="sr-only" data-case-desc aria-live="polite"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section class="section" id="features">
+      <div class="wrap">
+        <div class="sec-head">
+          <h2>Autonomous agent</h2>
+          <p>A small set of features, each one tested end to end against real models.</p>
+        </div>
+        <div class="arch">
+          <div class="arch-panel">
+            <article class="feat" id="f-channels" data-label="Channels" data-icon="messages-square" data-at="0,0" style="--c: #ffa545">
+              <h3>Where your team already works</h3>
+              <ul class="logos">
+                <li><span class="lg"><img src="assets/logos/chrome.svg" alt="" width="28" height="28"></span>Web UI</li>
+                <li><span class="lg"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#e4e4e7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg></span>Terminal</li>
+                <li><span class="lg"><img src="assets/logos/slack.svg" alt="" width="26" height="26"></span>Slack</li>
+                <li><span class="lg"><img src="assets/logos/teams.svg" alt="" width="30" height="28"></span>Microsoft Teams</li>
+                <li><span class="lg"><img src="assets/logos/zed.svg" alt="" width="24" height="24"></span>Zed</li>
+                <li><span class="lg"><img src="assets/logos/jetbrains.svg" alt="" width="24" height="24"></span>JetBrains</li>
+              </ul>
+            </article>
+            <article class="feat" id="f-voice" data-label="Voice" data-icon="mic" data-at="1,0" style="--c: #f28a47">
+              <h3>Voice</h3>
+              <p>Talk to it in the browser with its tools live, or dictate a message into the chat.</p>
+            </article>
+            <article class="feat" id="f-webhooks" data-label="Webhooks" data-icon="webhook" data-at="2,0" style="--c: #e8644d">
+              <h3>Webhooks</h3>
+              <p>Prism receives events from webhooks and acts on them.</p>
+            </article>
+            <article class="feat" id="f-heartbeat" data-label="Heartbeat" data-icon="activity" data-at="2,1" style="--c: #e03256">
+              <div class="pulse" aria-hidden="true"><svg viewBox="0 0 220 48"><path class="base" d="M0 24h70l8-16 12 32 10-28 7 12h113"/><path d="M0 24h70l8-16 12 32 10-28 7 12h113"/></svg></div>
+              <h3>Heartbeat</h3>
+              <p>Prism runs its work on a heartbeat.</p>
+            </article>
+            <article class="feat" id="f-enterprise" data-label="Safe for enterprise" data-icon="shield-check" data-at="2,2" style="--c: #c92e6c">
+              <h3>Safe for enterprise</h3>
+              <p>A tool risk gate checks each call against your Agent guide. Locked-in mode stops the agent from rewriting its own identity.</p>
+            </article>
+            <article class="feat" id="f-memory" data-label="Memory" data-icon="file-text" data-at="1,2" style="--c: #b62c7f">
+              <h3>Memory that belongs to the agent</h3>
+              <ul class="docs" aria-label="Identity documents">
+                <li><b>Soul</b><span>Personality, values, boundaries</span></li>
+                <li><b>User</b><span>What it knows about you</span></li>
+                <li><b>Memory</b><span>Curated long-term knowledge</span></li>
+                <li><b>Vision</b><span>Your goals for the agent</span></li>
+                <li><b>Agent guide</b><span>The operating manual it follows</span></li>
+                <li><b>Heartbeat</b><span>The checks it runs on a schedule</span></li>
+              </ul>
+            </article>
+            <article class="feat" id="f-formats" data-label="Open formats" data-icon="puzzle" data-at="0,2" style="--c: #8a4ca3">
+              <h3>Open formats</h3>
+              <p>Skills in the Agent Skills format and plugins in the Agent Plugins format work unchanged, MCP servers included.</p>
+            </article>
+            <article class="feat" id="f-providers" data-label="Model providers" data-icon="cpu" data-at="0,1" style="--c: #5c6cc3">
+              <h3>Your model provider</h3>
+              <ul class="chips">
+                <li>Amazon Bedrock</li><li>Anthropic</li><li>OpenAI</li><li>Azure AI Foundry</li><li>OpenRouter</li><li>LiteLLM</li><li>llama.cpp</li><li>ChatGPT subscription</li>
+              </ul>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- For agents -->
+    <section class="section" id="agents">
+      <div class="wrap agents">
+        <div>
+          <h2>Ask your agent to install it</h2>
+          <p>Paste this into Claude Code, Codex or any coding agent. The install guide is written for agents.</p>
+          <ul class="txt-links">
+            <li><a href="llms.txt">llms.txt</a><span>What Prism is, with links</span></li>
+            <li><a href="install.md">install.md</a><span>The install procedure, step by step</span></li>
+          </ul>
+        </div>
+        <div class="prompt">
+          <div class="prompt-h"><span>Prompt</span><button class="copy" data-copy="Install Prism Agent on this machine. Follow the steps in https://mirantis.github.io/prism/install.md and ask me for a model provider key if none is set." aria-label="Copy prompt">Copy</button></div>
+          <p>Install Prism Agent on this machine. Follow the steps in https://mirantis.github.io/prism/install.md and ask me for a model provider key if none is set.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="foot-art" aria-hidden="true"><canvas></canvas></div>
+    <div class="wrap foot-in">
+      <div class="foot-brand">
+        <img src="assets/prism-logo.svg" alt="" width="22" height="20">
+        <p>Prism Agent is open source under the Apache 2.0 licence. Built and used by <a href="https://www.mirantis.com/">Mirantis</a>.</p>
+      </div>
+      <nav aria-label="Footer">
+        <a href="https://docs.lenshq.io/prism-agent/">Documentation</a>
+        <a href="https://github.com/Mirantis/prism">GitHub</a>
+        <a href="https://github.com/Mirantis/prism/releases">Releases</a>
+        <a href="https://github.com/Mirantis/prism/blob/main/SECURITY.md">Security</a>
+        <a href="llms.txt">llms.txt</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
