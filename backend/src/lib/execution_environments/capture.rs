@@ -187,15 +187,22 @@ async fn collect_on(
     }
 }
 
-/// SIGTERM, then escalate to SIGKILL if the process hasn't exited shortly
+/// SIGTERM, then SIGKILL to the group if the output has not closed shortly
 /// after. Shared by the timeout and the cancel paths.
+///
+/// The test is `closed`, not the leader's exit code: a shell that has already
+/// exited can leave a child that ignores SIGTERM holding its pipes, and the
+/// caller waits on `closed`, so only a SIGKILL to the group ends that wait.
 fn terminate(proc: &Arc<dyn ExecProcess>) {
     proc.kill(Signal::SIGTERM);
     let proc = proc.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(KILL_GRACE_MS)).await;
-        if proc.exit_code().is_none() {
-            proc.kill(Signal::SIGKILL);
+        let grace = tokio::time::sleep(Duration::from_millis(KILL_GRACE_MS));
+        tokio::select! {
+            _ = proc.closed() => {}
+            _ = grace => {
+                proc.kill(Signal::SIGKILL);
+            }
         }
     });
 }
@@ -441,6 +448,24 @@ mod tests {
             .unwrap();
         processes.resume();
         assert!(result.aborted);
+    }
+
+    #[tokio::test]
+    async fn kills_a_child_that_ignores_sigterm_after_the_shell_has_exited() {
+        // The shell exits at once; its child ignores SIGTERM and keeps stdout
+        // open. Only a SIGKILL to the group after the grace closes the pipe.
+        let processes = AgentProcesses::new();
+        let proc = start(&processes, "(trap '' TERM; sleep 60) & echo started");
+        let started = Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            collect_on(&processes, proc, options(300, None)),
+        )
+        .await
+        .expect("the capture returns after the grace, not when the child exits");
+        assert!(result.timed_out);
+        assert_eq!(result.stdout.trim(), "started");
+        assert!(started.elapsed() < Duration::from_millis(300 + KILL_GRACE_MS + 5_000));
     }
 
     #[tokio::test]
