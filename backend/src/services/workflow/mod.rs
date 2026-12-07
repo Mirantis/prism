@@ -257,6 +257,14 @@ pub struct RunProgress {
     pub steps_run: u32,
     /// Whether the current code step did something a second run of it would repeat.
     pub acted: bool,
+    /// Whether a step that already finished did something a second run would repeat,
+    /// so a failed run gives up its items rather than run them again.
+    #[serde(default)]
+    pub run_acted: bool,
+    /// The ids of the items an event task's run is for. A resumed run marks only these
+    /// handled: items a check recorded since stay pending for the next run.
+    #[serde(default)]
+    pub item_ids: Vec<String>,
 }
 
 /// The step after `step`, given the `next` its code returned: one of its `next`

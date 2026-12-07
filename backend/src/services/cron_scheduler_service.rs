@@ -1908,6 +1908,7 @@ impl CronSchedulerService {
         let resumed = workflow
             .as_ref()
             .and_then(|_| self.resumed_runs.lock().remove(&task.id));
+        let items = items.map(|items| workflow_run::items_of_run(items, resumed.as_ref()));
         // A run that stops the process leaves its row, so the bound counts the boots that run it again.
         let payload = resumed
             .as_ref()
@@ -1938,6 +1939,7 @@ impl CronSchedulerService {
         );
 
         let mut sent_calls: Vec<ToolCallRecord> = Vec::new();
+        let mut acted = false;
         let mut stopped = false;
         let mut failed = false;
         let mut steps = StepsRun::default();
@@ -1951,6 +1953,7 @@ impl CronSchedulerService {
                     start_time,
                     items.as_deref(),
                     &mut sent_calls,
+                    &mut acted,
                     &mut stopped,
                     &mut failed,
                     &mut steps,
@@ -1991,7 +1994,8 @@ impl CronSchedulerService {
         // except a shutdown before the delivery, which leaves the run due.
         if !stopped {
             if let Some(items) = items {
-                self.end_event_run(&task, items, failed, &sent_calls).await;
+                self.end_event_run(&task, items, failed, acted, &sent_calls)
+                    .await;
             }
             self.record_run(&task.id, Some(Utc::now())).await;
             PENDING_WORK_SERVICE.finish(PendingWorkKind::Cron, &task.id);
@@ -2002,14 +2006,17 @@ impl CronSchedulerService {
     /// Mark a run's items handled. A failed run that only read (`acted_outside`: no
     /// message, command or MCP action a retry could repeat) keeps them pending for
     /// the run after the next check, up to `MAX_FAILED_EVENT_RUNS` runs in a row.
+    /// `acted` says a workflow run acted in a way `sent_calls` does not show, such as
+    /// before a restart.
     async fn end_event_run(
         &self,
         task: &BackendCronTask,
         items: Vec<CheckItem>,
         failed: bool,
+        acted: bool,
         sent_calls: &[ToolCallRecord],
     ) {
-        let retry = failed && !outside_actions::acted_outside(sent_calls).await && {
+        let retry = failed && !acted && !outside_actions::acted_outside(sent_calls).await && {
             let mut counts = self.failed_event_runs.lock();
             let count = counts.entry(task.id.clone()).or_insert(0);
             *count += 1;
@@ -2522,7 +2529,7 @@ mod tests {
 
         for _ in 1..MAX_FAILED_EVENT_RUNS {
             scheduler
-                .end_event_run(&task, vec![item.clone()], true, &[])
+                .end_event_run(&task, vec![item.clone()], true, false, &[])
                 .await;
             assert_eq!(
                 seen_items::pending(&task.id).await.unwrap(),
@@ -2530,7 +2537,7 @@ mod tests {
             );
         }
         scheduler
-            .end_event_run(&task, vec![item.clone()], true, &[])
+            .end_event_run(&task, vec![item.clone()], true, false, &[])
             .await;
         assert!(seen_items::pending(&task.id).await.unwrap().is_empty());
         assert!(scheduler.failed_event_runs.lock().is_empty());
@@ -2561,7 +2568,30 @@ mod tests {
         };
 
         CronSchedulerService::new()
-            .end_event_run(&task, vec![item], true, &[posted])
+            .end_event_run(&task, vec![item], true, false, &[posted])
+            .await;
+        assert!(seen_items::pending(&task.id).await.unwrap().is_empty());
+    }
+
+    /// A workflow run that acted before a restart, so no call of this process shows
+    /// it, gives up its items too: a retry would start the workflow again and repeat it.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_failed_run_that_acted_before_a_restart_gives_up_its_items_at_once() {
+        let _db = crate::db::testing::test_db();
+        let row = insert_event_task("true").await;
+        let task = to_backend_cron_task(&row);
+        let item = CheckItem {
+            id: "42".into(),
+            data: json!({ "id": 42 }),
+        };
+        seen_items::record_baseline(&task.id, vec![]).await.unwrap();
+        seen_items::record_check(&task.id, vec![item.clone()])
+            .await
+            .unwrap();
+
+        CronSchedulerService::new()
+            .end_event_run(&task, vec![item], true, true, &[])
             .await;
         assert!(seen_items::pending(&task.id).await.unwrap().is_empty());
     }

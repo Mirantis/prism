@@ -4,13 +4,14 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::Instant;
 
 use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use super::{BackendCronTask, CronSchedulerService, StepsRun, TurnEnd};
+use crate::ai::{Tool, ToolExecutionOptions, execute_fn};
 use crate::db::models::MessageTrigger;
 use crate::lib::execution_environments::capture::{CaptureOptions, capture_shell};
 use crate::lib::execution_environments::get_execution_environment::get_execution_environment;
@@ -20,7 +21,8 @@ use crate::services::delivery_target_service::{
     DELIVERY_TARGET_SERVICE, DeliveryTarget, PostingCeiling, TargetPublishOptions, TargetTrigger,
     parse_comma_list,
 };
-use crate::services::event_check::{CheckItem, mcp_tool_check};
+use crate::services::event_check::{CheckItem, mcp_tool_check, outside_actions};
+use crate::services::extensions::tool_hooks::{ToolHookRun, with_extension_hooks_on};
 use crate::services::outbound_message_service::{
     OUTBOUND_MESSAGE_SERVICE, SEND_MESSAGE_TOOL_NAME, SendInput, WithheldRun, sent_message_list,
 };
@@ -32,7 +34,7 @@ use crate::services::workflow::{
 };
 use crate::support::now_iso;
 use crate::tools::shell::SHELL_EXEC_TOOL_NAME;
-use crate::types::ToolCallRecord;
+use crate::types::{PromptSource, ToolCallRecord};
 use crate::{log_info, log_warn};
 
 /// The bytes of each stream a code step's command keeps.
@@ -60,6 +62,7 @@ impl CronSchedulerService {
         start_time: i64,
         items: Option<&[CheckItem]>,
         sent_calls: &mut Vec<ToolCallRecord>,
+        acted: &mut bool,
         stopped: &mut bool,
         failed: &mut bool,
         steps: &mut StepsRun,
@@ -72,17 +75,9 @@ impl CronSchedulerService {
         let mut restarted = resumed.is_some();
         let mut progress = resumed
             .filter(|progress| workflow.step(&progress.step).is_some())
-            .unwrap_or_else(|| RunProgress {
-                step: workflow.start.clone(),
-                state: RunState {
-                    trigger: items
-                        .map(|items| items.iter().map(|item| item.data.clone()).collect())
-                        .unwrap_or(Value::Null),
-                    steps: Map::new(),
-                },
-                steps_run: 0,
-                acted: false,
-            });
+            .unwrap_or_else(|| first_progress(workflow, items));
+        // What the run did before a restart is in no `sent_calls` of this process.
+        *acted = progress.acted || progress.run_acted;
         loop {
             let step = workflow
                 .step(&progress.step)
@@ -111,6 +106,9 @@ impl CronSchedulerService {
                     let calls = host.calls.lock().clone();
                     self.note_sends(task, &calls);
                     sent_calls.extend(calls);
+                    let step_acted = host.acted();
+                    *acted |= step_acted;
+                    progress.run_acted |= step_acted;
                     // The next boot runs the step again, or stops the run if the step acted.
                     if shutdown.is_cancelled() {
                         *stopped = true;
@@ -155,6 +153,7 @@ impl CronSchedulerService {
                             failed,
                         )
                         .await;
+                    progress.run_acted |= outside_actions::acted_outside(&calls).await;
                     sent_calls.extend(calls);
                     let end = end.inspect_err(|_| steps.failed = Some(StepKind::Agent))?;
                     match end.result {
@@ -253,6 +252,38 @@ impl CronSchedulerService {
     }
 }
 
+/// Where a new run of `workflow` starts: at its start step, with the items it is
+/// for as its trigger.
+fn first_progress(workflow: &Workflow, items: Option<&[CheckItem]>) -> RunProgress {
+    RunProgress {
+        step: workflow.start.clone(),
+        state: RunState {
+            trigger: items
+                .map(|items| items.iter().map(|item| item.data.clone()).collect())
+                .unwrap_or(Value::Null),
+            steps: Map::new(),
+        },
+        steps_run: 0,
+        acted: false,
+        run_acted: false,
+        item_ids: items
+            .map(|items| items.iter().map(|item| item.id.clone()).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// The pending `items` a run is for. A resumed run is for the items it started on
+/// (`item_ids`), so items a check recorded while it ran stay pending for the next run.
+pub(super) fn items_of_run(items: Vec<CheckItem>, resumed: Option<&RunProgress>) -> Vec<CheckItem> {
+    match resumed {
+        Some(progress) if !progress.item_ids.is_empty() => items
+            .into_iter()
+            .filter(|item| progress.item_ids.contains(&item.id))
+            .collect(),
+        _ => items,
+    }
+}
+
 fn task_target(task: &BackendCronTask) -> DeliveryTarget {
     DeliveryTarget {
         deliver_to: task.deliver_to.clone(),
@@ -262,29 +293,63 @@ fn task_target(task: &BackendCronTask) -> DeliveryTarget {
 
 /// What a code step of `task` calls out to. Before the first call that acts outside
 /// the runtime, it records in the run's row that the step acted, so a restart does
-/// not run the step again. Each call is kept as the tool call the agent would have
-/// made, so the run's record of what it sent and did covers its code steps too.
+/// not run the step again. Each call goes through the extensions' tool policies and
+/// result filters, as a turn's tool call does, and is kept as the tool call the
+/// agent would have made, so the run's record of what it sent and did covers its
+/// code steps too.
 struct TaskStepHost {
-    task_id: String,
     agent_id: String,
     user_id: String,
     ceiling: PostingCeiling,
-    progress: Mutex<RunProgress>,
-    acted: AtomicBool,
+    hook_run: ToolHookRun,
+    acted: Arc<StepActed>,
     calls: Mutex<Vec<ToolCallRecord>>,
+}
+
+/// Whether the step acted, and the run's row that records it.
+struct StepActed {
+    task_id: String,
+    progress: Mutex<RunProgress>,
+    done: AtomicBool,
+}
+
+impl StepActed {
+    async fn act(&self) {
+        if self.done.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let progress = {
+            let mut progress = self.progress.lock();
+            progress.acted = true;
+            progress.clone()
+        };
+        PENDING_WORK_SERVICE.update(PendingWorkKind::Cron, &self.task_id, payload(&progress));
+        PENDING_WORK_SERVICE.flush().await;
+    }
 }
 
 impl TaskStepHost {
     fn new(task: &BackendCronTask, ceiling: PostingCeiling, progress: RunProgress) -> TaskStepHost {
         TaskStepHost {
-            task_id: task.id.clone(),
             agent_id: task.agent_id.clone(),
             user_id: task.user_id.clone(),
             ceiling,
-            progress: Mutex::new(progress),
-            acted: AtomicBool::new(false),
+            hook_run: ToolHookRun {
+                conversation_id: task.thread_id.clone().unwrap_or_default(),
+                source: PromptSource::Task,
+            },
+            acted: Arc::new(StepActed {
+                task_id: task.id.clone(),
+                progress: Mutex::new(progress),
+                done: AtomicBool::new(false),
+            }),
             calls: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Whether the step did something a second run of it would repeat.
+    fn acted(&self) -> bool {
+        self.acted.done.load(Ordering::SeqCst)
     }
 
     fn record(&self, tool: &str, input: Value, result: &Result<Value, String>) {
@@ -301,19 +366,6 @@ impl TaskStepHost {
             truncated: None,
         });
     }
-
-    async fn act(&self) {
-        if self.acted.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let progress = {
-            let mut progress = self.progress.lock();
-            progress.acted = true;
-            progress.clone()
-        };
-        PENDING_WORK_SERVICE.update(PendingWorkKind::Cron, &self.task_id, payload(&progress));
-        PENDING_WORK_SERVICE.flush().await;
-    }
 }
 
 impl StepHost for TaskStepHost {
@@ -324,10 +376,28 @@ impl StepHost for TaskStepHost {
                 mcp_tool_check::resolve_tool(&name)
                     .await
                     .ok_or_else(|| format!("No MCP tool is named \"{name}\""))?;
-            if mcp_tool_check::refusal(&found).is_some() {
-                self.act().await;
-            }
-            let result = mcp_tool_check::call(&found, &server, &tool, args.clone(), None)
+            let execute = found
+                .execute
+                .clone()
+                .ok_or_else(|| format!("The tool \"{name}\" cannot be called"))?;
+            // The step acts once a policy has passed the call, just before it runs.
+            let acts = mcp_tool_check::refusal(&found).is_some();
+            let acted = self.acted.clone();
+            let call = execute_fn(move |input, options| {
+                let execute = execute.clone();
+                let acted = acted.clone();
+                async move {
+                    if acts {
+                        acted.act().await;
+                    }
+                    execute(input, options).await
+                }
+            });
+            let hooked = Tool {
+                execute: Some(with_extension_hooks_on(&name, call, self.hook_run.clone())),
+                ..found
+            };
+            let result = mcp_tool_check::call(&hooked, &server, &tool, args.clone(), None)
                 .await
                 .and_then(|result| mcp_tool_check::result_or_text(&result));
             self.record(&name, args, &result);
@@ -335,60 +405,104 @@ impl StepHost for TaskStepHost {
         })
     }
 
-    fn shell(&self, command: String, timeout: Duration) -> BoxFuture<'_, Result<Value, String>> {
+    fn shell(&self, command: String, deadline: Instant) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
-            self.act().await;
-            let environment = get_execution_environment();
-            let run = capture_shell(
-                environment.as_ref(),
-                &command,
-                CaptureOptions {
-                    cwd: resolve_workspace(None),
-                    env: environment.base_env(),
-                    timeout_ms: timeout.as_millis() as u64,
-                    limit_bytes: SHELL_OUTPUT_LIMIT_BYTES,
-                    abort_signal: Some(PENDING_WORK_SERVICE.shutdown_signal()),
-                },
-            )
-            .await;
-            let result = match &run.error {
-                Some(error) => Err(format!("The command did not start: {error}")),
-                None => Ok(json!({
-                    "exitCode": run.exit_code,
-                    "stdout": run.stdout,
-                    "stderr": run.stderr,
-                    "timedOut": run.timed_out,
-                })),
-            };
-            self.record(SHELL_EXEC_TOOL_NAME, json!({ "command": command }), &result);
+            let acted = self.acted.clone();
+            let run = execute_fn(move |input: Value, _options| {
+                let acted = acted.clone();
+                async move {
+                    let command = input
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    acted.act().await;
+                    let environment = get_execution_environment();
+                    // `capture_shell` ends the command at the step's deadline and at a
+                    // shutdown, and the step waits for it to end.
+                    let run = capture_shell(
+                        environment.as_ref(),
+                        &command,
+                        CaptureOptions {
+                            cwd: resolve_workspace(None),
+                            env: environment.base_env(),
+                            timeout_ms: deadline
+                                .saturating_duration_since(Instant::now())
+                                .as_millis() as u64,
+                            limit_bytes: SHELL_OUTPUT_LIMIT_BYTES,
+                            abort_signal: Some(PENDING_WORK_SERVICE.shutdown_signal()),
+                        },
+                    )
+                    .await;
+                    match &run.error {
+                        Some(error) => Err(anyhow::anyhow!("The command did not start: {error}")),
+                        None => Ok(json!({
+                            "exitCode": run.exit_code,
+                            "stdout": run.stdout,
+                            "stderr": run.stderr,
+                            "stdoutTruncated": run.stdout_truncated,
+                            "stderrTruncated": run.stderr_truncated,
+                            "timedOut": run.timed_out,
+                        })),
+                    }
+                }
+            });
+            let input = json!({ "command": command });
+            let execute = with_extension_hooks_on(SHELL_EXEC_TOOL_NAME, run, self.hook_run.clone());
+            let result = execute(input.clone(), ToolExecutionOptions::default())
+                .await
+                .map_err(|err| err.to_string());
+            self.record(SHELL_EXEC_TOOL_NAME, input, &result);
             result
         })
     }
 
     fn post(&self, target: String, text: String) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
-            self.act().await;
-            let input = json!({ "target": target, "text": text });
-            let sent = OUTBOUND_MESSAGE_SERVICE
-                .send(SendInput {
-                    agent_id: self.agent_id.clone(),
-                    user_id: self.user_id.clone(),
-                    target,
-                    thread: None,
-                    text,
-                    trigger: MessageTrigger::CronTask,
-                    origin: None,
-                    ceiling: Some(self.ceiling.clone()),
-                })
-                .await
-                .map(|sent| {
-                    json!({
+            let acted = self.acted.clone();
+            let (agent_id, user_id, ceiling) = (
+                self.agent_id.clone(),
+                self.user_id.clone(),
+                self.ceiling.clone(),
+            );
+            let send = execute_fn(move |input: Value, _options| {
+                let acted = acted.clone();
+                let (agent_id, user_id, ceiling) =
+                    (agent_id.clone(), user_id.clone(), ceiling.clone());
+                async move {
+                    let field = |name: &str| {
+                        input
+                            .get(name)
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    acted.act().await;
+                    let sent = OUTBOUND_MESSAGE_SERVICE
+                        .send(SendInput {
+                            agent_id,
+                            user_id,
+                            target: field("target"),
+                            thread: None,
+                            text: field("text"),
+                            trigger: MessageTrigger::CronTask,
+                            origin: None,
+                            ceiling: Some(ceiling),
+                        })
+                        .await?;
+                    Ok(json!({
                         "sent": true,
                         "target": sent.key,
                         "name": sent.name,
                         "messageId": sent.message_id,
-                    })
-                })
+                    }))
+                }
+            });
+            let input = json!({ "target": target, "text": text });
+            let execute =
+                with_extension_hooks_on(SEND_MESSAGE_TOOL_NAME, send, self.hook_run.clone());
+            let sent = execute(input.clone(), ToolExecutionOptions::default())
+                .await
                 .map_err(|err| err.to_string());
             self.record(SEND_MESSAGE_TOOL_NAME, input, &sent);
             sent
@@ -442,10 +556,20 @@ mod tests {
         workflow: &Workflow,
         resumed: Option<RunProgress>,
     ) -> (TurnEnd, StepsRun, bool) {
+        let (end, steps, failed, _) = run_noting_acted(task, workflow, resumed).await;
+        (end, steps, failed)
+    }
+
+    /// A run, and whether it acted in a way its calls do not show.
+    async fn run_noting_acted(
+        task: &BackendCronTask,
+        workflow: &Workflow,
+        resumed: Option<RunProgress>,
+    ) -> (TurnEnd, StepsRun, bool, bool) {
         let scheduler: &'static CronSchedulerService =
             Box::leak(Box::new(CronSchedulerService::new()));
-        let (mut calls, mut stopped, mut failed, mut steps) =
-            (Vec::new(), false, false, StepsRun::default());
+        let (mut calls, mut acted, mut stopped, mut failed, mut steps) =
+            (Vec::new(), false, false, false, StepsRun::default());
         let end = scheduler
             .run_workflow(
                 task,
@@ -455,6 +579,7 @@ mod tests {
                 now_ms(),
                 None,
                 &mut calls,
+                &mut acted,
                 &mut stopped,
                 &mut failed,
                 &mut steps,
@@ -462,7 +587,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!stopped);
-        (end, steps, failed)
+        (end, steps, failed, acted)
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -496,20 +621,35 @@ mod tests {
             },
             steps_run: 1,
             acted: false,
+            run_acted: false,
+            item_ids: Vec::new(),
         };
-        let (end, steps, _) = run(&task, &workflow, Some(at_check.clone())).await;
+        let (end, steps, _, acted) =
+            run_noting_acted(&task, &workflow, Some(at_check.clone())).await;
         assert_eq!(end.result, Some("silent"));
         assert_eq!(steps.code, 1);
+        assert!(!acted);
 
-        // A step a restart stopped after it acted is not run again.
-        let acted = RunProgress {
+        // A step a restart stopped after it acted is not run again, and the run
+        // reports that it acted, so its items are given up rather than retried.
+        let stopped_after_acting = RunProgress {
             acted: true,
-            ..at_check
+            ..at_check.clone()
         };
-        let (end, steps, failed) = run(&task, &workflow, Some(acted)).await;
+        let (end, steps, failed, acted) =
+            run_noting_acted(&task, &workflow, Some(stopped_after_acting)).await;
         assert_eq!(end.result, Some("error"));
         assert_eq!(steps.failed, Some(StepKind::Code));
         assert!(failed);
+        assert!(acted);
+
+        // So does a run whose earlier step acted before the restart.
+        let earlier_step_acted = RunProgress {
+            run_acted: true,
+            ..at_check
+        };
+        let (_, _, _, acted) = run_noting_acted(&task, &workflow, Some(earlier_step_acted)).await;
+        assert!(acted);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -522,6 +662,8 @@ mod tests {
             state: RunState::default(),
             steps_run: 1,
             acted: false,
+            run_acted: false,
+            item_ids: Vec::new(),
         };
         let (end, steps, failed) = run(&task, &workflow, Some(wrong_count)).await;
         assert_eq!(end.result, Some("error"));
@@ -539,8 +681,44 @@ mod tests {
             },
             steps_run: 1,
             acted: true,
+            run_acted: true,
+            item_ids: vec!["7".to_string()],
         };
         assert_eq!(progress_of(&payload(&progress)), Some(progress));
         assert_eq!(progress_of(&json!({})), None);
+    }
+
+    fn item(id: &str) -> CheckItem {
+        CheckItem {
+            id: id.to_string(),
+            data: json!({ "id": id }),
+        }
+    }
+
+    #[test]
+    fn a_new_run_records_the_items_it_is_for() {
+        let workflow =
+            Workflow::from_input(serde_json::from_str(COUNT_THEN_CHECK).unwrap()).unwrap();
+        let progress = first_progress(&workflow, Some(&[item("A")]));
+        assert_eq!(progress.item_ids, vec!["A".to_string()]);
+        assert_eq!(progress.state.trigger, json!([{ "id": "A" }]));
+        assert!(first_progress(&workflow, None).item_ids.is_empty());
+    }
+
+    /// A check can record item B while a run on item A is in flight. After a restart,
+    /// the resumed run is for A alone, so B stays pending for a run that sees it.
+    #[test]
+    fn a_resumed_run_is_for_the_items_it_started_on() {
+        let workflow =
+            Workflow::from_input(serde_json::from_str(COUNT_THEN_CHECK).unwrap()).unwrap();
+        let resumed = first_progress(&workflow, Some(&[item("A")]));
+        assert_eq!(
+            items_of_run(vec![item("A"), item("B")], Some(&resumed)),
+            vec![item("A")]
+        );
+        assert_eq!(
+            items_of_run(vec![item("A"), item("B")], None),
+            vec![item("A"), item("B")]
+        );
     }
 }
