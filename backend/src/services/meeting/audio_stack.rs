@@ -47,6 +47,19 @@ const MEET_OUT_SINK: &str = "meet_out";
 const BOT_SPEAK_SINK: &str = "bot_speak";
 const BOT_MIC_SOURCE: &str = "bot_mic";
 
+/// The device labels the browser shows a page, as a PulseAudio laptop names its own.
+/// A meeting page reads them from `enumerateDevices()`, so they describe hardware,
+/// never this program.
+const SPEAKER_LABEL: &str = "Built-in Audio Analog Stereo";
+const SPEECH_SINK_LABEL: &str = "Built-in Audio Digital Stereo (HDMI)";
+const MICROPHONE_LABEL: &str = "Built-in Audio Analog Stereo";
+
+/// A `sink_properties` or `source_properties` argument that sets `device.description`.
+/// The module argument and the property list each split on spaces, so both are quoted.
+fn description_property(key: &str, label: &str) -> String {
+    format!("{key}=\"device.description='{label}'\"")
+}
+
 /// How long to wait for the daemon's socket before giving up.
 const DAEMON_READY_TIMEOUT_MS: u64 = 10_000;
 
@@ -531,7 +544,7 @@ impl AudioStack {
             "load-module",
             "module-null-sink",
             &format!("sink_name={MEET_OUT_SINK}"),
-            "sink_properties=device.description=MeetOutput",
+            &description_property("sink_properties", SPEAKER_LABEL),
             &rate,
             "channels=1",
         ])
@@ -540,7 +553,7 @@ impl AudioStack {
             "load-module",
             "module-null-sink",
             &format!("sink_name={BOT_SPEAK_SINK}"),
-            "sink_properties=device.description=BotSpeech",
+            &description_property("sink_properties", SPEECH_SINK_LABEL),
             &rate,
             "channels=1",
         ])
@@ -550,7 +563,7 @@ impl AudioStack {
             "module-remap-source",
             &format!("source_name={BOT_MIC_SOURCE}"),
             &format!("master={BOT_SPEAK_SINK}.monitor"),
-            "source_properties=device.description=BotMicrophone",
+            &description_property("source_properties", MICROPHONE_LABEL),
             "channels=1",
         ])
         .await?;
