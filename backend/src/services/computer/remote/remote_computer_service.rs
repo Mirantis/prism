@@ -93,8 +93,8 @@ struct Rows {
 
 pub struct RemoteComputerService {
     state: Mutex<Rows>,
-    /// One write at a time, in arrival order. The name check reads the cache, so a check
-    /// sees every write before it only when the write before it has finished.
+    /// One write at a time, in arrival order. A write checks the cache, changes the row and
+    /// then caches the result, so its check holds only when the write before it has finished.
     writes: tokio::sync::Mutex<()>,
 }
 
@@ -269,6 +269,7 @@ impl RemoteComputerService {
     }
 
     pub async fn record_connected(&self, id: &str, info: ConnectionInfo) -> anyhow::Result<()> {
+        let _turn = self.writes.lock().await;
         if !self.state.lock().rows.contains_key(id) {
             return Ok(());
         }
@@ -285,6 +286,7 @@ impl RemoteComputerService {
     }
 
     pub async fn record_seen(&self, id: &str) -> anyhow::Result<()> {
+        let _turn = self.writes.lock().await;
         if !self.state.lock().rows.contains_key(id) {
             return Ok(());
         }
@@ -497,6 +499,36 @@ pub(crate) mod tests {
         assert_eq!(service.count(), 0);
         // A computer that is gone records nothing.
         service.record_seen(&computer.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn keeps_a_computer_removed_when_its_connection_is_recorded_with_the_removal() {
+        let _db = crate::db::testing::test_db();
+        let service = RemoteComputerService::new();
+        service.load(&agent_row().await).await.unwrap();
+        let info = || ConnectionInfo {
+            platform: RemotePlatform::Macos,
+            client_version: "1.2.3".into(),
+        };
+
+        let (first, _) = service.add(input("Laptop", None), "user-1").await.unwrap();
+        let (recorded, removed) = tokio::join!(
+            service.record_connected(&first.id, info()),
+            service.remove(&first.id, "user-1"),
+        );
+        recorded.unwrap();
+        assert!(removed.unwrap());
+        assert_eq!(service.get(&first.id), None);
+
+        let (second, _) = service.add(input("Laptop", None), "user-1").await.unwrap();
+        let (removed, recorded) = tokio::join!(
+            service.remove(&second.id, "user-1"),
+            service.record_connected(&second.id, info()),
+        );
+        assert!(removed.unwrap());
+        recorded.unwrap();
+        assert_eq!(service.get(&second.id), None);
     }
 
     #[tokio::test]
