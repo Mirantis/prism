@@ -314,8 +314,12 @@ impl App {
     }
 
     fn on_submit(&mut self, text: &str) {
-        // With the slash popup open, Enter accepts the highlighted row and sends nothing.
-        if self.slash_mode() && !self.filtered_commands().is_empty() {
+        // With the slash popup open, Enter accepts the highlighted row and sends nothing,
+        // unless the draft already names that row and the command runs without an argument.
+        if self.slash_mode()
+            && let Some(chosen) = self.filtered_commands().get(self.safe_index())
+            && (chosen.name != text || find_exact(&chosen.name).is_some_and(|c| c.needs_args))
+        {
             self.accept_highlighted_command();
             return;
         }

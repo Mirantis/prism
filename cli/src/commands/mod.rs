@@ -83,6 +83,8 @@ pub struct SlashCommand {
     pub description: &'static str,
     /// What follows the name, as the popup and `/help` show it.
     pub args: &'static str,
+    /// The command does nothing useful without an argument, so Enter on its name completes it.
+    pub needs_args: bool,
     pub group: Group,
 }
 
@@ -93,6 +95,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/copy",
         description: "Copy the last message to the clipboard",
         args: "",
+        needs_args: false,
         group: Group::Conversation,
     },
     SlashCommand {
@@ -100,6 +103,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/compact",
         description: "Summarize older history to free up context",
         args: "",
+        needs_args: false,
         group: Group::Conversation,
     },
     SlashCommand {
@@ -121,6 +125,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/schedules",
         description: "Manage scheduled cron tasks (list, create, delete)",
         args: "",
+        needs_args: false,
         group: Group::Automation,
     },
     SlashCommand {
@@ -128,6 +133,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/heartbeat",
         description: "Control the heartbeat",
         args: "status | start | stop | trigger | every Nm|Nh",
+        needs_args: true,
         group: Group::Automation,
     },
     SlashCommand {
@@ -135,6 +141,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/goal",
         description: "Set or manage a background goal",
         args: "<objective> | status | stop | pause | resume | list",
+        needs_args: false,
         group: Group::Automation,
     },
     SlashCommand {
@@ -142,6 +149,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/webhooks",
         description: "Manage webhook subscriptions (list, pause, edit)",
         args: "",
+        needs_args: false,
         group: Group::Automation,
     },
     SlashCommand {
@@ -149,6 +157,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/model",
         description: "Set the agent model",
         args: "<id> | reset",
+        needs_args: true,
         group: Group::Agent,
     },
     SlashCommand {
@@ -156,6 +165,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/model-mode",
         description: "Show or switch Auto and Fixed model selection",
         args: "auto | fixed",
+        needs_args: false,
         group: Group::Agent,
     },
     SlashCommand {
@@ -163,6 +173,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/heartbeat-model",
         description: "Set the heartbeat model",
         args: "<id> | reset",
+        needs_args: true,
         group: Group::Agent,
     },
     SlashCommand {
@@ -170,6 +181,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/cron-model",
         description: "Set the scheduled-task model",
         args: "<id> | reset",
+        needs_args: true,
         group: Group::Agent,
     },
     SlashCommand {
@@ -177,6 +189,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/agent-guide",
         description: "Edit the agent guide in $EDITOR",
         args: "",
+        needs_args: false,
         group: Group::Agent,
     },
     SlashCommand {
@@ -184,6 +197,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/rename",
         description: "Rename the agent (up to 64 characters: letters, digits, spaces and - ' . &)",
         args: "<name>",
+        needs_args: true,
         group: Group::Agent,
     },
     SlashCommand {
@@ -191,6 +205,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/config",
         description: "View agent identity and config files",
         args: "",
+        needs_args: false,
         group: Group::Agent,
     },
     SlashCommand {
@@ -198,6 +213,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/skills",
         description: "List available skills, or run one",
         args: "list | run <name>",
+        needs_args: false,
         group: Group::Agent,
     },
     SlashCommand {
@@ -205,6 +221,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/plugins",
         description: "List installed plugins and what each contributes",
         args: "",
+        needs_args: false,
         group: Group::Agent,
     },
     SlashCommand {
@@ -212,6 +229,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/extensions",
         description: "Manage extensions (install, enable, disable, uninstall)",
         args: "",
+        needs_args: false,
         group: Group::Agent,
     },
     SlashCommand {
@@ -219,6 +237,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: ATTACH_COMMAND,
         description: "Attach a file to your next message",
         args: "<path>",
+        needs_args: true,
         group: Group::Files,
     },
     SlashCommand {
@@ -226,6 +245,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/detach",
         description: "Remove all staged attachments",
         args: "",
+        needs_args: false,
         group: Group::Files,
     },
     SlashCommand {
@@ -233,6 +253,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/save",
         description: "Save the agent’s shared file(s) to disk",
         args: "[dir | file]",
+        needs_args: false,
         group: Group::Files,
     },
     SlashCommand {
@@ -247,6 +268,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/theme",
         description: "Choose the colour theme, with a live preview",
         args: "",
+        needs_args: false,
         group: Group::App,
     },
     SlashCommand {
@@ -254,6 +276,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/update",
         description: "Check for a newer Prism release and install it",
         args: "",
+        needs_args: false,
         group: Group::App,
     },
     SlashCommand {
@@ -268,6 +291,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/help",
         description: "List all commands",
         args: "",
+        needs_args: false,
         group: Group::App,
     },
     SlashCommand {
@@ -275,6 +299,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/exit",
         description: "Shut down the TUI",
         args: "",
+        needs_args: false,
         group: Group::App,
     },
 ];

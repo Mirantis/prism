@@ -100,7 +100,8 @@ Press **Ctrl+C** (or run `/exit`) to quit.
 ## Slash commands
 
 Type `/` to open a command popup; keep typing to filter, **Tab** or **Enter** to
-complete the selection, then **Enter** to run. The available commands:
+complete the selection, then **Enter** to run. **Enter** on a fully typed command
+name runs it at once, unless the command needs an argument. The available commands:
 
 | Command | What it does |
 |---------|--------------|
