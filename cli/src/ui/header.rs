@@ -52,7 +52,7 @@ mod tests {
                 agent_name: "Atlas",
                 folder: "~/dev/payments-api",
             },
-            glyph_lines(2.2, true),
+            glyph_lines(true),
             96,
         );
         assert_eq!(lines.len(), LOGO_ROWS + 2);
