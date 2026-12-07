@@ -73,6 +73,20 @@ jobs:
         shell: bash
         run: rustup show active-toolchain
 
+      # The key changes only with the toolchain and the lockfiles, so the cache
+      # holds the compiled dependencies and the runtime's own crates rebuild.
+      - id: cargo-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend/target
+            cli/target
+          key: create-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'backend/Cargo.lock', 'cli/Cargo.lock') }}
+          restore-keys: |
+            create-binary-${{ runner.os }}-${{ runner.arch }}-
+
       # Single source of truth for the build pipeline (web bundle, the two
       # binaries, smoke, archive) — same script the developer runs
       # locally with `npm run build:binaries`.
@@ -81,6 +95,16 @@ jobs:
         env:
           VERSION: ${{ inputs.version || 'dev' }}
         run: npm run build:binaries
+
+      - if: github.event_name == 'push' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend/target
+            cli/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
