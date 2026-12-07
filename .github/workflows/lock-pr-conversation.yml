@@ -1,0 +1,24 @@
+name: Lock PR Conversation
+
+# Locks the conversation of every pull request when it opens, so only
+# collaborators can comment on or review it. Issues stay open to everyone.
+
+on:
+  # pull_request_target gives a write token for a pull request from a fork too.
+  # The job checks out no code, so the fork's code never runs.
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  pull-requests: write # lock the conversation
+
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Lock the conversation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api -X PUT "repos/$REPO/issues/$NUMBER/lock" --silent
