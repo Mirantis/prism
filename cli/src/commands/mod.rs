@@ -111,6 +111,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/clear",
         description: "Start a new conversation with empty context",
         args: "",
+        needs_args: false,
         group: Group::Conversation,
     },
     SlashCommand {
@@ -118,6 +119,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/context",
         description: "Show what fills the context",
         args: "",
+        needs_args: false,
         group: Group::Conversation,
     },
     SlashCommand {
@@ -261,6 +263,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/diff",
         description: "Show or hide the uncommitted changes beside the chat",
         args: "",
+        needs_args: false,
         group: Group::Files,
     },
     SlashCommand {
@@ -284,6 +287,7 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "/feedback",
         description: "Send feedback to the Prism team or report a bug",
         args: "",
+        needs_args: false,
         group: Group::App,
     },
     SlashCommand {
