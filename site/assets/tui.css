@@ -1,0 +1,66 @@
+/* A replica of the prism terminal UI in its "Dark mode" theme (cli/src/term/theme.rs). */
+.pt {
+  --bg: #15141b;
+  --fg: #e4e2ea;
+  --accent: #ef5a78;
+  --other: #ffb267;
+  --ok: #58c98e;
+  --err: #f2685a;
+  --warn: #e8b43a;
+  --info: #8a98e6;
+  --code: #f4a77a;
+  --dim: #9893a8;
+  --faint: #5e5a6e;
+  --band: #27262c;
+  --cols: 112;
+  --rows: 30;
+  position: relative;
+  box-sizing: content-box;
+  width: calc(var(--cols) * 1ch);
+  height: calc(var(--rows) * 20px);
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+  font: 400 14px/20px "SF Mono", ui-monospace, Menlo, "JetBrains Mono", Consolas, monospace;
+  font-variant-ligatures: none;
+  -webkit-font-smoothing: antialiased;
+  text-align: left;
+  user-select: none;
+  overflow: hidden;
+}
+.pt *, .pt *::before, .pt *::after { box-sizing: border-box; }
+.pt[data-paused] * { animation-play-state: paused !important; }
+.pt-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-start; }
+.pt-scroll { transition: transform .25s ease-out; }
+.pt-header { height: 140px; display: flex; align-items: center; gap: 3ch; margin-bottom: 20px; padding-left: 1ch; }
+.pt-header img { height: 140px; width: auto; display: block; }
+.pt-header div { display: flex; flex-direction: column; }
+.pt-header b { font-weight: 700; }
+.pt-l { height: 20px; white-space: pre; overflow: hidden; }
+.pt-l.new { animation: pt-in .18s ease-out both; }
+.pt-band { background: var(--band); }
+.b { font-weight: 700; }
+.pt .accent { color: var(--accent); }
+.pt .other { color: var(--other); }
+.pt .ok { color: var(--ok); }
+.pt .err { color: var(--err); }
+.pt .warn { color: var(--warn); }
+.pt .info { color: var(--info); }
+.pt .code { color: var(--code); }
+.pt .dim { color: var(--dim); }
+.pt .faint { color: var(--faint); }
+.pt .shine { color: var(--accent); font-weight: 700; }
+.pt-live { height: 20px; white-space: pre; }
+.pt-rule { width: calc((var(--cols) - 1) * 1ch); height: 20px; white-space: pre; overflow: hidden; color: var(--faint); }
+.pt-rule[data-working]::before { content: none; }
+.pt-rule::before { content: "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"; }
+.pt-input { height: 20px; white-space: pre; }
+.pt-report { position: relative; }
+.pt-report.new { animation: pt-in .18s ease-out both; }
+.pt-report canvas { position: absolute; top: 0; }
+.pt-cur { display: inline-block; width: 1ch; height: 20px; vertical-align: top; background: var(--fg); animation: pt-blink 1.06s step-end infinite; }
+.pt-status { height: 20px; white-space: pre; display: flex; justify-content: space-between; padding: 0 1ch; }
+@keyframes pt-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pt-blink { 50% { opacity: 0; } }

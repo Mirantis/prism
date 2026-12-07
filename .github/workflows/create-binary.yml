@@ -57,6 +57,9 @@ jobs:
             runner: windows-latest
           - name: linux-arm64
             runner: ubuntu-24.04-arm
+          # GitHub's Intel macOS image builds the darwin-x64 archive natively.
+          - name: darwin-x64
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
