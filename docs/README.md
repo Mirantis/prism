@@ -13,8 +13,8 @@ These docs walk you from a first install through every feature the agent has.
 
 - **[Getting Started](getting-started.md)** — prerequisites, the fastest path
   to a running agent, and your first conversation.
-- **[Migrating from another agent](migrating.md)** — move an OpenClaw
-  assistant's identity, memory, schedules, skills and history to Prism Agent.
+- **[Migrating from another agent](migrating.md)** — move an OpenClaw or Hermes
+  Agent assistant's identity, memory, schedules, skills and history to Prism Agent.
 
 ## Running Prism Agent
 
