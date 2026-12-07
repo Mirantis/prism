@@ -9,6 +9,12 @@ permissions:
   contents: read
   pull-requests: read
 
+# A newer push to a PR cancels the PR's older run. Every other run has a group
+# of its own, so no run on main is cancelled or replaced while it waits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
