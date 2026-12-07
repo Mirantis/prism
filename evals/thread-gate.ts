@@ -212,6 +212,20 @@ const CASES: GateCase[] = [
     ],
   },
   {
+    id: 'new-question-from-only-person',
+    expect: 'A new question from the only person in the thread is answered, though it changes the topic and names nobody.',
+    platform: 'slack',
+    label: 'respond',
+    thread: [
+      ['ana', `${ATLAS_MENTION} cut a release branch for checkout from main`],
+      ['agent', 'I created `release/2027.1` in checkout from main `e85e7fc`. No release candidate exists yet.'],
+      ['ana', 'create a new RC'],
+      ['agent', 'I created **v2027.1.0-rc.1**. All 12 build workflows have started. I will check them again in 25 minutes and post the results here.'],
+      ['agent', '<@U01ANA0001:Ana Example>, status for v2027.1.0-rc.1: 10 builds passed, 1 is running and 1 is queued. No failures.'],
+      ['ana', 'please remind me which IAM role the deploy job needs to push images after the registry change?'],
+    ],
+  },
+  {
     id: 'instruction-without-question',
     expect: 'An extra instruction for the work the agent is doing is answered.',
     platform: 'slack',
