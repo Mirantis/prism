@@ -18,35 +18,46 @@ impl From<&SlashCommand> for PopupItem {
 }
 
 /// The built-ins that start with `prefix`, less the `hidden` ones, then the extension
-/// commands that do. An extension command with a built-in's name is left out.
+/// commands that do. An extension command with a built-in's name is left out. When
+/// `prefix` is an extension command's full name, the extension commands come first,
+/// so that command is the highlighted row and Enter runs it rather than completing
+/// a longer built-in name (`/web` and `/webhooks`).
 pub fn list_commands(
     prefix: &str,
     extensions: &[ExtensionCommand],
     hidden: &[CommandId],
 ) -> Vec<PopupItem> {
-    let mut listed: Vec<PopupItem> = filter_by_prefix(prefix, hidden)
+    let built_ins: Vec<PopupItem> = filter_by_prefix(prefix, hidden)
         .into_iter()
         .map(PopupItem::from)
         .collect();
     if !prefix.starts_with('/') {
-        return listed;
+        return built_ins;
     }
-    listed.extend(
-        extensions
-            .iter()
-            .map(|e| (format!("/{}", e.name), e))
-            .filter(|(name, _)| name.starts_with(prefix) && find_exact(name).is_none())
-            .map(|(name, e)| PopupItem {
-                name,
-                description: e.description.clone(),
-                args: e.argument_hint.clone().unwrap_or_default(),
-                group: Some(Group::Extensions.title()),
-                // The argument hint may name an optional argument, so Enter on
-                // the full name runs the command.
-                needs_args: false,
-            }),
-    );
-    listed
+    let mut extension_rows: Vec<PopupItem> = extensions
+        .iter()
+        .map(|e| (format!("/{}", e.name), e))
+        .filter(|(name, _)| name.starts_with(prefix) && find_exact(name).is_none())
+        .map(|(name, e)| PopupItem {
+            name,
+            description: e.description.clone(),
+            args: e.argument_hint.clone().unwrap_or_default(),
+            group: Some(Group::Extensions.title()),
+            // The argument hint may name an optional argument, so Enter on
+            // the full name runs the command.
+            needs_args: false,
+        })
+        .collect();
+    let Some(exact) = extension_rows.iter().position(|e| e.name == prefix) else {
+        let mut listed = built_ins;
+        listed.extend(extension_rows);
+        return listed;
+    };
+    // The exact name first, then the rest of the group, then the built-ins.
+    let row = extension_rows.remove(exact);
+    extension_rows.insert(0, row);
+    extension_rows.extend(built_ins);
+    extension_rows
 }
 
 /// The extension command `head` names, unless a built-in has that name.
@@ -147,7 +158,7 @@ mod tests {
 
     /// Whether Enter on `draft` completes the first listed row instead of running.
     fn enter_completes(draft: &str, extensions: &[ExtensionCommand]) -> bool {
-        list_commands(draft, extensions)
+        list_commands(draft, extensions, &[])
             .first()
             .unwrap_or_else(|| panic!("nothing listed for {draft}"))
             .completes_on_enter(draft)
@@ -170,10 +181,31 @@ mod tests {
             assert!(enter_completes(name, &extensions), "{name}");
         }
         // An extension command runs on its full name, even with an argument hint.
-        let hello = list_commands("/hello", &extensions);
+        let hello = list_commands("/hello", &extensions, &[]);
         assert_eq!(hello[0].args, "<name>");
         assert!(!hello[0].needs_args);
         assert!(!enter_completes("/hello", &extensions));
+    }
+
+    #[test]
+    fn an_exact_name_is_the_highlighted_row() {
+        // An extension command whose name starts a built-in's name runs on Enter
+        // instead of completing to the built-in.
+        let extensions = [command("web"), command("web-search"), command("plugin")];
+        let names: Vec<String> = list_commands("/web", &extensions, &[])
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, vec!["/web", "/web-search", "/webhooks"]);
+        assert!(!enter_completes("/web", &extensions));
+        assert!(!enter_completes("/plugin", &extensions));
+        // A partial name keeps the built-ins first.
+        assert_eq!(list_commands("/we", &extensions, &[])[0].name, "/webhooks");
+        // Every built-in is the first row for its own full name, so Enter on
+        // `/model` or `/heartbeat` decides on that command, not `/model-mode`.
+        for c in COMMANDS {
+            assert_eq!(list_commands(c.name, &extensions, &[])[0].name, c.name);
+        }
     }
 
     #[test]
