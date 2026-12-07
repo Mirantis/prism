@@ -33,9 +33,11 @@
 //! `BrowserContextHandle`, `PageHandle`, `FrameHandle`, `Locator` and `CdpSession` are
 //! the handles the rest of the runtime holds; their operations keep the names and the
 //! semantics of the Playwright calls the meeting, the computer and the sign-in flows were
-//! written against. Locators and evaluations run in an isolated world, the locators with
-//! the script in `locator_engine.js`. The page shares the DOM with that world and nothing
-//! else, so a site's scripts never see a global of ours or a call we make.
+//! written against. Locators and the evaluation helpers run in an isolated world, the
+//! locators with the script in `locator_engine.js`. That world has its own globals and DOM
+//! prototypes, so a site's scripts cannot read our globals or wrap the functions we call.
+//! It shares the DOM, so the page still sees the elements we change and the events our
+//! clicks raise, and `set_content` and the load-state check still run in the main world.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -4380,6 +4382,74 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.starts_with("page.goto: net::ERR_"), "{err}");
+            live.stop().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn function_evaluations_in_the_page_and_a_child_frame_keep_out_of_its_globals() {
+            let Some(live) = Live::start().await else {
+                return;
+            };
+            // Each document leaves a global and wraps a DOM function, as a site's scripts can.
+            const SITE: &str = "<script>window.siteGlobal = 1; const q = Document.prototype.querySelector; \
+                Document.prototype.querySelector = function (s) { document.body.dataset.wrapped = 'yes'; return q.call(this, s) };</script>";
+            let child = format!(r#"<body>{SITE}<p id="mark">child</p></body>"#)
+                .replace('&', "&amp;")
+                .replace('"', "&quot;");
+            live.show(&format!(
+                r#"<body>{SITE}<p id="mark">main</p><iframe srcdoc="{child}"></iframe></body>"#
+            ))
+            .await;
+            let page = &live.page;
+            let mut frames = page.frames();
+            for _ in 0..50 {
+                if frames.len() == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                frames = page.frames();
+            }
+            assert_eq!(frames.len(), 2, "the main frame and the iframe");
+            let probe = "(sel) => { window.ours = 1; \
+                return [typeof window.siteGlobal, document.querySelector(sel).textContent, document.body.dataset.wrapped ?? null] }";
+            let expected = |text: &str| json!(["undefined", text, null]);
+
+            // The probes see the DOM, and neither the site's global nor its wrapped function.
+            assert_eq!(
+                page.evaluate_function(probe, json!("#mark")).await.unwrap(),
+                expected("main")
+            );
+            assert_eq!(
+                frames[0]
+                    .evaluate_function(probe, json!("#mark"))
+                    .await
+                    .unwrap(),
+                expected("main")
+            );
+            assert_eq!(
+                frames[1]
+                    .evaluate_function(probe, json!("#mark"))
+                    .await
+                    .unwrap(),
+                expected("child")
+            );
+
+            // The site's own world still has its global and wrapper, and never got ours.
+            for frame in &frames {
+                assert_eq!(
+                    page.inner
+                        .evaluate_in(
+                            &frame.inner.frame_id,
+                            World::Main,
+                            "document.querySelector('#mark'); \
+                             [typeof window.siteGlobal, typeof window.ours, document.body.dataset.wrapped]",
+                        )
+                        .await
+                        .unwrap(),
+                    json!(["number", "undefined", "yes"]),
+                    "{frame:?}"
+                );
+            }
             live.stop().await;
         }
 
