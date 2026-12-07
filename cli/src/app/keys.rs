@@ -192,7 +192,7 @@ impl App {
             Edit::Changed => {
                 // Typing leaves history browsing.
                 self.history_index = None;
-                self.clamp_command_index();
+                self.select_after_edit();
             }
             Edit::Submit => {
                 let value = self.composer.value.clone();
