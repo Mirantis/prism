@@ -144,8 +144,10 @@ async fn git(dir: &str, args: &[&str], limit: usize) -> CaptureResult {
 
 /// `git diff --no-index <options> -- /dev/null <file>` for each untracked file, in
 /// one process, which in a container is one `docker exec`. The files are the
-/// script's arguments. Each diff exits 1, as the files differ, so a failure shows
-/// only as an error message.
+/// script's arguments. Each diff exits 1, as the files differ, and above 1 when it
+/// fails, so the script exits with the last failing status, or 0. Git can also
+/// write a warning, such as a `core.autocrlf` line-ending note, and still print
+/// the diff, so stderr alone is not a failure.
 async fn each_untracked(
     dir: &str,
     options: &[&str],
@@ -153,13 +155,13 @@ async fn each_untracked(
     limit: usize,
 ) -> Result<CaptureResult, DiffError> {
     let script = format!(
-        r#"for f; do git diff --no-index --no-ext-diff {} -- /dev/null "$f"; done"#,
+        r#"s=0; for f; do git diff --no-index --no-ext-diff {} -- /dev/null "$f"; r=$?; [ "$r" -gt 1 ] && s=$r; done; exit $s"#,
         options.join(" ")
     );
     let mut args = vec!["-c".to_string(), script, "sh".to_string()];
     args.extend(files.iter().cloned());
     let run = capture_in_dir(dir, "sh", &args, TIMEOUT_MS, limit).await;
-    if run.error.is_some() || run.timed_out || !run.stderr.trim().is_empty() {
+    if run.error.is_some() || run.timed_out || run.exit_code != Some(0) {
         return Err(DiffError::Git(failure(&run)));
     }
     Ok(run)
@@ -330,6 +332,44 @@ mod tests {
         assert_eq!(diff.files.len(), 3);
         assert!(diff.patch.len() <= PATCH_LIMIT);
         assert!(diff.truncated);
+    }
+
+    #[tokio::test]
+    async fn keeps_untracked_files_that_git_warns_about() {
+        for (autocrlf, content) in [("input", "a\\r\\nb\\r\\n"), ("true", "a\\nb\\n")] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_str().unwrap();
+            sh(
+                root,
+                &format!(
+                    "git init -q && git config core.autocrlf {autocrlf} \
+                    && printf '{content}' > new.txt"
+                ),
+            );
+
+            let diff = workspace_diff(root).await.unwrap();
+            let names: Vec<_> = diff
+                .files
+                .iter()
+                .map(|f| (f.path.as_str(), f.additions, f.deletions, f.untracked))
+                .collect();
+            assert_eq!(names, vec![("new.txt", 2, 0, true)], "{autocrlf}");
+            assert!(diff.patch.contains("+++ b/new.txt"), "{autocrlf}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reports_a_failed_untracked_diff() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        sh(root, "git init -q && printf 'x\\n' > new.txt");
+
+        // An option git refuses exits 129, above the 1 of a file that differs.
+        let files = ["new.txt".to_string()];
+        let err = each_untracked(root, &["--no-such-option"], &files, LIST_LIMIT)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DiffError::Git(msg) if !msg.is_empty()));
     }
 
     #[tokio::test]
