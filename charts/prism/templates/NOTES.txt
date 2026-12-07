@@ -1,7 +1,7 @@
 Prism Agent is starting in namespace {{ .Release.Namespace }}.
 
-The Web UI has no sign-in of its own, so the chart exposes it inside the cluster only.
-Open it from this machine:
+The Web UI has no sign-in of its own, so the chart admits no traffic to it from
+other pods. Open it from this machine:
 
   kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "prism.name" . }} 3003:3003
 

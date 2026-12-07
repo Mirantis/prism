@@ -1,0 +1,15 @@
+# The runtime has no sign-in, so no other pod may reach it. NetworkPolicies add
+# up: to admit an authenticating proxy, an Ingress controller or webhook
+# senders, add a policy that admits them. Probes come from the node and
+# `kubectl port-forward` enters through the pod's loopback, so both still work.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "prism.name" . }}
+  labels:
+    {{- include "prism.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "prism.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]

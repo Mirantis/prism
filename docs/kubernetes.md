@@ -3,6 +3,9 @@
 The Helm chart installs one agent: a pod, a volume at `/home/node` for its
 data, and a Service with port 3003 (Web UI and API) and port 3004
 ([webhooks](webhooks.md)).
+A NetworkPolicy refuses all traffic to the pod from other pods, because the
+runtime has no sign-in of its own. It takes effect on clusters whose network
+plugin enforces NetworkPolicies.
 
 - **Chart:** `oci://ghcr.io/mirantis/charts/prism`
 - **Version:** each chart version runs the image of the same
@@ -54,6 +57,10 @@ The Web UI has no sign-in of its own. Before you expose port 3003 with an
 Ingress or a load balancer, put an authenticating proxy in front of it; see
 [Who can reach the runtime](configuration.md#who-can-reach-the-runtime). Expose
 port 3004 to your webhook senders when you use [webhooks](webhooks.md).
+
+The chart's NetworkPolicy refuses that traffic until you admit it. To let the
+proxy, the Ingress controller or your webhook senders reach the pod, add a
+NetworkPolicy that admits them.
 
 ## Update and remove
 
