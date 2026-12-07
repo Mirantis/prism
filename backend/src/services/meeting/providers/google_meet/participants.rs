@@ -721,7 +721,7 @@ mod tests {
         };
         let page = &live.page;
         live.show(
-            r#"<div role="button" onclick="window.clicks = (window.clicks || 0) + 1"><span>People</span><div>2</div></div>"#,
+            r#"<div role="button" onclick="this.dataset.clicks = Number(this.dataset.clicks ?? 0) + 1"><span>People</span><div>2</div></div>"#,
         )
         .await;
         for _ in 0..5 {
@@ -729,8 +729,10 @@ mod tests {
         }
         // Three fruitless clicks, then it gives up for the rest of the call.
         assert_eq!(
-            page.evaluate("window.clicks").await.unwrap(),
-            serde_json::json!(3)
+            page.evaluate("document.querySelector('[role=button]').dataset.clicks")
+                .await
+                .unwrap(),
+            serde_json::json!("3")
         );
         live.stop().await;
     }

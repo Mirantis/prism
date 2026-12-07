@@ -33,8 +33,9 @@
 //! `BrowserContextHandle`, `PageHandle`, `FrameHandle`, `Locator` and `CdpSession` are
 //! the handles the rest of the runtime holds; their operations keep the names and the
 //! semantics of the Playwright calls the meeting, the computer and the sign-in flows were
-//! written against. Locators resolve in an isolated world with the script in
-//! `locator_engine.js`, so the page cannot see or disturb the queries.
+//! written against. Locators and evaluations run in an isolated world, the locators with
+//! the script in `locator_engine.js`. The page shares the DOM with that world and nothing
+//! else, so a site's scripts never see a global of ours or a call we make.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -2352,21 +2353,21 @@ impl PageHandle {
         Ok(())
     }
 
-    /// Evaluate a JavaScript expression in the main frame and return its value as JSON.
-    /// A promise is awaited.
+    /// Evaluate a JavaScript expression in the main frame's isolated world and return its
+    /// value as JSON. A promise is awaited.
     pub async fn evaluate(&self, expression: &str) -> anyhow::Result<Value> {
         self.inner
-            .evaluate_in(&self.inner.target_id, World::Main, expression)
+            .evaluate_in(&self.inner.target_id, World::Utility, expression)
             .await
             .map_err(|err| anyhow::anyhow!("page.evaluate: {}", err.message()))
     }
 
-    /// Call a JavaScript function, given as its source, with `arg` in the main frame,
-    /// and return its value as JSON. A promise is awaited.
+    /// Call a JavaScript function, given as its source, with `arg` in the main frame's
+    /// isolated world, and return its value as JSON. A promise is awaited.
     pub async fn evaluate_function(&self, function: &str, arg: Value) -> anyhow::Result<Value> {
         let expression = format!("({function})({arg})");
         self.inner
-            .evaluate_in(&self.inner.target_id, World::Main, &expression)
+            .evaluate_in(&self.inner.target_id, World::Utility, &expression)
             .await
             .map_err(|err| anyhow::anyhow!("page.evaluate: {}", err.message()))
     }
@@ -2623,14 +2624,14 @@ impl FrameHandle {
         self.inner.url.lock().clone()
     }
 
-    /// Call a JavaScript function, given as its source, with `arg` in this frame, and
-    /// return its value as JSON. A promise is awaited.
+    /// Call a JavaScript function, given as its source, with `arg` in this frame's
+    /// isolated world, and return its value as JSON. A promise is awaited.
     pub async fn evaluate_function(&self, function: &str, arg: Value) -> anyhow::Result<Value> {
         let Some(page) = self.inner.page.upgrade() else {
             anyhow::bail!("frame.evaluate: {CLOSED_MESSAGE}");
         };
         let expression = format!("({function})({arg})");
-        page.evaluate_in(&self.inner.frame_id, World::Main, &expression)
+        page.evaluate_in(&self.inner.frame_id, World::Utility, &expression)
             .await
             .map_err(|err| anyhow::anyhow!("frame.evaluate: {}", err.message()))
     }
@@ -3687,6 +3688,11 @@ pub(crate) mod testing {
                 "Runtime.executionContextCreated",
                 json!({ "context": { "id": 1, "auxData": { "frameId": frame, "isDefault": true } } }),
             );
+            self.emit(
+                &page,
+                "Runtime.executionContextCreated",
+                json!({ "context": { "id": 2, "name": UTILITY_WORLD, "auxData": { "frameId": frame, "isDefault": false } } }),
+            );
             page
         }
 
@@ -4328,6 +4334,23 @@ mod tests {
                 .unwrap_err();
             assert!(err.to_string().contains("boom"), "{err}");
             assert_eq!(page.frames().len(), 1);
+            live.show(
+                r#"<script>window.pageGlobal = 1</script><button onclick="document.body.dataset.seen = typeof window.ours">b</button>"#,
+            )
+            .await;
+            // The page and the evaluations share the DOM and no global, in either direction.
+            assert_eq!(
+                page.evaluate("window.ours = 1; document.querySelector('button').click(); typeof window.pageGlobal")
+                    .await
+                    .unwrap(),
+                json!("undefined")
+            );
+            assert_eq!(
+                page.evaluate("document.body.dataset.seen").await.unwrap(),
+                json!("undefined")
+            );
+            live.show(r#"<title>Hello</title><p>x</p><input id="i" style="caret-color: red">"#)
+                .await;
             assert!(page.url().starts_with("data:text/html"));
             let shot = page
                 .screenshot(ScreenshotOptions {
