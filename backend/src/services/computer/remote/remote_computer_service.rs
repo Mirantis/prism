@@ -501,34 +501,51 @@ pub(crate) mod tests {
         service.record_seen(&computer.id).await.unwrap();
     }
 
+    /// Holds the write turn while a record and a removal of one computer queue for it in the
+    /// given order, checks that the record waits for the turn, then lets both run.
+    async fn record_and_remove(service: &RemoteComputerService, seen: bool, record_first: bool) {
+        let (computer, _) = service.add(input("Laptop", None), "user-1").await.unwrap();
+        let turn = service.writes.lock().await;
+        let record = async {
+            if seen {
+                return service.record_seen(&computer.id).await;
+            }
+            let info = ConnectionInfo {
+                platform: RemotePlatform::Macos,
+                client_version: "1.2.3".into(),
+            };
+            service.record_connected(&computer.id, info).await
+        };
+        let removal = service.remove(&computer.id, "user-1");
+        tokio::pin!(record, removal);
+        if record_first {
+            assert!(futures::poll!(&mut record).is_pending());
+            assert!(futures::poll!(&mut removal).is_pending());
+        } else {
+            assert!(futures::poll!(&mut removal).is_pending());
+            assert!(futures::poll!(&mut record).is_pending());
+        }
+        // A record that skipped the turn would have written its row by now.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(futures::poll!(&mut record).is_pending());
+        drop(turn);
+        let (recorded, removed) = tokio::join!(record, removal);
+        recorded.unwrap();
+        assert!(removed.unwrap());
+        assert_eq!(service.get(&computer.id), None);
+    }
+
     #[tokio::test]
     #[serial_test::serial]
     async fn keeps_a_computer_removed_when_its_connection_is_recorded_with_the_removal() {
         let _db = crate::db::testing::test_db();
         let service = RemoteComputerService::new();
         service.load(&agent_row().await).await.unwrap();
-        let info = || ConnectionInfo {
-            platform: RemotePlatform::Macos,
-            client_version: "1.2.3".into(),
-        };
-
-        let (first, _) = service.add(input("Laptop", None), "user-1").await.unwrap();
-        let (recorded, removed) = tokio::join!(
-            service.record_connected(&first.id, info()),
-            service.remove(&first.id, "user-1"),
-        );
-        recorded.unwrap();
-        assert!(removed.unwrap());
-        assert_eq!(service.get(&first.id), None);
-
-        let (second, _) = service.add(input("Laptop", None), "user-1").await.unwrap();
-        let (removed, recorded) = tokio::join!(
-            service.remove(&second.id, "user-1"),
-            service.record_connected(&second.id, info()),
-        );
-        assert!(removed.unwrap());
-        recorded.unwrap();
-        assert_eq!(service.get(&second.id), None);
+        for seen in [false, true] {
+            for record_first in [true, false] {
+                record_and_remove(&service, seen, record_first).await;
+            }
+        }
     }
 
     #[tokio::test]

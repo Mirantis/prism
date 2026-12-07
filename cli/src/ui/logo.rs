@@ -52,7 +52,7 @@ const QUADRANT_MARK: [&str; LOGO_ROWS * 2] = [
     ".......#######..............",
     "......#.#####...######......",
     ".....###.###.....######.....",
-    "....#####.#.......######....",
+    "....#####.........######....",
     "....#############.######....",
     "..##.###########.######.##..",
     "#####.#########.######.#####",
@@ -222,5 +222,48 @@ mod tests {
                 "{bottom:?}"
             );
         }
+    }
+
+    /// The number of 4-connected regions of `#` in a bitmap.
+    fn regions(mark: &[&str]) -> usize {
+        let rows: Vec<&[u8]> = mark.iter().map(|r| r.as_bytes()).collect();
+        let mut seen = vec![vec![false; rows[0].len()]; rows.len()];
+        let mut count = 0;
+        for y in 0..rows.len() {
+            for x in 0..rows[y].len() {
+                if rows[y][x] != b'#' || seen[y][x] {
+                    continue;
+                }
+                count += 1;
+                seen[y][x] = true;
+                let mut stack = vec![(x, y)];
+                while let Some((x, y)) = stack.pop() {
+                    let mut next = vec![(x + 1, y), (x, y + 1)];
+                    if x > 0 {
+                        next.push((x - 1, y));
+                    }
+                    if y > 0 {
+                        next.push((x, y - 1));
+                    }
+                    for (nx, ny) in next {
+                        if ny < rows.len()
+                            && nx < rows[ny].len()
+                            && rows[ny][nx] == b'#'
+                            && !seen[ny][nx]
+                        {
+                            seen[ny][nx] = true;
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn keeps_the_six_tiles_apart_on_both_grids() {
+        assert_eq!(regions(&SEXTANT_MARK), 6);
+        assert_eq!(regions(&QUADRANT_MARK), 6);
     }
 }
