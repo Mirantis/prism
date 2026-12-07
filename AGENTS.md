@@ -278,9 +278,10 @@ introduces the next one — write the point, not a preamble to it. A long
 description is not a thorough one; it buries the two or three things that
 actually need a second pair of eyes.
 
-A change a user can see — the web SPA, the TUI, or chat and session behavior —
-needs before-and-after screenshots or a short video from a real running
-surface. A non-trivial web UI change, such as a new feature with a clearly
+A change to what a screen shows — in the web SPA, the TUI, or a chat — needs
+before-and-after screenshots or a short video from a real running surface. A
+change that leaves every screen looking the same needs no capture. A non-trivial
+web UI change, such as a new feature with a clearly
 different screen, needs a video recording. Sanitize every frame first: no real
 names, no tokens, no customer data.
 
