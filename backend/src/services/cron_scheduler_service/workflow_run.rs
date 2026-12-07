@@ -273,13 +273,26 @@ fn first_progress(workflow: &Workflow, items: Option<&[CheckItem]>) -> RunProgre
 }
 
 /// The pending `items` a run is for. A resumed run is for the items it started on
-/// (`item_ids`), so items a check recorded while it ran stay pending for the next run.
+/// (`item_ids`, with their data from its trigger), so items a check recorded while it
+/// ran stay pending for the next run. They come from the saved run, not from `items`:
+/// one batch holds at most `MAX_CHECK_ITEMS`, and a saved item can be past it.
 pub(super) fn items_of_run(items: Vec<CheckItem>, resumed: Option<&RunProgress>) -> Vec<CheckItem> {
     match resumed {
-        Some(progress) if !progress.item_ids.is_empty() => items
-            .into_iter()
-            .filter(|item| progress.item_ids.contains(&item.id))
-            .collect(),
+        Some(progress) if !progress.item_ids.is_empty() => {
+            let data = progress.state.trigger.as_array();
+            progress
+                .item_ids
+                .iter()
+                .enumerate()
+                .map(|(index, id)| CheckItem {
+                    id: id.clone(),
+                    data: data
+                        .and_then(|data| data.get(index))
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                })
+                .collect()
+        }
         _ => items,
     }
 }
@@ -372,7 +385,10 @@ impl StepHost for TaskStepHost {
     fn call_tool(&self, name: String, args: Value) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
             // One listing of the tools finds the tool and how to call it.
-            let (mcp_tool_check::McpToolRef { server, tool }, found) =
+            // The script may name a platform tool by its raw key, but the policies and
+            // filters know it by the name a turn shows the model, so it is hooked and
+            // recorded under that name.
+            let (mcp_tool_check::McpToolRef { server, tool }, name, found) =
                 mcp_tool_check::resolve_tool(&name)
                     .await
                     .ok_or_else(|| format!("No MCP tool is named \"{name}\""))?;
@@ -719,6 +735,19 @@ mod tests {
         assert_eq!(
             items_of_run(vec![item("A"), item("B")], None),
             vec![item("A"), item("B")]
+        );
+    }
+
+    /// With more items pending than one batch holds, the item a run started on can be
+    /// past the batch at boot. The resumed run is still for it, so it ends handled.
+    #[test]
+    fn a_resumed_run_keeps_an_item_past_the_batch() {
+        let workflow =
+            Workflow::from_input(serde_json::from_str(COUNT_THEN_CHECK).unwrap()).unwrap();
+        let resumed = first_progress(&workflow, Some(&[item("A")]));
+        assert_eq!(
+            items_of_run(vec![item("B"), item("C")], Some(&resumed)),
+            vec![item("A")]
         );
     }
 }
