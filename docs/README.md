@@ -18,10 +18,12 @@ These docs walk you from a first install through every feature the agent has.
 
 ## Running Prism Agent
 
-Three ways to run the same agent. Pick one.
+Four ways to run the same agent. Pick one.
 
 - **[Run with Docker](docker.md)** — pull the published image and run the
   agent in a container with a persistent data volume.
+- **[Run on Kubernetes](kubernetes.md)** — install the Helm chart: one agent in
+  a pod, with its data on a persistent volume.
 - **[Install natively](installation.md)** — the one-line installer puts the
   `prism` (terminal UI) and `prism-server` (runtime) binaries on your machine
   and runs the runtime as a background service (launchd / systemd / Scheduled

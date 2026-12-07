@@ -154,6 +154,24 @@ jobs:
             -t "$GHCR_REPO:latest" \
             $(printf "$GHCR_REPO@sha256:%s " *)
 
+  # The chart runs the image of its own release, so it is pushed once that image
+  # exists. A chart version is SemVer, which is the release tag without its "v".
+  publish-chart:
+    needs: [prepare, merge]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Package and push the chart
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin
+          helm package charts/prism --version "${VERSION#v}" --app-version "$VERSION" --destination /tmp/chart
+          helm push "/tmp/chart/prism-${VERSION#v}.tgz" oci://ghcr.io/mirantis/charts
+
   # Reuse the create-binary workflow so the build pipeline (matrix, smoke,
   # archive packaging, upload) lives in one place. Builds at release_sha so
   # the archives match the Docker image's commit.

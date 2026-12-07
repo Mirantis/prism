@@ -1,0 +1,11 @@
+apiVersion: v2
+name: prism
+description: Prism Agent, one agent with its own database, on Kubernetes
+type: application
+home: https://github.com/Mirantis/prism
+sources:
+  - https://github.com/Mirantis/prism
+# The release workflow sets both from the release tag: the chart version is the
+# tag without its "v", and appVersion is the image tag the chart runs.
+version: 0.0.0
+appVersion: latest

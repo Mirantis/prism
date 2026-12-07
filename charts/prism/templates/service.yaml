@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "prism.name" . }}
+  labels:
+    {{- include "prism.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "prism.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: web
+      port: 3003
+      targetPort: web
+    - name: webhooks
+      port: 3004
+      targetPort: webhooks
