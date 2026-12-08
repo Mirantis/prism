@@ -46,6 +46,7 @@ export function SpendingThreadSheet({ threadId, onClose }: { threadId: string | 
                     <p className="truncate text-sm text-muted-foreground italic">Not linked to a request</p>
                     <p className="text-xs text-muted-foreground">
                       {data.unattributed.calls} call{data.unattributed.calls === 1 ? '' : 's'}
+                      {data.unattributed.unpricedCalls > 0 && ` · ${data.unattributed.unpricedCalls} with no price`}
                     </p>
                   </div>
                   <span className="shrink-0 text-sm font-medium text-strong tabular-nums">{formatUsd(data.unattributed.costUsd)}</span>

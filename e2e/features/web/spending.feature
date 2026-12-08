@@ -9,6 +9,7 @@ Feature: Model spending
   Scenario: A message I sent is priced, and its spending is listed under its conversation and its day
     When a chat turn that uses a tool completes
     Then the spending of my message is above zero, with every call priced
+    And the title of my conversation is spent on my message
     And my message is listed in the spending of its conversation
     And today's spending includes my message
 

@@ -402,8 +402,7 @@ What the agent spent on models, estimated from each model's list price. See
   or by model. Expand scheduled tasks, webhooks or goals to see each one.
 - **Top conversations.** Conversations ranked by spend. Select one to see the
   cost of each message you sent in it; expand a message to see its model calls.
-  Calls with no request, such as those recorded before the runtime stored
-  requests, show as one **Not linked to a request** row.
+  Calls not linked to a message show as one **Not linked to a request** row.
 
 ## Behind the scenes
 
