@@ -8,7 +8,7 @@ Prism Agent has two parts. `prism-server` is the runtime, and it runs as a backg
 
 - On macOS (arm64 or x64) or Linux (x64 or arm64), use the native installer in step 3a.
 - On Windows (x64), use the native installer in step 3b.
-- Use Docker (step 3c) when the person asks for it, or when they want the agent's desktop, its browser or Google Meet. Those features need the container image.
+- Use Docker (step 3c) when the person asks for it, or when they want the agent's desktop or its browser. Those features need the container image.
 
 ## 2. Get a model provider credential
 
@@ -109,4 +109,3 @@ Tell the person to open <http://localhost:3003> in a browser, or to run `prism` 
 
 - Slack: <https://docs.lenshq.io/prism-agent/channels/slack/>
 - Microsoft Teams: <https://docs.lenshq.io/prism-agent/channels/teams/>
-- Voice meetings in Google Meet: <https://docs.lenshq.io/prism-agent/features/voice-meetings/>
