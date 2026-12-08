@@ -102,17 +102,24 @@ fn title_request(text: &str) -> String {
     )
 }
 
-/// Ask the classification model for a short title for `message`. Returns the
-/// clamped title, or `None` when the message is empty, the model declined it
-/// (finish reason `content-filter`), or the call fails.
-async fn generate_thread_title(thread_id: &str, message: &str) -> Option<String> {
+/// Ask the classification model for a short title for `message`, spent on the
+/// request `request_id` that answers the message. Returns the clamped title, or
+/// `None` when the message is empty, the model declined it (finish reason
+/// `content-filter`), or the call fails.
+async fn generate_thread_title(thread_id: &str, request_id: &str, message: &str) -> Option<String> {
     let text = js::trim(message);
     if text.is_empty() {
         return None;
     }
+    // The call runs outside the turn's spend context, so it names the request.
+    let meta = ModelCallMeta {
+        thread_id: Some(thread_id.to_string()),
+        request_id: Some(request_id.to_string()),
+        ..ModelCallMeta::new(LlmCallPurpose::ThreadTitle)
+    };
     #[cfg(test)]
     if let Some(generate) = testing::GENERATE.read().clone() {
-        return generate(text).and_then(|raw| clamp_title(&raw));
+        return generate(&meta, text).and_then(|raw| clamp_title(&raw));
     }
     let result = async {
         let gate = get_gate_request()?;
@@ -129,8 +136,6 @@ async fn generate_thread_title(thread_id: &str, message: &str) -> Option<String>
                 params.runtime_context.insert(key, Value::String(value));
             }
         }
-        let mut meta = ModelCallMeta::new(LlmCallPurpose::ThreadTitle);
-        meta.thread_id = Some(thread_id.to_string());
         call_model(meta, params).await
     }
     .await;
@@ -169,12 +174,14 @@ impl ThreadTitleService {
     /// React to the first user message that named a thread: announce the
     /// placeholder title immediately, then asynchronously upgrade it to a proper
     /// short title and announce that too. Fire-and-forget — never blocks the
-    /// turn; a generation failure just keeps the placeholder.
+    /// turn; a generation failure just keeps the placeholder. `message_id` is the
+    /// stored message, which is the request of the turn that answers it.
     pub fn on_first_user_message(
         &'static self,
         agent_id: &str,
         user_id: &str,
         thread_id: &str,
+        message_id: &str,
         message: &str,
         placeholder_title: &str,
     ) {
@@ -183,15 +190,16 @@ impl ThreadTitleService {
             thread_id: thread_id.to_string(),
             title: placeholder_title.to_string(),
         });
-        let (agent_id, user_id, thread_id, message) = (
+        let (agent_id, user_id, thread_id, message_id, message) = (
             agent_id.to_string(),
             user_id.to_string(),
             thread_id.to_string(),
+            message_id.to_string(),
             message.to_string(),
         );
         spawn_after_accept(async move {
             match self
-                .generate_and_save(&agent_id, &user_id, &thread_id, &message)
+                .generate_and_save(&agent_id, &user_id, &thread_id, &message_id, &message)
                 .await
             {
                 Ok(Some(title)) => self.events.emit_change(&ThreadTitleChange {
@@ -208,17 +216,18 @@ impl ThreadTitleService {
         });
     }
 
-    /// Generate a short title for the thread's first message and persist it.
-    /// Returns the saved title, or `None` when nothing was generated. Fails only
-    /// when the title cannot be saved.
+    /// Generate a short title for the thread's first message, stored as
+    /// `message_id`, and persist it. Returns the saved title, or `None` when nothing
+    /// was generated. Fails only when the title cannot be saved.
     pub async fn generate_and_save(
         &self,
         agent_id: &str,
         user_id: &str,
         thread_id: &str,
+        message_id: &str,
         message: &str,
     ) -> anyhow::Result<Option<String>> {
-        let Some(title) = generate_thread_title(thread_id, message).await else {
+        let Some(title) = generate_thread_title(thread_id, message_id, message).await else {
             return Ok(None);
         };
         CONVERSATION_SERVICE
@@ -249,9 +258,11 @@ pub(crate) mod testing {
 
     use parking_lot::RwLock;
 
-    /// Answers a title request's message text with the model's raw text, or `None`
-    /// for a failed call.
-    pub(crate) type Generate = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+    use crate::lib::model_call::ModelCallMeta;
+
+    /// Answers a title request, given what the call records and the message text,
+    /// with the model's raw text, or `None` for a failed call.
+    pub(crate) type Generate = Arc<dyn Fn(&ModelCallMeta, &str) -> Option<String> + Send + Sync>;
 
     pub(crate) static GENERATE: RwLock<Option<Generate>> = RwLock::new(None);
 }
@@ -298,9 +309,11 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn makes_no_call_for_an_empty_message() {
-        *testing::GENERATE.write() = Some(Arc::new(|_| panic!("no call for an empty message")));
+        *testing::GENERATE.write() = Some(Arc::new(|_: &ModelCallMeta, _: &str| {
+            panic!("no call for an empty message")
+        }));
         let title = THREAD_TITLE_SERVICE
-            .generate_and_save("a1", "u1", "t1", "   ")
+            .generate_and_save("a1", "u1", "t1", "m1", "   ")
             .await
             .unwrap();
         *testing::GENERATE.write() = None;
@@ -311,14 +324,21 @@ mod tests {
     #[serial_test::serial]
     async fn announces_the_placeholder_at_once_and_only_it_when_the_upgrade_fails() {
         let _db = crate::db::testing::test_db();
-        *testing::GENERATE.write() = Some(Arc::new(|_| None));
+        *testing::GENERATE.write() = Some(Arc::new(|_: &ModelCallMeta, _: &str| None));
         let changes = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let sink = Arc::clone(&changes);
         THREAD_TITLE_SERVICE
             .events
             .on_change(move |change| sink.lock().push(change.clone()));
 
-        THREAD_TITLE_SERVICE.on_first_user_message("a1", "u1", "t1", "hello there", "hello there");
+        THREAD_TITLE_SERVICE.on_first_user_message(
+            "a1",
+            "u1",
+            "t1",
+            "m1",
+            "hello there",
+            "hello there",
+        );
         // The placeholder is announced before the call returns.
         assert_eq!(
             *changes.lock(),
@@ -333,5 +353,50 @@ mod tests {
         }
         *testing::GENERATE.write() = None;
         assert_eq!(changes.lock().len(), 1);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn spends_the_title_on_the_request_of_the_message_it_names() {
+        use crate::services::conversation_engine_service::{
+            CONVERSATION_ENGINE_SERVICE, UserMessageInput,
+        };
+        use crate::services::question_cards::question_card_service::tests::{
+            THREAD, USER, agent, agent_id,
+        };
+
+        let _db = agent().await;
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        *testing::GENERATE.write() = Some(Arc::new(move |meta: &ModelCallMeta, _: &str| {
+            sink.lock()
+                .push((meta.thread_id.clone(), meta.request_id.clone()));
+            None
+        }));
+
+        Box::pin(CONVERSATION_ENGINE_SERVICE.accept_user_message(
+            &UserMessageInput {
+                agent_id: agent_id(),
+                user_id: USER.into(),
+                message: "plan the database migration".into(),
+                ..UserMessageInput::default()
+            },
+            THREAD,
+            Some("message-1"),
+        ))
+        .await
+        .unwrap();
+        for _ in 0..100 {
+            if !seen.lock().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        *testing::GENERATE.write() = None;
+
+        assert_eq!(
+            *seen.lock(),
+            vec![(Some(THREAD.to_string()), Some("message-1".to_string()))]
+        );
     }
 }

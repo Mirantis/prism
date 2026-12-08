@@ -65,8 +65,9 @@ pub(crate) async fn agent() -> crate::db::testing::TestDb {
         Some(Arc::new(|_: InvokeRequest| {
             futures::stream::empty().boxed()
         }));
-    *crate::services::thread_title_service::testing::GENERATE.write() =
-        Some(Arc::new(|_: &str| None));
+    *crate::services::thread_title_service::testing::GENERATE.write() = Some(Arc::new(
+        |_: &crate::lib::model_call::ModelCallMeta, _: &str| None,
+    ));
     let agent_id = crate::db::run(|conn| {
         let agent = NewAgentWorkspace::new(USER, "", "", "", "", "");
         diesel::insert_into(agent_workspaces::table)

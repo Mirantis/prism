@@ -1482,6 +1482,7 @@ impl ConversationEngineService {
                 &input.agent_id,
                 &input.user_id,
                 thread_id,
+                &added.message.id,
                 &input.message,
                 title,
             );
