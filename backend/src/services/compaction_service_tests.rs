@@ -398,9 +398,11 @@ async fn compacts_a_database_thread_at_the_threshold_from_the_turns_own_request(
     );
 }
 
-/// The thread and request of each compaction call recorded on `thread_id`, once one
-/// has landed.
-async fn compaction_calls(thread_id: &str) -> Vec<(Option<String>, Option<String>)> {
+/// The thread, request and source of each compaction call recorded on `thread_id`,
+/// once one has landed.
+async fn compaction_calls(
+    thread_id: &str,
+) -> Vec<(Option<String>, Option<String>, Option<String>)> {
     use crate::db::schema::llm_calls::dsl as l;
     let mut rows = Vec::new();
     for _ in 0..100 {
@@ -409,8 +411,8 @@ async fn compaction_calls(thread_id: &str) -> Vec<(Option<String>, Option<String
             Ok(l::llm_calls
                 .filter(l::thread_id.eq(thread))
                 .filter(l::purpose.eq("compaction"))
-                .select((l::thread_id, l::request_id))
-                .load::<(Option<String>, Option<String>)>(conn)?)
+                .select((l::thread_id, l::request_id, l::source_kind))
+                .load::<(Option<String>, Option<String>, Option<String>)>(conn)?)
         })
         .await
         .unwrap();
@@ -420,6 +422,114 @@ async fn compaction_calls(thread_id: &str) -> Vec<(Option<String>, Option<String
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     rows
+}
+
+/// Answers every rebuilt compaction with a summary until dropped, so a test that
+/// fails leaves no model behind for the next one.
+struct TestModel;
+
+impl TestModel {
+    fn set() -> Self {
+        *testing::MODEL.write() = Some(Scripted::answering("THE SUMMARY"));
+        TestModel
+    }
+}
+
+impl Drop for TestModel {
+    fn drop(&mut self) {
+        *testing::MODEL.write() = None;
+    }
+}
+
+/// A chat turn's spend context on `thread_id`.
+fn turn_spend(thread_id: &str) -> crate::lib::spend_context::SpendContext {
+    use crate::lib::spend_context::{SpendContext, SpendSource, SpendSourceKind};
+    SpendContext {
+        request_id: "message-1".into(),
+        thread_id: Some(thread_id.into()),
+        source: Some(SpendSource::of(SpendSourceKind::Chat)),
+    }
+}
+
+/// Asserts one compaction call on `thread_id`, on a request of its own with no source.
+fn assert_spent_on_a_request_of_its_own(
+    calls: &[(Option<String>, Option<String>, Option<String>)],
+    thread_id: &str,
+) {
+    assert_eq!(calls.len(), 1);
+    let (thread, request, source) = &calls[0];
+    assert_eq!(thread.as_deref(), Some(thread_id));
+    assert!(
+        request
+            .as_deref()
+            .is_some_and(|request| request != "message-1"),
+        "the compaction is spent on {request:?}"
+    );
+    assert_eq!(source, &None);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn spends_a_compaction_after_a_stored_run_on_a_request_of_its_own() {
+    use crate::lib::spend_context::with_spend_context;
+    use crate::services::conversation_service::MessageStored;
+
+    let test = test_db();
+    seed(&test, "stored-agent", ThreadSource::Database, &[]);
+    // Over the threshold of the 1M fallback window.
+    seed_stored_run(
+        &test,
+        "stored-own",
+        ThreadSource::Database,
+        3_700_000,
+        false,
+    );
+    let model = TestModel::set();
+
+    with_spend_context(turn_spend("stored-own"), async {
+        COMPACTION_SERVICE.after_message_stored(MessageStored {
+            user_id: "user-1".into(),
+            agent_id: "test-agent-id".into(),
+            thread_id: "stored-own".into(),
+            triggered_by: MessageTrigger::CronTask,
+        });
+    })
+    .await;
+    let calls = compaction_calls("stored-own").await;
+    settled("stored-own").await;
+    drop(model);
+
+    assert_spent_on_a_request_of_its_own(&calls, "stored-own");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn spends_an_idle_compaction_armed_in_a_turn_on_a_request_of_its_own() {
+    use crate::lib::spend_context::with_spend_context;
+
+    let test = test_db();
+    seed(&test, "idle-own", ThreadSource::Database, &["m0", "m1"]);
+    let model = TestModel::set();
+
+    with_spend_context(turn_spend("idle-own"), async {
+        COMPACTION_SERVICE.schedule_idle(
+            IdleDue {
+                thread: IdleInput {
+                    user_id: "user-1".into(),
+                    agent_id: "test-agent-id".into(),
+                    thread_id: "idle-own".into(),
+                },
+                after: Utc::now(),
+            },
+            0,
+        );
+    })
+    .await;
+    let calls = compaction_calls("idle-own").await;
+    settled("idle-own").await;
+    drop(model);
+
+    assert_spent_on_a_request_of_its_own(&calls, "idle-own");
 }
 
 #[tokio::test]
@@ -438,18 +548,13 @@ async fn spends_a_compaction_outside_a_request_on_a_request_of_its_own() {
     COMPACTION_SERVICE.maybe_auto_compact(at_threshold);
     settled("own-request").await;
 
-    let calls = compaction_calls("own-request").await;
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0.as_deref(), Some("own-request"));
-    assert!(calls[0].1.is_some(), "the compaction has no request");
+    assert_spent_on_a_request_of_its_own(&compaction_calls("own-request").await, "own-request");
 }
 
 #[tokio::test]
 #[serial_test::serial]
 async fn spends_a_compaction_inside_a_request_on_that_request() {
-    use crate::lib::spend_context::{
-        SpendContext, SpendSource, SpendSourceKind, with_spend_context,
-    };
+    use crate::lib::spend_context::with_spend_context;
 
     let test = test_db();
     seed(
@@ -460,13 +565,7 @@ async fn spends_a_compaction_inside_a_request_on_that_request() {
     );
     let mut at_threshold = fork("turn-request", Scripted::answering("THE SUMMARY"));
     at_threshold.snapshot.used_percent = 90;
-    let spend = SpendContext {
-        request_id: "message-1".into(),
-        thread_id: Some("turn-request".into()),
-        source: Some(SpendSource::of(SpendSourceKind::Chat)),
-    };
-
-    with_spend_context(spend, async {
+    with_spend_context(turn_spend("turn-request"), async {
         COMPACTION_SERVICE.maybe_auto_compact(at_threshold)
     })
     .await;
@@ -476,7 +575,8 @@ async fn spends_a_compaction_inside_a_request_on_that_request() {
         compaction_calls("turn-request").await,
         [(
             Some("turn-request".to_string()),
-            Some("message-1".to_string())
+            Some("message-1".to_string()),
+            Some("chat".to_string())
         )]
     );
 }

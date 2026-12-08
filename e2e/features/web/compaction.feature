@@ -15,6 +15,7 @@ Feature: Manual conversation compaction
     And the compaction note appears in the conversation
     And the thread stores a compaction summary with the tail preserved
     And a manual compaction telemetry event is recorded
+    And the compaction is listed as a request of its own in the conversation's spending
 
   Scenario: The agent reads a detail the summary left out
     Given a compacted conversation whose summary leaves out the build id from a deploy log
