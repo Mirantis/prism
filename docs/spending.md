@@ -21,12 +21,12 @@ All amounts are in US dollars.
 | `GET /agents/spending?from=&to=` | Totals for a time range, the last 30 days by default, split by model kind (`main`, `coding-agent`, `voice`), by category, by model and by purpose. |
 | `GET /agents/spending/periods?period=day&count=30&timezone=` | One total per `day`, `week` (from Monday) or `month`, the current one last. Periods follow the agent's time zone unless `timezone` names another. |
 | `GET /agents/spending/threads?from=&to=&limit=&offset=` | Conversations ranked by spend. |
-| `GET /agents/spending/threads/:threadId` | One conversation, with one entry per message you sent in it. |
+| `GET /agents/spending/threads/:threadId` | One conversation, with one entry per message you sent in it, and `unattributed` for its calls with no request. |
 | `GET /agents/spending/requests/:requestId` | One message's spend. The id is the message id. |
 | `GET /agents/spending/sources?category=&from=&to=` | One category (`scheduled-tasks`, `webhooks` or `goals`) per task, webhook or goal. |
 
-A heartbeat run, a scheduled task, a webhook run, a goal and a voice call each
-count as a request of their own.
+A heartbeat run, a scheduled task, a webhook run, a goal, a voice call and a
+compaction outside a turn each count as a request of their own.
 
 ## When a total is incomplete
 

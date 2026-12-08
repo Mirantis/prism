@@ -511,10 +511,18 @@ mod tests {
         assert_eq!(thread.status, 200);
         assert_eq!(thread.json()["threadId"], "thread-1");
         assert_eq!(thread.json()["requests"][0]["requestId"], "message-1");
+        assert_eq!(thread.json()["unattributed"], Value::Null);
         let request = get("/agents/spending/requests/message-1").await;
         assert_eq!(request.status, 200);
         assert_eq!(request.json()["requestId"], "message-1");
         assert_eq!(request.json()["threadId"], "thread-1");
+
+        record("2026-11-20T10:05:00Z", Some("thread-1"), None).await;
+        let thread = get("/agents/spending/threads/thread-1").await.json();
+        assert_eq!(thread["costUsd"], 3.0);
+        assert_eq!(thread["requests"].as_array().unwrap().len(), 1);
+        assert_eq!(thread["unattributed"]["costUsd"], 1.5);
+        assert_eq!(thread["unattributed"]["calls"], 1);
 
         for uri in [
             "/agents/spending/threads/nothing",

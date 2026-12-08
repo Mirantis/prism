@@ -32,3 +32,10 @@ Feature: Model spending
     When I open the channel conversation's spending
     Then its title and its message show the names in their mentions
     And the sheet has no link to open the conversation
+
+  Scenario: A conversation's spending shows the calls with no request as a row of their own
+    Given my conversation has spent on models in a request and in calls with no request
+    When I open the spending page
+    And I open my conversation's spending
+    Then the sheet shows the calls with no request as one row
+    And the sheet's rows add up to its total

@@ -702,6 +702,7 @@ export type RequestKind =
   | 'voice-chat'
   | 'meeting'
   | 'dictation'
+  | 'compaction'
   | 'other';
 
 export interface RequestSpend extends SpendTotals {
@@ -717,6 +718,8 @@ export interface ThreadSpendDetail extends SpendBreakdown {
   /** Whether web chat opens the conversation: false for a channel's thread. */
   opensInChat: boolean;
   requests: RequestSpend[];
+  /** The calls with no request, or null when every call has one. */
+  unattributed: SpendTotals | null;
 }
 
 export interface RequestSpendDetail extends SpendBreakdown {

@@ -8,7 +8,7 @@ import { useAgent } from '@/lib/agent-context';
 import { formatUsd, withMentionNames } from '@/lib/spending';
 import { SpendingRequestRow } from './spending-request-row';
 
-/** One conversation's spend, one row per request, newest first. */
+/** One conversation's spend, one row per request, newest first, then the calls no request is recorded for. */
 export function SpendingThreadSheet({ threadId, onClose }: { threadId: string | null; onClose: () => void }) {
   const agent = useAgent();
   const { data, isPending, isError } = useQuery({
@@ -39,6 +39,18 @@ export function SpendingThreadSheet({ threadId, onClose }: { threadId: string | 
               {data.requests.map((request) => (
                 <SpendingRequestRow key={request.requestId} request={request} />
               ))}
+              {data.unattributed && (
+                <li data-testid="spending-unattributed" className="flex items-start gap-2 px-2 py-2">
+                  <span aria-hidden="true" className="size-3.5 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm text-muted-foreground italic">Not linked to a request</p>
+                    <p className="text-xs text-muted-foreground">
+                      {data.unattributed.calls} call{data.unattributed.calls === 1 ? '' : 's'}
+                    </p>
+                  </div>
+                  <span className="shrink-0 text-sm font-medium text-strong tabular-nums">{formatUsd(data.unattributed.costUsd)}</span>
+                </li>
+              )}
             </ul>
           )}
         </div>
