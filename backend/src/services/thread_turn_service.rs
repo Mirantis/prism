@@ -75,6 +75,9 @@ pub struct PendingMessage {
 /// One claim's messages, oldest first. Compared by identity (`Arc::ptr_eq`).
 type Inbox = Arc<Mutex<Vec<PendingMessage>>>;
 
+/// The request a claim's turn spends on, shared by the claim and its thread's entry.
+type Request = Arc<Mutex<String>>;
+
 /// Every tracked thread. Locked before any inbox, so a hand-over and a release
 /// are each one act.
 type Threads = Arc<Mutex<HashMap<String, ThreadState>>>;
@@ -87,11 +90,14 @@ struct ThreadState {
     refs: usize,
     /// The inbox of the claim that takes hand-overs now, or `None` when the thread is free.
     accepting: Option<Inbox>,
+    /// The request of that claim's turn.
+    request: Option<Request>,
     /// The inbox of every claim not yet released, the accepting one and any closed one.
     open: Vec<Inbox>,
     /// Callers of `claim_when_free`, each given the claim in turn when the one
     /// before stops taking hand-overs.
-    queued: VecDeque<oneshot::Sender<ThreadClaim>>,
+    /// Each waits with the request its turn spends on.
+    queued: VecDeque<(oneshot::Sender<ThreadClaim>, String)>,
 }
 
 impl ThreadState {
@@ -100,6 +106,7 @@ impl ThreadState {
             mutex: Arc::new(tokio::sync::Mutex::new(())),
             refs: 0,
             accepting: None,
+            request: None,
             open: Vec::new(),
             queued: VecDeque::new(),
         }
@@ -110,6 +117,7 @@ struct ClaimInner {
     threads: Threads,
     thread_id: String,
     inbox: Inbox,
+    request: Request,
     open: AtomicBool,
 }
 
@@ -138,14 +146,16 @@ impl ClaimInner {
             return;
         }
         state.accepting = None;
-        while let Some(next) = state.queued.pop_front() {
-            let claim = claim_for(&self.threads, &self.thread_id, state);
+        state.request = None;
+        while let Some((next, request_id)) = state.queued.pop_front() {
+            let claim = claim_for(&self.threads, &self.thread_id, state, request_id);
             match next.send(claim) {
                 Ok(()) => break,
                 // The caller stopped waiting: its claim goes back at once.
                 Err(unwanted) => {
                     unwanted.inner.open.store(false, Ordering::SeqCst);
                     state.accepting = None;
+                    state.request = None;
                     state
                         .open
                         .retain(|inbox| !Arc::ptr_eq(inbox, &unwanted.inner.inbox));
@@ -273,21 +283,36 @@ impl ThreadClaim {
         let mut threads = self.inner.threads.lock();
         self.inner.close_locked(&mut threads);
     }
+
+    /// Record the request the turn spends on now, for a follow-up turn that
+    /// answers another message than the first.
+    pub fn record_request(&self, request_id: &str) {
+        *self.inner.request.lock() = request_id.to_string();
+    }
 }
 
 /// Log a warning past this many pending messages — a sign of a stuck turn.
 const PENDING_WARN_THRESHOLD: usize = 20;
 
-/// A new claim on the thread, which takes hand-overs from now on.
-fn claim_for(threads: &Threads, thread_id: &str, state: &mut ThreadState) -> ThreadClaim {
+/// A new claim on the thread, which takes hand-overs from now on and spends on
+/// `request_id`.
+fn claim_for(
+    threads: &Threads,
+    thread_id: &str,
+    state: &mut ThreadState,
+    request_id: String,
+) -> ThreadClaim {
     let inbox: Inbox = Arc::new(Mutex::new(Vec::new()));
+    let request: Request = Arc::new(Mutex::new(request_id));
     state.accepting = Some(Arc::clone(&inbox));
+    state.request = Some(Arc::clone(&request));
     state.open.push(Arc::clone(&inbox));
     ThreadClaim {
         inner: Arc::new(ClaimInner {
             threads: Arc::clone(threads),
             thread_id: thread_id.to_string(),
             inbox,
+            request,
             open: AtomicBool::new(true),
         }),
     }
@@ -360,23 +385,24 @@ impl ThreadTurnService {
             Self::push(thread_id, &accepting, message);
             return None;
         }
-        Some(claim_for(&self.threads, thread_id, state))
+        let request_id = message.id.clone();
+        Some(claim_for(&self.threads, thread_id, state, request_id))
     }
 
     /// Take the thread once no claim takes hand-overs on it. A claim that closes or
     /// releases passes straight to the first caller waiting here, so no message can
     /// take the thread between them. For an exchange that must not be handed to
-    /// another turn.
-    pub async fn claim_when_free(&self, thread_id: &str) -> ThreadClaim {
+    /// another turn. The claim's turn spends on `request_id`.
+    pub async fn claim_when_free(&self, thread_id: &str, request_id: &str) -> ThreadClaim {
         loop {
             let waiting = {
                 let mut threads = self.threads.lock();
                 let state = state_for(&mut threads, thread_id);
                 if state.accepting.is_none() {
-                    return claim_for(&self.threads, thread_id, state);
+                    return claim_for(&self.threads, thread_id, state, request_id.to_string());
                 }
                 let (sender, receiver) = oneshot::channel();
-                state.queued.push_back(sender);
+                state.queued.push_back((sender, request_id.to_string()));
                 receiver
             };
             if let Ok(claim) = waiting.await {
@@ -439,6 +465,16 @@ impl ThreadTurnService {
             .lock()
             .get(thread_id)
             .is_some_and(|state| state.accepting.is_some())
+    }
+
+    /// The request of the turn that takes hand-overs on the thread, which a message
+    /// handed over now joins.
+    pub fn request_of(&self, thread_id: &str) -> Option<String> {
+        self.threads
+            .lock()
+            .get(thread_id)
+            .and_then(|state| state.request.as_ref())
+            .map(|request| request.lock().clone())
     }
 
     /// How many messages are waiting on the turns that hold claims on the thread
@@ -723,10 +759,28 @@ mod tests {
     #[tokio::test]
     async fn claim_when_free_takes_a_free_thread_at_once() {
         let thread = next_thread();
-        let taken = service().claim_when_free(&thread).await;
+        let taken = service().claim_when_free(&thread, "msg-resumed").await;
         assert!(service().is_claimed(&thread));
         taken.end();
         assert!(!service().is_tracked(&thread));
+    }
+
+    #[tokio::test]
+    async fn names_the_request_a_message_handed_over_now_joins() {
+        let thread = next_thread();
+        assert_eq!(service().request_of(&thread), None);
+
+        let claim = service().claim_or_offer(&thread, msg("first")).unwrap();
+        assert_eq!(service().request_of(&thread).as_deref(), Some("msg-first"));
+        claim.record_request("msg-follow-up");
+        assert_eq!(
+            service().request_of(&thread).as_deref(),
+            Some("msg-follow-up")
+        );
+
+        claim.close();
+        assert_eq!(service().request_of(&thread), None);
+        claim.end();
     }
 
     #[tokio::test]
@@ -735,7 +789,7 @@ mod tests {
         let owner = claim(&thread);
         let waiting = tokio::spawn({
             let thread = thread.clone();
-            async move { service().claim_when_free(&thread).await }
+            async move { service().claim_when_free(&thread, "msg-resumed").await }
         });
         settle().await;
         assert!(!waiting.is_finished());
@@ -748,6 +802,10 @@ mod tests {
                 .is_none()
         );
         let waited = waiting.await.unwrap();
+        assert_eq!(
+            service().request_of(&thread).as_deref(),
+            Some("msg-resumed")
+        );
         assert_eq!(waited.drain(None).unwrap(), vec![msg("a new message")]);
         waited.end();
         assert!(!service().is_tracked(&thread));
@@ -948,7 +1006,7 @@ mod tests {
         let first = claim(&thread);
         let waiting = tokio::spawn({
             let thread = thread.clone();
-            async move { service().claim_when_free(&thread).await }
+            async move { service().claim_when_free(&thread, "msg-resumed").await }
         });
         settle().await;
         first.close();
