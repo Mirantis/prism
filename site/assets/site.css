@@ -95,9 +95,6 @@ h1 { max-width: 27em; font-size: clamp(24px, 2.5vw, 34px); line-height: 1.3; let
 .tabs { position: absolute; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; }
 .title { font-size: 12.5px; color: var(--text-3); white-space: nowrap; }
 .window[data-kind="web"] .title { padding: 4px 14px; border-radius: 7px; background: rgba(255, 255, 255, .04); transition: background .2s, color .2s; }
-.window[data-kind="web"] .title[data-active] { background: rgba(255, 255, 255, .1); color: var(--text-2); }
-.title[data-extra] { animation: tab-in .25s var(--ease) both; }
-@keyframes tab-in { from { opacity: 0; transform: translateY(4px); } }
 .pause { margin-left: auto; width: 28px; height: 28px; border-radius: 7px; border: 0; background: transparent; cursor: pointer; position: relative; opacity: .6; transition: opacity .2s, background .2s; }
 .pause:hover { opacity: 1; background: rgba(255, 255, 255, .06); }
 .pause::before, .pause::after { content: ""; position: absolute; top: 9px; width: 3px; height: 10px; border-radius: 1px; background: var(--text-2); }

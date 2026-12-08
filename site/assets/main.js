@@ -1,5 +1,5 @@
 import { Player } from './player.js';
-import { heroWeb, heroTui, meet, computer, schedule, coding } from './scenes.js';
+import { heroWeb, heroTui, computer, schedule, coding } from './scenes.js';
 import { footerBolt } from './footer-bolt.js';
 import { footerLogo } from './footer-logo.js';
 import { heroBackdrop } from './hero-backdrop.js';
@@ -133,7 +133,7 @@ class Stage {
     this.win.dataset.kind = 'web';
     const view = ++this.view;
     const shown = browse(this.screen, id, () => this.view === view);
-    this.tabs([`localhost:3003/${id === 'overview' ? '' : id}`], 0);
+    this.title.textContent = `localhost:3003/${id === 'overview' ? '' : id}`;
     this.sync();
     if (!(await shown) || !focus) return;
     this.screen.querySelector(':scope > .pw-app')?.shadowRoot.querySelector(`[data-nav="${id}"]`)?.focus();
@@ -157,16 +157,6 @@ class Stage {
     this.screen.firstElementChild?.toggleAttribute('data-paused', this.paused || !this.visible);
   }
 
-  // The chrome's tabs: the first is the page's own title, and a scene may open more.
-  tabs(list, active) {
-    this.win.querySelectorAll('.title[data-extra]').forEach((t) => t.remove());
-    this.title.textContent = list[0];
-    this.title.after(...list.slice(1).map((text) => Object.assign(document.createElement('span'), { className: 'title', textContent: text })));
-    this.win.querySelectorAll('.title').forEach((t, i) => {
-      if (i > 0) t.dataset.extra = '';
-      t.toggleAttribute('data-active', list.length > 1 && i === active);
-    });
-  }
 
   // Plays one scene; resolves true when it ran to its end.
   async play(scene, { kind, title }, { fade = true, seek = 0 } = {}) {
@@ -178,9 +168,8 @@ class Stage {
     const p = new Player({ instant: reduce, seek });
     this.player = p;
     p.onNav = (id) => { this.title.textContent = `localhost:3003/${id === 'overview' ? '' : id}`; };
-    p.onTabs = (list, active) => this.tabs(list, active);
     this.win.dataset.kind = kind;
-    this.tabs([title], 0);
+    this.title.textContent = title;
     if (fade) {
       this.screen.removeAttribute('data-swap');
       void this.screen.offsetWidth;
@@ -220,8 +209,6 @@ playHero();
 
 // ---- Use cases: auto-advance through the list
 const CASES = {
-  meet: [meet, { kind: 'web', title: 'localhost:3003/chat' },
-    'Animated replica: the user asks Atlas to join a Google Meet standup. Atlas joins, answers a question about the checkout error rate by voice, posts a dashboard link in the meeting chat, and schedules a check that Ravi asks for. An hour later the result reaches the chat.'],
   computer: [computer, { kind: 'web', title: 'localhost:3003/computer' },
     'Animated replica: the user asks Atlas to download the November invoice. The Computer page shows Atlas signing in to a billing portal in its own browser and downloading the invoice. The user takes control for a moment, then Atlas attaches the PDF in chat.'],
   schedule: [schedule, { kind: 'web', title: 'localhost:3003/cron' },
@@ -299,7 +286,7 @@ $$('[data-case]').forEach((b, i, all) => b.addEventListener('keydown', (e) => {
 new IntersectionObserver(([e], obs) => {
   if (!e.isIntersecting) return;
   obs.disconnect();
-  playCase('meet');
+  playCase(order[0]);
 }, { threshold: 0.25 }).observe(document.querySelector('.cases'));
 
 footerBolt(document.querySelector('.foot-art'));

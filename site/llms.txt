@@ -1,6 +1,6 @@
 # Prism Agent
 
-> Prism Agent is an open-source (Apache 2.0) AI agent that you run yourself. One process with an embedded SQLite database holds the agent's identity, memory, conversations and schedules. It runs heartbeat checks and scheduled tasks on its own, uses a desktop and a browser of its own, joins Google Meet calls by voice, and hands coding tasks to Claude Code, Codex or Antigravity CLI. People reach it from a web UI, the `prism` terminal UI, Slack, Microsoft Teams and editors that speak the Agent Client Protocol. Work it accepts continues after a restart.
+> Prism Agent is an open-source (Apache 2.0) AI agent that you run yourself. One process with an embedded SQLite database holds the agent's identity, memory, conversations and schedules. It runs heartbeat checks and scheduled tasks on its own, uses a desktop and a browser of its own, and hands coding tasks to Claude Code, Codex or Antigravity CLI. People reach it from a web UI, the `prism` terminal UI, Slack, Microsoft Teams and editors that speak the Agent Client Protocol. Work it accepts continues after a restart.
 
 Install on macOS or Linux with `curl -fsSL https://raw.githubusercontent.com/Mirantis/prism/main/install.sh | bash`, on Windows with `irm https://raw.githubusercontent.com/Mirantis/prism/main/install.ps1 | iex`, or run the container image `ghcr.io/mirantis/prism:latest`. The agent needs one model provider credential. Amazon Bedrock is the default, with the key in `AWS_BEARER_TOKEN_BEDROCK`. After the install, the web UI is at http://localhost:3003 and the terminal UI starts with `prism`.
 
@@ -28,7 +28,6 @@ Install on macOS or Linux with `curl -fsSL https://raw.githubusercontent.com/Mir
 - [Scheduled tasks](https://docs.lenshq.io/prism-agent/features/scheduled-tasks/): one-shot and recurring work in plain words or cron
 - [Webhooks](https://docs.lenshq.io/prism-agent/features/webhooks/): HTTP endpoints that start an agent run
 - [Computer](https://docs.lenshq.io/prism-agent/features/computer/): the agent's own desktop and browser, which you can watch and take over
-- [Voice meetings](https://docs.lenshq.io/prism-agent/features/voice-meetings/): the agent joins a Google Meet call and takes part by voice
 - [Voice chat](https://docs.lenshq.io/prism-agent/features/voice-chat/): a voice conversation with the agent in the browser
 - [Tools](https://docs.lenshq.io/prism-agent/features/tools/): shell, files, memory, scheduling and the coding sub-agent
 - [Skills](https://docs.lenshq.io/prism-agent/features/skills/): Agent Skills (`SKILL.md`) bundles
