@@ -39,10 +39,28 @@ export async function mock(page) {
     return route.fallback();
   });
   // The chat socket's `computer` frame lists the computers again.
-  const list = JSON.stringify(MOCKS['/agents/computers'].computers);
+  const list = MOCKS['/agents/computers'].computers;
   await page.routeWebSocket(/\/api\/ws/, (ws) => {
     const server = ws.connectToServer();
-    server.onMessage((m) => ws.send(typeof m === 'string' ? m.replace(/"computers":\[[^\]]*\]/g, `"computers":${list}`) : m));
+    server.onMessage((m) => ws.send(typeof m === 'string' ? withComputers(m, list) : m));
     ws.onMessage((m) => server.send(m));
   });
+}
+
+// A socket frame with every `computers` list in it replaced by `list`. Each computer holds arrays of
+// its own, so the frame is parsed rather than matched as text.
+export function withComputers(frame, list) {
+  if (!frame.includes('"computers"')) return frame;
+  let data;
+  try {
+    data = JSON.parse(frame);
+  } catch {
+    return frame;
+  }
+  const swap = (v) => {
+    if (Array.isArray(v)) return v.map(swap);
+    if (!v || typeof v !== 'object') return v;
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'computers' && Array.isArray(x) ? list : swap(x)]));
+  };
+  return JSON.stringify(swap(data));
 }

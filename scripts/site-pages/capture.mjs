@@ -9,12 +9,13 @@ import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { adaptCss, adaptHtml, PAGE_PATHS } from './adapt.mjs';
 import { mock } from './mocks.mjs';
 import { seed } from './seed.mjs';
 
-const ROOT = new URL('../../', import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const OUT = join(ROOT, 'site/assets/app');
 const BIN = process.env.PRISM_SERVER_BIN ?? join(ROOT, 'backend/target/release/prism-server');
 const PORT = 3013;
@@ -30,9 +31,10 @@ cpSync(join(ROOT, 'web/dist'), join(dir, 'web'), { recursive: true });
 for (const sub of ['data', 'home']) mkdirSync(join(dir, sub));
 
 // The runtime fills unset variables from the checkout's .env, so every key there is set empty, and
-// the capture never reaches a real chat workspace or model.
+// the capture never reaches a real chat workspace or model. The key pattern is the one the runtime's
+// .env parser reads (`LINE` in backend/src/lib/environment.rs): `KEY=`, `KEY = ` and `KEY: `.
 const dotenv = existsSync(join(ROOT, '.env')) ? readFileSync(join(ROOT, '.env'), 'utf8') : '';
-const blank = Object.fromEntries([...dotenv.matchAll(/^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=/gm)].map(([, key]) => [key, '']));
+const blank = Object.fromEntries([...dotenv.matchAll(/^\s*(?:export\s+)?([A-Za-z0-9_.-]+)(?:\s*=|:\s)/gm)].map(([, key]) => [key, '']));
 const runtime = spawn(BIN, [], {
   cwd: dir,
   stdio: ['ignore', 'pipe', 'pipe'],

@@ -205,6 +205,25 @@ export function taskHtml(t, isNew) {
     <div class="pw-task-a"><span>${icon(t.paused ? 'play' : 'pause')}</span><span>${icon('pencil')}</span><span>${icon('trash-2')}</span></div></li>`;
 }
 
+// The replicas only animate, except for the web UI's sidebar links, which open its pages. This
+// keeps those links in reach of the keyboard and assistive technology and hides the rest of `root`.
+// A captured page draws inside a shadow root, which is followed.
+export function navOnly(root) {
+  const hasNav = (n) => Boolean(n.querySelector('[data-nav]') || n.shadowRoot?.querySelector('[data-nav]'));
+  for (const child of (root.shadowRoot ?? root).children) {
+    if (child.matches('[data-nav]')) {
+      child.removeAttribute('aria-hidden');
+      child.setAttribute('role', 'button');
+      child.tabIndex = 0;
+    } else if (hasNav(child)) {
+      child.removeAttribute('aria-hidden');
+      navOnly(child);
+    } else {
+      child.setAttribute('aria-hidden', 'true');
+    }
+  }
+}
+
 export { el, esc, LOGO };
 
 const POINTER = `<svg width="22" height="22" viewBox="0 0 24 24"><path d="M5 2.5v17.2l4.3-4.1 2.8 6.4 2.7-1.2-2.8-6.3h6.1z" fill="#fff" stroke="#111" stroke-width="1.3" stroke-linejoin="round"/></svg>`;

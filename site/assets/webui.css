@@ -61,6 +61,7 @@
 .pw-nav:not([data-active]):hover { background: rgba(65, 67, 69, .3); color: var(--strong); }
 .pw-nav[data-active] { background: rgba(61, 144, 206, .1); color: var(--strong); font-weight: 500; }
 .pw-nav[data-active] .ic { color: var(--primary); }
+.pw-nav:focus-visible { outline-offset: -2px; border-radius: 8px; }
 .pw-recent { padding: 6px 8px; }
 .pw-recent[data-active] { background: rgba(65, 67, 69, .3); color: var(--strong); font-weight: 500; }
 .pw-recent.pw-new { animation: pw-rise .45s cubic-bezier(.22, 1, .36, 1) both; }

@@ -14,10 +14,16 @@ Prism Agent has two parts. `prism-server` is the runtime, and it runs as a backg
 
 Prism Agent needs one model provider. The default is Amazon Bedrock, with a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`.
 
-Check the environment first:
+Check the environment first. Both checks report whether the key is set without printing it.
 
 ```bash
 printenv AWS_BEARER_TOKEN_BEDROCK >/dev/null && echo bedrock-key-set
+```
+
+On Windows, in PowerShell:
+
+```powershell
+if ($env:AWS_BEARER_TOKEN_BEDROCK) { 'bedrock-key-set' }
 ```
 
 If no key is set, ask the person which provider they use and for its key. Do not invent a key, and do not print a key in your output. Other providers:
@@ -87,7 +93,13 @@ For another provider, pass its variables with `-e` in place of `AWS_BEARER_TOKEN
 curl -fsS http://localhost:3003/health
 ```
 
-The answer `{"status":"ok",…}` means the runtime is up. If the request fails on a native install, read the log: `~/.prism/server.log` on macOS, `journalctl --user -u prism-server.service` on Linux. The health check does not use the model, so a wrong credential shows as an error reply to the first chat message.
+On Windows, in PowerShell:
+
+```powershell
+Invoke-RestMethod http://localhost:3003/health
+```
+
+The answer `{"status":"ok",…}` (in PowerShell, a `status` of `ok`) means the runtime is up. If the request fails on a native install, read the log: `~/.prism/server.log` on macOS, `journalctl --user -u prism-server.service` on Linux. The health check does not use the model, so a wrong credential shows as an error reply to the first chat message.
 
 ## 5. Hand over to the person
 

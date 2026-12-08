@@ -3,6 +3,7 @@
 // stylesheet inside a shadow root, so the site's styles and the app's never meet. Only the
 // sidebar links and the page's scrolling take the pointer.
 import { desktop } from './scenes.js';
+import { navOnly } from './webui.js';
 
 const BASE = new URL('./app/', import.meta.url).href;
 const pages = {};
@@ -43,11 +44,14 @@ function morph(from, to) {
   a.slice(b.length).forEach((node) => node.remove());
 }
 
-export async function browse(host, id) {
+// Shows page `id` in `host` once it has loaded, unless `current()` says by then that the host has
+// moved on (another page, or a scene), and resolves whether it did.
+export async function browse(host, id, current = () => true) {
   // Registered custom properties only take effect in the document.
   properties ||= document.head.appendChild(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: `${BASE}properties.css` }));
   sheets ||= loadSheets();
   const [html, adopted] = await Promise.all([load(id), sheets]);
+  if (!current()) return false;
   const next = document.createElement('div');
   next.className = 'app-body';
   next.dataset.theme = 'dark';
@@ -67,6 +71,8 @@ export async function browse(host, id) {
   const body = root.shadowRoot.querySelector('.app-body');
   body.querySelector('#main-content')?.scrollTo(0, 0);
   if (id === 'computer') showDesktop(body);
+  navOnly(host);
+  return true;
 }
 
 // The capture has no screen to show, so the Computer page shows the computer-use demo's desktop.
@@ -87,5 +93,6 @@ const LOCAL = `
 .app-body * { pointer-events: none !important; }
 .app-body [data-nav], .app-body #main-content { pointer-events: auto !important; cursor: pointer; }
 .app-body #main-content { cursor: default; }
+.app-body [data-nav]:focus-visible { outline: 2px solid #fff; outline-offset: -2px; border-radius: 8px; }
 .skip-link { display: none !important; }
 `;
