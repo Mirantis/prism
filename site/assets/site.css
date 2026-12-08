@@ -6,7 +6,7 @@
   --line-2: rgba(255, 255, 255, .13);
   --text: #ececef;
   --text-2: #9b9ba4;
-  --text-3: #6c6c75;
+  --text-3: #80808a;
   --sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --spectrum: linear-gradient(90deg, #ffa545, #e98f46 22%, #e03256 46%, #b62c7f 68%, #5c6cc3);
@@ -54,7 +54,7 @@ h1, h2, h3 { margin: 0; font-weight: 500; color: var(--text); }
 .hero-grid { position: relative; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); column-gap: 56px; row-gap: 44px; align-items: end; }
 .hero-install { grid-column: 1 / -1; width: 100%; max-width: 840px; }
 .kicker { display: inline-flex; align-items: center; gap: 10px; margin: 0 0 28px; font-size: 14px; color: var(--text-2); }
-.kicker .dot { width: 7px; height: 7px; border-radius: 50%; background: #58c98e; box-shadow: 0 0 0 4px rgba(88, 201, 142, .14); }
+.kicker .dot { width: 7px; height: 7px; border-radius: 50%; background: #ffa545; box-shadow: 0 0 0 4px rgba(255, 165, 69, .14); }
 .hero-copy { grid-column: 1 / -1; }
 h1 { max-width: 27em; font-size: clamp(24px, 2.5vw, 34px); line-height: 1.3; letter-spacing: -.02em; font-variation-settings: "wdth" 96; text-wrap: pretty; }
 .install-card { background: var(--bg-1); border: 1px solid var(--line); border-radius: 16px; padding: 8px; box-shadow: 0 30px 60px -30px rgba(0, 0, 0, .8); }
@@ -117,10 +117,10 @@ h1 { max-width: 27em; font-size: clamp(24px, 2.5vw, 34px); line-height: 1.3; let
 /* Use cases */
 .case-list { list-style: none; margin: 0 0 36px; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px; }
 .case-list button { position: relative; display: flex; flex-direction: column; gap: 8px; width: 100%; height: 100%; padding: 20px 0 0; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; text-align: left; font: inherit; cursor: pointer; }
-.case-t { font-size: 17px; font-weight: 500; letter-spacing: -.01em; color: var(--text-3); transition: color .3s; }
-.case-d { font-size: 14.5px; line-height: 1.55; color: var(--text-3); opacity: .7; transition: opacity .4s, color .4s; }
+.case-t { font-size: 17px; font-weight: 500; letter-spacing: -.01em; color: var(--text-2); transition: color .3s; }
+.case-d { font-size: 14.5px; line-height: 1.55; color: var(--text-3); transition: color .4s; }
 .case-list button:hover .case-t, .case-list button[aria-selected="true"] .case-t { color: var(--text); }
-.case-list button[aria-selected="true"] .case-d { color: var(--text-2); opacity: 1; }
+.case-list button[aria-selected="true"] .case-d { color: var(--text-2); }
 .bar { position: absolute; left: 0; right: 0; top: -10px; height: 19px; }
 .bar::before, .bar::after, .bar i { position: absolute; left: 0; top: 9px; height: 1px; transition: top .15s, height .15s, opacity .15s; }
 .bar::before { content: ""; right: 0; background: var(--line-2); opacity: 0; }
@@ -145,7 +145,7 @@ h1 { max-width: 27em; font-size: clamp(24px, 2.5vw, 34px); line-height: 1.3; let
 .arch[data-live] .feat::before { content: attr(data-label); display: block; margin-bottom: 18px; font: 500 12px/1 var(--mono); letter-spacing: .02em; color: var(--c); }
 .arch[data-live] .feat::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1px; background: linear-gradient(90deg, transparent, var(--c), transparent); opacity: .8; }
 .arch-stage { position: relative; aspect-ratio: 820 / 500; }
-.arch-view { position: absolute; left: 0; top: 0; width: 820px; height: 500px; transform-origin: 0 0; transform: scale(var(--s, 1)); perspective: 2000px; perspective-origin: 50% 30%; transition: --rx 1s var(--ease), --rz 1s var(--ease); }
+.arch-view { position: absolute; left: 0; top: 0; width: 820px; height: 500px; transform-origin: 0 0; transform: scale(var(--s, 1)); perspective: 6000px; perspective-origin: 50% 30%; transition: --rx 1s var(--ease), --rz 1s var(--ease); }
 .arch-plane { position: absolute; left: 50%; top: 53%; width: 540px; height: 540px; margin: -270px 0 0 -270px; transform-style: preserve-3d; transform: rotateX(var(--rx)) rotateZ(var(--rz)); }
 .arch-floor { position: absolute; inset: -90px; background-image: linear-gradient(rgba(255, 255, 255, .055) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, .055) 1px, transparent 1px); background-size: 30px 30px; -webkit-mask-image: radial-gradient(closest-side, #000 35%, transparent); mask-image: radial-gradient(closest-side, #000 35%, transparent); }
 .arch-links { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
@@ -185,16 +185,16 @@ h1 { max-width: 27em; font-size: clamp(24px, 2.5vw, 34px); line-height: 1.3; let
 .arch[data-revealing] .arch-l { transition-delay: 0s, 0s, calc(var(--d, 0s) + .8s); }
 .arch-sh { position: absolute; inset: -14px; border-radius: 22px; background: radial-gradient(closest-side, rgba(0, 0, 0, .75), transparent); transform: translateZ(1px); }
 .arch-n[aria-selected="true"] .arch-sh { inset: -40px; background: radial-gradient(closest-side, color-mix(in srgb, var(--c) 30%, transparent), transparent); }
-.arch-l { position: absolute; left: 50%; top: 50%; padding: 6px 11px; border-radius: 999px; background: rgba(15, 15, 18, .9); border: 1px solid var(--line-2); font: 500 13px/1 var(--sans); color: var(--text-2); white-space: nowrap; pointer-events: none;
-  transform: translateZ(var(--z)) rotateZ(calc(-1 * var(--rz))) rotateX(calc(-1 * var(--rx))) translate(calc(-50% + var(--lx)), calc(-50% + var(--ly))); transition: color .3s, border-color .3s, opacity .3s; }
+/* Each label keeps the same gap to its block on screen, whatever the scale. */
+.arch-l { --gap: calc(12px / var(--s, 1)); position: absolute; left: 50%; top: 50%; padding: 6px 11px; border-radius: 999px; background: rgba(15, 15, 18, .9); border: 1px solid var(--line-2); font: 500 13px/1 var(--sans); color: var(--text-2); white-space: nowrap; pointer-events: none; transform-origin: 0 0;
+  transform: translateZ(var(--z)) rotateZ(calc(-1 * var(--rz))) rotateX(calc(-1 * var(--rx))) translate(calc(var(--px) + var(--gx) * var(--gap) - var(--ax) * 100%), calc(var(--py) + var(--gy) * var(--gap) - var(--ay) * 100%)); transition: color .3s, border-color .3s, opacity .3s; }
 .arch-n[aria-selected="true"] .arch-l { color: var(--text); border-color: color-mix(in srgb, var(--c) 60%, transparent); }
 .arch-core { --z: 22px; --t: 22px; --w: 150px; cursor: default; }
 .arch-core .arch-slab { background: linear-gradient(135deg, #1e1e24, #131317) padding-box, linear-gradient(135deg, #ffa545, #e03256 50%, #5c6cc3) border-box; border: 1.5px solid transparent; box-shadow: 0 0 60px rgba(224, 50, 86, .22); }
 .arch-core .arch-slab::before { background: linear-gradient(90deg, #2a1420, #0d0b10); }
 .arch-core .arch-slab::after { background: linear-gradient(#3a1a1a, #120d10); }
-.arch-core .arch-l { color: var(--text); transform: translateZ(var(--z)) rotateZ(calc(-1 * var(--rz))) rotateX(calc(-1 * var(--rx))) translate(-50%, calc(-50% - 74px)); }
-.arch[data-narrow] .arch-l { font-size: calc(12px / var(--s)); padding: calc(5px / var(--s)) calc(9px / var(--s)); }
-.arch[data-narrow] .arch-n:not([aria-selected="true"]) .arch-l { opacity: 0; }
+/* A small diagram shows no labels: the card beside or below it names the block. */
+.arch[data-narrow] .arch-l { display: none; }
 .docs { list-style: none; margin: 28px 0 0; padding: 0; display: grid; gap: 8px; }
 .docs li { display: flex; align-items: baseline; gap: 14px; padding: 12px 14px; border-radius: 10px; background: rgba(255, 255, 255, .025); border: 1px solid rgba(255, 255, 255, .05); }
 .docs b { width: 104px; flex-shrink: 0; font-family: var(--mono); font-weight: 500; font-size: 13px; color: var(--text); }
@@ -214,7 +214,7 @@ h1 { max-width: 27em; font-size: clamp(24px, 2.5vw, 34px); line-height: 1.3; let
 /* For agents */
 .agents { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: center; }
 .agents h2 { font-size: clamp(30px, 3.4vw, 42px); line-height: 1.06; letter-spacing: -.03em; }
-.agents > div > p { margin: 16px 0 0; color: var(--text-2); font-size: 17px; }
+.agents > div:first-child > p { margin: 16px 0 0; color: var(--text-2); font-size: 17px; }
 .txt-links { list-style: none; margin: 28px 0 0; padding: 0; display: grid; gap: 10px; }
 .txt-links li { display: flex; gap: 14px; align-items: baseline; }
 .txt-links a { font-family: var(--mono); font-size: 14px; color: var(--text); text-underline-offset: 3px; min-width: 120px; }
@@ -235,7 +235,8 @@ h1 { max-width: 27em; font-size: clamp(24px, 2.5vw, 34px); line-height: 1.3; let
 .foot-art { position: relative; width: min(720px, 92vw); aspect-ratio: 16 / 9; margin: 0 auto 32px; pointer-events: none; }
 .foot-art canvas { position: relative; z-index: 1; display: block; width: 100%; height: 100%; pointer-events: auto; filter: brightness(.9); }
 .foot-bolt { opacity: .7; position: absolute; top: 50%; left: calc(50% - 50vw); width: 100vw; height: 180px; margin-top: -90px; overflow: visible; mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); }
-.foot-in { border-top: 1px solid var(--line); padding-top: 32px; display: flex; justify-content: space-between; gap: 32px; align-items: center; flex-wrap: wrap; }
+.foot-in { position: relative; padding-top: 32px; display: flex; justify-content: space-between; gap: 32px; align-items: center; flex-wrap: wrap; }
+.foot-in::before { content: ""; position: absolute; top: 0; left: 32px; right: 32px; border-top: 1px solid var(--line); }
 .foot-brand { display: flex; align-items: center; gap: 14px; }
 .foot-brand p { margin: 0; color: var(--text-3); font-size: 14px; }
 .foot nav { display: flex; gap: 24px; flex-wrap: wrap; font-size: 14px; }
@@ -254,7 +255,9 @@ h1 { max-width: 27em; font-size: clamp(24px, 2.5vw, 34px); line-height: 1.3; let
   .nav nav a:not(:nth-last-child(-n+2)) { display: none; }
 }
 @media (max-width: 600px) {
-  .wrap, .nav-in { padding: 0 20px; }
+  .wrap, .nav-in { padding-inline: 20px; }
+  .foot-in::before { left: 20px; right: 20px; }
+  .cmd code { mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent); }
   .hero { padding-top: 64px; }
   .section { padding-top: 100px; }
   .nav nav { gap: 20px; }
