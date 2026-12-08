@@ -104,6 +104,8 @@ export async function heroTui(host, p) {
   t.tool('Ran', 'PYTHONDONTWRITEBYTECODE=1 python -c " …', 'exit 0 · 3 lines');
   t.turnEnd('Worked 12s · 4 tool calls · Opus 5.5');
   t.setMeter(3);
+  // A still frame (reduced motion) ends on the finished task; /context and /clear only play.
+  if (p.instant) return;
   await p.wait(3500);
   await t.command('/context');
   t.blank();
@@ -205,8 +207,8 @@ export async function meet(host, p) {
   await speak('AT', 'Atlas', "Since the 9:20 deploy it's 0.4 percent, down from 2.1 before it. I've put the dashboard link in the chat.", 300);
   call.querySelector('.mt-msgs').append(el(`<div class="mt-msg"><div><b>Atlas</b><small>9:59 AM</small></div><p><a>https://grafana.example.com/d/checkout-errors</a></p></div>`));
   await p.wait(1600);
-  await speak('RM', 'Ravi Menon', 'Great. Can you send us the follow-ups after the call?', 600);
-  await speak('AT', 'Atlas', "Yes. I'll post them to the chat once we're done.", 1600);
+  await speak('RM', 'Ravi Menon', "Great. I'm rolling the retry fix out to the EU region now. Can you check its error rate in an hour?", 600);
+  await speak('AT', 'Atlas', "Yes. I've scheduled that check for 11:00, and the result will come to the chat.", 1600);
   call.querySelectorAll('.mt-tile').forEach((t) => t.removeAttribute('data-speaking'));
   cap.innerHTML = '';
   call.querySelector('[data-who="AT"]').remove();
@@ -218,11 +220,10 @@ export async function meet(host, p) {
   p.onTabs?.(TABS, 0);
   call.remove();
   await p.wait(1200);
-  ui.agentMessage(`<p><strong>Standup follow-ups</strong></p><ul>
-    <li>Ravi rolls the retry fix out to the EU region today.</li>
-    <li>Mia drafts the incident note for Tuesday's checkout errors.</li>
-    <li>Dana moves the load test to Thursday.</li></ul>
-    <p>Checkout errors have stayed at 0.4% since the 09:20 deploy.</p>`, '10:16 AM');
+  ui.agentMessage(`<p><strong>EU checkout errors, an hour after the retry fix</strong></p><ul>
+    <li>The EU error rate is 0.3%, down from 1.9% before the rollout.</li>
+    <li>No payment retry has failed since 10:04.</li></ul>
+    <p>The other regions have stayed at 0.4% since the 09:20 deploy.</p>`, '11:00 AM');
   await p.wait(5500);
 }
 

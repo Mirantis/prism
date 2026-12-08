@@ -160,7 +160,7 @@ h1 { max-width: 27em; font-size: clamp(24px, 2.5vw, 34px); line-height: 1.3; let
 @keyframes pkt { to { stroke-dashoffset: 0; } }
 .arch-ring { position: absolute; left: 50%; top: 50%; width: 200px; height: 200px; margin: -100px; border-radius: 50%; border: 1px solid rgba(224, 50, 86, .5); animation: ring 3.6s var(--ease) infinite; }
 @keyframes ring { from { transform: scale(.7); opacity: .9; } to { transform: scale(1.9); opacity: 0; } }
-.arch-n { --z: 14px; --t: 14px; --w: 104px; position: absolute; left: var(--x); top: var(--y); width: var(--w); height: var(--w); margin: calc(var(--w) / -2) 0 0 calc(var(--w) / -2); padding: 0; border: 0; background: none; color: var(--text-3); font: inherit; cursor: pointer; transform-style: preserve-3d; transition: --z .6s var(--ease), color .3s; -webkit-tap-highlight-color: transparent; }
+.arch-n { --z: 14px; --t: 14px; --w: 104px; position: absolute; left: var(--x); top: var(--y); width: var(--w); height: var(--w); margin: calc(var(--w) / -2) 0 0 calc(var(--w) / -2); padding: 0; border: 0; background: none; color: var(--text-3); font: inherit; cursor: pointer; transform-style: preserve-3d; transition: --z .6s var(--ease), color .3s, translate 1.1s var(--ease) var(--d, 0s), scale 1.1s var(--ease) var(--d, 0s); -webkit-tap-highlight-color: transparent; }
 .arch-n:focus-visible { outline: none; }
 .arch-n:hover, .arch-n[aria-selected="true"] { --z: 40px; }
 .arch-n[aria-selected="true"] { color: var(--c); }
@@ -173,6 +173,19 @@ h1 { max-width: 27em; font-size: clamp(24px, 2.5vw, 34px); line-height: 1.3; let
 .arch-n[aria-selected="true"] .arch-slab::before { background: linear-gradient(90deg, color-mix(in srgb, var(--c) 30%, #121216), #0b0b0d); }
 .arch-n[aria-selected="true"] .arch-slab::after { background: linear-gradient(color-mix(in srgb, var(--c) 38%, #1a1a1f), #101013); }
 .arch-n:focus-visible .arch-slab { box-shadow: inset 0 0 0 2px #fff; }
+/* A click pushes the block down a little, and it comes back up. */
+.arch-n[data-press] .arch-slab { animation: arch-press .45s ease-out; }
+@keyframes arch-press { 30% { translate: 0 0 -12px; } }
+/* Reveal: the runtime grows and the blocks slide out from under it to their places, then the wires
+   and labels appear. The blocks scale rather than fade, since opacity flattens their 3D sides. */
+.arch-n[role="tab"] { --d: calc(var(--i) * 60ms + 150ms); }
+.arch[data-hidden] .arch-n[role="tab"] { translate: calc(var(--mid) - var(--x)) calc(var(--mid) - var(--y)); scale: .3; }
+.arch[data-hidden] .arch-core { scale: .6; }
+.arch[data-hidden] .arch-n[aria-selected="true"], .arch[data-revealing] .arch-n[aria-selected="true"] { --z: 14px; }
+.arch[data-hidden] .arch-l, .arch[data-hidden] .arch-links { opacity: 0; }
+.arch[data-hidden] .arch-ring { display: none; }
+.arch-links { transition: opacity .8s var(--ease) .8s; }
+.arch[data-revealing] .arch-l { transition-delay: 0s, 0s, calc(var(--d, 0s) + .8s); }
 .arch-sh { position: absolute; inset: -14px; border-radius: 22px; background: radial-gradient(closest-side, rgba(0, 0, 0, .75), transparent); transform: translateZ(1px); }
 .arch-n[aria-selected="true"] .arch-sh { inset: -40px; background: radial-gradient(closest-side, color-mix(in srgb, var(--c) 30%, transparent), transparent); }
 .arch-l { position: absolute; left: 50%; top: 50%; padding: 6px 11px; border-radius: 999px; background: rgba(15, 15, 18, .9); border: 1px solid var(--line-2); font: 500 13px/1 var(--sans); color: var(--text-2); white-space: nowrap; pointer-events: none;
@@ -209,26 +222,22 @@ h1 { max-width: 27em; font-size: clamp(24px, 2.5vw, 34px); line-height: 1.3; let
 .txt-links li { display: flex; gap: 14px; align-items: baseline; }
 .txt-links a { font-family: var(--mono); font-size: 14px; color: var(--text); text-underline-offset: 3px; min-width: 120px; }
 .txt-links span { color: var(--text-3); font-size: 14.5px; }
-/* Install section: a blur reveal, word by word, with the prompt card coming out of a deep blur. */
+/* Install section: a blur reveal, word by word, the heading and the prompt card at once. */
 .blur-in .bw { display: inline-block; filter: blur(18px); opacity: 0; transform: translateY(.45em) scale(1.6) rotate(4deg); transform-origin: 50% 80%;
   transition: filter 1.2s var(--ease), opacity 1s var(--ease), transform 1.4s var(--ease); transition-delay: calc(var(--i) * 45ms + 100ms); }
-.blur-in .prompt p .bw { display: inline; transform: none; transition-delay: calc(var(--i) * 28ms + 900ms); }
+.blur-in .prompt p .bw { display: inline; transform: none; }
 .blur-in .txt-links li { filter: blur(14px); opacity: 0; transform: translateX(-24px); transition: filter 1s var(--ease), opacity 1s var(--ease), transform 1.2s var(--ease); transition-delay: calc(var(--i) * 45ms + 100ms); }
-.blur-in .prompt { position: relative; overflow: hidden; filter: blur(40px) saturate(2.4); opacity: 0; transform: perspective(900px) rotateX(18deg) scale(.86); transform-origin: 50% 100%;
-  transition: filter 1.6s var(--ease) .25s, opacity 1.2s var(--ease) .25s, transform 1.8s var(--ease) .25s; }
-.blur-in .prompt::after { content: ""; position: absolute; inset: -40% -60%; pointer-events: none; opacity: 0;
-  background: linear-gradient(105deg, transparent 40%, rgba(255, 165, 69, .28) 47%, rgba(255, 255, 255, .5) 50%, rgba(182, 44, 127, .28) 53%, transparent 60%); transform: translateX(-60%); }
+.blur-in .prompt { filter: blur(18px); opacity: 0; transition: filter 1.2s var(--ease) .1s, opacity 1s var(--ease) .1s; }
 .blur-in[data-in] .bw, .blur-in[data-in] .txt-links li, .blur-in[data-in] .prompt { filter: none; opacity: 1; transform: none; }
-.blur-in[data-in] .prompt::after { animation: sweep 1.6s var(--ease) 1.2s; }
-@keyframes sweep { 0% { opacity: 1; transform: translateX(-60%); } 100% { opacity: 1; transform: translateX(60%); } }
 .prompt { border-radius: 16px; border: 1px solid var(--line); background: var(--bg-1); padding: 8px; }
 .prompt-h { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px 10px; font-size: 13px; color: var(--text-3); }
 .prompt p { overflow-wrap: anywhere; margin: 0; padding: 18px; border-radius: 10px; background: #050506; border: 1px solid var(--line); font: 13.5px/1.7 var(--mono); color: var(--text); text-wrap: pretty; }
 
 /* Footer */
 .foot { margin-top: 120px; padding-bottom: 24px; }
-.foot-art { width: min(720px, 92vw); aspect-ratio: 16 / 9; margin: 0 auto 32px; pointer-events: none; }
-.foot-art canvas { display: block; width: 100%; height: 100%; }
+.foot-art { position: relative; width: min(720px, 92vw); aspect-ratio: 16 / 9; margin: 0 auto 32px; pointer-events: none; }
+.foot-art canvas { position: relative; z-index: 1; display: block; width: 100%; height: 100%; pointer-events: auto; filter: brightness(.9); }
+.foot-bolt { opacity: .7; position: absolute; top: 50%; left: calc(50% - 50vw); width: 100vw; height: 180px; margin-top: -90px; overflow: visible; mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); }
 .foot-in { border-top: 1px solid var(--line); padding-top: 32px; display: flex; justify-content: space-between; gap: 32px; align-items: center; flex-wrap: wrap; }
 .foot-brand { display: flex; align-items: center; gap: 14px; }
 .foot-brand p { margin: 0; color: var(--text-3); font-size: 14px; }

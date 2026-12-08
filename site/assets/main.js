@@ -1,9 +1,11 @@
 import { Player } from './player.js';
 import { heroWeb, heroTui, meet, computer, schedule, coding } from './scenes.js';
+import { footerBolt } from './footer-bolt.js';
 import { footerLogo } from './footer-logo.js';
 import { heroBackdrop } from './hero-backdrop.js';
 import { arch } from './arch.js';
 import { browse } from './webui-pages.js';
+import { navOnly } from './webui.js';
 
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -85,8 +87,13 @@ class Stage {
     this.paused = false;
     this.visible = false;
     this.player = null;
+    // Counts what the screen was last asked to show, so a page that loads after a newer request
+    // is dropped.
+    this.view = 0;
     new ResizeObserver(() => this.fit()).observe(this.screen);
     new MutationObserver(() => this.fit()).observe(this.screen, { childList: true });
+    // A scene adds to its replica as it plays, so the hiding follows every change.
+    new MutationObserver(() => navOnly(this.screen)).observe(this.screen, { childList: true, subtree: true });
     new IntersectionObserver(([e]) => { this.visible = e.isIntersecting; this.sync(); }, { threshold: 0.2 }).observe(el);
     this.pauseBtn.addEventListener('click', () => {
       if (this.browsing) return this.onReplay?.();
@@ -99,6 +106,13 @@ class Stage {
       const nav = e.composedPath().find((n) => n.dataset?.nav);
       if (nav) this.browse(nav.dataset.nav);
     });
+    this.screen.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const nav = e.composedPath().find((n) => n.dataset?.nav);
+      if (!nav) return;
+      e.preventDefault();
+      this.browse(nav.dataset.nav, { focus: true });
+    });
     if (reduce) this.pauseBtn.hidden = true;
   }
 
@@ -107,7 +121,9 @@ class Stage {
     this.pauseBtn.setAttribute('aria-label', paused ? 'Play animation' : 'Pause animation');
   }
 
-  browse(id) {
+  // Opens a page of the web UI replica. `focus` puts the keyboard on that page's sidebar link once
+  // it shows, since the page may replace the scene the focused link was in.
+  async browse(id, { focus = false } = {}) {
     this.player?.stop();
     this.player = null;
     this.browsing = true;
@@ -115,9 +131,12 @@ class Stage {
     this.showPause(true);
     this.pauseBtn.hidden = false;
     this.win.dataset.kind = 'web';
-    browse(this.screen, id);
+    const view = ++this.view;
+    const shown = browse(this.screen, id, () => this.view === view);
     this.tabs([`localhost:3003/${id === 'overview' ? '' : id}`], 0);
     this.sync();
+    if (!(await shown) || !focus) return;
+    this.screen.querySelector(':scope > .pw-app')?.shadowRoot.querySelector(`[data-nav="${id}"]`)?.focus();
   }
 
   fit() {
@@ -151,6 +170,7 @@ class Stage {
 
   // Plays one scene; resolves true when it ran to its end.
   async play(scene, { kind, title }, { fade = true, seek = 0 } = {}) {
+    this.view++;
     this.player?.stop();
     this.browsing = false;
     this.showPause(this.paused);
@@ -201,7 +221,7 @@ playHero();
 // ---- Use cases: auto-advance through the list
 const CASES = {
   meet: [meet, { kind: 'web', title: 'localhost:3003/chat' },
-    'Animated replica: the user asks Atlas to join a Google Meet standup. Atlas joins, answers a question about the checkout error rate by voice, posts a dashboard link in the meeting chat, and after the call sends the follow-ups to the chat.'],
+    'Animated replica: the user asks Atlas to join a Google Meet standup. Atlas joins, answers a question about the checkout error rate by voice, posts a dashboard link in the meeting chat, and schedules a check that Ravi asks for. An hour later the result reaches the chat.'],
   computer: [computer, { kind: 'web', title: 'localhost:3003/computer' },
     'Animated replica: the user asks Atlas to download the November invoice. The Computer page shows Atlas signing in to a billing portal in its own browser and downloading the invoice. The user takes control for a moment, then Atlas attaches the PDF in chat.'],
   schedule: [schedule, { kind: 'web', title: 'localhost:3003/cron' },
@@ -282,6 +302,7 @@ new IntersectionObserver(([e], obs) => {
   playCase('meet');
 }, { threshold: 0.25 }).observe(document.querySelector('.cases'));
 
+footerBolt(document.querySelector('.foot-art'));
 footerLogo(document.querySelector('.foot-art canvas'));
 heroBackdrop(document.querySelector('.hero-bg'));
 arch(document.querySelector('.arch'));

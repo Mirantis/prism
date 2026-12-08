@@ -24,16 +24,18 @@ export function arch(root) {
     const len = Math.hypot(sx, sy) || 1;
     return { f, k, x: G / 2 + c * G, y: G / 2 + r * G, c: f.style.getPropertyValue('--c').trim(), lx: (sx / len) * 112, ly: (sy / len) * 70 - 6 };
   });
+  // The reveal brings the blocks out in turn around the runtime.
+  [...nodes].sort((a, b) => Math.atan2(a.y - mid, a.x - mid) - Math.atan2(b.y - mid, b.x - mid)).forEach((n, i) => { n.i = i; });
 
   const stage = document.createElement('div');
   stage.className = 'arch-stage';
-  stage.innerHTML = `<div class="arch-view"><div class="arch-plane" role="tablist" aria-label="Features">
+  stage.innerHTML = `<div class="arch-view"><div class="arch-plane" role="tablist" aria-label="Features" style="--mid: ${mid}px">
     <div class="arch-floor" aria-hidden="true"></div>
     <svg class="arch-links" viewBox="0 0 ${G * 3} ${G * 3}" aria-hidden="true">${nodes.map((n) =>
       `<path class="wire" d="M${mid} ${mid}L${n.x} ${n.y}"/><path class="pkt" pathLength="100" d="M${n.x} ${n.y}L${mid} ${mid}" style="--c: ${n.c}"/>`).join('')}</svg>
     <div class="arch-ring" aria-hidden="true"></div>
     <div class="arch-n arch-core" aria-hidden="true" style="--x: ${mid}px; --y: ${mid}px"><span class="arch-sh"></span><span class="arch-slab"><img src="assets/prism-logo.svg" alt="" width="66" height="59"></span><span class="arch-l">Prism Agent</span></div>
-    ${nodes.map((n) => `<button class="arch-n" type="button" role="tab" id="t-${n.k}" aria-controls="${n.f.id}" aria-selected="false" style="--x: ${n.x}px; --y: ${n.y}px; --c: ${n.c}; --lx: ${n.lx.toFixed(1)}px; --ly: ${n.ly.toFixed(1)}px"><span class="arch-sh"></span><span class="arch-slab">${icon(n.f.dataset.icon, 38)}</span><span class="arch-l">${n.f.dataset.label}</span></button>`).join('')}
+    ${nodes.map((n) => `<button class="arch-n" type="button" role="tab" id="t-${n.k}" aria-controls="${n.f.id}" aria-selected="false" style="--x: ${n.x}px; --y: ${n.y}px; --i: ${n.i}; --c: ${n.c}; --lx: ${n.lx.toFixed(1)}px; --ly: ${n.ly.toFixed(1)}px"><span class="arch-sh"></span><span class="arch-slab">${icon(n.f.dataset.icon, 38)}</span><span class="arch-l">${n.f.dataset.label}</span></button>`).join('')}
   </div></div>`;
   root.prepend(stage);
   root.dataset.live = '';
@@ -65,7 +67,16 @@ export function arch(root) {
       schedule();
     }, STEP_MS);
   }
-  new IntersectionObserver(([e]) => { visible = e.isIntersecting; schedule(); }, { threshold: 0.3 }).observe(stage);
+  if (!reduce) root.setAttribute('data-hidden', '');
+  new IntersectionObserver(([e]) => {
+    visible = e.isIntersecting;
+    if (visible && root.hasAttribute('data-hidden')) {
+      root.removeAttribute('data-hidden');
+      root.setAttribute('data-revealing', '');
+      setTimeout(() => root.removeAttribute('data-revealing'), 2600);
+    }
+    schedule();
+  }, { threshold: 0.3 }).observe(stage);
 
   tabs.forEach((t, i) => {
     t.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') select(i); });
@@ -77,6 +88,18 @@ export function arch(root) {
   stage.addEventListener('pointerleave', () => hold(false));
   root.addEventListener('focusin', () => hold(true));
   root.addEventListener('focusout', () => hold(false));
+
+  // A click pushes the block down.
+  if (!reduce) {
+    stage.querySelectorAll('.arch-n').forEach((n) => {
+      n.addEventListener('click', () => {
+        n.removeAttribute('data-press');
+        void n.offsetWidth; // restarts the animation on a click during one
+        n.setAttribute('data-press', '');
+      });
+      n.addEventListener('animationend', () => n.removeAttribute('data-press'));
+    });
+  }
 
   // A slight turn of the floor towards the pointer.
   if (!reduce) {
