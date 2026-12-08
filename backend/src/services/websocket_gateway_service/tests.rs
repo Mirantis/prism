@@ -731,10 +731,11 @@ async fn plays_the_recorded_session_frame_for_frame() {
     fresh_stream();
     seed().await;
     let url = serve().await;
-    *crate::services::thread_title_service::testing::GENERATE.write() =
-        Some(Arc::new(|text: &str| {
+    *crate::services::thread_title_service::testing::GENERATE.write() = Some(Arc::new(
+        |_: &crate::lib::model_call::ModelCallMeta, text: &str| {
             text.rsplit(": ").next().map(str::to_string)
-        }));
+        },
+    ));
     *crate::services::conversation_engine_service::testing::INVOKE.write() = Some(recorded_model());
     // The conversation was started before the recording, which is the stream's first event.
     CONVERSATION_SERVICE.events.emit_thread(&ThreadCreated {
@@ -857,8 +858,9 @@ async fn run_a_stepping_turn(verbose: bool) -> Vec<Value> {
         .unwrap();
     let url = serve().await;
     let release = Arc::new(tokio::sync::Notify::new());
-    *crate::services::thread_title_service::testing::GENERATE.write() =
-        Some(Arc::new(|_: &str| None));
+    *crate::services::thread_title_service::testing::GENERATE.write() = Some(Arc::new(
+        |_: &crate::lib::model_call::ModelCallMeta, _: &str| None,
+    ));
     *crate::services::conversation_engine_service::testing::INVOKE.write() =
         Some(stepping_model(release.clone()));
 
@@ -1028,8 +1030,9 @@ async fn a_chat_that_ends_while_other_work_runs_on_the_thread_reports_no_step() 
         .unwrap();
     let url = serve().await;
     let release = Arc::new(tokio::sync::Notify::new());
-    *crate::services::thread_title_service::testing::GENERATE.write() =
-        Some(Arc::new(|_: &str| None));
+    *crate::services::thread_title_service::testing::GENERATE.write() = Some(Arc::new(
+        |_: &crate::lib::model_call::ModelCallMeta, _: &str| None,
+    ));
     *crate::services::conversation_engine_service::testing::INVOKE.write() =
         Some(stepping_model(release.clone()));
     // A goal that runs on the conversation after the chat.
