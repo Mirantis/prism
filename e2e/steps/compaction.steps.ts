@@ -134,6 +134,24 @@ Then('a manual compaction telemetry event is recorded', async () => {
   expect(JSON.stringify(event.attributes)).not.toContain('compaction-seed-0');
 });
 
+Then("the compaction is listed as a request of its own in the conversation's spending", async ({ page }) => {
+  const thread = await latestThread();
+  const compactionCalls = () =>
+    dbHelper.getPrisma().llmCall.findMany({
+      where: { threadId: thread.id, purpose: 'compaction' },
+      select: { requestId: true, sourceKind: true },
+    });
+  // The call is recorded once it returns, so poll for it.
+  await expect.poll(async () => (await compactionCalls()).length, { timeout: 15_000 }).toBe(1);
+  const calls = await compactionCalls();
+  const [{ requestId, sourceKind }] = calls;
+  expect(requestId).toBeTruthy();
+  expect(sourceKind).toBeNull();
+
+  const spending = await page.evaluate(async (url) => (await fetch(url)).json(), `/agents/spending/threads/${thread.id}`);
+  expect(spending.requests).toEqual([expect.objectContaining({ requestId, kind: 'compaction', calls: 1 })]);
+});
+
 /** One line of a long, invented deploy log holds the build id; the summary below never names it. */
 const BUILD_ID = 'bld-7f3a9c2e';
 const DEPLOY_LOG = Array.from({ length: 400 }, (_, i) =>

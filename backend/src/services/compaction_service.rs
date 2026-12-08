@@ -1029,6 +1029,16 @@ impl CompactionService {
         } = input;
         self.start(user_id, agent_id, thread_id, trigger);
 
+        #[cfg(test)]
+        let test_model = testing::MODEL.read().clone();
+        #[cfg(test)]
+        if let Some(model) = test_model {
+            let mut params = GenerateTextOptions::new(model);
+            params.prompt = Some("Summarize the conversation.".into());
+            call_model(compaction_meta(thread_id), params).await?;
+            return Ok(());
+        }
+
         let thread = read_thread(thread_id).await?;
         let workspace_root = thread
             .as_ref()
@@ -2046,6 +2056,19 @@ fn is_summary_message(message: Option<&ModelMessage>) -> bool {
 }
 
 pub static COMPACTION_SERVICE: LazyLock<CompactionService> = LazyLock::new(CompactionService::new);
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::sync::Arc;
+
+    use parking_lot::RwLock;
+
+    use crate::ai::LanguageModel;
+
+    /// A model that answers the summary call of a compaction rebuilt from the
+    /// stored thread, in place of the rebuilt request.
+    pub(crate) static MODEL: RwLock<Option<Arc<dyn LanguageModel>>> = RwLock::new(None);
+}
 
 #[cfg(test)]
 #[path = "compaction_service_tests.rs"]
