@@ -225,6 +225,8 @@ pub struct ThreadSpendDetail {
     #[serde(flatten)]
     pub breakdown: SpendBreakdown,
     pub requests: Vec<RequestSpend>,
+    /// The thread's calls with no request, or `None` when every call has one.
+    pub unattributed: Option<SpendTotals>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -272,6 +274,10 @@ extern "SQL" {
     #[aggregate]
     #[sql_name = "MIN"]
     fn min_text(x: Nullable<Text>) -> Nullable<Text>;
+
+    #[aggregate]
+    #[sql_name = "MAX"]
+    fn max_text(x: Nullable<Text>) -> Nullable<Text>;
 }
 
 /// The sums one grouped row has, which every read adds up the same way: the call
@@ -396,7 +402,8 @@ fn source_of_purpose(purpose: &str) -> Option<SpendSourceKind> {
 
 /// A call's category. The coding agent's and the voice models' own calls are their
 /// kind; any other call is the category of what started its request, and a call
-/// that no request started (a thread title, an idle compaction) is background work.
+/// recorded with no source (a thread title, a compaction outside a turn) is
+/// background work.
 pub fn category_of(purpose: &str, source_kind: Option<&str>) -> SpendCategory {
     match spend_kind_of(purpose) {
         SpendKind::CodingAgent => return SpendCategory::CodingAgent,
@@ -501,12 +508,21 @@ fn preview_of(content: &str) -> String {
 }
 
 /// What a request was, from the message it answers or, for a run, what started it.
-fn request_kind(triggered_by: Option<&str>, source_kind: Option<&str>) -> String {
+/// `purpose` is the purpose of all its calls, where they share one.
+fn request_kind(
+    triggered_by: Option<&str>,
+    source_kind: Option<&str>,
+    purpose: Option<&str>,
+) -> String {
     match triggered_by {
         Some("TASK_NOTIFICATION") => "task-result".into(),
         Some("AGENT_MESSAGE") => "agent-message".into(),
         Some(_) => "message".into(),
-        None => source_kind.unwrap_or("other").to_string(),
+        None => match (source_kind, purpose) {
+            (Some(source), _) => source.to_string(),
+            (None, Some("compaction")) => "compaction".into(),
+            (None, _) => "other".into(),
+        },
     }
 }
 
@@ -518,6 +534,17 @@ enum Scope {
 }
 
 type BreakdownRow = (String, String, Option<String>, Sums);
+
+/// One request of a thread: its id, sums, first call, source kind, and the lowest
+/// and highest of its calls' purposes, which are equal when all its calls share one.
+type RequestRow = (
+    Option<String>,
+    Sums,
+    Option<DateTime<Utc>>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 pub struct SpendingService;
 
@@ -697,21 +724,28 @@ impl SpendingService {
         }
 
         let (owner, thread) = (owner(), thread_id.to_string());
-        let (request_rows, stored, messages) = crate::db::read(move |conn| {
-            let request_rows: Vec<(Option<String>, Sums, Option<DateTime<Utc>>, Option<String>)> =
-                l::llm_calls
-                    .filter(l::agent_id.eq(&owner))
-                    .filter(l::thread_id.eq(&thread))
-                    .filter(l::request_id.is_not_null())
-                    .group_by(l::request_id)
-                    .select((
-                        l::request_id,
-                        sums!(),
-                        first_at(l::created_at),
-                        min_text(l::source_kind),
-                    ))
-                    .order_by(first_at(l::created_at).desc())
-                    .load(conn)?;
+        let (request_rows, unattributed, stored, messages) = crate::db::read(move |conn| {
+            let request_rows: Vec<RequestRow> = l::llm_calls
+                .filter(l::agent_id.eq(&owner))
+                .filter(l::thread_id.eq(&thread))
+                .filter(l::request_id.is_not_null())
+                .group_by(l::request_id)
+                .select((
+                    l::request_id,
+                    sums!(),
+                    first_at(l::created_at),
+                    min_text(l::source_kind),
+                    min_text(l::purpose.nullable()),
+                    max_text(l::purpose.nullable()),
+                ))
+                .order_by(first_at(l::created_at).desc())
+                .load(conn)?;
+            let unattributed: Sums = l::llm_calls
+                .filter(l::agent_id.eq(&owner))
+                .filter(l::thread_id.eq(&thread))
+                .filter(l::request_id.is_null())
+                .select(sums!())
+                .first(conn)?;
             let stored: Option<(Option<String>, ThreadSource, Option<String>)> =
                 conversation_threads::table
                     .filter(conversation_threads::id.eq(&thread))
@@ -735,7 +769,7 @@ impl SpendingService {
                     conversation_messages::triggered_by,
                 ))
                 .load(conn)?;
-            Ok((request_rows, stored, messages))
+            Ok((request_rows, unattributed, stored, messages))
         })
         .await?;
         let messages: HashMap<String, (String, String)> = messages
@@ -754,12 +788,14 @@ impl SpendingService {
             breakdown,
             requests: request_rows
                 .into_iter()
-                .filter_map(|(request_id, sums, first, source_kind)| {
+                .filter_map(|(request_id, sums, first, source_kind, low, high)| {
                     let request_id = request_id?;
                     let message = messages.get(&request_id);
+                    let purpose = low.filter(|low| high.as_ref() == Some(low));
                     let kind = request_kind(
                         message.map(|(_, triggered_by)| triggered_by.as_str()),
                         source_kind.as_deref(),
+                        purpose.as_deref(),
                     );
                     let preview = message
                         .filter(|_| kind != "task-result")
@@ -773,6 +809,7 @@ impl SpendingService {
                     })
                 })
                 .collect(),
+            unattributed: (unattributed.0 > 0).then(|| totals_of_row(&unattributed)),
         }))
     }
 
@@ -1381,6 +1418,13 @@ mod tests {
             },
             Call {
                 thread_id: Some("thread-a"),
+                request_id: Some("compaction-1"),
+                purpose: Some("compaction"),
+                ..call("2026-11-20T10:08:00Z", Some(40))
+            },
+            // Recorded with no request, as calls were before the runtime stored requests.
+            Call {
+                thread_id: Some("thread-a"),
                 purpose: Some("thread-title"),
                 ..call("2026-11-20T10:02:00Z", Some(10))
             },
@@ -1394,8 +1438,22 @@ mod tests {
                 thread.breakdown.totals.cost_usd,
                 thread.breakdown.totals.calls
             ),
-            ("thread-a", 0.00556, 6)
+            ("thread-a", 0.0056, 7)
         );
+        let unattributed = thread.unattributed.unwrap();
+        assert_eq!((unattributed.cost_usd, unattributed.calls), (0.00001, 1));
+        // The header is the sum of the rows the drill-down shows.
+        let micro = |usd: f64| (usd * 1_000_000.0).round() as i64;
+        let rows: i64 = thread
+            .requests
+            .iter()
+            .map(|r| micro(r.totals.cost_usd))
+            .sum::<i64>()
+            + micro(unattributed.cost_usd);
+        assert_eq!(rows, micro(thread.breakdown.totals.cost_usd));
+        let calls: i64 =
+            thread.requests.iter().map(|r| r.totals.calls).sum::<i64>() + unattributed.calls;
+        assert_eq!(calls, thread.breakdown.totals.calls);
         let requests: Vec<(&str, &str, Option<&str>, f64, i64)> = thread
             .requests
             .iter()
@@ -1412,6 +1470,7 @@ mod tests {
         assert_eq!(
             requests,
             vec![
+                ("compaction-1", "compaction", None, 0.00004, 1),
                 ("run-1", "cron", None, 0.00005, 1),
                 ("task-1", "task-result", None, 0.0002, 1),
                 // A message whose row is gone is still listed, without a preview.

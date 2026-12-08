@@ -226,3 +226,56 @@ Then('the sheet has no link to open the conversation', async ({ page }) => {
   await expect(sheet.getByTestId('spending-request')).toHaveCount(1);
   await expect(sheet.getByRole('link', { name: 'Open conversation' })).toHaveCount(0);
 });
+
+// ---------------------------------------------------------------------------
+// Calls with no request
+// ---------------------------------------------------------------------------
+
+// One request of $0.44, and two calls of $65.84 together that have the thread and no request.
+Given('my conversation has spent on models in a request and in calls with no request', async () => {
+  const db = dbHelper.getPrisma();
+  const agentId = getCurrentAgentId();
+  const threadId = await dbHelper.createThread(agentId, {
+    title: 'Nightly report',
+    messages: [{ role: 'USER', content: 'Summarize the nightly report' }],
+  });
+  const message = await db.conversationMessage.findFirstOrThrow({ where: { threadId }, select: { id: true } });
+  const now = Date.now();
+  const bucket = new Date(now - (now % BUCKET_MS));
+  for (const [requestId, costMicroUsd] of [[message.id, 440_000], [null, 40_000_000], [null, 25_840_000]] as const) {
+    await db.llmCall.create({
+      data: {
+        agentId,
+        purpose: 'chat',
+        model: 'claude-opus-5',
+        threadId,
+        requestId,
+        inputTokens: 1000,
+        outputTokens: 100,
+        costMicroUsd,
+        costSource: 'catalog',
+        createdAt: new Date(now),
+        bucket,
+      },
+    });
+  }
+});
+
+Then('the sheet shows the calls with no request as one row', async ({ page }) => {
+  const sheet = page.getByTestId('spending-thread-sheet');
+  await expect(sheet.getByTestId('spending-request')).toHaveCount(1);
+  const row = sheet.getByTestId('spending-unattributed');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('Not linked to a request');
+  await expect(row).toContainText('2 calls');
+});
+
+Then("the sheet's rows add up to its total", async ({ page }) => {
+  const sheet = page.getByTestId('spending-thread-sheet');
+  await expect(sheet.locator('[data-slot="sheet-description"]')).toHaveText('$66.28 across 1 request');
+  const amounts = await sheet
+    .locator('[data-testid="spending-request"], [data-testid="spending-unattributed"]')
+    .locator('span.tabular-nums')
+    .allTextContents();
+  expect(amounts).toEqual(['$0.44', '$65.84']);
+});
