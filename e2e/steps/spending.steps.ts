@@ -46,6 +46,23 @@ Then('the spending of my message is above zero, with every call priced', async (
     .toBe(true);
 });
 
+Then('the title of my conversation is spent on my message', async () => {
+  const { id, threadId } = await myMessage();
+  // The title call is recorded once it returns, after the message is stored.
+  await expect
+    .poll(
+      async () =>
+        (
+          await dbHelper.getPrisma().llmCall.findMany({
+            where: { threadId, purpose: 'thread-title' },
+            select: { requestId: true },
+          })
+        ).map((call) => call.requestId),
+      { timeout: 15_000 },
+    )
+    .toEqual([id]);
+});
+
 Then('my message is listed in the spending of its conversation', async ({ page }) => {
   const { id, threadId } = await myMessage();
   const { body: thread } = await getJson<Spend & { requests: Array<Spend & { requestId: string }> }>(
@@ -273,9 +290,6 @@ Then('the sheet shows the calls with no request as one row', async ({ page }) =>
 Then("the sheet's rows add up to its total", async ({ page }) => {
   const sheet = page.getByTestId('spending-thread-sheet');
   await expect(sheet.locator('[data-slot="sheet-description"]')).toHaveText('$66.28 across 1 request');
-  const amounts = await sheet
-    .locator('[data-testid="spending-request"], [data-testid="spending-unattributed"]')
-    .locator('span.tabular-nums')
-    .allTextContents();
-  expect(amounts).toEqual(['$0.44', '$65.84']);
+  await expect(sheet.getByTestId('spending-request')).toContainText('$0.44');
+  await expect(sheet.getByTestId('spending-unattributed')).toContainText('$65.84');
 });

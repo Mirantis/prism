@@ -61,6 +61,14 @@ describe('SpendingThreadSheet', () => {
     expect(within(screen.getByTestId('spending-request')).getByText('$0.44')).toBeInTheDocument();
   });
 
+  it('counts the calls with no price in that row', async () => {
+    mockThread.mockResolvedValue(detail({ ...totals(0, 3), unpricedCalls: 3 }));
+    renderSheet();
+
+    const row = await screen.findByTestId('spending-unattributed');
+    expect(within(row).getByText('3 calls · 3 with no price')).toBeInTheDocument();
+  });
+
   it('shows no such row when every call has a request', async () => {
     mockThread.mockResolvedValue({ ...detail(null), ...totals(0.44, 4) });
     renderSheet();
