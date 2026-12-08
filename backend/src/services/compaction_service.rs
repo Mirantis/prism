@@ -80,7 +80,7 @@ use crate::lib::model_call::{ModelCallMeta, apply_telemetry, call_model};
 use crate::lib::model_catalog::MIN_PLAUSIBLE_CONTEXT;
 use crate::lib::model_routing::{compaction_model, compaction_model_for};
 use crate::lib::model_selection::{StoredModelSelection, resolve_model_selection};
-use crate::lib::spend_context::carried;
+use crate::lib::spend_context::{carried, current_spend_context};
 use crate::lib::task_tool::{Subagent, never_invoke};
 use crate::lib::telemetry::{langfuse_telemetry, track_event};
 use crate::lib::tool_collection::{CollectToolsInput, collect_tools, with_tools_cache_control};
@@ -524,6 +524,18 @@ async fn read_thread(thread_id: &str) -> anyhow::Result<Option<StoredThread>> {
     ))
 }
 
+/// What a compaction's summary call records. A compaction that runs outside a
+/// request is a request of its own, so the Spending page shows it as its own row.
+fn compaction_meta(thread_id: &str) -> ModelCallMeta {
+    ModelCallMeta {
+        thread_id: Some(thread_id.to_string()),
+        request_id: current_spend_context()
+            .is_none()
+            .then(|| uuid::Uuid::new_v4().to_string()),
+        ..ModelCallMeta::new(LlmCallPurpose::Compaction)
+    }
+}
+
 /// `{ userId, sessionId }`, the identifiers a compaction's trace has.
 fn compaction_telemetry(params: &mut GenerateTextOptions, user_id: &str, thread_id: &str) {
     let mut identifiers = IndexMap::new();
@@ -626,7 +638,9 @@ impl CompactionService {
         if self.defer_while_compacting(&stored) {
             return;
         }
-        tokio::spawn(carried(async move {
+        // Spawned outside any spend context: the compaction is a request of its own,
+        // not the run's that stored the row.
+        tokio::spawn(async move {
             let thread_id = stored.thread_id.clone();
             match stored_growth(&stored.agent_id, &thread_id).await {
                 Ok(Some(_)) => {}
@@ -681,7 +695,7 @@ impl CompactionService {
                 );
             }
             self.settle(&thread_id);
-        }));
+        });
     }
 
     /// Keeps a row stored while the thread's compaction is queued or running for
@@ -869,10 +883,12 @@ impl CompactionService {
         }
         let thread_id = due.thread.thread_id.clone();
         let delay = std::time::Duration::from_millis(delay_ms.max(0) as u64);
-        let timer = tokio::spawn(carried(async move {
+        // Spawned outside any spend context: an idle compaction is a request of its
+        // own, not the turn's that armed it.
+        let timer = tokio::spawn(async move {
             tokio::time::sleep(delay).await;
             self.compact_idle(due);
-        }));
+        });
         timers.insert(thread_id, timer.abort_handle());
     }
 
@@ -883,7 +899,7 @@ impl CompactionService {
         if !self.begin(&due.thread.thread_id) {
             return;
         }
-        tokio::spawn(carried(async move {
+        tokio::spawn(async move {
             let thread_id = due.thread.thread_id.clone();
             let result = THREAD_TURN_SERVICE
                 .run(&thread_id, async {
@@ -934,7 +950,7 @@ impl CompactionService {
                 );
             }
             self.settle(&thread_id);
-        }));
+        });
     }
 
     /// Overflow recovery. Called by `invoke_stream`'s error path when a turn's
@@ -1258,17 +1274,7 @@ impl CompactionService {
         ));
         params.provider_options = Some(cache_request);
         compaction_telemetry(&mut params, user_id, thread_id);
-        let result = call_model(
-            ModelCallMeta {
-                purpose: LlmCallPurpose::Compaction,
-                thread_id: Some(thread_id.clone()),
-                agent_id: None,
-                request_id: None,
-                source: None,
-            },
-            params,
-        )
-        .await?;
+        let result = call_model(compaction_meta(thread_id), params).await?;
         let summary = match read_summary(&result.text(), result.finish_reason().as_str()) {
             Ok(summary) => summary,
             Err(error) => {
@@ -1365,17 +1371,7 @@ impl CompactionService {
             ));
             params.provider_options = Some(fork.cache_request.clone());
             compaction_telemetry(&mut params, &user_id, &thread_id);
-            let result = call_model(
-                ModelCallMeta {
-                    purpose: LlmCallPurpose::Compaction,
-                    thread_id: Some(thread_id.clone()),
-                    agent_id: None,
-                    request_id: None,
-                    source: None,
-                },
-                params,
-            )
-            .await?;
+            let result = call_model(compaction_meta(&thread_id), params).await?;
             let summary = match read_summary(&result.text(), result.finish_reason().as_str()) {
                 Ok(summary) => summary,
                 Err(error) => {
@@ -1455,6 +1451,8 @@ impl CompactionService {
             // terminating condition.
             const MAX_ATTEMPTS: usize = 10;
             let mut attempt = 0;
+            // One request for every attempt.
+            let meta = compaction_meta(&thread_id);
             let summary = loop {
                 let mut messages = history.clone();
                 messages.push(compaction_prompt_message(&fork.cache_point));
@@ -1465,16 +1463,7 @@ impl CompactionService {
                 params.max_output_tokens = Some(MAX_OUTPUT_TOKENS);
                 params.provider_options = Some(fork.cache_request.clone());
                 compaction_telemetry(&mut params, &user_id, &thread_id);
-                match call_model(
-                    ModelCallMeta {
-                        purpose: LlmCallPurpose::Compaction,
-                        thread_id: Some(thread_id.clone()),
-                        agent_id: None,
-                        request_id: None,
-                        source: None,
-                    },
-                    params,
-                )
+                match call_model(meta.clone(), params)
                 .await
                 {
                     Ok(result) => {
