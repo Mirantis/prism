@@ -2,7 +2,7 @@ name: Website
 
 on:
   push:
-    branches: [main, worktree/prism-site]
+    branches: [main]
     paths:
       - 'site/**'
       - '.github/workflows/pages.yml'
