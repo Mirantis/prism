@@ -30,3 +30,16 @@ Feature: The product name, the deployment and the token use on product telemetry
     When the runtime restarts
     Then the runtime reports the token use of that hour once, metered by the harness
     And its routing matches the agent started event of the same boot
+
+  Scenario: A runtime logs the telemetry notice at its first boot only
+    Given a runtime started without PRODUCT_NAME
+    When the runtime reports that the agent started
+    Then the runtime log says that telemetry is on and names "DO_NOT_TRACK=1"
+    When the runtime restarts and reports that the agent started again
+    Then the runtime log has no telemetry notice
+
+  Scenario: A runtime started with DO_NOT_TRACK=1 sends no telemetry
+    Given a runtime started with DO_NOT_TRACK=1
+    When the runtime has run for a few seconds
+    Then the collector has received nothing
+    And the runtime log says that DO_NOT_TRACK turned telemetry off

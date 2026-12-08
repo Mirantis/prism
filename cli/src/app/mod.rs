@@ -66,6 +66,33 @@ use crate::ui::tool_call::count;
 /// What the agent's model reads as while Auto mode picks one per turn.
 const AUTO_MODELS: &str = "Auto models";
 
+/// Shown once per install while the runtime's product telemetry goes to the Prism team.
+const TELEMETRY_NOTICE: &str = "Prism sends usage data to Mirantis. What is sent: \
+     https://github.com/Mirantis/prism/blob/main/docs/configuration.md#observability";
+
+/// Where the telemetry notice is between the runtime's answer and its record.
+#[derive(Debug, Default, PartialEq)]
+enum NoticeState {
+    #[default]
+    None,
+    /// In the transcript, but no chat view has drawn it yet.
+    Queued,
+    Recorded,
+}
+
+impl NoticeState {
+    /// True once: at the first chat view drawn after the notice was queued. The
+    /// `--resume` picker, a sign-in and a full-screen panel hide the chat, so leaving
+    /// the picker with Escape records nothing.
+    fn drawn(&mut self) -> bool {
+        let first = *self == NoticeState::Queued;
+        if first {
+            *self = NoticeState::Recorded;
+        }
+        first
+    }
+}
+
 /// How long to wait before asking the runtime again for this session's conversation.
 const THREAD_RETRY: Duration = Duration::from_millis(2_000);
 /// How long a lone Escape waits for the rest of a sequence.
@@ -148,6 +175,7 @@ pub struct App {
     compacting: bool,
     update_available: Option<String>,
     llm_provider: Option<LlmProviderStatus>,
+    telemetry_notice: NoticeState,
     suspended: bool,
     spinner_frame: usize,
     life: LifeReport,
@@ -300,6 +328,7 @@ impl App {
             compacting: false,
             update_available: None,
             llm_provider: None,
+            telemetry_notice: NoticeState::None,
             suspended: false,
             spinner_frame: 0,
             life: LifeReport::default(),
@@ -364,6 +393,12 @@ impl App {
             // A runtime that cannot answer shows no warning; chat reports its own errors.
             if let Ok(status) = ctx.api.get_llm_provider().await {
                 ctx.send(AppEvent::LlmProvider(status));
+            }
+        });
+        let ctx = self.ctx.clone();
+        tokio::spawn(async move {
+            if let Ok(true) = ctx.api.telemetry_notice().await {
+                ctx.send(AppEvent::TelemetryNotice);
             }
         });
         self.refresh_life();
@@ -818,6 +853,10 @@ impl App {
             }
             AppEvent::UpdateHint(version) => self.update_available = Some(version),
             AppEvent::LlmProvider(status) => self.llm_provider = Some(status),
+            AppEvent::TelemetryNotice => {
+                self.append_system(TELEMETRY_NOTICE);
+                self.telemetry_notice = NoticeState::Queued;
+            }
             AppEvent::ImageLoaded { id, bitmap } => self.images.loaded(id, bitmap),
             AppEvent::SpinnerTick => self.spinner_frame = self.spinner_frame.wrapping_add(1),
             AppEvent::Life(report) => {
@@ -1348,6 +1387,16 @@ mod tests {
             index = row;
         }
         assert_eq!(rows[index].name, "/web");
+    }
+
+    #[test]
+    fn the_telemetry_notice_is_recorded_once_a_chat_view_draws_it() {
+        let mut notice = NoticeState::None;
+        assert!(!notice.drawn());
+        notice = NoticeState::Queued;
+        assert!(notice.drawn());
+        assert_eq!(notice, NoticeState::Recorded);
+        assert!(!notice.drawn());
     }
 
     #[test]

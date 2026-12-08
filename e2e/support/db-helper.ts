@@ -71,6 +71,9 @@ export async function resetAll(): Promise<void> {
   }
 }
 
+/** The runtime_state key the runtime writes once a client has shown the telemetry notice. */
+export const TELEMETRY_NOTICE_SEEN = 'telemetryNoticeSeen';
+
 /**
  * Seed minimal test data: one agent workspace pinned to DEFAULT_AGENT_ID.
  * Uses upsert so the per-scenario resetAll + seed loop keeps the same
@@ -96,6 +99,13 @@ export async function seed(): Promise<string> {
     where: { id: DEFAULT_AGENT_ID },
     update: data,
     create: { id: DEFAULT_AGENT_ID, ...data },
+  });
+  // The suite's collector stands in for the Prism team's, so the telemetry notice
+  // would show on every page. Its own feature removes this row.
+  await db.runtimeState.upsert({
+    where: { key: TELEMETRY_NOTICE_SEEN },
+    update: {},
+    create: { key: TELEMETRY_NOTICE_SEEN, value: new Date().toISOString() },
   });
 
   return agent.id;

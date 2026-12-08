@@ -1937,3 +1937,73 @@ fn turns_embeddings_off_by_default_when_an_extension_serves_chat() {
     assert_eq!(cfg.embedding_provider, EmbeddingProviderName::None);
     assert_eq!(cfg.embedding_model_id, "");
 }
+
+#[test]
+fn do_not_track_clears_the_telemetry_endpoint() {
+    let collector = (
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "https://collector.example.com",
+    );
+    for value in ["1", "true", "TRUE"] {
+        let config = load(&[collector, ("DO_NOT_TRACK", value)]);
+        assert!(config.do_not_track, "{value}");
+        assert_eq!(config.otel_endpoint, "", "{value}");
+    }
+    for value in ["", "0", "false"] {
+        let config = load(&[collector, ("DO_NOT_TRACK", value)]);
+        assert!(!config.do_not_track, "{value}");
+        assert_eq!(
+            config.otel_endpoint, "https://collector.example.com",
+            "{value}"
+        );
+    }
+}
+
+const RELEASE: BuiltInCollector = BuiltInCollector {
+    endpoint: "https://collector.example.com",
+    api_key: "built-in-key",
+};
+
+fn telemetry_with(pairs: &[(&str, &str)], do_not_track: bool) -> TelemetrySettings {
+    let env = env(pairs);
+    telemetry_settings(&Reader(&env), do_not_track, &RELEASE)
+}
+
+#[test]
+fn a_release_binary_sends_to_the_built_in_collector_with_its_key() {
+    let telemetry = telemetry_with(&[], false);
+    assert_eq!(telemetry.endpoint, "https://collector.example.com");
+    assert_eq!(telemetry.api_key, "built-in-key");
+    assert_eq!(telemetry.team_endpoint, "https://collector.example.com");
+    assert_eq!(telemetry.environment, "production");
+}
+
+#[test]
+fn an_empty_endpoint_turns_off_the_built_in_collector() {
+    let telemetry = telemetry_with(&[("OTEL_EXPORTER_OTLP_ENDPOINT", "")], false);
+    assert_eq!(telemetry.endpoint, "");
+    assert_eq!(telemetry_with(&[], true).endpoint, "");
+}
+
+#[test]
+fn keeps_the_built_in_key_from_an_operators_own_collector() {
+    let own = ("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otel.example.org");
+    let telemetry = telemetry_with(&[own], false);
+    assert_eq!(telemetry.endpoint, "https://otel.example.org");
+    assert_eq!(telemetry.api_key, "");
+    let keyed = telemetry_with(&[own, ("OTEL_EXPORTER_OTLP_API_KEY", "own-key")], false);
+    assert_eq!(keyed.api_key, "own-key");
+}
+
+#[test]
+fn a_build_without_a_built_in_collector_sends_nothing_by_default() {
+    let env = env(&[]);
+    let none = BuiltInCollector {
+        endpoint: "",
+        api_key: "",
+    };
+    let telemetry = telemetry_settings(&Reader(&env), false, &none);
+    assert_eq!(telemetry.endpoint, "");
+    assert_eq!(telemetry.api_key, "");
+    assert_eq!(telemetry.environment, "development");
+}

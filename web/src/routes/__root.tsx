@@ -6,6 +6,7 @@ import { AppSidebar } from '@/components/layout/app-sidebar';
 import { AppBreadcrumb } from '@/components/layout/app-breadcrumb';
 import { UpdateBanner } from '@/components/layout/update-banner';
 import { UpdateRequiredBanner } from '@/components/layout/update-required-banner';
+import { TelemetryNotice } from '@/components/layout/telemetry-notice';
 import { HeaderActionsSlot } from '@/components/layout/header-actions-slot';
 import { AgentProvider } from '@/lib/agent-context';
 import { ChatConnectionProvider } from '@/lib/chat-socket/chat-connection-context';
@@ -47,6 +48,7 @@ function RootLayout() {
                   </header>
                   <UpdateRequiredBanner />
                   <UpdateBanner />
+                  <TelemetryNotice />
                   {/* A div: the inset is already the page's one <main>. */}
                   <div
                     id="main-content"

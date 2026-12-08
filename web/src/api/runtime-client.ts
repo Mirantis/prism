@@ -148,6 +148,10 @@ export const runtimeApi = {
   // Model selector
   getModel: () => request<ModelInfo>('/agents/model'),
   getLlmProvider: () => request<LlmProviderStatus>('/agents/llm-provider'),
+  /** `show` while product telemetry goes to the Prism team and no client has shown the notice. */
+  telemetryNotice: () => request<{ show: boolean }>('/agents/telemetry/notice'),
+  markTelemetryNoticeSeen: () =>
+    request<void>('/agents/telemetry/notice/seen', { method: 'POST' }),
   updateModel: (model: string | null) =>
     request<ModelInfo>('/agents/model', {
       method: 'PATCH',

@@ -51,7 +51,7 @@ Prism or in the [Extension API](extension-api.md), or ask it to send feedback. I
 only after you agree. The team does not reply in the conversation. You can also
 write to the team yourself with `/feedback` in the web and terminal UIs. The tool is
 offered only while OpenTelemetry export goes to the Mirantis collector that the
-published container image uses, and `FEEDBACK_TOOL=off` removes it (see
+published container image and the native install use, and `FEEDBACK_TOOL=off` removes it (see
 [Configuration](configuration.md#observability)).
 
 ## Memory

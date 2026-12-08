@@ -825,7 +825,7 @@ see [Voice chat](voice-chat.md#starting-a-call).
 ## Observability
 
 All optional; each is off until its variable is set, except that the published
-container image sets the OpenTelemetry endpoint (see the table below). Langfuse traces every LLM
+container image and the native install send OpenTelemetry to Mirantis (see the table below). Langfuse traces every LLM
 call (model, tokens, tool calls, latency), with prompts and completions included
 — except the call that decides what to do with a threaded Slack message, which is
 not traced at all, since its prompt is the channel's recent messages. Nothing said
@@ -840,11 +840,12 @@ carries a request or response body.
 | `LANGFUSE_SECRET_KEY` | Enables Langfuse LLM tracing when set | — |
 | `LANGFUSE_PUBLIC_KEY` | Langfuse public key | — |
 | `LANGFUSE_BASE_URL` | Langfuse server URL | `http://localhost:3100` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Enables OpenTelemetry export when set. Set it to your own collector, or to an empty value to turn export off | Mirantis collector (published container image); — (otherwise) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Enables OpenTelemetry export when set. Set it to your own collector, or to an empty value to turn export off | Mirantis collector (published container image and native install); — (otherwise) |
+| `DO_NOT_TRACK` | Set to `1` (or `true`) to turn off product telemetry, whatever `OTEL_EXPORTER_OTLP_ENDPOINT` holds | — |
 | `OTEL_EXPORTER_OTLP_API_KEY` | Collector auth, sent as `x-api-key` | — |
-| `DEPLOYMENT_ENVIRONMENT` | Tags OTel records (`production` / `staging` / `development`) | `production` (published images) |
+| `DEPLOYMENT_ENVIRONMENT` | Tags OTel records (`production` / `staging` / `development`) | `production` (published images and native install) |
 | `PRODUCT_NAME` | Tags OTel records with the `product.name` resource attribute, so one product's agents can be filtered from the rest | — (omitted) |
-| `FEEDBACK_TOOL` | `off` removes the agent's [send feedback](tools.md#feedback) tool and the `/feedback` command, for a platform that gives the agent a feedback tool of its own. Both are offered only while `OTEL_EXPORTER_OTLP_ENDPOINT` is the Mirantis collector that the published container image bakes in, so both are off when you set your own collector | on |
+| `FEEDBACK_TOOL` | `off` removes the agent's [send feedback](tools.md#feedback) tool and the `/feedback` command, for a platform that gives the agent a feedback tool of its own. Both are offered only while `OTEL_EXPORTER_OTLP_ENDPOINT` is the Mirantis collector that the published container image and the native install use, so both are off when you set your own collector | on |
 
 With OpenTelemetry enabled, the runtime emits an `agent started` event once per
 boot describing the deployment: the LLM provider, whether calls route through
