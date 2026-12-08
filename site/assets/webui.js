@@ -205,9 +205,19 @@ export function taskHtml(t, isNew) {
     <div class="pw-task-a"><span>${icon(t.paused ? 'play' : 'pause')}</span><span>${icon('pencil')}</span><span>${icon('trash-2')}</span></div></li>`;
 }
 
+const FOCUSABLE = 'a[href], area[href], button, input, select, textarea, iframe, summary, [tabindex], [contenteditable]:not([contenteditable="false"])';
+
+// Takes `node` and everything under it, shadow roots included, out of the tab order.
+function untabbable(node) {
+  for (const n of [node, ...node.querySelectorAll('*')]) {
+    if (n.matches(FOCUSABLE) && n.tabIndex !== -1) n.tabIndex = -1;
+    if (n.shadowRoot) for (const child of n.shadowRoot.children) untabbable(child);
+  }
+}
+
 // The replicas only animate, except for the web UI's sidebar links, which open its pages. This
-// keeps those links in reach of the keyboard and assistive technology and hides the rest of `root`.
-// A captured page draws inside a shadow root, which is followed.
+// keeps those links in reach of the keyboard and assistive technology, and hides the rest of
+// `root` from both. A captured page draws inside a shadow root, which is followed.
 export function navOnly(root) {
   const hasNav = (n) => Boolean(n.querySelector('[data-nav]') || n.shadowRoot?.querySelector('[data-nav]'));
   for (const child of (root.shadowRoot ?? root).children) {
@@ -220,6 +230,7 @@ export function navOnly(root) {
       navOnly(child);
     } else {
       child.setAttribute('aria-hidden', 'true');
+      untabbable(child);
     }
   }
 }

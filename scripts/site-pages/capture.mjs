@@ -17,7 +17,9 @@ import { seed } from './seed.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const OUT = join(ROOT, 'site/assets/app');
-const BIN = process.env.PRISM_SERVER_BIN ?? join(ROOT, 'backend/target/release/prism-server');
+// Always this checkout's build: a dev build reads the .env of the repository it was built in, which
+// the blanking below covers only for this checkout.
+const BIN = join(ROOT, 'backend/target/release/prism-server');
 const PORT = 3013;
 const BASE = `http://127.0.0.1:${PORT}`;
 
