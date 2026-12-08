@@ -8,6 +8,15 @@ const G = 180; // floor cell
 const VIEW_W = 820;
 const STEP_MS = 4200;
 const HOLD_MS = 9000; // pause after a tap before stepping on again
+// A block's outline on screen at the resting tilt (--rx 56deg, --rz 45deg): a diamond A wide and B
+// tall on each side of its centre, with its sides S deep below it. W and T are --w and --t in
+// site.css.
+const W = 104;
+const T = 14;
+const A = (W / 2) * Math.SQRT2;
+const B = A * Math.cos((56 * Math.PI) / 180);
+const S = T * Math.sin((56 * Math.PI) / 180);
+const E = Math.hypot(A, B);
 
 export function arch(root) {
   const feats = [...root.querySelectorAll('.feat')];
@@ -18,11 +27,7 @@ export function arch(root) {
     const k = f.id.slice(2);
     f.setAttribute('role', 'tabpanel');
     f.setAttribute('aria-labelledby', `t-${k}`);
-    // The label sits on the side of the block that faces away from the runtime.
-    const sx = (c - r) * Math.SQRT1_2;
-    const sy = (c + r - 2) * Math.SQRT1_2;
-    const len = Math.hypot(sx, sy) || 1;
-    return { f, k, x: G / 2 + c * G, y: G / 2 + r * G, c: f.style.getPropertyValue('--c').trim(), lx: (sx / len) * 112, ly: (sy / len) * 70 - 6 };
+    return { f, k, x: G / 2 + c * G, y: G / 2 + r * G, c: f.style.getPropertyValue('--c').trim(), l: labelAt(c - 1, r - 1) };
   });
   // The reveal brings the blocks out in turn around the runtime.
   [...nodes].sort((a, b) => Math.atan2(a.y - mid, a.x - mid) - Math.atan2(b.y - mid, b.x - mid)).forEach((n, i) => { n.i = i; });
@@ -34,8 +39,8 @@ export function arch(root) {
     <svg class="arch-links" viewBox="0 0 ${G * 3} ${G * 3}" aria-hidden="true">${nodes.map((n) =>
       `<path class="wire" d="M${mid} ${mid}L${n.x} ${n.y}"/><path class="pkt" pathLength="100" d="M${n.x} ${n.y}L${mid} ${mid}" style="--c: ${n.c}"/>`).join('')}</svg>
     <div class="arch-ring" aria-hidden="true"></div>
-    <div class="arch-n arch-core" aria-hidden="true" style="--x: ${mid}px; --y: ${mid}px"><span class="arch-sh"></span><span class="arch-slab"><img src="assets/prism-logo.svg" alt="" width="66" height="59"></span><span class="arch-l">Prism Agent</span></div>
-    ${nodes.map((n) => `<button class="arch-n" type="button" role="tab" id="t-${n.k}" aria-controls="${n.f.id}" aria-selected="false" style="--x: ${n.x}px; --y: ${n.y}px; --i: ${n.i}; --c: ${n.c}; --lx: ${n.lx.toFixed(1)}px; --ly: ${n.ly.toFixed(1)}px"><span class="arch-sh"></span><span class="arch-slab">${icon(n.f.dataset.icon, 38)}</span><span class="arch-l">${n.f.dataset.label}</span></button>`).join('')}
+    <div class="arch-n arch-core" aria-hidden="true" style="--x: ${mid}px; --y: ${mid}px"><span class="arch-sh"></span><span class="arch-slab"><img src="assets/prism-logo.svg" alt="" width="66" height="59"></span></div>
+    ${nodes.map((n) => `<button class="arch-n" type="button" role="tab" id="t-${n.k}" aria-controls="${n.f.id}" aria-selected="false" style="--x: ${n.x}px; --y: ${n.y}px; --i: ${n.i}; --c: ${n.c}; ${n.l}"><span class="arch-sh"></span><span class="arch-slab">${icon(n.f.dataset.icon, 38)}</span><span class="arch-l">${n.f.dataset.label}</span></button>`).join('')}
   </div></div>`;
   root.prepend(stage);
   root.dataset.live = '';
@@ -122,4 +127,22 @@ export function arch(root) {
     view.style.setProperty('--s', s);
     root.toggleAttribute('data-narrow', s < 0.7);
   }).observe(stage);
+}
+
+// The label sits on the side of the block that faces away from the runtime, except that a block at
+// the far left or right keeps it on its lower outer edge, inside the diagram's width. It is pinned by its nearest
+// corner or edge to a point on the block's outline, and moved off it along the outline's normal by
+// --gap, so the gap is the same for every label whatever its width. dc and dr are the block's
+// column and row relative to the runtime.
+function labelAt(dc, dr) {
+  const x = Math.sign(dc - dr);
+  const y = Math.sign(dc + dr) || 1;
+  const onEdge = x !== 0;
+  const k = onEdge ? 0.5 : 1;
+  const px = x * A * k;
+  const py = y * B * k + (y > 0 ? S : 0);
+  const [gx, gy] = onEdge ? [(x * B) / E, (y * A) / E] : [0, y];
+  const ax = (1 - x) / 2;
+  const ay = (1 - y) / 2;
+  return `--px: ${px.toFixed(1)}px; --py: ${py.toFixed(1)}px; --gx: ${gx.toFixed(3)}; --gy: ${gy.toFixed(3)}; --ax: ${ax}; --ay: ${ay}`;
 }
