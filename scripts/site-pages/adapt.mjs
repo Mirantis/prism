@@ -59,7 +59,7 @@ const PAGES = { '/': 'overview', '/chat': 'chat', '/channels': 'channels', '/cro
 export function adaptHtml(name, html) {
   let h = html.replaceAll('src="/prism-logo.svg"', 'src="assets/prism-logo.svg"')
     .replace(/href="(\/[a-z]*)"/g, (_, path) => (PAGES[path] ? `data-nav="${PAGES[path]}"` : ''))
-    .replace(/href="\/chat\/[^"]*"/g, 'data-nav="chat"')
+    .replace(/href="\/chat\/[^"]*"/g, '')
     .replace(/href="(?:#|https?:)[^"]*"/g, '');
   if (name === 'computer') {
     // The site draws the computer-use demo's desktop on this screen, so Prism is at work on it, and

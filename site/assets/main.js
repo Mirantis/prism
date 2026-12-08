@@ -132,10 +132,14 @@ class Stage {
     this.pauseBtn.hidden = false;
     this.win.dataset.kind = 'web';
     const view = ++this.view;
-    const shown = browse(this.screen, id, () => this.view === view);
-    this.title.textContent = `localhost:3003/${id === 'overview' ? '' : id}`;
     this.sync();
-    if (!(await shown) || !focus) return;
+    const shown = await browse(this.screen, id, () => this.view === view).catch((e) => {
+      console.error(e);
+      return false;
+    });
+    if (!shown) return;
+    this.title.textContent = `localhost:3003/${id === 'overview' ? '' : id}`;
+    if (!focus) return;
     this.screen.querySelector(':scope > .pw-app')?.shadowRoot.querySelector(`[data-nav="${id}"]`)?.focus();
   }
 

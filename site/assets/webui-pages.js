@@ -10,8 +10,20 @@ const pages = {};
 let properties = null;
 let sheets = null;
 
+// Fetches `url` as text, and rejects an error response.
+function text(url) {
+  return fetch(url).then((r) => {
+    if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+    return r.text();
+  });
+}
+
+// A failed fetch leaves the cache, so the next click fetches again.
 function load(id) {
-  pages[id] ||= fetch(`${BASE}${id}.html`).then((r) => r.text());
+  pages[id] ||= text(`${BASE}${id}.html`).catch((e) => {
+    delete pages[id];
+    throw e;
+  });
   return pages[id];
 }
 
@@ -23,9 +35,9 @@ function sheet(text) {
 
 // The app's stylesheet, the rules below, and the computer-use desktop's rules from scenes.css.
 function loadSheets() {
-  const desk = fetch(new URL('./scenes.css', import.meta.url)).then((r) => r.text())
+  const desk = text(new URL('./scenes.css', import.meta.url))
     .then((css) => [...sheet(css).cssRules].filter((r) => r.selectorText?.includes('.dk')).map((r) => r.cssText).join('\n'));
-  return Promise.all([fetch(`${BASE}app.css`).then((r) => r.text()), desk]).then(([app, dk]) => [app, LOCAL, dk].map(sheet));
+  return Promise.all([text(`${BASE}app.css`), desk]).then(([app, dk]) => [app, LOCAL, dk].map(sheet));
 }
 
 // Brings `from` to the shape of `to`, keeping every node that did not change, so moving between
@@ -49,7 +61,10 @@ function morph(from, to) {
 export async function browse(host, id, current = () => true) {
   // Registered custom properties only take effect in the document.
   properties ||= document.head.appendChild(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: `${BASE}properties.css` }));
-  sheets ||= loadSheets();
+  sheets ||= loadSheets().catch((e) => {
+    sheets = null;
+    throw e;
+  });
   const [html, adopted] = await Promise.all([load(id), sheets]);
   if (!current()) return false;
   const next = document.createElement('div');

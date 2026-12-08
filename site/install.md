@@ -49,7 +49,17 @@ export AWS_BEARER_TOKEN_BEDROCK=<key>
 curl -fsSL https://raw.githubusercontent.com/Mirantis/prism/main/install.sh | bash
 ```
 
-The installer puts `prism` and `prism-server` in `~/.prism`, puts `prism` on the `PATH`, writes `~/.prism/.env`, and registers the runtime as a background service (launchd on macOS, a systemd user service on Linux).
+The installer puts `prism` and `prism-server` in `~/.prism`, links `prism` into `/usr/local/bin` (or `~/.local/bin` when that is not writable), writes `~/.prism/.env`, and registers the runtime as a background service (launchd on macOS, a systemd user service on Linux).
+
+Check that the shell finds `prism`:
+
+```bash
+command -v prism
+```
+
+If it prints nothing, add `~/.local/bin` to the `PATH` in the person's shell profile, or use `~/.local/bin/prism` in step 5.
+
+The installer writes `~/.prism/.env` only on a first install. If the file was already there, the exported key is not in it: set `AWS_BEARER_TOKEN_BEDROCK` in `~/.prism/.env`, then restart the service.
 
 For another provider, add its variables from the table in step 2 to `~/.prism/.env`, then restart the service:
 
@@ -69,7 +79,7 @@ $env:AWS_BEARER_TOKEN_BEDROCK="<key>"
 irm https://raw.githubusercontent.com/Mirantis/prism/main/install.ps1 | iex
 ```
 
-The installer needs no administrator rights. It installs into `%USERPROFILE%\.prism` and registers a Scheduled Task named `PrismServer`. For another provider, add its variables to `%USERPROFILE%\.prism\.env`, then restart the task:
+The installer needs no administrator rights. It installs into `%USERPROFILE%\.prism` and registers a Scheduled Task named `PrismServer`. It writes `%USERPROFILE%\.prism\.env` only on a first install, so on a machine that had Prism before, set `AWS_BEARER_TOKEN_BEDROCK` in that file and restart the task. For another provider, add its variables to `%USERPROFILE%\.prism\.env`, then restart the task:
 
 ```powershell
 Stop-ScheduledTask -TaskName PrismServer; Start-Sleep -Seconds 1; Start-ScheduledTask -TaskName PrismServer
