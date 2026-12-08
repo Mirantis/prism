@@ -398,6 +398,89 @@ async fn compacts_a_database_thread_at_the_threshold_from_the_turns_own_request(
     );
 }
 
+/// The thread and request of each compaction call recorded on `thread_id`, once one
+/// has landed.
+async fn compaction_calls(thread_id: &str) -> Vec<(Option<String>, Option<String>)> {
+    use crate::db::schema::llm_calls::dsl as l;
+    let mut rows = Vec::new();
+    for _ in 0..100 {
+        let thread = thread_id.to_string();
+        rows = crate::db::read(move |conn| {
+            Ok(l::llm_calls
+                .filter(l::thread_id.eq(thread))
+                .filter(l::purpose.eq("compaction"))
+                .select((l::thread_id, l::request_id))
+                .load::<(Option<String>, Option<String>)>(conn)?)
+        })
+        .await
+        .unwrap();
+        if !rows.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    rows
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn spends_a_compaction_outside_a_request_on_a_request_of_its_own() {
+    let test = test_db();
+    seed(
+        &test,
+        "own-request",
+        ThreadSource::Database,
+        &["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7"],
+    );
+    let mut at_threshold = fork("own-request", Scripted::answering("THE SUMMARY"));
+    at_threshold.snapshot.used_percent = 90;
+
+    COMPACTION_SERVICE.maybe_auto_compact(at_threshold);
+    settled("own-request").await;
+
+    let calls = compaction_calls("own-request").await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0.as_deref(), Some("own-request"));
+    assert!(calls[0].1.is_some(), "the compaction has no request");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn spends_a_compaction_inside_a_request_on_that_request() {
+    use crate::lib::spend_context::{
+        SpendContext, SpendSource, SpendSourceKind, with_spend_context,
+    };
+
+    let test = test_db();
+    seed(
+        &test,
+        "turn-request",
+        ThreadSource::Database,
+        &["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7"],
+    );
+    let mut at_threshold = fork("turn-request", Scripted::answering("THE SUMMARY"));
+    at_threshold.snapshot.used_percent = 90;
+    let spend = SpendContext {
+        request_id: "message-1".into(),
+        thread_id: Some("turn-request".into()),
+        source: Some(SpendSource::of(SpendSourceKind::Chat)),
+    };
+
+    with_spend_context(spend, async {
+        COMPACTION_SERVICE.maybe_auto_compact(at_threshold)
+    })
+    .await;
+    settled("turn-request").await;
+
+    assert_eq!(
+        compaction_calls("turn-request").await,
+        [(
+            Some("turn-request".to_string()),
+            Some("message-1".to_string())
+        )]
+    );
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn compacts_the_generated_uis_of_a_database_thread_with_their_range() {
