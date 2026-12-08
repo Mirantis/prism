@@ -174,14 +174,14 @@ impl ThreadTitleService {
     /// React to the first user message that named a thread: announce the
     /// placeholder title immediately, then asynchronously upgrade it to a proper
     /// short title and announce that too. Fire-and-forget — never blocks the
-    /// turn; a generation failure just keeps the placeholder. `message_id` is the
-    /// stored message, which is the request of the turn that answers it.
+    /// turn; a generation failure just keeps the placeholder. The model call is
+    /// spent on `request_id`, the request of the turn that answers the message.
     pub fn on_first_user_message(
         &'static self,
         agent_id: &str,
         user_id: &str,
         thread_id: &str,
-        message_id: &str,
+        request_id: &str,
         message: &str,
         placeholder_title: &str,
     ) {
@@ -190,16 +190,16 @@ impl ThreadTitleService {
             thread_id: thread_id.to_string(),
             title: placeholder_title.to_string(),
         });
-        let (agent_id, user_id, thread_id, message_id, message) = (
+        let (agent_id, user_id, thread_id, request_id, message) = (
             agent_id.to_string(),
             user_id.to_string(),
             thread_id.to_string(),
-            message_id.to_string(),
+            request_id.to_string(),
             message.to_string(),
         );
         spawn_after_accept(async move {
             match self
-                .generate_and_save(&agent_id, &user_id, &thread_id, &message_id, &message)
+                .generate_and_save(&agent_id, &user_id, &thread_id, &request_id, &message)
                 .await
             {
                 Ok(Some(title)) => self.events.emit_change(&ThreadTitleChange {
@@ -216,18 +216,18 @@ impl ThreadTitleService {
         });
     }
 
-    /// Generate a short title for the thread's first message, stored as
-    /// `message_id`, and persist it. Returns the saved title, or `None` when nothing
+    /// Generate a short title for the thread's first message, spent on
+    /// `request_id`, and persist it. Returns the saved title, or `None` when nothing
     /// was generated. Fails only when the title cannot be saved.
     pub async fn generate_and_save(
         &self,
         agent_id: &str,
         user_id: &str,
         thread_id: &str,
-        message_id: &str,
+        request_id: &str,
         message: &str,
     ) -> anyhow::Result<Option<String>> {
-        let Some(title) = generate_thread_title(thread_id, message_id, message).await else {
+        let Some(title) = generate_thread_title(thread_id, request_id, message).await else {
             return Ok(None);
         };
         CONVERSATION_SERVICE
@@ -355,17 +355,16 @@ mod tests {
         assert_eq!(changes.lock().len(), 1);
     }
 
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn spends_the_title_on_the_request_of_the_message_it_names() {
+    /// Store `message_id` as the thread's first message with text, and return the
+    /// thread and the request its title call is spent on.
+    async fn title_spend_of(message_id: &str) -> Vec<(Option<String>, Option<String>)> {
         use crate::services::conversation_engine_service::{
             CONVERSATION_ENGINE_SERVICE, UserMessageInput,
         };
         use crate::services::question_cards::question_card_service::tests::{
-            THREAD, USER, agent, agent_id,
+            THREAD, USER, agent_id,
         };
 
-        let _db = agent().await;
         let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
         *testing::GENERATE.write() = Some(Arc::new(move |meta: &ModelCallMeta, _: &str| {
@@ -382,7 +381,7 @@ mod tests {
                 ..UserMessageInput::default()
             },
             THREAD,
-            Some("message-1"),
+            Some(message_id),
         ))
         .await
         .unwrap();
@@ -393,9 +392,57 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         *testing::GENERATE.write() = None;
+        seen.lock().clone()
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn spends_the_title_on_the_request_of_the_message_it_names() {
+        use crate::services::question_cards::question_card_service::tests::{THREAD, agent};
+
+        let _db = agent().await;
 
         assert_eq!(
-            *seen.lock(),
+            title_spend_of("message-1").await,
+            vec![(Some(THREAD.to_string()), Some("message-1".to_string()))]
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn spends_the_title_of_a_message_handed_to_a_running_turn_on_that_turns_request() {
+        use crate::services::question_cards::question_card_service::tests::{THREAD, agent};
+        use crate::services::thread_turn_service::{PendingMessage, THREAD_TURN_SERVICE};
+
+        /// Ends the claim however the test ends, so no later test finds the thread taken.
+        struct EndOnDrop(crate::services::thread_turn_service::ThreadClaim);
+        impl Drop for EndOnDrop {
+            fn drop(&mut self) {
+                self.0.end();
+            }
+        }
+
+        let _db = agent().await;
+        // A file with no text started the turn, so it named no thread.
+        let claim = THREAD_TURN_SERVICE
+            .claim_or_offer(
+                THREAD,
+                PendingMessage {
+                    id: "message-1".into(),
+                    text: String::new(),
+                    attachment_ids: vec!["file-1".into()],
+                    agent_message: None,
+                    task_notification: None,
+                },
+            )
+            .unwrap();
+        let claim = EndOnDrop(claim);
+
+        let spent = title_spend_of("message-2").await;
+        drop(claim);
+
+        assert_eq!(
+            spent,
             vec![(Some(THREAD.to_string()), Some("message-1".to_string()))]
         );
     }

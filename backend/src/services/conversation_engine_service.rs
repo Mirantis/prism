@@ -871,8 +871,13 @@ impl ConversationEngineService {
         // and delivers first belongs to that exchange alone, so it waits for the thread.
         let claim = if steer_only {
             None
-        } else if input.resumed.is_some() {
-            Some(THREAD_TURN_SERVICE.claim_when_free(&thread_id).await)
+        } else if let Some(resumed) = &input.resumed {
+            let request_id = resumed.message_ids.first().map_or("", String::as_str);
+            Some(
+                THREAD_TURN_SERVICE
+                    .claim_when_free(&thread_id, request_id)
+                    .await,
+            )
         } else {
             THREAD_TURN_SERVICE.claim_or_offer(&thread_id, pending.clone())
         };
@@ -1273,6 +1278,7 @@ impl ConversationEngineService {
                         prompt_source = prompt_source_of(&leftover);
                         appended_message_ids = leftover.iter().map(|p| p.id.clone()).collect();
                         request_id = leftover[0].id.clone();
+                        claim.record_request(&request_id);
                         prompt_message_id = None;
                         runtime_notices = None;
                     }
@@ -1478,11 +1484,18 @@ impl ConversationEngineService {
                 .as_ref()
                 .is_none_or(|origin| origin.shows_whole_conversation())
         {
+            // A message handed to the turn that holds the thread joins that turn's
+            // request. The request is read here, once, before the hand-over. A message
+            // that the request then does not answer, because it lands after the turn's
+            // last step or as the turn ends, keeps its title on that request.
+            let request_id = THREAD_TURN_SERVICE
+                .request_of(thread_id)
+                .unwrap_or_else(|| added.message.id.clone());
             THREAD_TITLE_SERVICE.on_first_user_message(
                 &input.agent_id,
                 &input.user_id,
                 thread_id,
-                &added.message.id,
+                &request_id,
                 &input.message,
                 title,
             );
