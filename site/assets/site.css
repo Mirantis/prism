@@ -153,7 +153,8 @@ h1 { max-width: 27em; font-size: clamp(24px, 2.5vw, 34px); line-height: 1.3; let
 .arch[data-live] .feat[data-on] { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
 .arch[data-live] .feat::before { content: attr(data-label); display: block; margin-bottom: 18px; font: 500 12px/1 var(--mono); letter-spacing: .02em; color: var(--c); }
 .arch[data-live] .feat::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1px; background: linear-gradient(90deg, transparent, var(--c), transparent); opacity: .8; }
-.arch-stage { position: relative; aspect-ratio: 820 / 500; }
+/* The floor grid fades out past the blocks; clipping its edge keeps the page from scrolling sideways. */
+.arch-stage { position: relative; aspect-ratio: 820 / 500; overflow-x: clip; }
 .arch-view { position: absolute; left: 0; top: 0; width: 820px; height: 500px; transform-origin: 0 0; transform: scale(var(--s, 1)); perspective: 6000px; perspective-origin: 50% 30%; transition: --rx 1s var(--ease), --rz 1s var(--ease); }
 .arch-plane { position: absolute; left: 50%; top: 53%; width: 540px; height: 540px; margin: -270px 0 0 -270px; transform-style: preserve-3d; transform: rotateX(var(--rx)) rotateZ(var(--rz)); }
 .arch-floor { position: absolute; inset: -90px; background-image: linear-gradient(rgba(255, 255, 255, .055) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, .055) 1px, transparent 1px); background-size: 30px 30px; -webkit-mask-image: radial-gradient(closest-side, #000 35%, transparent); mask-image: radial-gradient(closest-side, #000 35%, transparent); }
