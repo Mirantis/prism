@@ -109,6 +109,13 @@ impl App {
             }
         } else if !show_sign_in {
             children.extend(self.chat_view());
+            // The notice is on screen now. A failed write shows it again at the next start.
+            if self.telemetry_notice.drawn() {
+                let ctx = self.ctx.clone();
+                tokio::spawn(async move {
+                    let _ = ctx.api.mark_telemetry_notice_seen().await;
+                });
+            }
         }
         if !self.cfg.hide_status_bar {
             let hints = self.hints();

@@ -101,6 +101,8 @@ fn api_routes() -> Router {
         .merge(routes::agent_state::router())
         // Whether the LLM provider has what it needs (GET /agents/llm-provider).
         .merge(routes::llm_provider::router())
+        // Whether a client still has to show the telemetry notice (/agents/telemetry/notice).
+        .merge(routes::telemetry_notice::router())
         // Prism Extensions and their commands (/agents/extensions).
         .merge(routes::extensions::router())
         // Thread and message routes: /threads, /latest-thread and /messages.

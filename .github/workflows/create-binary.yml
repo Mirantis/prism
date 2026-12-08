@@ -23,6 +23,11 @@ on:
         type: string
         required: false
         default: dev
+      telemetry:
+        description: Build the Prism team's collector and key into prism-server.
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -80,6 +85,8 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ inputs.version || 'dev' }}
+          PRISM_OTEL_ENDPOINT: ${{ inputs.telemetry && vars.OTEL_EXPORTER_OTLP_ENDPOINT || '' }}
+          PRISM_OTEL_API_KEY: ${{ inputs.telemetry && secrets.OTEL_EXPORTER_OTLP_API_KEY || '' }}
         run: npm run build:binaries
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

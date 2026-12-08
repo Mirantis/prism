@@ -58,6 +58,8 @@ const child = spawn(server, [], {
     // This test checks the binary. A Linux runner has a container engine, and the
     // server would pull the exec image before it serves /health.
     EXECUTION_ENVIRONMENT: 'local',
+    // A release build has the Prism team's collector built in; a CI run is not an install.
+    DO_NOT_TRACK: '1',
   },
   stdio: 'inherit',
 });

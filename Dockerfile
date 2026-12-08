@@ -319,8 +319,9 @@ ENV PRISM_HOST=0.0.0.0
 
 # OTEL product telemetry — baked at publish time by release-canary.yml /
 # release-production.yml. Empty defaults keep PR-validation and local builds
-# telemetry-off (config.ts treats '' as disabled). Operators can override
-# or disable with `docker run -e OTEL_EXPORTER_OTLP_ENDPOINT=`.
+# telemetry-off (config.rs treats '' as disabled). Operators can send to their
+# own collector with `-e OTEL_EXPORTER_OTLP_ENDPOINT=<url>`, or turn telemetry
+# off with `-e DO_NOT_TRACK=1`.
 ARG OTEL_EXPORTER_OTLP_ENDPOINT=""
 ARG DEPLOYMENT_ENVIRONMENT=development
 ENV OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT}

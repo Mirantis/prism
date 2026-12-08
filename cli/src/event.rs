@@ -92,6 +92,8 @@ pub enum AppEvent {
     Resume(oneshot::Sender<()>),
     UpdateHint(String),
     LlmProvider(LlmProviderStatus),
+    /// The runtime's product telemetry goes to the Prism team, and no client has shown the notice.
+    TelemetryNotice,
     ImageLoaded {
         id: String,
         bitmap: Option<Arc<Bitmap>>,

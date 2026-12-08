@@ -697,10 +697,12 @@ pub struct Config {
     pub chat_endpoint_source: ChatEndpointSource,
     pub chat_endpoint_for_log: String,
 
-    /// OpenTelemetry (optional; disabled when empty).
+    /// OpenTelemetry (optional; disabled when empty). Empty under `do_not_track`.
     pub otel_endpoint: String,
     /// Optional API key sent as the `x-api-key` header.
     pub otel_api_key: String,
+    /// DO_NOT_TRACK=1 (or =true) turns product telemetry off, whatever endpoint is set.
+    pub do_not_track: bool,
     /// The Prism team's collector, PRISM_TEAM_OTLP_ENDPOINT: the published image
     /// bakes it in as its OTLP endpoint. `send_feedback` is offered only while
     /// `otel_endpoint` is this one.
@@ -952,6 +954,74 @@ pub fn config() -> &'static Config {
 /// request regardless, and the SDK then reports the missing key itself.
 pub fn is_gateway_endpoint(url: Option<&str>) -> bool {
     CONFIG.is_gateway_endpoint(url)
+}
+
+/// The Prism team's collector and its key, compiled into a release binary:
+/// `scripts/build-binaries.sh` passes `PRISM_OTEL_ENDPOINT` and `PRISM_OTEL_API_KEY`
+/// to the build. Both are empty in every other build.
+struct BuiltInCollector {
+    endpoint: &'static str,
+    api_key: &'static str,
+}
+
+const BUILT_IN_COLLECTOR: BuiltInCollector = BuiltInCollector {
+    endpoint: match option_env!("PRISM_OTEL_ENDPOINT") {
+        Some(endpoint) => endpoint,
+        None => "",
+    },
+    api_key: match option_env!("PRISM_OTEL_API_KEY") {
+        Some(key) => key,
+        None => "",
+    },
+};
+
+/// Where product telemetry goes, read from the environment over the built-in collector.
+struct TelemetrySettings {
+    endpoint: String,
+    api_key: String,
+    team_endpoint: String,
+    environment: String,
+}
+
+fn telemetry_settings(
+    e: &Reader,
+    do_not_track: bool,
+    built_in: &BuiltInCollector,
+) -> TelemetrySettings {
+    // A set variable wins even when empty, which is how an operator turns export off.
+    let endpoint = if do_not_track {
+        String::new()
+    } else {
+        e.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .unwrap_or(built_in.endpoint)
+            .to_string()
+    };
+    // The built-in key goes only to the built-in collector, never to an operator's own.
+    let built_in_key = if !built_in.endpoint.is_empty() && endpoint == built_in.endpoint {
+        built_in.api_key
+    } else {
+        ""
+    };
+    let environment = if built_in.endpoint.is_empty() {
+        "development"
+    } else {
+        "production"
+    };
+    TelemetrySettings {
+        api_key: e
+            .or("OTEL_EXPORTER_OTLP_API_KEY")
+            .unwrap_or(built_in_key)
+            .to_string(),
+        team_endpoint: e
+            .or("PRISM_TEAM_OTLP_ENDPOINT")
+            .unwrap_or(built_in.endpoint)
+            .to_string(),
+        environment: e
+            .or("DEPLOYMENT_ENVIRONMENT")
+            .unwrap_or(environment)
+            .to_string(),
+        endpoint,
+    }
 }
 
 impl Config {
@@ -1763,6 +1833,16 @@ impl Config {
         } else {
             ChatRouting::Direct
         };
+        let do_not_track = ["1", "true"].contains(
+            &e.or("DO_NOT_TRACK")
+                .unwrap_or("")
+                .trim()
+                .to_lowercase()
+                .as_str(),
+        );
+
+        let telemetry = telemetry_settings(&e, do_not_track, &BUILT_IN_COLLECTOR);
+
         let app_version = if crate::lib::environment::is_sea() {
             option_env!("PRISM_VERSION").unwrap_or("").to_string()
         } else {
@@ -1881,10 +1961,11 @@ impl Config {
             chat_routing,
             chat_endpoint_source,
             chat_endpoint_for_log: endpoint_for_log(chat_endpoint.as_deref()),
-            otel_endpoint: e.or_default("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
-            otel_api_key: e.or_default("OTEL_EXPORTER_OTLP_API_KEY", ""),
-            prism_team_otel_endpoint: e.or_default("PRISM_TEAM_OTLP_ENDPOINT", ""),
-            deployment_environment: e.or_default("DEPLOYMENT_ENVIRONMENT", "development"),
+            otel_endpoint: telemetry.endpoint,
+            otel_api_key: telemetry.api_key,
+            do_not_track,
+            prism_team_otel_endpoint: telemetry.team_endpoint,
+            deployment_environment: telemetry.environment,
             product_name: e.or_default("PRODUCT_NAME", ""),
             service_version: e.or_default("SERVICE_VERSION", ""),
             app_version,

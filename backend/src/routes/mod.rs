@@ -33,6 +33,7 @@ pub mod slack;
 pub mod slack_router;
 pub mod spending;
 pub mod teams;
+pub mod telemetry_notice;
 pub mod thread_context;
 pub mod thread_diff;
 pub mod threads;

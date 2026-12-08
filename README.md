@@ -179,9 +179,9 @@ turn; see [Auto model selection](docs/configuration.md#auto-model-selection).
 - **Langfuse tracing** for every LLM call — model, tokens, tool calls,
   latency. Enabled by setting Langfuse keys; disabled otherwise.
 - **OpenTelemetry export** of product telemetry: identifiers, flags and counts,
-  never message content or credentials. The published container image sends it
-  to Mirantis; set `OTEL_EXPORTER_OTLP_ENDPOINT` to your own collector, or to an
-  empty value to turn it off. See [Observability](docs/configuration.md#observability).
+  never message content or credentials. The published container image and the
+  native install send it to Mirantis; set `DO_NOT_TRACK=1` to turn it off, or set
+  `OTEL_EXPORTER_OTLP_ENDPOINT` to your own collector. See [Observability](docs/configuration.md#observability).
 
 ## Interfaces
 

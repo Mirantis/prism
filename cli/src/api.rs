@@ -429,6 +429,19 @@ impl ApiClient {
         })
     }
 
+    /// Whether the product telemetry notice still has to be shown.
+    pub async fn telemetry_notice(&self) -> ApiResult<bool> {
+        let body = self.get("/agents/telemetry/notice").await?;
+        Ok(body.get("show").and_then(Value::as_bool).unwrap_or(false))
+    }
+
+    /// Record that the product telemetry notice was shown.
+    pub async fn mark_telemetry_notice_seen(&self) -> ApiResult<()> {
+        self.request(Method::POST, "/agents/telemetry/notice/seen", None)
+            .await?;
+        Ok(())
+    }
+
     /// Set the model of one kind of run at `path` (`/agents/heartbeat-model`, `/agents/cron-model`).
     pub async fn set_model_setting(
         &self,

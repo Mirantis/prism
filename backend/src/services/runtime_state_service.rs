@@ -21,6 +21,12 @@ pub const SINGLE_THREAD: &str = "singleThread";
 /// This install's `deployment.id` on product telemetry.
 pub const DEPLOYMENT_ID: &str = "deploymentId";
 
+/// When a client first showed the product telemetry notice, as an ISO time.
+pub const TELEMETRY_NOTICE_SEEN: &str = "telemetryNoticeSeen";
+
+/// When the first boot with product telemetry on logged its notice, as an ISO time.
+pub const TELEMETRY_NOTICE_LOGGED: &str = "telemetryNoticeLogged";
+
 /// How the agent's names were read for its voice: a JSON object of name to reading.
 pub const AGENT_VOICE_READINGS: &str = "agentVoiceReadings";
 

@@ -116,6 +116,12 @@ AWS_BEARER_TOKEN_BEDROCK=<your-key>
 See **[Configuration](configuration.md)** for the full list of variables. After
 any change, restart the service.
 
+## Usage data
+
+Prism sends usage data to Mirantis: ids, flags and counts, never message content.
+Set `DO_NOT_TRACK=1` in `~/.prism/.env` and restart the service to turn it off
+(see [Observability](configuration.md#observability)).
+
 ## Supported platforms
 
 Native binaries are published for:

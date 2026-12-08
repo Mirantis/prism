@@ -82,15 +82,21 @@ let resource: Record<string, string> = {};
 let started: ReceivedEvent[] = [];
 let seeded: SeededCall | undefined;
 
-async function bootWithProductName(productName: string | undefined): Promise<void> {
+async function boot(overrides: Record<string, string | undefined>): Promise<void> {
   collector = await startCollector();
   env = await setupRuntime({
     runtimeEnvOverrides: {
       OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
       OTEL_EXPORTER_OTLP_API_KEY: undefined,
-      PRODUCT_NAME: productName,
+      PRODUCT_NAME: undefined,
+      DO_NOT_TRACK: undefined,
+      ...overrides,
     },
   });
+}
+
+async function bootWithProductName(productName: string | undefined): Promise<void> {
+  await boot({ PRODUCT_NAME: productName });
 }
 
 describeFeature(feature, ({ AfterEachScenario, Scenario }) => {
@@ -196,6 +202,43 @@ describeFeature(feature, ({ AfterEachScenario, Scenario }) => {
       const [usage] = receivedEvents(collector!, 'llm usage aggregated');
       expect(usage!.attributes['usage.llm_routing']).toBe(started[1]!.attributes['llm.routing']);
       expect(usage!.attributes['usage.provider']).toBe(started[1]!.attributes['llm.provider']);
+    });
+  });
+
+  Scenario('A runtime logs the telemetry notice at its first boot only', ({ Given, When, Then }) => {
+    Given('a runtime started without PRODUCT_NAME', async () => {
+      await bootWithProductName(undefined);
+    });
+    When('the runtime reports that the agent started', async () => {
+      started = await waitForEvents(collector!, 'agent started', 1, 30_000);
+    });
+    Then('the runtime log says that telemetry is on and names {string}', (_ctx, setting: string) => {
+      const notice = env!.runtime.stdout().split('\n').find((line) => line.includes('Product telemetry is on'));
+      expect(notice).toContain(collector!.url);
+      expect(notice).toContain(setting);
+    });
+    When('the runtime restarts and reports that the agent started again', async () => {
+      await env!.restart();
+      started = await waitForEvents(collector!, 'agent started', 2, 30_000);
+    });
+    Then('the runtime log has no telemetry notice', () => {
+      expect(env!.runtime.stdout()).not.toContain('Product telemetry is on');
+    });
+  });
+
+  Scenario('A runtime started with DO_NOT_TRACK=1 sends no telemetry', ({ Given, When, Then, And }) => {
+    Given('a runtime started with DO_NOT_TRACK=1', async () => {
+      await boot({ DO_NOT_TRACK: '1' });
+    });
+    When('the runtime has run for a few seconds', async () => {
+      // A runtime with telemetry on exports its agent started event within a second of boot.
+      await new Promise((r) => setTimeout(r, 5_000));
+    });
+    Then('the collector has received nothing', () => {
+      expect(collector!.requests).toHaveLength(0);
+    });
+    And('the runtime log says that DO_NOT_TRACK turned telemetry off', () => {
+      expect(env!.runtime.stdout()).toContain('[Telemetry] Off: DO_NOT_TRACK is set');
     });
   });
 });

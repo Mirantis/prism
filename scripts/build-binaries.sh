@@ -40,6 +40,8 @@ if [[ "$VERSION" =~ ^v[0-9]{4}\.[0-9]{1,2}\.[0-9]+$ ]]; then
 else
   PRISM_VERSION=$(node -p 'require("./package.json").version')
 fi
+# PRISM_OTEL_ENDPOINT and PRISM_OTEL_API_KEY, when set, build the Prism team's
+# collector into prism-server as its telemetry default. Only a release sets them.
 PRISM_VERSION="$PRISM_VERSION" cargo build --release --locked --manifest-path backend/Cargo.toml --bin prism-server
 PRISM_VERSION="$PRISM_VERSION" cargo build --release --locked --manifest-path cli/Cargo.toml --bin prism
 EXE=""

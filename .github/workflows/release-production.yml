@@ -186,6 +186,7 @@ jobs:
     with:
       ref: ${{ needs.prepare.outputs.release_sha }}
       version: ${{ needs.prepare.outputs.version }}
+      telemetry: true
     secrets: inherit
 
   publish-release:

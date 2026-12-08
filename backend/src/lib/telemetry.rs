@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use chrono::Utc;
 use indexmap::IndexMap;
 use opentelemetry::KeyValue;
 use opentelemetry::logs::{AnyValue, LogRecord as _, Logger as _, LoggerProvider as _, Severity};
@@ -26,6 +27,8 @@ use crate::ai::TelemetryOptions;
 use crate::config::{CONFIG, Config};
 use crate::lib::langfuse::is_langfuse_enabled;
 use crate::lib::local_owner::LOCAL_OWNER_USER_ID;
+use crate::services::runtime_state_service::{RUNTIME_STATE_SERVICE, TELEMETRY_NOTICE_LOGGED};
+use crate::support::iso;
 use crate::{log_debug, log_info, log_warn};
 
 /// `deployment.environment.name` is a stable attribute name per the OTel spec.
@@ -287,8 +290,8 @@ pub fn llm_routing_for(config: &Config) -> &'static str {
 }
 
 /// Resource attributes describe the *emitter* of every event on this stream.
-/// `service.version` identifies the deployed build so events can be broken down
-/// by version and regressions correlated to specific releases. `product.name`
+/// `service.version` is `app_version`: the release tag of a packaged binary, or the
+/// image's SERVICE_VERSION. `product.name`
 /// separates the agents a product launched from the others. `deployment.id`
 /// separates one install from another and stays the same across restarts.
 fn resource_attributes(
@@ -307,8 +310,8 @@ fn resource_attributes(
             config.deployment_environment.clone(),
         ),
     ]);
-    if !config.service_version.is_empty() {
-        attributes.push((ATTR_SERVICE_VERSION, config.service_version.clone()));
+    if !config.app_version.is_empty() {
+        attributes.push((ATTR_SERVICE_VERSION, config.app_version.clone()));
     }
     if !config.product_name.is_empty() {
         attributes.push((ATTR_PRODUCT_NAME, config.product_name.clone()));
@@ -361,6 +364,29 @@ fn build_pipeline(config: &Config, deployment_id: Option<&str>) -> anyhow::Resul
     })
 }
 
+/// Logs what is sent, where, and how to turn it off, at the first boot with telemetry
+/// on, and records that it did. Answers whether it logged. A boot that cannot read the
+/// record logs the notice; one that stops before the record is written logs it again.
+async fn log_first_boot_notice(endpoint: &str) -> bool {
+    if let Ok(Some(_)) = RUNTIME_STATE_SERVICE.get(TELEMETRY_NOTICE_LOGGED).await {
+        return false;
+    }
+    log_info!(
+        "[Telemetry] Product telemetry is on. It sends ids, flags and counts to {endpoint}, \
+         and feedback text only after you agree to send it. Set DO_NOT_TRACK=1 to turn it off."
+    );
+    if let Err(err) = RUNTIME_STATE_SERVICE
+        .set(TELEMETRY_NOTICE_LOGGED, &iso(&Utc::now()))
+        .await
+    {
+        log_warn!(
+            serde_json::json!({ "err": crate::lib::log_redaction::err_json(&err) }),
+            "[Telemetry] Could not record that the notice was logged"
+        );
+    }
+    true
+}
+
 /// Builds the OTLP log pipeline when an endpoint is configured. `deployment_id` is
 /// awaited only then, so a runtime without telemetry stores no id; the pipeline
 /// is built once it answers, so the first batch carries it.
@@ -368,10 +394,16 @@ pub async fn init_telemetry<F>(deployment_id: impl FnOnce() -> F)
 where
     F: std::future::Future<Output = Option<String>>,
 {
+    if CONFIG.do_not_track {
+        log_info!("[Telemetry] Off: DO_NOT_TRACK is set");
+        return;
+    }
     if CONFIG.otel_endpoint.is_empty() {
         log_info!("[Telemetry] Not configured (no OTEL_EXPORTER_OTLP_ENDPOINT), skipping");
         return;
     }
+    // The notice goes to the log before the pipeline exists, so nothing is sent before it.
+    log_first_boot_notice(&CONFIG.otel_endpoint).await;
 
     let deployment_id = deployment_id().await;
     let pipeline = match build_pipeline(&CONFIG, deployment_id.as_deref()) {
@@ -386,10 +418,10 @@ where
     };
     *PIPELINE.write() = Some(Arc::new(pipeline));
 
-    let version = if CONFIG.service_version.is_empty() {
+    let version = if CONFIG.app_version.is_empty() {
         "<unset>"
     } else {
-        CONFIG.service_version.as_str()
+        CONFIG.app_version.as_str()
     };
     log_info!(
         "[Telemetry] Initialized → {} (env: {}, version: {})",
@@ -626,6 +658,14 @@ mod tests {
     use super::*;
     use crate::config::test_config;
     use serde_json::Value;
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn logs_the_boot_notice_at_the_first_boot_only() {
+        let _db = crate::db::testing::test_db();
+        assert!(log_first_boot_notice("https://collector.example.com").await);
+        assert!(!log_first_boot_notice("https://collector.example.com").await);
+    }
 
     #[tokio::test]
     async fn track_event_is_a_no_op_when_not_configured() {
