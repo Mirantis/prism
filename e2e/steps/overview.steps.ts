@@ -19,6 +19,13 @@ When('I navigate to the overview page', async ({ page }) => {
   await page.waitForLoadState('networkidle');
 });
 
+// A click keeps the page, and with it the answers the SPA already holds.
+When('I open {string} from the sidebar', async ({ page }, label: string) => {
+  const link = page.locator('[data-slot="sidebar"]').first().getByRole('link', { name: label, exact: true });
+  await link.click();
+  await expect(link).toHaveAttribute('aria-current', 'page');
+});
+
 Then('the {string} setup step is done', async ({ page }, key: string) => {
   await expect(step(page, key)).toHaveAttribute('data-done', 'true');
 });
@@ -59,7 +66,8 @@ Given('a webhook subscription {string} with the receiver on', async ({}, name: s
 });
 
 Then('the overview shows the conversation {string} and no setup checklist', async ({ page }, title: string) => {
-  // The conversation is drawn from the same answers the checklist waits for.
+  // Opened by URL, the page has every answer by now: that step waits for the network to go idle.
+  // Opened from the sidebar, it shows the checklist it held until the new answers land.
   await expect(page.getByTestId('overview-recent-conversations').getByText(title)).toBeVisible();
   await expect(page.getByTestId('setup-checklist')).toHaveCount(0);
 });

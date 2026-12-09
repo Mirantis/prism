@@ -34,6 +34,8 @@ export function useSlackStatus() {
   const hasDm = Boolean(linkStatus.data?.hasDmMapping);
   const isLoading =
     workspaces.isLoading || (Boolean(workspace) && (linkStatus.isPending || channels.isPending));
+  const isFetching =
+    workspaces.isFetching || (Boolean(workspace) && (linkStatus.isFetching || channels.isFetching));
   const isError = workspaces.isError || linkStatus.isError || channels.isError;
   const refetch = () => {
     void workspaces.refetch();
@@ -42,5 +44,14 @@ export function useSlackStatus() {
       void channels.refetch();
     }
   };
-  return { workspace, isLoading, isError, refetch, channelCount, hasDm, isLinked: hasDm || channelCount > 0 };
+  return {
+    workspace,
+    isLoading,
+    isFetching,
+    isError,
+    refetch,
+    channelCount,
+    hasDm,
+    isLinked: hasDm || channelCount > 0,
+  };
 }

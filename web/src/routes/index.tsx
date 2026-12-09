@@ -10,6 +10,7 @@ import { SetupChecklist } from '@/components/overview/setup-checklist';
 import { runtimeApi } from '@/api/runtime-client';
 import { useAgent, useSingleThreadMode } from '@/lib/agent-context';
 import { useSetupSteps } from '@/hooks/use-setup-steps';
+import { cn } from '@/lib/utils';
 
 export const Route = createFileRoute('/')({
   component: OverviewPage,
@@ -23,16 +24,18 @@ function OverviewPage() {
     queryFn: () => runtimeApi.details(),
   });
   const setup = useSetupSteps();
-  // Read once, on the first full answer: a checklist that is complete when the page opens has
-  // nothing left to offer, and one completed while the page is open stays to show it.
+  const complete = setup.steps.every((step) => step.done);
+  // Decided once, on the first answers read after the page opened: a checklist that is complete
+  // by then has nothing left to offer, and one completed while the page is open stays to show it.
   const [completeOnOpen, setCompleteOnOpen] = useState<boolean>();
-  if (completeOnOpen === undefined && setup.settled && !setup.failed) {
-    setCompleteOnOpen(setup.steps.every((step) => step.done));
+  if (completeOnOpen === undefined && setup.current && !setup.failed) {
+    setCompleteOnOpen(complete);
   }
-  const checklist =
-    completeOnOpen === false || (completeOnOpen === undefined && setup.failed) ? (
-      <SetupChecklist setup={setup} />
-    ) : null;
+  // Until then, answers kept from an earlier visit stand in, so the layout moves only when the
+  // new ones differ.
+  const showChecklist =
+    completeOnOpen === undefined ? setup.failed || (setup.settled && !complete) : !completeOnOpen;
+  const checklist = showChecklist ? <SetupChecklist setup={setup} /> : null;
 
   return (
     <Page className="space-y-6">
@@ -42,13 +45,12 @@ function OverviewPage() {
       {/* One conversation has no list to pick from: Chat in the sidebar opens it. */}
       {singleThread ? (
         checklist
-      ) : checklist ? (
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] [&>*]:min-w-0">
+      ) : (
+        // One wrapper for both layouts: the list keeps its place when the checklist arrives.
+        <div className={cn(checklist && 'grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] [&>*]:min-w-0')}>
           <RecentConversations />
           {checklist}
         </div>
-      ) : (
-        <RecentConversations />
       )}
     </Page>
   );
