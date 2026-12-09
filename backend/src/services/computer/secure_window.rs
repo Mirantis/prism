@@ -134,12 +134,13 @@ mod tests {
             let mut tabs = Vec::new();
             for _ in 0..3 {
                 let page = context.new_page().await.unwrap();
-                page.set_content(
-                    "<script>setTimeout(() => { for (;;) {} }, 100)</script>",
-                    10_000,
+                // The evaluation never returns: the timeout drops it and the renderer stays in
+                // the loop.
+                let _ = with_timeout(
+                    page.evaluate_function("() => { for (;;) {} }", Value::Null),
+                    200,
                 )
-                .await
-                .unwrap();
+                .await;
                 tabs.push(page);
             }
             live.page
@@ -147,7 +148,6 @@ mod tests {
                 .await
                 .unwrap();
             tabs.push(live.page.clone());
-            tokio::time::sleep(Duration::from_millis(300)).await;
 
             let started = Instant::now();
             assert_eq!(clear_password_fields(&tabs).await, 1);
