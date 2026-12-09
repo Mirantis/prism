@@ -4213,6 +4213,11 @@ mod tests {
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
+            assert!(
+                tab.url().ends_with("/opened"),
+                "the opened tab reports {}",
+                tab.url()
+            );
             tab.wait_for_load_state(LoadState::Load, 10_000)
                 .await
                 .unwrap();
