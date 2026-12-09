@@ -587,3 +587,42 @@ async fn finishes_a_hand_back_whose_caller_goes_away_while_the_desktop_is_cleare
     assert!(!AGENT_PROCESSES.is_suspended());
     reset_guard();
 }
+
+#[tokio::test]
+#[serial_test::serial(secure_guard, inference_gate)]
+async fn keeps_the_window_of_a_viewer_who_takes_control_as_a_hand_back_starts() {
+    use futures::FutureExt;
+
+    reset_guard();
+    let (clearing_tx, clearing_rx) = oneshot::channel::<()>();
+    let clearing = Arc::new(Mutex::new(Some(clearing_rx)));
+    let access = ComputerAccess::new(
+        Some(Arc::new(move || {
+            let waiting = clearing.lock().take();
+            Box::pin(async move {
+                if let Some(waiting) = waiting {
+                    let _ = waiting.await;
+                }
+                Ok(())
+            })
+        })),
+        ComputerKind::Local,
+    );
+    access.take_control("first", Some("help-1")).await.unwrap();
+
+    // The hand-back's first step runs, and the second viewer takes control before its close
+    // does.
+    assert!(access.hand_back("first").now_or_never().is_none());
+    access.take_control("second", Some("help-1")).await.unwrap();
+    let _ = clearing_tx.send(());
+    settle().await;
+
+    assert_eq!(access.human().as_deref(), Some("second"));
+    assert!(access.paused());
+    assert!(access.secure());
+    assert!(INFERENCE_GATE.held());
+    access.hand_back("second").await.unwrap();
+    assert!(!access.paused());
+    assert!(!INFERENCE_GATE.held());
+    reset_guard();
+}
