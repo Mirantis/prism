@@ -912,7 +912,10 @@ impl BrowserInner {
     }
 }
 
-/// Attach a tab: enable the domains the handles read, then let it run.
+/// Attach a tab: enable the domains the handles read, and let it run.
+///
+/// The resume is sent last, with the other commands. A tab that a page opens answers none
+/// of them until it runs.
 async fn initialize_page(browser: Weak<BrowserInner>, page: Arc<PageInner>, waiting: bool) {
     let session = page.session_id.clone();
     let conn = page.conn.clone();
@@ -921,7 +924,8 @@ async fn initialize_page(browser: Weak<BrowserInner>, page: Arc<PageInner>, wait
         let session = session.clone();
         async move { conn.send(Some(&session), method, params).await }
     };
-    let (_, tree, _, _, _, _) = tokio::join!(
+    let (_, tree, _, _, _, _, _) = tokio::join!(
+        biased;
         send("Page.enable", json!({})),
         send("Page.getFrameTree", json!({})),
         send("Page.setLifecycleEventsEnabled", json!({ "enabled": true })),
@@ -934,12 +938,10 @@ async fn initialize_page(browser: Weak<BrowserInner>, page: Arc<PageInner>, wait
             "Target.setAutoAttach",
             json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true })
         ),
+        resume(&send, waiting),
     );
     if let Ok(tree) = tree {
         page.apply_frame_tree(&session, &tree["frameTree"]);
-    }
-    if waiting {
-        let _ = send("Runtime.runIfWaitingForDebugger", json!({})).await;
     }
     page.seed_lifecycle().await;
     page.initialized.store(true, Ordering::SeqCst);
@@ -964,7 +966,8 @@ async fn initialize_frame_session(page: Arc<PageInner>, session: String, waiting
         let session = session.clone();
         async move { conn.send(Some(&session), method, params).await }
     };
-    let (_, tree, _, _, _) = tokio::join!(
+    let (_, tree, _, _, _, _) = tokio::join!(
+        biased;
         send("Page.enable", json!({})),
         send("Page.getFrameTree", json!({})),
         send("Page.setLifecycleEventsEnabled", json!({ "enabled": true })),
@@ -973,10 +976,20 @@ async fn initialize_frame_session(page: Arc<PageInner>, session: String, waiting
             "Target.setAutoAttach",
             json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true })
         ),
+        resume(&send, waiting),
     );
     if let Ok(tree) = tree {
         page.apply_frame_tree(&session, &tree["frameTree"]);
     }
+}
+
+/// Let a target that waits for the debugger run. The callers' `biased` joins send it after
+/// the commands listed before it.
+async fn resume<F, Fut>(send: &F, waiting: bool)
+where
+    F: Fn(&'static str, Value) -> Fut,
+    Fut: Future<Output = Result<Value, CommandError>>,
+{
     if waiting {
         let _ = send("Runtime.runIfWaitingForDebugger", json!({})).await;
     }
@@ -4147,6 +4160,63 @@ mod tests {
     mod live {
         use super::super::testing::Live;
         use super::*;
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn runs_the_tab_a_link_opens_beside_its_opener() {
+            let Some(live) = Live::start().await else {
+                return;
+            };
+            let context = live.browser.contexts()[0].clone();
+            let (opened, mut tabs) = mpsc::unbounded_channel();
+            context.on_page(Arc::new(move |page| {
+                let _ = opened.send(page);
+            }));
+            // A tab that a link on a site opens waits for the debugger with its opener set.
+            let site = axum::Router::new()
+                .route(
+                    "/",
+                    axum::routing::get(|| async {
+                        axum::response::Html(
+                            r#"<a id="open" href="/opened" target="_blank">Open</a>"#,
+                        )
+                    }),
+                )
+                .route(
+                    "/opened",
+                    axum::routing::get(|| async { axum::response::Html("<title>Opened</title>") }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, site).await });
+            live.page
+                .goto(
+                    &format!("http://{address}/"),
+                    GotoOptions {
+                        wait_until: LoadState::Load,
+                        timeout_ms: Some(10_000),
+                    },
+                )
+                .await
+                .unwrap();
+
+            live.page.locator("#open").click(3_000).await.unwrap();
+
+            let tab = tokio::time::timeout(Duration::from_secs(10), tabs.recv())
+                .await
+                .expect("the tab the link opened never finished attaching")
+                .unwrap();
+            for _ in 0..100 {
+                if tab.url().ends_with("/opened") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            tab.wait_for_load_state(LoadState::Load, 10_000)
+                .await
+                .unwrap();
+            assert_eq!(tab.title().await.unwrap(), "Opened");
+            live.stop().await;
+        }
 
         #[tokio::test(flavor = "multi_thread")]
         async fn closes_the_launch_tab_and_keeps_the_page_the_stack_opened() {
