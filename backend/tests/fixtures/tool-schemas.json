@@ -578,7 +578,8 @@
               },
               "arguments": {
                 "type": "object",
-                "description": "The MCP tool's arguments"
+                "description": "The MCP tool's arguments",
+                "additionalProperties": {}
               },
               "jq": {
                 "type": "string",
@@ -629,7 +630,8 @@
                     },
                     "outputSchema": {
                       "type": "object",
-                      "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read"
+                      "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read",
+                      "additionalProperties": {}
                     },
                     "next": {
                       "type": "array",
@@ -729,7 +731,8 @@
               },
               "arguments": {
                 "type": "object",
-                "description": "The MCP tool's arguments"
+                "description": "The MCP tool's arguments",
+                "additionalProperties": {}
               },
               "jq": {
                 "type": "string",
@@ -780,7 +783,8 @@
                     },
                     "outputSchema": {
                       "type": "object",
-                      "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read"
+                      "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read",
+                      "additionalProperties": {}
                     },
                     "next": {
                       "type": "array",
@@ -897,7 +901,8 @@
               },
               "arguments": {
                 "type": "object",
-                "description": "The MCP tool's arguments"
+                "description": "The MCP tool's arguments",
+                "additionalProperties": {}
               },
               "jq": {
                 "type": "string",
@@ -948,7 +953,8 @@
                     },
                     "outputSchema": {
                       "type": "object",
-                      "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read"
+                      "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read",
+                      "additionalProperties": {}
                     },
                     "next": {
                       "type": "array",
@@ -1048,7 +1054,8 @@
               },
               "arguments": {
                 "type": "object",
-                "description": "The MCP tool's arguments"
+                "description": "The MCP tool's arguments",
+                "additionalProperties": {}
               },
               "jq": {
                 "type": "string",
@@ -1099,7 +1106,8 @@
                     },
                     "outputSchema": {
                       "type": "object",
-                      "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read"
+                      "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read",
+                      "additionalProperties": {}
                     },
                     "next": {
                       "type": "array",

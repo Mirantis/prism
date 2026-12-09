@@ -139,7 +139,8 @@ fn check_param() -> Value {
             },
             "arguments": {
                 "type": "object",
-                "description": "The MCP tool's arguments"
+                "description": "The MCP tool's arguments",
+                "additionalProperties": {}
             },
             "jq": {
                 "type": "string",
@@ -186,7 +187,8 @@ fn workflow_param() -> Value {
                         },
                         "outputSchema": {
                             "type": "object",
-                            "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read"
+                            "description": "An agent step's JSON schema: the turn ends with a JSON value that matches it, which the next steps read",
+                            "additionalProperties": {}
                         },
                         "next": {
                             "type": "array",
@@ -848,6 +850,88 @@ mod tests {
             &SearchScope::All,
         );
         crate::tools::schema_fixture::assert_matches_fixture("cron:heartbeat", &tools);
+    }
+
+    fn chat_tools() -> crate::ai::ToolSet {
+        get_cron_tools(
+            "user-1",
+            "agent-1",
+            "chat",
+            Some("thread-1"),
+            Some(ChannelName::Websocket),
+            None,
+            &SearchScope::All,
+        )
+    }
+
+    fn workflow_with_output_schema() -> Value {
+        json!({
+            "start": "sum",
+            "steps": [{
+                "id": "sum",
+                "name": "Sum",
+                "kind": "agent",
+                "prompt": "Sum the items",
+                "outputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "total": { "type": "number" },
+                        "items": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": { "id": { "type": "string" } },
+                                "required": ["id"]
+                            }
+                        }
+                    },
+                    "required": ["total"]
+                }
+            }]
+        })
+    }
+
+    fn mcp_check() -> Value {
+        json!({
+            "mcpTool": "list_issues",
+            "arguments": {
+                "repo": "example/repo",
+                "labels": ["bug", "triage"],
+                "filter": { "state": "open", "limit": 20 }
+            },
+            "jq": ".items[] | {id: .number}"
+        })
+    }
+
+    #[test]
+    fn schedule_task_keeps_an_output_schema_and_check_arguments() {
+        let tools = chat_tools();
+        let input = json!({
+            "name": "Triage",
+            "instruction": "Triage new issues",
+            "check": mcp_check(),
+            "workflow": workflow_with_output_schema()
+        });
+        let parsed = tools["schedule_task"]
+            .input_schema
+            .validate(&input)
+            .unwrap();
+        assert_eq!(parsed, input);
+    }
+
+    #[test]
+    fn update_scheduled_task_keeps_an_output_schema_and_check_arguments() {
+        let tools = chat_tools();
+        let input = json!({
+            "taskId": "task-1",
+            "check": mcp_check(),
+            "workflow": workflow_with_output_schema()
+        });
+        let parsed = tools["update_scheduled_task"]
+            .input_schema
+            .validate(&input)
+            .unwrap();
+        assert_eq!(parsed, input);
     }
 
     // Each case is what `toLocaleString('en-US', …)` printed on Node 24.
