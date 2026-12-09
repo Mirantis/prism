@@ -550,3 +550,40 @@ async fn gives_the_desktop_back_when_the_typing_fails() {
     assert!(!INFERENCE_GATE.held());
     reset_guard();
 }
+
+#[tokio::test]
+#[serial_test::serial(secure_guard, inference_gate)]
+async fn finishes_a_hand_back_whose_caller_goes_away_while_the_desktop_is_cleared() {
+    reset_guard();
+    let (clearing_tx, clearing_rx) = oneshot::channel::<()>();
+    let clearing = Arc::new(Mutex::new(Some(clearing_rx)));
+    let access = ComputerAccess::new(
+        Some(Arc::new(move || {
+            let waiting = clearing.lock().take();
+            Box::pin(async move {
+                if let Some(waiting) = waiting {
+                    let _ = waiting.await;
+                }
+                Ok(())
+            })
+        })),
+        ComputerKind::Local,
+    );
+    access.take_control("viewer", Some("help-1")).await.unwrap();
+
+    // The request that hands back is cut off, as a proxy does with a slow answer.
+    let request = tokio::spawn({
+        let access = access.clone();
+        async move { access.hand_back("viewer").await }
+    });
+    settle().await;
+    request.abort();
+    let _ = request.await;
+    let _ = clearing_tx.send(());
+
+    eventually(|| !INFERENCE_GATE.held()).await;
+    assert!(!access.secure());
+    assert!(!access.paused());
+    assert!(!AGENT_PROCESSES.is_suspended());
+    reset_guard();
+}

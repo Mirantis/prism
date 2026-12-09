@@ -205,7 +205,7 @@ fn same(a: &ComputerUse, b: &ComputerUse) -> bool {
 
 /// Invocation ownership and human takeover share one gate for the desktop.
 pub struct ComputerAccess {
-    /// This gate, for the window a disconnect ends in the background.
+    /// This gate, for the tasks that outlive their caller.
     me: Weak<ComputerAccess>,
     /// This gate's identity; with a window's number, the key it holds the secure guard by.
     holder: u64,
@@ -637,10 +637,19 @@ impl ComputerAccess {
     /// `secure` holds until the clearing is done. The password fields are still filled
     /// while it runs, so this is the part of the window the screen tools must miss.
     pub async fn end_secure(&self, exit: SecureExit) {
-        let Some(open) = self.mark_ending() else {
-            return;
-        };
-        self.close_window(open, exit).await;
+        if let Some(closing) = self.begin_close(exit) {
+            let _ = closing.await;
+        }
+    }
+
+    /// Mark the open window as ending and close it on a task of its own, so the window closes
+    /// when the caller goes away during the clearing.
+    fn begin_close(&self, exit: SecureExit) -> Option<tokio::task::JoinHandle<()>> {
+        let access = self.me.upgrade()?;
+        let open = self.mark_ending()?;
+        Some(tokio::spawn(async move {
+            access.close_window(open, exit).await;
+        }))
     }
 
     async fn close_window(&self, open: SecureWindow, exit: SecureExit) {
@@ -709,17 +718,29 @@ impl ComputerAccess {
             state.claimant = None;
         }
         self.emit_change();
-        self.end_secure(SecureExit::HandedBack).await;
+        let Some(access) = self.me.upgrade() else {
+            return Ok(());
+        };
+        // On a task of its own, as `begin_close` does: the desktop is given back even when
+        // the caller goes away while it is cleared.
+        tokio::spawn(async move {
+            access.end_secure(SecureExit::HandedBack).await;
+            access.resume_after_hand_back();
+        })
+        .await?;
+        Ok(())
+    }
+
+    fn resume_after_hand_back(&self) {
         // A viewer who took control while the clearing ran holds the desktop now.
         {
             let mut state = self.state.lock();
             if state.human.is_some() || state.claimant.is_some() {
-                return Ok(());
+                return;
             }
             state.paused = false;
         }
         self.emit_change();
-        Ok(())
     }
 
     /// A viewer that goes away keeps the desktop paused for its return, but ends its
@@ -739,13 +760,8 @@ impl ComputerAccess {
                 .as_ref()
                 .is_some_and(|window| window.client_id == client_id)
         };
-        if ending
-            && let Some(open) = self.mark_ending()
-            && let Some(access) = self.me.upgrade()
-        {
-            tokio::spawn(async move {
-                access.close_window(open, SecureExit::Disconnected).await;
-            });
+        if ending {
+            self.begin_close(SecureExit::Disconnected);
         }
         self.emit_change();
     }
