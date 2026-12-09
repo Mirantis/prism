@@ -61,34 +61,35 @@ fn is_gone(err: &anyhow::Error) -> bool {
 }
 
 /// Empty every password field in every frame of these tabs, and report how many held
-/// something. A frame that is wedged is reported and passed over.
+/// something. Every frame is cleared at the same time, so the call takes one timeout however
+/// many frames are wedged. A wedged frame is reported and passed over.
 pub async fn clear_password_fields(pages: &[PageHandle]) -> i64 {
-    let mut cleared = 0;
-    for page in pages {
-        if page.is_closed() {
-            continue;
-        }
-        for frame in page.frames() {
-            let evaluated = async {
-                let value = frame
-                    .evaluate_function(CLEAR_PASSWORD_FIELDS, Value::from(PASSWORD_FIELDS))
-                    .await?;
-                Ok(value.as_i64().unwrap_or(0))
-            };
-            cleared += match with_timeout(evaluated, CLEAR_TIMEOUT_MS as i64).await {
-                Ok(count) => count,
-                Err(err) => {
-                    if !is_gone(&err) {
-                        log_warn!(
-                            json!({ "err": err_json(&err) }),
-                            "[Computer] A frame could not be cleared"
-                        );
-                    }
-                    0
+    let frames = pages
+        .iter()
+        .filter(|page| !page.is_closed())
+        .flat_map(|page| page.frames());
+    let counts = futures::future::join_all(frames.map(|frame| async move {
+        let evaluated = async {
+            let value = frame
+                .evaluate_function(CLEAR_PASSWORD_FIELDS, Value::from(PASSWORD_FIELDS))
+                .await?;
+            Ok(value.as_i64().unwrap_or(0))
+        };
+        match with_timeout(evaluated, CLEAR_TIMEOUT_MS as i64).await {
+            Ok(count) => count,
+            Err(err) => {
+                if !is_gone(&err) {
+                    log_warn!(
+                        json!({ "err": err_json(&err) }),
+                        "[Computer] A frame could not be cleared"
+                    );
                 }
-            };
+                0
+            }
         }
-    }
+    }))
+    .await;
+    let cleared: i64 = counts.into_iter().sum();
     if cleared != 0 {
         log_info!(
             "[Computer] Cleared {} password field(s) after a secure takeover",
@@ -116,5 +117,50 @@ mod tests {
         assert!(is_gone(&navigated));
         assert!(is_gone(&anyhow::anyhow!("Frame was detached")));
         assert!(!is_gone(&anyhow::anyhow!("timed out after 5000ms")));
+    }
+
+    mod live {
+        use std::time::{Duration, Instant};
+
+        use super::*;
+        use crate::services::meeting::browser_stack::testing::Live;
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn clears_a_tab_beside_tabs_that_never_answer_in_one_timeout() {
+            let Some(live) = Live::start().await else {
+                return;
+            };
+            let context = live.browser.contexts()[0].clone();
+            let mut tabs = Vec::new();
+            for _ in 0..3 {
+                let page = context.new_page().await.unwrap();
+                page.set_content(
+                    "<script>setTimeout(() => { for (;;) {} }, 100)</script>",
+                    10_000,
+                )
+                .await
+                .unwrap();
+                tabs.push(page);
+            }
+            live.page
+                .set_content(r#"<input type="password" value="a-password">"#, 10_000)
+                .await
+                .unwrap();
+            tabs.push(live.page.clone());
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            let started = Instant::now();
+            assert_eq!(clear_password_fields(&tabs).await, 1);
+            let took = started.elapsed();
+            assert!(
+                took >= Duration::from_millis(CLEAR_TIMEOUT_MS),
+                "took {took:?}"
+            );
+            assert!(
+                took < Duration::from_millis(2 * CLEAR_TIMEOUT_MS),
+                "took {took:?}"
+            );
+            live.stop().await;
+        }
     }
 }
