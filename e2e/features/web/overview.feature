@@ -1,6 +1,6 @@
 Feature: Overview setup checklist
   As a user I want the Overview to show what I have set up
-  and what to do next
+  and what to do next, until everything is set up
 
   Background:
     Given I am logged in
@@ -31,4 +31,12 @@ Feature: Overview setup checklist
     Given a scheduled task "Morning brief" with the schedule "0 9 * * 1-5"
     When I navigate to the overview page
     Then the "task" setup step is done
+    And the scheduled tasks created here are removed
+
+  Scenario: A checklist that is complete when the page opens is hidden
+    Given a conversation thread titled "Database Schema Migration" rooted at "/work/project-one"
+    And a scheduled task "Morning brief" with the schedule "0 9 * * 1-5"
+    And a webhook subscription "alerts" with the receiver on
+    When I navigate to the overview page
+    Then the overview shows the conversation "Database Schema Migration" and no setup checklist
     And the scheduled tasks created here are removed

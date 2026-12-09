@@ -28,8 +28,9 @@ The landing page. It shows the agent's status (Working / Idle / Error), its
 model, and four cards: heartbeat state, linked Slack channels, scheduled tasks,
 and tokens used in the last 24 hours. Each card opens the page that manages it.
 Below them are your most recent conversations, and a setup checklist that ticks
-off each step you have done and marks the next one. (To rename the agent, use the
-Name field on the [Profile](#profile) page.)
+off each step you have done and marks the next one. When every step is done, the
+Overview no longer shows the checklist the next time you open it. (To rename the
+agent, use the Name field on the [Profile](#profile) page.)
 
 When your provider needs setup, the Overview lists what to add. Copy a variable name,
 open Profile for a sign-in, or open **Provider setup guide** for instructions.
