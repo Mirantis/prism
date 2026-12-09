@@ -189,6 +189,19 @@ struct AccessState {
     next_window: u64,
 }
 
+impl AccessState {
+    /// Mark the open window as ending, and answer it; `None` when none is open or it is
+    /// already ending. A viewer that takes control after this opens a window of its own.
+    fn mark_ending(&mut self) -> Option<SecureWindow> {
+        let window = self.secure_window.as_mut()?;
+        if window.ending {
+            return None;
+        }
+        window.ending = true;
+        Some(window.clone())
+    }
+}
+
 /// What the desktop must forget before the agent runs again.
 pub type ClearSecrets = Arc<dyn Fn() -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 
@@ -201,6 +214,18 @@ fn aborted() -> anyhow::Error {
 
 fn same(a: &ComputerUse, b: &ComputerUse) -> bool {
     a.id == b.id
+}
+
+/// Close a window marked ending. The close runs on its own task, so it finishes when the caller
+/// goes away during the clearing.
+fn close_in_background(
+    access: Arc<ComputerAccess>,
+    open: SecureWindow,
+    exit: SecureExit,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        access.close_window(open, exit).await;
+    })
 }
 
 /// Invocation ownership and human takeover share one gate for the desktop.
@@ -349,16 +374,20 @@ impl ComputerAccess {
     /// A takeover ends with it, and so does its secure window, since nobody can hand back a
     /// computer that no longer exists.
     pub async fn retire(&self, error: String) {
-        {
+        let access = self.me.upgrade();
+        let open = {
             let mut state = self.state.lock();
             state.retired = Some(error);
             state.owner = None;
             state.human = None;
             state.claimant = None;
             state.paused = false;
-        }
+            state.mark_ending()
+        };
         self.emit_change();
-        self.end_secure(SecureExit::Removed).await;
+        if let (Some(access), Some(open)) = (access, open) {
+            let _ = close_in_background(access, open, SecureExit::Removed).await;
+        }
     }
 
     fn retired(&self) -> Option<anyhow::Error> {
@@ -618,40 +647,12 @@ impl ComputerAccess {
         );
     }
 
-    /// Mark the open window as ending, and answer it; `None` when none is open or it is
-    /// already ending.
-    fn mark_ending(&self) -> Option<SecureWindow> {
-        let mut state = self.state.lock();
-        let window = state.secure_window.as_mut()?;
-        if window.ending {
-            return None;
-        }
-        window.ending = true;
-        Some(window.clone())
-    }
-
     /// Close the window, in this order: forget what was typed, let the agent's
     /// processes run, then let it call a model again. A failure to clear still opens
     /// the gate — a runtime that never infers again is the worse outcome — and says so.
     ///
     /// `secure` holds until the clearing is done. The password fields are still filled
     /// while it runs, so this is the part of the window the screen tools must miss.
-    pub async fn end_secure(&self, exit: SecureExit) {
-        if let Some(closing) = self.begin_close(exit) {
-            let _ = closing.await;
-        }
-    }
-
-    /// Mark the open window as ending and close it on a task of its own, so the window closes
-    /// when the caller goes away during the clearing.
-    fn begin_close(&self, exit: SecureExit) -> Option<tokio::task::JoinHandle<()>> {
-        let access = self.me.upgrade()?;
-        let open = self.mark_ending()?;
-        Some(tokio::spawn(async move {
-            access.close_window(open, exit).await;
-        }))
-    }
-
     async fn close_window(&self, open: SecureWindow, exit: SecureExit) {
         if let Some(clear) = &self.clear_secrets
             && let Err(err) = clear().await
@@ -709,22 +710,26 @@ impl ComputerAccess {
 
     pub async fn hand_back(&self, client_id: &str) -> anyhow::Result<()> {
         self.assert_can_hand_back(client_id)?;
-        // Control goes first: `ComputerSession::input` passes a frame on only while this
-        // client is `human`, so a key already on its way cannot refill a field that the
-        // clearing below has just emptied. The desktop stays paused until that is done.
-        {
-            let mut state = self.state.lock();
-            state.human = None;
-            state.claimant = None;
-        }
-        self.emit_change();
         let Some(access) = self.me.upgrade() else {
             return Ok(());
         };
-        // On a task of its own, as `begin_close` does: the desktop is given back even when
-        // the caller goes away while it is cleared.
+        // Control goes first: `ComputerSession::input` passes a frame on only while this
+        // client is `human`, so a key already on its way cannot refill a field that the
+        // clearing below has just emptied. The window is marked ending under the same lock,
+        // so a viewer that takes control next opens a window of its own.
+        let open = {
+            let mut state = self.state.lock();
+            state.human = None;
+            state.claimant = None;
+            state.mark_ending()
+        };
+        self.emit_change();
+        // On a task of its own, so the desktop is given back when the caller goes away while
+        // it is cleared.
         tokio::spawn(async move {
-            access.end_secure(SecureExit::HandedBack).await;
+            if let Some(open) = open {
+                access.close_window(open, SecureExit::HandedBack).await;
+            }
             access.resume_after_hand_back();
         })
         .await?;
@@ -746,7 +751,7 @@ impl ComputerAccess {
     /// A viewer that goes away keeps the desktop paused for its return, but ends its
     /// secure window: nobody is typing, and the runtime would otherwise never infer again.
     pub fn disconnected(&self, client_id: &str) {
-        let ending = {
+        let open = {
             let mut state = self.state.lock();
             if state.claimant.as_deref() == Some(client_id) {
                 state.claimant = None;
@@ -755,13 +760,14 @@ impl ComputerAccess {
                 return;
             }
             state.human = None;
-            state
+            let own = state
                 .secure_window
                 .as_ref()
-                .is_some_and(|window| window.client_id == client_id)
+                .is_some_and(|window| window.client_id == client_id);
+            if own { state.mark_ending() } else { None }
         };
-        if ending {
-            self.begin_close(SecureExit::Disconnected);
+        if let (Some(open), Some(access)) = (open, self.me.upgrade()) {
+            close_in_background(access, open, SecureExit::Disconnected);
         }
         self.emit_change();
     }
