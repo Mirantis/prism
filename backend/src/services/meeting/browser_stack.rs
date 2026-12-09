@@ -983,8 +983,10 @@ async fn initialize_frame_session(page: Arc<PageInner>, session: String, waiting
     }
 }
 
-/// Let a target that waits for the debugger run. The callers' `biased` joins send it after
-/// the commands listed before it.
+/// Let a target that waits for the debugger run. Join it after the setup commands, so Chrome
+/// enables the domains before the target runs and sends its first execution contexts and
+/// lifecycle events. Each `send` queues its frame on its first poll, so a `biased` join writes
+/// the frames in the order listed.
 async fn resume<F, Fut>(send: &F, waiting: bool)
 where
     F: Fn(&'static str, Value) -> Fut,
