@@ -61,8 +61,8 @@ fn is_gone(err: &anyhow::Error) -> bool {
 }
 
 /// Empty every password field in every frame of these tabs, and report how many held
-/// something. Every frame is cleared at the same time, so the call takes one timeout however
-/// many frames are wedged. A wedged frame is reported and passed over.
+/// something. Every frame is cleared at the same time, so the call takes at most one timeout,
+/// however many frames are wedged. A wedged frame is reported and passed over.
 pub async fn clear_password_fields(pages: &[PageHandle]) -> i64 {
     let frames = pages
         .iter()
