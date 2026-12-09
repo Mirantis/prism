@@ -1676,8 +1676,7 @@ impl ConversationEngineService {
                 .collect();
             if !shown.is_empty() {
                 // A step that called a tool is not the turn's last, so its text goes out
-                // now and the UI shows after it. The text introduces the UI, so the
-                // person sees it in concise mode too, unmarked.
+                // now and the UI shows after it, in concise mode too.
                 if let Some(buffered) = buffered_step.take() {
                     agent_message = Some(
                         publish_step(
@@ -1687,6 +1686,7 @@ impl ConversationEngineService {
                             &buffered_tool_calls,
                             &mut all_attachment_ids,
                             &mut images,
+                            // Not a step to fold: the text introduces the UI.
                             false,
                         )
                         .await?,
@@ -1909,6 +1909,7 @@ async fn store_step(
             tool_calls,
             all_attachment_ids,
             images,
+            // A verbose turn's step: clients fold it above the reply.
             true,
         )
         .await;
@@ -1929,7 +1930,7 @@ async fn store_step(
 }
 
 /// Delivers a text step that is not the turn's last, with the images its text places
-/// and no feedback buttons. `marked` marks it as a step for clients to fold.
+/// and no feedback buttons. `is_step` sets the message's `step` mark, which clients fold.
 async fn publish_step(
     params: &StreamTurnParams,
     step: &InvokeStep,
@@ -1937,7 +1938,7 @@ async fn publish_step(
     tool_calls: &[ToolCallRecord],
     all_attachment_ids: &mut Vec<String>,
     images: &mut TurnImages,
-    marked: bool,
+    is_step: bool,
 ) -> anyhow::Result<ConversationMessage> {
     let placed = match placed {
         Some(placed) => placed,
@@ -1961,7 +1962,7 @@ async fn publish_step(
             PublishOptions {
                 tool_calls: non_empty(tool_calls),
                 attachment_ids: non_empty(&placed.attachment_ids),
-                step: marked,
+                step: is_step,
                 channel_context: params
                     .channel_context
                     .clone()

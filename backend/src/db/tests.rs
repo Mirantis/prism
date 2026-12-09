@@ -713,15 +713,6 @@ fn enums_keep_the_stored_text() {
 }
 
 #[test]
-fn reads_a_row_without_a_step_mark_as_no_step() {
-    let message: ConversationMessage = serde_json::from_str(
-        r#"{"id":"m1","threadId":"t1","role":"AGENT","content":"hello","triggeredBy":"USER_INPUT","triggerName":null,"toolCalls":null,"blocks":null,"senderExternalId":null,"senderName":null,"externalMessageId":null,"isCompacted":false,"internalStep":false,"createdAt":"2026-11-06T14:53:44.451Z"}"#,
-    )
-    .unwrap();
-    assert!(!message.step);
-}
-
-#[test]
 fn serializes_a_row_as_json_stringify_writes_the_prisma_row() {
     let message = ConversationMessage {
         id: "m1".into(),

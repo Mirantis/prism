@@ -659,7 +659,6 @@ pub struct ConversationMessage {
     pub internal_step: bool,
     /// A verbose turn's step: text the turn delivers before its reply. Clients fold
     /// steps above the reply that follows them.
-    #[serde(default)]
     pub step: bool,
     #[serde(with = "crate::support::serde_iso")]
     pub created_at: DateTime<Utc>,
