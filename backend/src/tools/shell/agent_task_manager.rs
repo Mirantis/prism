@@ -68,7 +68,7 @@ use crate::{log_error, log_info, log_warn};
 
 pub const MAX_CONCURRENT: usize = 3;
 pub const DEFAULT_WAIT_MS: u64 = 5_000;
-pub const DEFAULT_MAX_TURNS: i64 = 100;
+pub const DEFAULT_MAX_TURNS: i64 = 150;
 /// 1 MiB.
 pub const MAX_BUFFER_SIZE: usize = 1024 * 1024;
 /// How long stop_task waits for a stopped run's stream to end before reporting

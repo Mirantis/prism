@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-pub const STEP_LIMIT: i64 = 100;
+pub const STEP_LIMIT: i64 = 200;
 pub const MAX_OUTPUT_TOKENS: i64 = 16000;
 
 /// Heartbeat interval of a new agent when `HEARTBEAT_INTERVAL_MS` is unset or invalid: 8 h.

@@ -117,7 +117,7 @@ impl ContextUsageService {
 
     /// Record one step's measurement. Called per step finish, so it stays cheap:
     /// no I/O, and it only emits when the rounded percentage actually moved —
-    /// otherwise a 100-step turn would push 100 identical frames.
+    /// otherwise a long turn would push one identical frame per step.
     ///
     /// Returns the snapshot, or `None` when occupancy can't be determined (the
     /// provider reported no usage, or the model's window is unknown). A `None` means

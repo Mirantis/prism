@@ -91,8 +91,8 @@ to clear.
 - **Execution environments stay generic.** Where a command runs and what
   filesystem it sees is an `ExecutionEnvironment` (`lib/execution_environments/`,
   chosen by `get_execution_environment.rs`). Every process the agent starts
-  goes through `runShell` or
-  `runProgram`, which hand it to `agentProcesses`, so a secure takeover stops
+  goes through `run_shell` or
+  `run_program`, which hand it to `AGENT_PROCESSES`, so a secure takeover stops
   it in either environment. A read or write goes through `env.files` when the
   agent's own commands have to see the same bytes: the workspace, the attachment
   scratch dir, skills, plugins and the saved copies of oversized tool results.
@@ -712,7 +712,7 @@ Vite-proxy-shaped that would mask a real bug.
 - **Owns channel adapters** - WebSocket and Slack adapters run locally, registered with `message_delivery_service` in `index.rs`.
 - **Owns scheduling** - Heartbeat timers and cron jobs run in-process (not in the backend).
 - **Owns Slack connections** - Runs a Socket Mode client (`services/slack_socket_mode.rs`), receives and routes messages, handles verification codes, calls Slack APIs directly. The one connection is synthesized from `SLACK_BOT_TOKEN` + `SLACK_APP_TOKEN` env vars (validated via `auth.test` on boot; see `lib/slack_config.rs`). Bot token in env may be a platform credential sentinel that the MITM proxy rewrites on the wire, so `lib/slack_web_client.rs` sends it only in the `Authorization` header.
-- **Owns agent data** - Agent CRUD, ownership validation, platform token management, and subagent relationships via `agentWorkspaceService` (direct database access). `CreateAgentInput` requires a pre-generated `id` field -- the backend generates the UUID and passes it when creating the `AgentWorkspace`. Note: `orgId` and `teamId` are NOT in `AgentWorkspace` -- they live exclusively in the backend-only `Agent` table.
+- **Owns agent data** - Agent CRUD, ownership validation, platform token management, and subagent relationships via `AGENT_WORKSPACE_SERVICE` (direct database access). `CreateAgentInput` requires a pre-generated `id` field -- the backend generates the UUID and passes it when creating the `AgentWorkspace`. Note: `orgId` and `teamId` are NOT in `AgentWorkspace` -- they live exclusively in the backend-only `Agent` table.
 - **Direct database access** - Reads and writes its embedded SQLite database itself (Diesel, `backend/src/db/`) for agent data (CRUD, ownership, subagents), conversation data (threads, messages, active thread resolution), agent field updates (heartbeat timestamp, heartbeat status), cron task state (list, update run timestamps, delete one-shot tasks), the pending Slack messages a heartbeat trigger answers, and Slack mapping CRUD. Vector search over `memory_entries.embedding` uses the `sqlite-vec` extension (see `lib/sqlite_bootstrap.rs`).
 - **SOLID** - Each service (heartbeat, cron, invoke, conversation engine, message delivery) has a single responsibility.
 
@@ -782,7 +782,7 @@ stays the same when the tool set changes. A tool joins on first sight, with
 `deferLoading` when it joins after the first request, and stays; one not
 available this turn refuses its calls, and a changed definition replaces the
 declared one, at one cache miss. Each change is a `toolChanges` system message
-that `buildConversationHistory` replays after the row it followed; the API takes
+that `build_conversation_history` replays after the row it followed; the API takes
 one only after a user turn or a tool result and before an assistant turn, so one
 with no such place goes last in the request. The tools breakpoint skips deferred
 tools, because the API refuses a breakpoint on one. A summary request (a
@@ -802,7 +802,7 @@ the vendor's load: `tool_reference` parts on Anthropic, a client
 `tool_search_output` on OpenAI. The provider then serves the full definition and
 the model calls the real tool by its real name, so the risk gate and every other
 wrapper run as for an eager tool. A load stays in history, and
-`buildConversationHistory` replays it in the vendor's form (`replay_tool_call`),
+`build_conversation_history` replays it in the vendor's form (`replay_tool_call`),
 so a loaded tool stays loaded and the prefix stays the same; a load replayed
 after the tool left the set names only the tools still declared. The deferral
 flag is part of the ledger's signature, so a change in it is a changed
@@ -918,7 +918,7 @@ There are three entry points for chat, all handled locally by the agent-runtime:
 2. **Slack**: Socket Mode event (`services/slack_socket_mode.rs`) -> `conversation_engine_service.chat()` (local, no HTTP)
 3. **Agent messages**: delivery service -> `POST /agents/agent-messages` (`routes/agent_messages.rs`, the service's API token id as the ingress names it, 403 when the ingress names a person) -> `inbound_message_service.accept()` into the web conversation that holds its `conversationId` -> `conversation_engine_service.chat()`
 
-In every case, `conversation_engine_service.chat()` manages the thread, **iterates `invoke_stream()` directly** (no queue, no HTTP), and `message_delivery_service.publish()`'es each text-bearing step the moment its `onStepFinish` fires. Each delivery uses a `channelContext` that scopes the publish to the originating channel only (WebSocket or Slack), so users see intermediate text from multi-step responses in real time instead of one big block at the end.
+In every case, `conversation_engine_service.chat()` manages the thread, **iterates `invoke_stream()` directly** (no queue, no HTTP), and `message_delivery_service.publish()`'es each text-bearing step the moment its `on_step_finish` fires. Each delivery uses a `channelContext` that scopes the publish to the originating channel only (WebSocket or Slack), so users see intermediate text from multi-step responses in real time instead of one big block at the end.
 
 The engine keeps a **one-step buffer**: it can't know a step is the last text step until the next step (or stream end) arrives, so the last publish is the one that carries the `should_show_feedback` decision and the files the turn still owes. Earlier steps publish with `include_feedback: false` (in concise mode they are stored as hidden internal steps instead). A step that calls `show_ui` flushes the buffer early: its text is delivered in both modes, because it introduces the UI, and each UI then posts as a message of its own (`generated_ui_service.publish()`). When the turn ends on a UI, the files it still owes go out in a message of their own.
 
@@ -940,7 +940,7 @@ only `inbound_message_service` sets it, for the agent-message route.
   `prompts/agent_message_prompt.rs` renders `<agent-message from=… agent-id=…
   message-id=… expects-reply=…>` or `<agent-notice>`, with the text escaped,
   after a fixed sentence that says another agent wrote it, not the person.
-  History, `buildSteeringMessage` and the coalesced prompt use the one renderer,
+  History, `build_steering_message` and the coalesced prompt use the one renderer,
   so the replayed bytes are the ones the model first read.
 - **It is not the person's.** The feedback prompt and its cadence count the
   person's messages alone, a hidden step before it stays hidden as before a
@@ -1012,17 +1012,17 @@ There is **one live turn per thread**. `chat()` decides offer-vs-own before it
 stores the message (synchronously, so two messages in the same tick can't both
 conclude they own the turn):
 
-`threadTurnService.claim_or_offer(threadId, text, attachmentIds)` is that decision,
+`THREAD_TURN_SERVICE.claim_or_offer(thread_id, message)` is that decision,
 in one synchronous act:
 
-1. **Offer** — it returns `null` when a turn already **claims** the thread. The
+1. **Offer** — it returns `None` when a turn already **claims** the thread. The
    message is stored (it is real history) and `chat()` returns
    `{ steered: true }` without calling the LLM. The claiming turn drains it in
-   `invoke_stream`'s `prepareStep` and appends it as a user message, so the model
+   `invoke_stream`'s `prepare_step` and appends it as a user message, so the model
    sees it on its next step and can change course.
 2. **Own** — otherwise it returns a `ThreadClaim`, taken **before** this call
    stores anything or waits for the mutex, and the turn runs inside
-   `claim.run(async () => …)`. `claim.run()` and `threadTurnService.run()` share
+   `claim.run(…)`. `claim.run()` and `THREAD_TURN_SERVICE.run()` share
    the one per-thread mutex; the goal loop uses the latter, so a goal turn
    serializes but isn't steerable — an autonomous turn is not redirected by a
    user message.
@@ -1052,19 +1052,16 @@ is what the claim is. The message row is still written before the mutex wait, so
 its arrival order holds; the turn awaits that write inside `claim.run()`, where a
 failed write releases the thread instead of leaving it taken.
 
-Why it matters: without this, a mid-turn message started a second turn that
-queued behind the per-thread lock, and by the time it ran the first turn had
-appended its own replies — leaving the history ending on an assistant turn, which
-Bedrock/Anthropic reject ("This model does not support assistant message prefill.
-The conversation must end with a user message."). Each failed turn's error reply
-then terminated the next queued turn's history, cascading.
+A second turn queued behind the per-thread lock would read a history that ends on
+the first turn's replies, and the providers reject a request that ends on an
+assistant turn as prefill.
 
 The claim is the only route to the inbox and it dies with the exchange, so the
 ordering is encoded in the primitive rather than being something each call site
 has to know. Two guarantees come with it:
 
 - **The exchange ends and the thread frees in one synchronous act.**
-  `claim.drainOrRelease()` is the loop's exit test: it hands back what is pending,
+  `claim.drain_or_release()` is the loop's exit test: it hands back what is pending,
   or releases when the inbox is empty. No message can be accepted by a claim that
   is about to end.
 - **Nothing leaks across turns.** Whatever is still pending when a claim releases
@@ -1073,7 +1070,7 @@ has to know. Two guarantees come with it:
   reads them from history anyway.
 - **A hand-over is undone if storing it fails.** The message reaches the inbox
   before it is stored — it has to, so hand-over and decision are one act — so
-  `chat()` calls `threadTurnService.withdraw(threadId, pending)` when the write
+  `chat()` calls `THREAD_TURN_SERVICE.withdraw(thread_id, pending)` when the write
   rejects. Otherwise the running turn would answer text that never became
   history, and the next turn would read a reply to nothing. Best effort by
   nature: if the turn already drained the message, `withdraw()` returns false and
@@ -1093,8 +1090,8 @@ mid-turn message always has a thread to be offered to.
 stays live for the whole turn, with the in-flight spinner on its own row above it
 (`cli/src/ui/spinner.rs`), so Enter sends into the running turn. The **web**
 composer shows stop *next to* send while `isPending` rather than swapping them,
-and `isDisabled` (`web/src/components/chat/ChatInput.tsx`) no longer folds in `isPending`, which is what
-re-opens its Enter path too. Send keeps the rightmost slot in both states so its
+and `isDisabled` (`web/src/components/chat/ChatInput.tsx`) does not fold in `isPending`, which keeps
+its Enter path open. Send keeps the rightmost slot in both states so its
 hit target doesn't move mid-turn. `isDisabled` does gate on the connection, so a
 socket that is down disables send and stop alike rather than accepting a click
 `sendMessage()` would drop. Nothing server-side differs per surface: the web
@@ -1121,7 +1118,7 @@ A heartbeat, unbound scheduled-task or webhook run gets `posting_ceiling` (`deli
 
 ## Step Limit and Early Stopping
 
-The `generate_text()` call inside `invoke_stream()` is capped at **100 steps** (`STEP_LIMIT` in `constants.rs`) using `step_count_is(STEP_LIMIT)`. This prevents runaway agent loops.
+The `generate_text()` call inside `invoke_stream()` is capped at **200 steps** (`STEP_LIMIT` in `constants.rs`) using `step_count_is(STEP_LIMIT)`. This prevents runaway agent loops.
 
 When the step limit is reached, a follow-up `generate_text()` call is made **without tools**, appending the `EARLY_STOPPING_PROMPT` (from `prompts/early_stopping_prompt.rs`). This asks the model to summarize its findings so far and produce a useful final response for the user. The summary is pushed onto the same step channel as a final `InvokeStep`, so streaming consumers (chat) see it as just another step and the `invoke()` drain wrapper aggregates it into the response like any other step.
 
@@ -1129,7 +1126,7 @@ When the step limit is reached, a follow-up `generate_text()` call is made **wit
 
 | Constant | Value | Purpose |
 |----------|-------|---------|
-| `STEP_LIMIT` | `100` | Maximum number of tool-use steps before stopping |
+| `STEP_LIMIT` | `200` | Maximum number of tool-use steps before stopping |
 | `MAX_OUTPUT_TOKENS` | `16000` | Max tokens per `generate_text()` call |
 
 The main `invoke_stream()`/`invoke()` calls send no sampling params (`temperature`, `top_p`, `top_k`) at all — Opus 4.7 and later reject them (per Anthropic's Bedrock migration guide), so the invoke path omits them entirely rather than tracking which model version accepts what. The classification gates apply the same rule through the provider seam: `get_gate_request().sampling_params` is `{ temperature: 0 }` on Mantle only, whose Haiku 4.5 default accepts it. It is `{}` on bedrock, azure, anthropic and litellm, whose Haiku 5.5 default rejects it, and on openai and openrouter, whose GPT-5.x models reject or strip it.
@@ -1155,7 +1152,7 @@ bypasses the allow-list.
 
 ### Schedule
 
-The interval is measured from the last run. Each cycle arms one `setTimeout` for
+The interval is measured from the last run. Each cycle arms one timer for
 the absolute time the next check is due, in steps of at most one interval
 (`services/heartbeat_schedule.rs` does the arithmetic). `record_cycle` moves that
 time on every terminal path of a timer run, an error included; a Slack-triggered
@@ -1272,7 +1269,7 @@ drift from the agent's own edits. The user owns it, through one service call
 reachable at two URLs:
 
 - `PATCH /agents/documents/agentMd` (`routes/document_revisions.rs` →
-  `agentWorkspaceService.update_workspace_doc`), body `{ content, reason? }`, the
+  `AGENT_WORKSPACE_SERVICE.update_workspace_doc`), body `{ content, reason? }`, the
   whole document. An empty string clears it, which drops the section from the
   prompt. The write goes through `write_workspace_doc`, so it records a revision
   with `actor: 'user'`, `method: 'rest'` and the caller's `reason` — the editor's
@@ -1346,7 +1343,7 @@ Every accepted write to one of the seven identity documents appends one snapshot
 to `agent_workspace_revisions`. A revision is the **post-image** of the write, so
 the newest revision is what the document reads now.
 
-- **One write path.** `agentWorkspaceService.write_workspace_doc` replaces the
+- **One write path.** `AGENT_WORKSPACE_SERVICE.write_workspace_doc` replaces the
   column and records the revision in one Diesel transaction, so a document and
   its history cannot disagree. Three call sites reach it: the agent's own
   document tools (`tools/agent_config.rs`), `update_workspace_doc` (the user's REST
