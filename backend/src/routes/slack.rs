@@ -979,6 +979,7 @@ async fn deliver(body: JsonBody) -> Response {
                 ("triggeredBy", json!("SYSTEM")),
                 ("isCompacted", json!(false)),
                 ("internalStep", json!(false)),
+                ("step", json!(false)),
                 (
                     "createdAt",
                     json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),

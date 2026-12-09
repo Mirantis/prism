@@ -476,6 +476,7 @@ mod tests {
             external_message_id: None,
             is_compacted: false,
             internal_step: false,
+            step: false,
             created_at: chrono::Utc::now(),
         };
         assert!(is_help_card(&message(json!([{ "type": "computer_help" }]))));

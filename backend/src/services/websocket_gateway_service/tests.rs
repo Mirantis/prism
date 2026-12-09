@@ -848,7 +848,7 @@ fn stepping_model(
 
 /// Runs one turn on the stepping model and checks the steps every client is told,
 /// in the `turn` events and in the `welcome` of a client that connects mid-turn.
-/// Answers the texts of the turn's `message` events.
+/// Answers the text and step mark of each of the turn's `message` events.
 async fn run_a_stepping_turn(verbose: bool) -> Vec<Value> {
     fresh_stream();
     seed().await;
@@ -901,7 +901,7 @@ async fn run_a_stepping_turn(verbose: bool) -> Vec<Value> {
         .frames
         .iter()
         .filter(|f| f["type"] == "message" && f["payload"]["role"] == "AGENT")
-        .map(|f| f["payload"]["content"].clone())
+        .map(|f| json!([f["payload"]["content"], f["payload"]["step"]]))
         .collect();
     late.close().await;
     client.close().await;
@@ -915,7 +915,7 @@ async fn run_a_stepping_turn(verbose: bool) -> Vec<Value> {
 async fn a_concise_turn_reports_its_step_and_keeps_the_steps_text_hidden() {
     let _db = crate::db::testing::test_db();
     let texts = run_a_stepping_turn(false).await;
-    assert_eq!(texts, [json!("Done.")]);
+    assert_eq!(texts, [json!(["Done.", false])]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -923,7 +923,27 @@ async fn a_concise_turn_reports_its_step_and_keeps_the_steps_text_hidden() {
 async fn a_verbose_turn_reports_its_step_and_shows_the_steps_text() {
     let _db = crate::db::testing::test_db();
     let texts = run_a_stepping_turn(true).await;
-    assert_eq!(texts, [json!("Looking it up."), json!("Done.")]);
+    assert_eq!(
+        texts,
+        [json!(["Looking it up.", true]), json!(["Done.", false])]
+    );
+    // History marks the same rows, so a client that reloads folds the same step.
+    let stored: Vec<(String, bool)> = crate::db::read(|conn| {
+        Ok(conversation_messages::table
+            .filter(conversation_messages::role.eq(MessageRole::Agent))
+            .order(conversation_messages::created_at.asc())
+            .select((conversation_messages::content, conversation_messages::step))
+            .load(conn)?)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        [
+            ("Looking it up.".to_string(), true),
+            ("Done.".to_string(), false)
+        ]
+    );
 }
 
 // ============================================================================

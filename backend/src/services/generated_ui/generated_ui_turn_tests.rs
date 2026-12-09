@@ -101,7 +101,10 @@ async fn in_verbose_mode_the_ui_shows_after_the_text_of_its_step_and_before_late
         step("Monday was the busiest.", vec![]),
     ]);
     chat().await;
-    let rows = agent_rows(rows(THREAD).await);
+    let stored = rows(THREAD).await;
+    // The text that introduces the UI shows in place, so it is no step to fold.
+    assert!(stored.iter().all(|row| !row.step));
+    let rows = agent_rows(stored);
     assert_eq!(
         rows,
         vec![

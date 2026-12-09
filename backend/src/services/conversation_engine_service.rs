@@ -1677,7 +1677,7 @@ impl ConversationEngineService {
             if !shown.is_empty() {
                 // A step that called a tool is not the turn's last, so its text goes out
                 // now and the UI shows after it. The text introduces the UI, so the
-                // person sees it in concise mode too.
+                // person sees it in concise mode too, unmarked.
                 if let Some(buffered) = buffered_step.take() {
                     agent_message = Some(
                         publish_step(
@@ -1687,6 +1687,7 @@ impl ConversationEngineService {
                             &buffered_tool_calls,
                             &mut all_attachment_ids,
                             &mut images,
+                            false,
                         )
                         .await?,
                     );
@@ -1901,7 +1902,16 @@ async fn store_step(
     images: &mut TurnImages,
 ) -> anyhow::Result<ConversationMessage> {
     if params.verbose {
-        return publish_step(params, step, placed, tool_calls, all_attachment_ids, images).await;
+        return publish_step(
+            params,
+            step,
+            placed,
+            tool_calls,
+            all_attachment_ids,
+            images,
+            true,
+        )
+        .await;
     }
     let mut row = MessageInput::new(
         step.text.clone(),
@@ -1919,7 +1929,7 @@ async fn store_step(
 }
 
 /// Delivers a text step that is not the turn's last, with the images its text places
-/// and no feedback buttons.
+/// and no feedback buttons. `marked` marks it as a step for clients to fold.
 async fn publish_step(
     params: &StreamTurnParams,
     step: &InvokeStep,
@@ -1927,6 +1937,7 @@ async fn publish_step(
     tool_calls: &[ToolCallRecord],
     all_attachment_ids: &mut Vec<String>,
     images: &mut TurnImages,
+    marked: bool,
 ) -> anyhow::Result<ConversationMessage> {
     let placed = match placed {
         Some(placed) => placed,
@@ -1950,6 +1961,7 @@ async fn publish_step(
             PublishOptions {
                 tool_calls: non_empty(tool_calls),
                 attachment_ids: non_empty(&placed.attachment_ids),
+                step: marked,
                 channel_context: params
                     .channel_context
                     .clone()

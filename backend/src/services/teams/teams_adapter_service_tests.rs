@@ -1281,6 +1281,7 @@ fn message(thread_id: &str, content: &str, triggered_by: MessageTrigger) -> Deli
         external_message_id: None,
         is_compacted: false,
         internal_step: false,
+        step: false,
         created_at: Utc::now(),
     })
 }
