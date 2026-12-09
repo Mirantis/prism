@@ -106,11 +106,12 @@ fn with_file_note(
     message
 }
 
-/// What started a reply we stored.
+/// What started a reply we stored, and whether it is a verbose turn's step.
 #[derive(Debug, Clone)]
-struct StoredTrigger {
+struct StoredReply {
     triggered_by: MessageTrigger,
     trigger_name: Option<String>,
+    step: bool,
 }
 
 /// Stored agent data by Slack message ts.
@@ -119,7 +120,7 @@ struct AgentMessageMaps {
     content_by_ts: HashMap<String, String>,
     tool_calls_by_ts: HashMap<String, serde_json::Value>,
     created_at_by_ts: HashMap<String, DateTime<Utc>>,
-    trigger_by_ts: HashMap<String, StoredTrigger>,
+    stored_by_ts: HashMap<String, StoredReply>,
     /// A generated UI keeps its block, so the model view leaves it out as it does a stored one.
     blocks_by_ts: HashMap<String, serde_json::Value>,
 }
@@ -796,9 +797,10 @@ impl SlackThreadProvider {
                     });
 
                 // A reply we stored keeps its trigger, so a scheduled task's reply is not
-                // read as an answer to the person.
-                let stored_trigger = is_our_agent
-                    .then(|| maps.trigger_by_ts.get(&msg.ts))
+                // read as an answer to the person. It keeps its step mark, so clients fold
+                // a verbose turn's steps after a reload as they did live.
+                let stored = is_our_agent
+                    .then(|| maps.stored_by_ts.get(&msg.ts))
                     .flatten();
 
                 ConversationMessage {
@@ -810,10 +812,10 @@ impl SlackThreadProvider {
                         MessageRole::User
                     },
                     content,
-                    triggered_by: stored_trigger
+                    triggered_by: stored
                         .map(|t| t.triggered_by)
                         .unwrap_or(MessageTrigger::UserInput),
-                    trigger_name: stored_trigger
+                    trigger_name: stored
                         .and_then(|t| t.trigger_name.clone())
                         .filter(|name| !name.is_empty()),
                     tool_calls: is_our_agent
@@ -832,6 +834,7 @@ impl SlackThreadProvider {
                     is_compacted: false,
                     // Slack-derived rows are always delivered messages, never internal steps.
                     internal_step: false,
+                    step: stored.is_some_and(|t| t.step),
                     created_at,
                 }
             })
@@ -872,11 +875,12 @@ impl SlackThreadProvider {
             };
             maps.content_by_ts.insert(ts.clone(), row.content);
             maps.created_at_by_ts.insert(ts.clone(), row.created_at);
-            maps.trigger_by_ts.insert(
+            maps.stored_by_ts.insert(
                 ts.clone(),
-                StoredTrigger {
+                StoredReply {
                     triggered_by: row.triggered_by,
                     trigger_name: row.trigger_name,
+                    step: row.step,
                 },
             );
             if let Some(blocks) = row.blocks.filter(|blocks| !blocks.is_null()) {
@@ -1040,6 +1044,7 @@ mod tests {
             external_message_id: None,
             is_compacted: false,
             internal_step: false,
+            step: false,
             created_at: Utc::now(),
         }
     }
@@ -1342,6 +1347,66 @@ mod tests {
         assert_eq!(messages[2].triggered_by, MessageTrigger::CronTask);
         assert_eq!(messages[2].sender_name, None);
         assert_eq!(client.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn keeps_the_step_mark_of_a_stored_reply() {
+        let _db = test_db();
+        set_slack_config_for_tests(Some(connection()));
+        slack_thread(true);
+        let stored = |text: &str, ts: &str, ms: i64, step: bool| {
+            let mut row = NewConversationMessage::new(
+                "thread-1",
+                MessageRole::Agent,
+                text,
+                MessageTrigger::UserInput,
+            );
+            row.external_message_id = Some(ts.into());
+            row.created_at = crate::support::from_ms(ms).into();
+            row.step = step;
+            row
+        };
+        let rows = vec![
+            stored("Searching.", "100.2", 100_200, true),
+            stored("Found it.", "100.3", 100_300, false),
+        ];
+        crate::db::run_sync(move |conn| {
+            diesel::insert_into(cm::conversation_messages)
+                .values(&rows)
+                .execute(conn)?;
+            Ok(())
+        })
+        .unwrap();
+
+        let api = fake_slack_api(Arc::new(|method, _| match method {
+            "conversations.replies" => (
+                200,
+                json!({ "ok": true, "messages": [
+                    { "ts": "100.1", "user": "U1", "text": "find it" },
+                    { "ts": "100.2", "user": "UBOT", "text": "Searching." },
+                    { "ts": "100.3", "user": "UBOT", "text": "Found it." },
+                ] }),
+            ),
+            "users.info" => (200, json!({ "ok": true, "user": { "real_name": "Ann" } })),
+            _ => (200, json!({ "ok": true })),
+        }))
+        .await;
+        let _app = install_app("T1", &api.url);
+        let messages = SlackThreadProvider::new()
+            .get_messages(
+                "thread-1",
+                Some(&MessageReadOptions {
+                    view: Some(MessageView::Client),
+                    before: None,
+                }),
+            )
+            .await;
+        __reset_slack_config_for_tests();
+        assert_eq!(
+            messages.unwrap().iter().map(|m| m.step).collect::<Vec<_>>(),
+            vec![false, true, false]
+        );
     }
 
     #[tokio::test]

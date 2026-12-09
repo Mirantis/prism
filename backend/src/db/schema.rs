@@ -162,6 +162,7 @@ diesel::table! {
         is_compacted -> Bool,
         #[sql_name = "internalStep"]
         internal_step -> Bool,
+        step -> Bool,
         #[sql_name = "createdAt"]
         created_at -> PrismaDateTime,
     }

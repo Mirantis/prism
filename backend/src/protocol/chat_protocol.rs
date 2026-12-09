@@ -1069,6 +1069,10 @@ pub struct MessageEventPayload {
     pub tool_calls: Option<Vec<Value>>,
     pub blocks: Option<Vec<Value>>,
     pub is_compacted: bool,
+    /// A verbose turn's step: an `AGENT` message the turn delivers before its reply.
+    /// Clients fold marked messages. False on every other message.
+    #[serde(default)]
+    pub step: bool,
     /// ISO 8601 with milliseconds. Clients order a thread by `(createdAt, id)`.
     pub created_at: String,
     pub attachments: Option<Vec<AttachmentPayload>>,

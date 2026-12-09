@@ -79,6 +79,9 @@ pub struct MessageInput {
     /// Two writers today: concise mode's intermediate steps, and a turn's recalled
     /// memories. Omit (or false) for a normal, user-visible message.
     pub internal_step: Option<bool>,
+    /// A verbose turn's step, which the turn delivers before its reply. Clients fold
+    /// steps above the reply.
+    pub step: Option<bool>,
 }
 
 impl MessageInput {
@@ -100,6 +103,7 @@ impl MessageInput {
             sender_name: None,
             external_message_id: None,
             internal_step: None,
+            step: None,
         }
     }
 }
@@ -370,6 +374,7 @@ fn message_row(thread_id: &str, input: &MessageInput) -> NewConversationMessage 
     row.sender_name = input.sender_name.clone();
     row.external_message_id = input.external_message_id.clone();
     row.internal_step = input.internal_step.unwrap_or(false);
+    row.step = input.step.unwrap_or(false);
     row
 }
 

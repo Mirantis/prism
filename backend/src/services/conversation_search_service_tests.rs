@@ -80,6 +80,7 @@ fn read_from_channel(ts: &str, minute: u32, content: &str) -> ConversationMessag
         external_message_id: Some(ts.into()),
         is_compacted: false,
         internal_step: false,
+        step: false,
         created_at: at(minute),
     }
 }

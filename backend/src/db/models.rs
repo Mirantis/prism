@@ -657,6 +657,10 @@ pub struct ConversationMessage {
     /// does not deliver it to the channel. `internalStep` marks such rows so client
     /// history reads hide them, while the model-context read still replays them.
     pub internal_step: bool,
+    /// A verbose turn's step: text the turn delivers before its reply. Clients fold
+    /// steps above the reply that follows them.
+    #[serde(default)]
+    pub step: bool,
     #[serde(with = "crate::support::serde_iso")]
     pub created_at: DateTime<Utc>,
 }
@@ -679,6 +683,7 @@ pub struct NewConversationMessage {
     pub external_message_id: Option<String>,
     pub is_compacted: bool,
     pub internal_step: bool,
+    pub step: bool,
     pub created_at: DbDateTime,
 }
 
@@ -704,6 +709,7 @@ impl NewConversationMessage {
             external_message_id: None,
             is_compacted: false,
             internal_step: false,
+            step: false,
             created_at: now.into(),
         }
     }
@@ -726,6 +732,7 @@ pub struct ConversationMessageChangeset {
     pub external_message_id: Option<Option<String>>,
     pub is_compacted: Option<bool>,
     pub internal_step: Option<bool>,
+    pub step: Option<bool>,
     pub created_at: Option<DbDateTime>,
 }
 

@@ -62,6 +62,8 @@ pub struct PublishOptions {
     /// each channel adapter. Already-linked or forged ids are ignored at link
     /// time (the attachment service caps and only claims unlinked rows).
     pub attachment_ids: Option<Vec<String>>,
+    /// A verbose turn's step, which the turn delivers before its reply.
+    pub step: bool,
     /// Per-message context: routing (channel/channelId/channelThreadId) + rendering
     /// hints (e.g. `include_feedback`). The caller (conversation engine for
     /// user turns; heartbeat/cron leave it unset) is the single owner of
@@ -195,6 +197,7 @@ impl MessageDeliveryService {
             .map(serde_json::to_value)
             .transpose()?;
         input.blocks = options.blocks.clone().map(Value::Array);
+        input.step = Some(options.step);
         let AddedMessage { message, .. } =
             CONVERSATION_SERVICE.add_message(&thread_id, input).await?;
 
