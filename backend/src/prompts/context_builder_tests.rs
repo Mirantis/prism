@@ -1214,6 +1214,14 @@ fn the_working_rules_keep_memory_out_of_meetings_and_heartbeats() {
 }
 
 #[test]
+fn the_working_rules_state_the_step_limit_outside_meetings() {
+    let rule = format!("at most {} model steps", crate::constants::STEP_LIMIT);
+    assert!(get_working_rules(PromptMode::Chat).contains(&rule));
+    assert!(get_working_rules(PromptMode::Heartbeat).contains(&rule));
+    assert!(!get_working_rules(PromptMode::Meeting).contains(&rule));
+}
+
+#[test]
 fn the_locked_in_notice_names_a_paused_onboarding_only_before_onboarding() {
     assert!(get_locked_in_instructions(true).contains("onboarding script is paused"));
     assert!(!get_locked_in_instructions(false).contains("onboarding script is paused"));

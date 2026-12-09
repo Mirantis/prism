@@ -1637,8 +1637,8 @@ async fn run_invocation(
         include_conversation,
         memory_blocks,
         // Shared by every `warn_on_trailing_assistant` call in this invocation, and
-        // set once it has reported. A 100-step turn checks the array at each step, so
-        // without it one bad turn would emit a hundred identical events.
+        // set once it has reported. A turn checks the array at each step, so
+        // without it one bad turn would emit an identical event per step.
         guard: Arc::new(AtomicBool::new(false)),
     };
     let model_request = inputs.build(deferred_tool_protocol).await?;

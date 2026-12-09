@@ -44,7 +44,7 @@ pub struct CodingAgentInput {
     pub append_system_prompt: Option<String>,
     #[serde(default)]
     pub mode: Option<CodingAgentMode>,
-    /// Claude Code turn limit (default: 100, max: 200).
+    /// Claude Code turn limit (default: 150, max: 200).
     #[serde(default)]
     pub max_turns: Option<i64>,
     /// Session ID from a previous coding_agent call to resume context.
@@ -122,7 +122,7 @@ pub fn build_coding_agent_input_schema() -> Value {
                 "enum": ["edit", "plan"]
             },
             "maxTurns": {
-                "description": "Claude Code turn limit (default: 100, max: 200). Codex and agy run one task to completion; use coding_agent_stop to cancel.",
+                "description": "Claude Code turn limit (default: 150, max: 200). Codex and agy run one task to completion; use coding_agent_stop to cancel.",
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 200
