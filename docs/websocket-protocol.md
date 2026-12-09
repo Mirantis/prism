@@ -108,9 +108,10 @@ see a gap, reconnect and resume from the last `seq` you applied.
     {"type":"message","payload":{"id":"6f1c2a3b-4d5e-4f60-8a71-92b3c4d5e6f7","threadId":"…","role":"USER","content":"Can you check whether CI is green on main?","triggeredBy":"AGENT_MESSAGE","toolCalls":null,"blocks":null,"isCompacted":false,"step":false,"createdAt":"2026-10-21T12:00:00.000Z","attachments":null,"senderId":"<agent id>","senderName":"Researcher","agentMessageKind":"ask"},"seq":12}
     ```
 
-  - `step` is `true` on an `AGENT` message that a verbose turn delivers
-    before its reply, and `false` on every other message. Fold marked
-    messages where they appear, and show every unmarked message.
+  - `step` is `true` on text that a verbose turn delivers before its reply,
+    except the text that introduces a generated UI. It is `false` on every
+    other message, the generated UI too. Fold marked messages where they
+    appear, and show every unmarked message.
 
 - **`turn`** `{ threadId, state, outcome?, error?, step? }`: what a conversation is doing.
   - `state` is `queued`, `running` or `idle`.

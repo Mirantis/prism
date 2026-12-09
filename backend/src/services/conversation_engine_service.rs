@@ -1676,7 +1676,8 @@ impl ConversationEngineService {
                 .collect();
             if !shown.is_empty() {
                 // A step that called a tool is not the turn's last, so its text goes out
-                // now and the UI shows after it, in concise mode too.
+                // now and the UI shows after it, in concise mode too. The text of the step
+                // that shows the UI introduces it; an earlier step's text is a verbose step.
                 if let Some(buffered) = buffered_step.take() {
                     agent_message = Some(
                         publish_step(
@@ -1686,8 +1687,7 @@ impl ConversationEngineService {
                             &buffered_tool_calls,
                             &mut all_attachment_ids,
                             &mut images,
-                            // Not a step to fold: the text introduces the UI.
-                            false,
+                            params.verbose && step.text.is_empty(),
                         )
                         .await?,
                     );
