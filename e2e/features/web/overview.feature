@@ -40,3 +40,14 @@ Feature: Overview setup checklist
     When I navigate to the overview page
     Then the overview shows the conversation "Database Schema Migration" and no setup checklist
     And the scheduled tasks created here are removed
+
+  Scenario: A checklist finished since the last visit is hidden when the Overview opens again
+    Given a conversation thread titled "Database Schema Migration" rooted at "/work/project-one"
+    And a webhook subscription "alerts" with the receiver on
+    When I navigate to the overview page
+    Then the "task" setup step is marked as next
+    When I open "Scheduled Tasks" from the sidebar
+    Given a scheduled task "Morning brief" with the schedule "0 9 * * 1-5"
+    When I open "Overview" from the sidebar
+    Then the overview shows the conversation "Database Schema Migration" and no setup checklist
+    And the scheduled tasks created here are removed

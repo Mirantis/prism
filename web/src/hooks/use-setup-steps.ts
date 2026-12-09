@@ -21,6 +21,11 @@ export interface SetupSteps {
   steps: SetupStep[];
   /** Every answer is in, so the ticks and the Next marker land together. */
   settled: boolean;
+  /**
+   * Every answer is in and none is being read again. Answers kept from an earlier visit settle
+   * at once, while the page reads them again as it opens.
+   */
+  current: boolean;
   /** An answer failed: that is not an unticked step. */
   failed: boolean;
   retry: () => void;
@@ -50,6 +55,13 @@ export function useSetupSteps(): SetupSteps {
     !tasks.isPending &&
     !subscriptions.isPending &&
     !receiver.isPending;
+  const current =
+    settled &&
+    !threads.isFetching &&
+    !slack.isFetching &&
+    !tasks.isFetching &&
+    !subscriptions.isFetching &&
+    !receiver.isFetching;
   const failed =
     threads.isError || slack.isError || tasks.isError || subscriptions.isError || receiver.isError;
   const retry = () => {
@@ -111,5 +123,5 @@ export function useSetupSteps(): SetupSteps {
     },
   ];
 
-  return { steps, settled, failed, retry };
+  return { steps, settled, current, failed, retry };
 }
