@@ -165,22 +165,24 @@ async fn submit_credentials(Path(id): Path<String>, body: JsonBody) -> HandlerRe
         username: body.username,
         password: body.password,
     };
-    let outcome = COMPUTER_HELP_SERVICE
-        .session_of(help.computer_id.as_deref())
-        .sign_in(&target, &credentials, &owner, Some(&agent_id))
-        .await;
-    if let Some(refused) = sign_in_refusal(outcome) {
-        return Ok(refusal(409, refused));
-    }
-    Ok(
+    let computer_id = help.computer_id.clone();
+    Ok(outlive_request(async move {
+        let outcome = COMPUTER_HELP_SERVICE
+            .session_of(computer_id.as_deref())
+            .sign_in(&target, &credentials, &owner, Some(&agent_id))
+            .await;
+        if let Some(refused) = sign_in_refusal(outcome) {
+            return refusal(409, refused);
+        }
         match COMPUTER_HELP_SERVICE
-            .continue_request(&agent_id, &owner, &help.id, HelpAction::Continue, None)
+            .continue_request(&agent_id, &owner, &target.id, HelpAction::Continue, None)
             .await
         {
             Ok(()) => json(200, SuccessBody { success: true }),
             Err(error) => refusal(409, error.to_string()),
-        },
-    )
+        }
+    })
+    .await)
 }
 
 /// POST /agents/computer/help/{id}
@@ -193,18 +195,31 @@ async fn answer_help(Path(id): Path<String>, body: JsonBody) -> Response {
         return refusal(400, "Choose continue or dismiss.");
     };
     let agent_id = CONFIG.agent_id().unwrap_or_default();
-    match COMPUTER_HELP_SERVICE
-        .continue_request(
-            &agent_id,
-            &CONFIG.owner_user_id(),
-            &id,
-            body.action,
-            body.client_id.as_deref(),
-        )
-        .await
-    {
-        Ok(()) => json(200, SuccessBody { success: true }),
-        Err(error) => refusal(409, error.to_string()),
+    outlive_request(async move {
+        match COMPUTER_HELP_SERVICE
+            .continue_request(
+                &agent_id,
+                &CONFIG.owner_user_id(),
+                &id,
+                body.action,
+                body.client_id.as_deref(),
+            )
+            .await
+        {
+            Ok(()) => json(200, SuccessBody { success: true }),
+            Err(error) => refusal(409, error.to_string()),
+        }
+    })
+    .await
+}
+
+/// Run an answer to its end on a task of its own. A proxy can cut the request off before the
+/// desktop is handed back; the hand-back and the continuation still run.
+async fn outlive_request(answer: impl Future<Output = Response> + Send + 'static) -> Response {
+    match tokio::spawn(answer).await {
+        Ok(response) => response,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        Err(_) => refusal(503, "The runtime is shutting down."),
     }
 }
 
@@ -244,6 +259,27 @@ mod tests {
                 .client_id
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn finishes_an_answer_whose_request_is_cut_off() {
+        let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let request = tokio::spawn(outlive_request(async move {
+            let _ = go_rx.await;
+            let _ = done_tx.send(());
+            json(200, SuccessBody { success: true })
+        }));
+        tokio::task::yield_now().await;
+
+        request.abort();
+        let _ = request.await;
+        go_tx.send(()).unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), done_rx)
+            .await
+            .expect("the answer ran to its end")
+            .unwrap();
     }
 
     #[tokio::test]
