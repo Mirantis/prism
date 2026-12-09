@@ -121,6 +121,29 @@ async fn in_verbose_mode_the_ui_shows_after_the_text_of_its_step_and_before_late
 
 #[tokio::test]
 #[serial_test::serial]
+async fn in_verbose_mode_an_earlier_steps_text_before_a_textless_ui_step_is_a_step() {
+    let _db = agent().await;
+    set_verbose(true).await;
+    model(vec![
+        step("Let me pull the numbers.", vec![]),
+        step("", vec![shown(true)]),
+        step("Monday was the busiest.", vec![]),
+    ]);
+    chat().await;
+    let marks: Vec<(String, bool)> = rows(THREAD)
+        .await
+        .into_iter()
+        .filter(|row| row.role == MessageRole::Agent)
+        .map(|row| (row.content, row.step))
+        .collect();
+    assert_eq!(marks.len(), 3);
+    assert_eq!(marks[0], ("Let me pull the numbers.".to_string(), true));
+    assert!(!marks[1].1, "the UI is no step");
+    assert_eq!(marks[2], ("Monday was the busiest.".to_string(), false));
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn in_concise_mode_the_person_sees_the_text_before_the_ui_the_ui_and_the_final_reply() {
     let _db = agent().await;
     model(vec![
