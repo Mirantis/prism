@@ -42,6 +42,28 @@ Given('a scheduled task {string} with the schedule {string}', async ({}, name: s
   createdTaskIds.push(task.id);
 });
 
+Given('a webhook subscription {string} with the receiver on', async ({}, name: string) => {
+  const runtime = process.env.AGENT_RUNTIME_URL;
+  const receiver = await fetch(`${runtime}/agents/webhooks/receiver`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: true }),
+  });
+  expect(receiver.ok).toBe(true);
+  const created = await fetch(`${runtime}/agents/webhook-subscriptions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name, prompt: 'Summarize the alert.', authType: 'none' }),
+  });
+  expect(created.status).toBe(201);
+});
+
+Then('the overview shows the conversation {string} and no setup checklist', async ({ page }, title: string) => {
+  // The conversation is drawn from the same answers the checklist waits for.
+  await expect(page.getByTestId('overview-recent-conversations').getByText(title)).toBeVisible();
+  await expect(page.getByTestId('setup-checklist')).toHaveCount(0);
+});
+
 Then('the scheduled tasks created here are removed', async () => {
   for (const id of createdTaskIds.splice(0)) {
     const res = await fetch(`${process.env.AGENT_RUNTIME_URL}/agents/cron-tasks/${id}`, { method: 'DELETE' });
