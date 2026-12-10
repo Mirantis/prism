@@ -831,6 +831,62 @@ async fn shows_a_cancelled_turns_calls_nowhere() {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn keeps_a_stopped_turns_late_calls_off_a_task_notifications_answer() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    thread("t1", 1, |_| {}).await;
+    user("t1", "question", 1).await;
+    agent("t1", "answer", 2, &["own"]).await;
+    step("t1", "late-step", 3, &["late"]).await;
+    message(
+        "t1",
+        "task-notification",
+        MessageRole::User,
+        4,
+        None,
+        true,
+        MessageTrigger::TaskNotification,
+    )
+    .await;
+    agent("t1", "notice-answer", 5, &[]).await;
+
+    let recent = CONVERSATION_SERVICE
+        .get_recent_messages("t1", 10, None)
+        .await
+        .unwrap();
+    assert_eq!(call_ids(find(&recent, "answer")), ["own"]);
+    assert!(call_ids(find(&recent, "notice-answer")).is_empty());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn shows_a_resumed_turns_calls_past_its_hidden_memory_rows() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    thread("t1", 1, |_| {}).await;
+    user("t1", "question", 1).await;
+    step("t1", "step", 2, &["a"]).await;
+    message(
+        "t1",
+        "memory-block",
+        MessageRole::User,
+        3,
+        None,
+        true,
+        MessageTrigger::UserInput,
+    )
+    .await;
+    agent("t1", "answer", 4, &[]).await;
+
+    let recent = CONVERSATION_SERVICE
+        .get_recent_messages("t1", 10, None)
+        .await
+        .unwrap();
+    assert_eq!(call_ids(find(&recent, "answer")), ["a"]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn passes_over_a_heartbeat_mid_turn_and_skips_a_step_with_no_call() {
     let _db = crate::db::testing::test_db();
     seed_agent().await;
