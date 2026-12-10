@@ -252,11 +252,7 @@ async fn execute_tool(
     log_info!("[{}] Executing tool {}", options.label, name);
     // Calls of one response run at the same time, and `view_file` keeps its image under
     // this id until the model output takes it, so each call needs an id of its own.
-    let tool_call_id = format!(
-        "{}-{}",
-        options.label.to_lowercase(),
-        uuid::Uuid::new_v4()
-    );
+    let tool_call_id = format!("{}-{}", options.label.to_lowercase(), uuid::Uuid::new_v4());
     // The call context a chat turn would pass: built-in tools ignore it and MCP tools read
     // only the cancellation. A fresh token keeps the shape valid without promising a
     // cancellation this path does not have.
