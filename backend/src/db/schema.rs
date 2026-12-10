@@ -110,6 +110,8 @@ diesel::table! {
         #[sql_name = "userId"]
         user_id -> Text,
         title -> Nullable<Text>,
+        #[sql_name = "titleIsPlaceholder"]
+        title_is_placeholder -> Bool,
         #[sql_name = "externalThreadId"]
         external_thread_id -> Nullable<Text>,
         #[sql_name = "threadSource"]

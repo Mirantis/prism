@@ -10,6 +10,9 @@ use serde_json::json;
 use super::*;
 use crate::db::models::NewAgentWorkspace;
 use crate::db::schema::agent_workspaces;
+use crate::lib::model_call::ModelCallMeta;
+use crate::lib::spend_context::{SpendContext, with_spend_context};
+use crate::services::thread_title_service::testing as title_testing;
 
 const AGENT: &str = "agent-123";
 const USER: &str = "user-123";
@@ -381,6 +384,7 @@ async fn reuses_the_newest_thread_only_while_it_is_untouched_and_not_rooted() {
             USER,
             Some(StartThreadOptions {
                 workspace_root: Some("/repo".into()),
+                ..StartThreadOptions::default()
             }),
         )
         .await
@@ -403,6 +407,7 @@ async fn persists_a_workspace_root_and_ignores_a_blank_one() {
             USER,
             Some(StartThreadOptions {
                 workspace_root: Some("  /repo  ".into()),
+                ..StartThreadOptions::default()
             }),
         )
         .await
@@ -422,6 +427,7 @@ async fn persists_a_workspace_root_and_ignores_a_blank_one() {
             USER,
             Some(StartThreadOptions {
                 workspace_root: Some("   ".into()),
+                ..StartThreadOptions::default()
             }),
         )
         .await
@@ -502,6 +508,154 @@ async fn names_the_thread_after_the_first_user_message_once() {
             .title_set,
         None
     );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_first_message_replaces_the_daily_thread_title() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    let daily = CONVERSATION_SERVICE
+        .start_new_thread(
+            AGENT,
+            USER,
+            Some(StartThreadOptions {
+                daily: true,
+                ..StartThreadOptions::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(daily.title.as_deref(), Some(DAILY_THREAD_TITLE));
+    assert!(daily.title_is_placeholder);
+
+    let first = MessageInput::new(
+        "plan the release",
+        MessageRole::User,
+        MessageTrigger::UserInput,
+    );
+    let added = CONVERSATION_SERVICE
+        .add_message(&daily.id, first)
+        .await
+        .unwrap();
+    assert_eq!(added.title_set.as_deref(), Some("plan the release"));
+    let named = CONVERSATION_SERVICE
+        .list_threads(USER, AGENT, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|thread| thread.id == daily.id)
+        .unwrap();
+    assert!(!named.title_is_placeholder);
+
+    let second = MessageInput::new(
+        "and the notes",
+        MessageRole::User,
+        MessageTrigger::UserInput,
+    );
+    let added = CONVERSATION_SERVICE
+        .add_message(&daily.id, second)
+        .await
+        .unwrap();
+    assert_eq!(added.title_set, None);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_title_that_reads_like_the_placeholder_is_kept() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    thread("t1", 1, |_| {}).await;
+
+    let first = MessageInput::new(
+        DAILY_THREAD_TITLE,
+        MessageRole::User,
+        MessageTrigger::UserInput,
+    );
+    let added = CONVERSATION_SERVICE.add_message("t1", first).await.unwrap();
+    assert_eq!(added.title_set.as_deref(), Some(DAILY_THREAD_TITLE));
+
+    let second = MessageInput::new(
+        "plan the release",
+        MessageRole::User,
+        MessageTrigger::UserInput,
+    );
+    let added = CONVERSATION_SERVICE
+        .add_message("t1", second)
+        .await
+        .unwrap();
+    assert_eq!(added.title_set, None);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn an_autonomous_run_names_a_thread_that_has_no_title() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    let daily = CONVERSATION_SERVICE
+        .start_new_thread(
+            AGENT,
+            USER,
+            Some(StartThreadOptions {
+                daily: true,
+                ..StartThreadOptions::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+    let mut hidden = MessageInput::new("run notes", MessageRole::Agent, MessageTrigger::CronTask);
+    hidden.internal_step = Some(true);
+    let added = CONVERSATION_SERVICE
+        .add_message(&daily.id, hidden)
+        .await
+        .unwrap();
+    assert_eq!(added.title_set, None);
+
+    let spent = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&spent);
+    *title_testing::GENERATE.write() = Some(Arc::new(move |meta: &ModelCallMeta, _: &str| {
+        sink.lock().push(meta.request_id.clone());
+        Some("Nightly Build Status".into())
+    }));
+    let report = MessageInput::new(
+        "Nightly build report: all green",
+        MessageRole::Agent,
+        MessageTrigger::CronTask,
+    );
+    let context = SpendContext {
+        request_id: "cron-run-1".into(),
+        thread_id: None,
+        source: None,
+    };
+    let added = with_spend_context(context, CONVERSATION_SERVICE.add_message(&daily.id, report))
+        .await
+        .unwrap();
+    assert_eq!(added.title_set.as_deref(), Some("Nightly build report:"));
+    let mut title = None;
+    for _ in 0..100 {
+        title = CONVERSATION_SERVICE
+            .list_threads(USER, AGENT, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|thread| thread.id == daily.id)
+            .and_then(|thread| thread.title);
+        if title.as_deref() == Some("Nightly Build Status") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    *title_testing::GENERATE.write() = None;
+    assert_eq!(title.as_deref(), Some("Nightly Build Status"));
+    assert_eq!(*spent.lock(), vec![Some("cron-run-1".to_string())]);
+
+    let reply = MessageInput::new("thanks", MessageRole::User, MessageTrigger::UserInput);
+    let added = CONVERSATION_SERVICE
+        .add_message(&daily.id, reply)
+        .await
+        .unwrap();
+    assert_eq!(added.title_set, None);
 }
 
 #[tokio::test]
@@ -870,6 +1024,7 @@ async fn keeps_the_conversation_the_person_wrote_in_last_and_stores_it() {
             USER,
             Some(StartThreadOptions {
                 workspace_root: Some("/repo".into()),
+                ..StartThreadOptions::default()
             }),
         )
         .await

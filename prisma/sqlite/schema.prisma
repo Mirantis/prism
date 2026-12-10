@@ -219,6 +219,9 @@ model ConversationThread {
   agentId String
   userId  String
   title   String?
+  // The title is a placeholder, such as the daily reset's "Daily thread", that
+  // the first message naming the thread replaces.
+  titleIsPlaceholder Boolean @default(false)
 
   externalThreadId String?
 

@@ -203,6 +203,7 @@ async fn start_thread(body: JsonBody) -> Response {
                 &CONFIG.owner_user_id(),
                 workspace_root.map(|root| StartThreadOptions {
                     workspace_root: Some(root),
+                    ..StartThreadOptions::default()
                 }),
             )
             .await?;

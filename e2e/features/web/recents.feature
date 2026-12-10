@@ -56,6 +56,14 @@ Feature: Recents conversation list
     # The placeholder is the first three words, and an English title would say "apple pie".
     Then the Recents title of the conversation mentions "kuchen"
 
+  Scenario: A heartbeat post names a conversation that has no title
+    Given the heartbeat checks are "- Send me exactly this message: The nightly database backup finished."
+    And the heartbeat may post to web chat only
+    When I navigate to the agent chat page
+    And the heartbeat runs
+    # The placeholder is the first three words, so "backup" comes from the generated title.
+    Then the Recents title of the conversation mentions "backup"
+
   Scenario: Clicking a Recents row opens that thread
     Given an older conversation thread rooted at "/work/project-one" containing "hello from project one"
     And a conversation thread rooted at "/work/project-two"
