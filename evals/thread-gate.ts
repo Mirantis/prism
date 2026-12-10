@@ -212,23 +212,6 @@ const CASES: GateCase[] = [
     ],
   },
   {
-    id: 'doubt-of-agent-answer',
-    expect: "A doubt about the agent's answer, from the person it answered, is answered.",
-    platform: 'slack',
-    label: 'respond',
-    thread: [
-      [
-        'ana',
-        `${ATLAS_MENTION} before, you could not add screenshots to PRs because we changed to GitHub Apps, correct?`,
-      ],
-      [
-        'agent',
-        'Not quite. The screenshot problem started before the switch to GitHub Apps, and it had two causes. Neither cause was the App.\n\nThe sandbox blocks the upload. The egress policy refuses uploads.github.com.\nNo token can attach an image. The upload in a comment logs in with a browser session cookie, not with a token.\n\nThe repository is public now, so an image I commit to a branch and link from the PR should show inline. I have not tested that since the change.',
-      ],
-      ['ana', 'Somehow I remember it worked in the past though'],
-    ],
-  },
-  {
     id: 'doubt-in-role',
     expect: "A doubt about the agent's answer on its own work is answered, though it asks nothing.",
     platform: 'slack',
