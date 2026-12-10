@@ -38,7 +38,7 @@ pub fn format_teams_message(
     let banner =
         match triggered_by.filter(|t| !t.is_empty() && *t != "USER_INPUT" && *t != "WEBHOOK") {
             Some("HEARTBEAT") => "\u{1f493} **Heartbeat Alert**".to_string(),
-            Some("CRON_TASK") => "\u{23f0} **Scheduled Task Result**".to_string(),
+            Some("CRON_TASK") => "\u{23f0} **Task Result**".to_string(),
             Some(other) => format!("\u{1f4ec} **{other}**"),
             None => String::new(),
         };
@@ -111,7 +111,7 @@ mod tests {
     #[test]
     fn renders_a_scheduled_task_banner() {
         let chunks = format_teams_message("done", Some(&triggered("CRON_TASK")));
-        assert!(chunks[0].starts_with("⏰ **Scheduled Task Result**"));
+        assert!(chunks[0].starts_with("⏰ **Task Result**"));
     }
 
     #[test]

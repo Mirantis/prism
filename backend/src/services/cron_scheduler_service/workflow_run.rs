@@ -104,7 +104,7 @@ impl CronSchedulerService {
                     )
                     .await;
                     let calls = host.calls.lock().clone();
-                    self.note_sends(task, &calls);
+                    self.note_sends(task, &calls).await;
                     sent_calls.extend(calls);
                     let step_acted = host.acted();
                     *acted |= step_acted;
@@ -222,7 +222,7 @@ impl CronSchedulerService {
             error
         );
         let content = format!(
-            "**Scheduled Task: {}**\n\nStep \"{}\" failed: {error}",
+            "**Task: {}**\n\nStep \"{}\" failed: {error}",
             task.name, step.name
         );
         let delivery = DELIVERY_TARGET_SERVICE

@@ -34,11 +34,9 @@ use serde_json::{Value, json};
 use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::db::models::{CronTask, CronTaskChangeset, MessageRole, MessageTrigger};
-use crate::db::schema::conversation_messages::dsl as m;
+use crate::db::models::{CronTask, CronTaskChangeset, MessageTrigger};
 use crate::db::schema::conversation_threads::dsl as t;
 use crate::db::schema::cron_tasks::dsl as ct;
-use crate::db::sql_types::DbDateTime;
 use crate::invoke::invoke;
 use crate::lib::log_redaction::err_json;
 use crate::lib::telemetry::{agent_props, track_event};
@@ -73,7 +71,6 @@ use crate::support::js::round as js_round;
 use crate::support::{from_ms, iso, js, now_ms, parse_iso};
 use crate::types::{
     InvokeErrorType, InvokeMode, InvokeRequest, TaskLastSend, TaskReport, ToolCallRecord,
-    stored_tool_calls,
 };
 use crate::{log_error, log_info, log_warn};
 
@@ -466,21 +463,8 @@ struct ScheduledJob {
     is_one_shot: bool,
 }
 
-/// What a task's last sending run sent and what the newest run after it reported,
-/// with the instruction it was recorded under.
-#[derive(Debug, Clone)]
-struct LastSendEntry {
-    instruction: String,
-    record: TaskLastSend,
-}
-
 /// How far back the boot looks for a tick of a task that has no stored next run.
 const MISSED_TICK_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// How many stored runs of a task a restart reads to find its last send: a week
-/// of hourly runs that each delivered a result. The read is once per task per
-/// process, and three columns per row.
-const LAST_SEND_ROWS: i64 = 200;
 
 /// How late a tick may run before it counts as missed.
 const MISSED_EXECUTION_TOLERANCE_MS: i64 = 1000;
@@ -623,19 +607,6 @@ fn warn_missed_execution(date: DateTime<Utc>) {
     );
 }
 
-/// A `LIKE` pattern matching text that starts with `prefix`, with `\` escaping.
-fn starts_with_pattern(prefix: &str) -> String {
-    let mut pattern = String::with_capacity(prefix.len() + 1);
-    for ch in prefix.chars() {
-        if matches!(ch, '%' | '_' | '\\') {
-            pattern.push('\\');
-        }
-        pattern.push(ch);
-    }
-    pattern.push('%');
-    pattern
-}
-
 // ============================================================================
 // Cron Scheduler Service
 // ============================================================================
@@ -644,11 +615,6 @@ pub struct CronSchedulerService {
     scheduled_jobs: Mutex<IndexMap<String, Arc<ScheduledJob>>>,
     /// The zone every recurring schedule is read in: the agent's setting, set at boot and on change.
     zone: RwLock<String>,
-    /// Per unbound task, what its last sending run sent and what the newest run
-    /// after it reported, which the next run reads in place of history, with the
-    /// instruction it was recorded under. `None` means none; an absent entry is read
-    /// from the stored messages on the first run.
-    last_send: Mutex<HashMap<String, Option<LastSendEntry>>>,
     /// Tasks with a run currently in flight, each with the run. A cron job fires ticks
     /// regardless of whether the previous run finished, so a run outlasting its interval
     /// would otherwise overlap itself — double-delivering and racing the delivery
@@ -674,7 +640,6 @@ impl CronSchedulerService {
         Self {
             scheduled_jobs: Mutex::new(IndexMap::new()),
             zone: RwLock::new("UTC".to_string()),
-            last_send: Mutex::new(HashMap::new()),
             running_tasks: Mutex::new(HashMap::new()),
             given_up: Mutex::new(HashSet::new()),
             failed_event_runs: Mutex::new(HashMap::new()),
@@ -1287,7 +1252,7 @@ impl CronSchedulerService {
         track_event("cron task paused", Some(&task.user_id), Some(props));
 
         let content = format!(
-            "**Scheduled Task: {}**\n\nI paused this task because its check failed {failed} times in a row. The last error was: {reason}\n\nResume the task when the check works again.",
+            "**Task: {}**\n\nI paused this task because its check failed {failed} times in a row. The last error was: {reason}\n\nResume the task when the check works again.",
             task.name
         );
         let target = DeliveryTarget {
@@ -1366,7 +1331,6 @@ impl CronSchedulerService {
             );
         }
         self.fired_one_shots.lock().remove(&task.id);
-        self.last_send.lock().remove(&task.id);
     }
 
     /// Edit a stored task and re-register it. Values are trimmed, and a schedule is read again from
@@ -1575,6 +1539,10 @@ impl CronSchedulerService {
                 workflow: Some(new_workflow.clone()),
                 ..CronTaskChangeset::default()
             };
+            // A new instruction or workflow starts with no send record.
+            if new_instruction != task.instruction || new_workflow != task.workflow {
+                write.last_send = Some(None);
+            }
             // A resume, and a new check (it just ran fine), start the failures over.
             if resumed || new_check.is_some() {
                 write.failed_checks = Some(0);
@@ -1624,11 +1592,6 @@ impl CronSchedulerService {
                     error: "Cron task not found".to_string(),
                 });
             };
-            // A new instruction starts with no send record, so no run reads the old one's sends from
-            // storage, whether the task has a job now or runs again later.
-            if new_instruction != task.instruction || new_workflow != task.workflow {
-                self.last_send.lock().insert(task_id.to_string(), None);
-            }
             self.schedule_task(
                 to_backend_cron_task(&updated),
                 ScheduleTaskOptions {
@@ -1645,7 +1608,6 @@ impl CronSchedulerService {
     /// `invoke_mode` is as for `schedule_task`.
     pub fn unschedule_task(&self, task_id: &str, user_id: Option<&str>, invoke_mode: Option<&str>) {
         self.stop_job(task_id);
-        self.last_send.lock().remove(task_id);
         let mut props = agent_props();
         props.insert("cron.task.id".to_string(), task_id.to_string());
         if let Some(mode) = invoke_mode.filter(|mode| !mode.is_empty()) {
@@ -1672,146 +1634,111 @@ impl CronSchedulerService {
         }
     }
 
-    /// What the task's runs sent and reported since. Read from the stored messages
-    /// once per process; a failed read is tried again on the next run.
+    /// What the task's last sending run sent and what the newest run after it reported, as its row
+    /// stores them. A failed read is logged and reads as none.
     async fn last_send_of(&self, task: &BackendCronTask) -> Option<TaskLastSend> {
-        if !self.last_send.lock().contains_key(&task.id) {
-            // A run that sent while the read was out wins over what the read found.
-            if let Ok(read) = self.read_last_send(task).await {
-                let mut entries = self.last_send.lock();
-                if !entries.contains_key(&task.id) {
-                    entries.insert(
-                        task.id.clone(),
-                        read.map(|record| LastSendEntry {
-                            instruction: task.instruction.clone(),
-                            record,
-                        }),
-                    );
-                }
-            }
-        }
-        self.last_send
-            .lock()
-            .get(&task.id)
-            .cloned()
-            .flatten()
-            .filter(|entry| entry.instruction == task.instruction)
-            .map(|entry| entry.record)
-    }
-
-    /// The newest stored run of this task that sent a message, and the newest one
-    /// after it; `Ok(None)` when there is none, and `Err` when the read fails. An
-    /// unbound run is stored in its user's thread under the task's heading, delivered
-    /// or withheld, with its tool calls. The rows hold neither the task's id, its
-    /// instruction nor a run's error, which costs these trades after a restart: a
-    /// rename finds none, and two tasks of one name read each other's; a send made
-    /// under an earlier instruction is read as this instruction's; a failed run can be
-    /// read as the newest report; a run the gate withheld that sent nothing is not
-    /// stored, so an all-clear after the send is lost; and a send older than the
-    /// newest `LAST_SEND_ROWS` runs is lost. A failed read is logged
-    /// (`[CronScheduler] Could not read what "<name>" last sent`).
-    async fn read_last_send(&self, task: &BackendCronTask) -> anyhow::Result<Option<TaskLastSend>> {
-        let heading = format!("**Scheduled Task: {}**", task.name);
-        let pattern = starts_with_pattern(&heading);
-        let agent_id = task.agent_id.clone();
-        let user_id = task.user_id.clone();
-        let since = parse_iso(&task.created_at).unwrap_or_else(|| from_ms(0));
-        let rows = crate::db::run(move |conn| {
-            Ok(m::conversation_messages
-                .inner_join(t::conversation_threads)
-                .filter(m::role.eq(MessageRole::Agent))
-                .filter(m::triggered_by.eq(MessageTrigger::CronTask))
-                .filter(t::agent_id.eq(&agent_id))
-                .filter(t::user_id.eq(&user_id))
-                .filter(m::content.like(&pattern).escape('\\'))
-                .filter(m::created_at.ge(DbDateTime(since)))
-                .order(m::created_at.desc())
-                .limit(LAST_SEND_ROWS)
-                .select((m::content, m::tool_calls, m::created_at))
-                .load::<(String, Option<Value>, DateTime<Utc>)>(conn)?)
+        let id = task.id.clone();
+        let stored = crate::db::read(move |conn| {
+            Ok(ct::cron_tasks
+                .filter(ct::id.eq(&id))
+                .select(ct::last_send)
+                .first::<Option<String>>(conn)
+                .optional()?
+                .flatten())
         })
         .await;
-        let rows = match rows {
-            Ok(rows) => rows,
+        match stored {
+            Ok(stored) => stored.and_then(|json| serde_json::from_str(&json).ok()),
             Err(err) => {
                 log_warn!(
                     json!({ "err": err_json(&err) }),
                     "[CronScheduler] Could not read what \"{}\" last sent",
                     task.name
                 );
-                return Err(err);
-            }
-        };
-        let mut latest_report: Option<TaskReport> = None;
-        // SQLite matches the prefix without regard to case.
-        for (content, tool_calls, created_at) in rows
-            .iter()
-            .filter(|(content, _, _)| content.starts_with(&heading))
-        {
-            let messages = sent_messages(&stored_tool_calls(tool_calls.as_ref()));
-            let at = created_at.timestamp_millis();
-            if !messages.is_empty() {
-                return Ok(Some(TaskLastSend {
-                    messages: messages.join("\n"),
-                    at,
-                    latest_report,
-                    reports: None,
-                }));
-            }
-            if latest_report.is_none() {
-                latest_report = Some(TaskReport {
-                    text: js::trim(&content[heading.len()..]).to_string(),
-                    at,
-                });
+                None
             }
         }
-        Ok(None)
     }
 
-    /// A run that sent replaces the record, unless its task changed while it ran.
-    /// Answers whether the run sent.
-    fn note_sends(&self, task: &BackendCronTask, tool_calls: &[ToolCallRecord]) -> bool {
+    /// A run that sent replaces the record. Answers whether the run sent.
+    async fn note_sends(&self, task: &BackendCronTask, tool_calls: &[ToolCallRecord]) -> bool {
         let messages = sent_messages(tool_calls);
         if messages.is_empty() {
             return false;
         }
-        if self.is_current(task) {
-            self.last_send.lock().insert(
-                task.id.clone(),
-                Some(LastSendEntry {
-                    instruction: task.instruction.clone(),
-                    record: TaskLastSend {
-                        messages: messages.join("\n"),
-                        at: now_ms(),
-                        latest_report: None,
-                        reports: None,
-                    },
-                }),
-            );
-        }
+        let record = TaskLastSend {
+            messages: messages.join("\n"),
+            at: now_ms(),
+            latest_report: None,
+            reports: None,
+        };
+        self.change_last_send(task, move |_| Some(record)).await;
         true
     }
 
     /// A later run's result, so the next run reads whether the finding still held. An empty result says nothing.
-    fn note_report(&self, task: &BackendCronTask, body: &str) {
+    async fn note_report(&self, task: &BackendCronTask, body: &str) {
         let text = visible_text(body);
-        let current = self.is_current(task);
-        let mut entries = self.last_send.lock();
-        let Some(Some(entry)) = entries.get_mut(&task.id) else {
-            return;
-        };
-        if entry.instruction != task.instruction || text.is_empty() || !current {
+        if text.is_empty() {
             return;
         }
-        entry.record.latest_report = Some(TaskReport { text, at: now_ms() });
+        let report = TaskReport { text, at: now_ms() };
+        self.change_last_send(task, move |stored| {
+            stored.map(|record| TaskLastSend {
+                latest_report: Some(report),
+                ..record
+            })
+        })
+        .await;
     }
 
-    /// Whether the task is still scheduled with the instruction this run had.
-    fn is_current(&self, task: &BackendCronTask) -> bool {
-        self.scheduled_jobs
-            .lock()
-            .get(&task.id)
-            .is_some_and(|scheduled| scheduled.task.instruction == task.instruction)
+    /// Change the task's send record in one transaction with the check that the task still has the
+    /// instruction and workflow the run started with, so a run an edit overtook records nothing.
+    /// `change` gets the stored record and answers the one to store; `None` leaves it as it is. A
+    /// failed write is logged.
+    async fn change_last_send(
+        &self,
+        task: &BackendCronTask,
+        change: impl FnOnce(Option<TaskLastSend>) -> Option<TaskLastSend> + Send + 'static,
+    ) {
+        let id = task.id.clone();
+        let instruction = task.instruction.clone();
+        let workflow = task.workflow.clone();
+        let written = crate::db::run(move |conn| {
+            conn.immediate_transaction(|conn| {
+                let row = ct::cron_tasks
+                    .filter(ct::id.eq(&id))
+                    .select((ct::instruction, ct::workflow, ct::last_send))
+                    .first::<(String, Option<String>, Option<String>)>(conn)
+                    .optional()?;
+                let Some((stored_instruction, stored_workflow, stored)) = row else {
+                    return Ok(());
+                };
+                if stored_instruction != instruction || stored_workflow != workflow {
+                    return Ok(());
+                }
+                let stored = stored.and_then(|json| serde_json::from_str(&json).ok());
+                let Some(record) = change(stored) else {
+                    return Ok(());
+                };
+                let changes = CronTaskChangeset {
+                    last_send: Some(Some(serde_json::to_string(&record)?)),
+                    ..CronTaskChangeset::default()
+                };
+                diesel::update(ct::cron_tasks.filter(ct::id.eq(&id)))
+                    .set(&changes)
+                    .execute(conn)?;
+                Ok(())
+            })
+        })
+        .await;
+        if let Err(err) = written {
+            log_warn!(
+                json!({ "err": err_json(&err) }),
+                "[CronScheduler] Could not store what \"{}\" sent",
+                task.name
+            );
+        }
     }
 
     /// A run ended: store when, and when the task next runs. Without a run, stores
@@ -2220,7 +2147,7 @@ impl CronSchedulerService {
             };
             let content = match bound_thread_id {
                 Some(_) => stopped_text,
-                None => format!("**Scheduled Task: {}**\n\n{}", task.name, stopped_text),
+                None => format!("**Task: {}**\n\n{}", task.name, stopped_text),
             };
             OUTBOUND_MESSAGE_SERVICE
                 .keep_withheld_run(withheld(bound_thread_id, content))
@@ -2257,7 +2184,7 @@ impl CronSchedulerService {
 
         // A run that ended in an error, the spending limit included, did not do its work.
         *failed = result.error.is_some();
-        let sent = bound_thread_id.is_none() && self.note_sends(task, &result.tool_calls);
+        let sent = bound_thread_id.is_none() && self.note_sends(task, &result.tool_calls).await;
         let tool_calls = (!result.tool_calls.is_empty()).then(|| result.tool_calls.clone());
 
         // Budget exceeded — notify user and record the attempt
@@ -2273,7 +2200,7 @@ impl CronSchedulerService {
                 .map(|detail| format!(": {detail}"))
                 .unwrap_or_default();
             let budget_message = format!(
-                "**Scheduled Task: {}**\n\nThis task could not run — your organization's AI spending limit has been reached{detail}. Please contact your administrator to increase the budget.",
+                "**Task: {}**\n\nThis task could not run — your organization's AI spending limit has been reached{detail}. Please contact your administrator to increase the budget.",
                 task.name
             );
             // The tool calls of the steps before the limit go with the notice, so a
@@ -2327,11 +2254,11 @@ impl CronSchedulerService {
         };
         // A failed run's text is the error, not a finding.
         if bound_thread_id.is_none() && !sent && result.error.is_none() {
-            self.note_report(task, &body);
+            self.note_report(task, &body).await;
         }
 
         if let Some(bound) = bound_thread_id {
-            // A continuation replies in its conversation, with no "Scheduled Task"
+            // A continuation replies in its conversation, with no "Task"
             // header. An empty reply is a wait with nothing to say yet.
             if !response_text.is_empty() {
                 // A continuation places images as a chat reply does (see share_file's
@@ -2381,7 +2308,7 @@ impl CronSchedulerService {
         // to the task's target, as does that of a run that posted nothing because
         // the risk gate refused a tool call or it ran out of steps. A run that did
         // post keeps its closing line, which says where it posted, to itself.
-        let content = format!("**Scheduled Task: {}**\n\n{}", task.name, body);
+        let content = format!("**Task: {}**\n\n{}", task.name, body);
         let failed = result.error.is_some()
             || (!sent && (has_risk_blocked_call(&result.tool_calls)? || result.step_limit_reached));
         let message = if failed {
@@ -2434,7 +2361,6 @@ impl CronSchedulerService {
         for scheduled in jobs {
             scheduled.job.stop();
         }
-        self.last_send.lock().clear();
         log_info!("[CronScheduler] All cron tasks stopped");
     }
 }
@@ -2638,6 +2564,84 @@ mod tests {
         assert_eq!(read_task(&task.id).await.workflow, None);
 
         CRON_SCHEDULER_SERVICE.unschedule_task(&task.id, None, None);
+    }
+
+    /// A run's call that posted `text` into web chat.
+    fn chat_send(text: &str) -> ToolCallRecord {
+        ToolCallRecord {
+            tool: crate::services::outbound_message_service::SEND_MESSAGE_TOOL_NAME.to_string(),
+            input: json!({ "target": "chat", "text": text }).to_string(),
+            output: String::new(),
+            success: true,
+            timestamp: crate::support::now_iso(),
+            rendered: true,
+            truncated: None,
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn the_send_record_outlives_a_rename_and_a_new_process() {
+        let _db = crate::db::testing::test_db();
+        let task = to_backend_cron_task(&insert_event_task("true").await);
+        let service = &*CRON_SCHEDULER_SERVICE;
+        assert!(
+            service
+                .note_sends(&task, &[chat_send("The backup failed")])
+                .await
+        );
+        service.note_report(&task, "The backup still fails").await;
+        let edit = service
+            .update_task(
+                &task.id,
+                CronTaskChanges {
+                    name: Some("backup watch".to_string()),
+                    ..CronTaskChanges::default()
+                },
+                UpdateTaskOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(edit, CronTaskEdit::Updated { .. }));
+        service.stop_job(&task.id);
+
+        let renamed = to_backend_cron_task(&read_task(&task.id).await);
+        let record = CronSchedulerService::new()
+            .last_send_of(&renamed)
+            .await
+            .expect("the task's row holds its send record");
+        assert_eq!(record.messages, "- To chat: The backup failed");
+        assert_eq!(
+            record.latest_report.map(|report| report.text),
+            Some("The backup still fails".to_string())
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_new_instruction_clears_the_send_record_and_an_overtaken_run_records_nothing() {
+        let _db = crate::db::testing::test_db();
+        let task = to_backend_cron_task(&insert_event_task("true").await);
+        let service = &*CRON_SCHEDULER_SERVICE;
+        service.note_sends(&task, &[chat_send("Q-7 is new")]).await;
+        service
+            .update_task(
+                &task.id,
+                CronTaskChanges {
+                    instruction: Some("Report each item".to_string()),
+                    ..CronTaskChanges::default()
+                },
+                UpdateTaskOptions::default(),
+            )
+            .await
+            .unwrap();
+        service.stop_job(&task.id);
+        let edited = to_backend_cron_task(&read_task(&task.id).await);
+        assert_eq!(service.last_send_of(&edited).await, None);
+
+        // A run that started on the old instruction ends after the edit.
+        assert!(service.note_sends(&task, &[chat_send("Q-8 is new")]).await);
+        assert_eq!(service.last_send_of(&edited).await, None);
     }
 
     #[tokio::test]

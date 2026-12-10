@@ -458,6 +458,10 @@ model CronTask {
   // The steps a run goes through (`Workflow`), as JSON. Null runs one agent
   // step on `instruction`.
   workflow             String?
+  // What the task's last sending run sent and what the newest run after it
+  // reported (`TaskLastSend`), as JSON. A change of instruction or workflow
+  // clears it.
+  lastSend             String?
 
   agentWorkspace AgentWorkspace      @relation(fields: [agentId], references: [id], onDelete: Cascade)
   thread         ConversationThread? @relation(fields: [threadId], references: [id], onDelete: Cascade)

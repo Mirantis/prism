@@ -28,3 +28,11 @@ Feature: Scheduled tasks stay silent when there is nothing to report
     Given a recurring scheduled task "repeat-check" every 30 seconds with the instruction "Check whether 7 is a prime number. Only send me a message if it is, and start it with REPEAT_CHECK_FOUND."
     When the recurring task has run 3 times
     Then exactly 1 scheduled-task message is delivered after the recurring task was created
+
+  Scenario: A renamed task does not report its finding again after a restart
+    Given a recurring scheduled task "prime-watch" every 30 seconds with the instruction "Check whether 7 is a prime number. Only send me a message if it is, and start it with REPEAT_CHECK_FOUND."
+    When the recurring task has sent 1 message
+    And the recurring task is renamed to "prime check"
+    And the runtime is killed and starts again
+    And the recurring task has run 3 times
+    Then exactly 1 scheduled-task message is delivered after the recurring task was created
