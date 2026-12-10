@@ -240,8 +240,8 @@ impl SessionManagerService {
     }
 
     /// Reset session (manual or automatic).
-    /// Starts a fresh conversation thread (which becomes the latest), carrying the
-    /// current thread's workspace root forward.
+    /// Starts a fresh conversation thread, which becomes the latest. The thread has
+    /// no workspace root: a terminal session keeps the thread it started in.
     pub async fn reset_session(
         &self,
         user_id: &str,
@@ -256,26 +256,16 @@ impl SessionManagerService {
         let agent = self.get_agent_by_user_id(user_id).await?;
 
         // Start a fresh thread so the next message opens a clean conversation.
-        // Carry the current thread's workspaceRoot forward — daily/idle resets can
-        // fire while a CLI session is connected, and the CLI only sends its cwd
-        // once per launch; without this the agent would silently fall back to the
-        // global SHELL_WORKSPACE_ROOT after a reset.
-        let started: anyhow::Result<()> = async {
-            let latest = CONVERSATION_SERVICE
-                .find_latest_web_thread(&agent.id, user_id)
-                .await?;
-            CONVERSATION_SERVICE
-                .start_new_thread(
-                    &agent.id,
-                    user_id,
-                    Some(StartThreadOptions {
-                        workspace_root: latest.and_then(|thread| thread.workspace_root),
-                    }),
-                )
-                .await?;
-            Ok(())
-        }
-        .await;
+        let started = CONVERSATION_SERVICE
+            .start_new_thread(
+                &agent.id,
+                user_id,
+                Some(StartThreadOptions {
+                    daily: reason == ResetReason::Daily,
+                    ..StartThreadOptions::default()
+                }),
+            )
+            .await;
         if started.is_err() {
             log_warn!(
                 "Failed to start a new thread on session reset for user {}",
@@ -627,6 +617,49 @@ mod tests {
         assert!(state.idle_timeout.is_some());
         assert!(state.daily_reset_timeout.is_some());
         drop(sessions);
+        service.stop_all();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn the_daily_reset_starts_a_daily_thread_with_no_workspace_root() {
+        let _db = crate::db::testing::test_db();
+        let agent_id = insert_agent("user-123", None, None).await;
+        let service = service();
+        let rooted = CONVERSATION_SERVICE
+            .start_new_thread(
+                &agent_id,
+                "user-123",
+                Some(StartThreadOptions {
+                    workspace_root: Some("/app".into()),
+                    ..StartThreadOptions::default()
+                }),
+            )
+            .await
+            .unwrap();
+
+        service
+            .reset_session("user-123", ResetReason::Daily)
+            .await
+            .unwrap();
+
+        // Both threads can be created in the same millisecond, so the reset's thread
+        // is the one that is not the rooted thread, not the newest.
+        let threads = CONVERSATION_SERVICE
+            .list_threads("user-123", &agent_id, None)
+            .await
+            .unwrap();
+        assert_eq!(threads.len(), 2);
+        let daily = threads
+            .into_iter()
+            .find(|thread| thread.id != rooted.id)
+            .unwrap();
+        assert_eq!(daily.workspace_root, None);
+        assert_eq!(
+            daily.title.as_deref(),
+            Some(crate::services::conversation_service::DAILY_THREAD_TITLE)
+        );
+        assert!(daily.title_is_placeholder);
         service.stop_all();
     }
 

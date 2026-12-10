@@ -129,6 +129,9 @@ The main conversation surface.
   piling up empty ones. The thread ID is in the URL (`/chat/<threadId>`), so
   conversations are deep-linkable. A new thread is also created automatically
   on your first message, and gets an auto-generated title once it has content.
+  The agent starts a **Daily thread** each day at its daily reset hour. Your
+  first message there, or the first message the agent posts there on its own,
+  replaces that name with a generated title.
 - **Connection status.** A small indicator shows the live WebSocket connection
   state (connected / connecting / disconnected / error); it reconnects
   automatically. Send and stop are both disabled while the connection is down —

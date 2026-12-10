@@ -5,11 +5,11 @@
 //! short title via the classification model — a direct LLM inference call, no
 //! tools and no `invoke`, mirroring the heartbeat classification gate.
 //!
-//! `on_first_user_message` owns the placeholder → upgrade lifecycle and announces
-//! each title on `events`. It is triggered from the conversation engine (the one
-//! path every channel goes through), so nothing here knows about a transport;
-//! transports subscribe to `events` to push updates. Fail-open: a generation
-//! failure just leaves the placeholder in place.
+//! `on_first_message` owns the placeholder → upgrade lifecycle and announces
+//! each title on `events`. The conversation engine triggers it for a person's
+//! message and the delivery service for an autonomous run's, so nothing here
+//! knows about a transport; transports subscribe to `events` to push updates.
+//! Fail-open: a generation failure just leaves the placeholder in place.
 
 use std::sync::{Arc, LazyLock};
 
@@ -171,14 +171,13 @@ impl ThreadTitleService {
         }
     }
 
-    /// React to the first user message that named a thread: announce the
-    /// placeholder title immediately, then asynchronously upgrade it to a proper
-    /// short title and announce that too. Fire-and-forget — never blocks the
-    /// turn; a generation failure just keeps the placeholder. The model call is
-    /// spent on `request_id`, the request of the turn that answers the message.
-    pub fn on_first_user_message(
+    /// React to the message that named a thread: announce the placeholder title
+    /// immediately, then asynchronously upgrade it to a proper short title and
+    /// announce that too. Fire-and-forget — never blocks the turn; a generation
+    /// failure just keeps the placeholder. The model call is spent on
+    /// `request_id`, the request that answers or posted the message.
+    pub fn on_first_message(
         &'static self,
-        agent_id: &str,
         user_id: &str,
         thread_id: &str,
         request_id: &str,
@@ -190,8 +189,7 @@ impl ThreadTitleService {
             thread_id: thread_id.to_string(),
             title: placeholder_title.to_string(),
         });
-        let (agent_id, user_id, thread_id, request_id, message) = (
-            agent_id.to_string(),
+        let (user_id, thread_id, request_id, message) = (
             user_id.to_string(),
             thread_id.to_string(),
             request_id.to_string(),
@@ -199,7 +197,7 @@ impl ThreadTitleService {
         );
         spawn_after_accept(async move {
             match self
-                .generate_and_save(&agent_id, &user_id, &thread_id, &request_id, &message)
+                .generate_and_save(&user_id, &thread_id, &request_id, &message)
                 .await
             {
                 Ok(Some(title)) => self.events.emit_change(&ThreadTitleChange {
@@ -221,7 +219,6 @@ impl ThreadTitleService {
     /// was generated. Fails only when the title cannot be saved.
     pub async fn generate_and_save(
         &self,
-        agent_id: &str,
         user_id: &str,
         thread_id: &str,
         request_id: &str,
@@ -231,7 +228,7 @@ impl ThreadTitleService {
             return Ok(None);
         };
         CONVERSATION_SERVICE
-            .update_thread_title(agent_id, user_id, thread_id, &title)
+            .update_thread_title(user_id, thread_id, &title)
             .await?;
         log_info!(
             "[ThreadTitle] Set thread {} title to \"{}\"",
@@ -313,7 +310,7 @@ mod tests {
             panic!("no call for an empty message")
         }));
         let title = THREAD_TITLE_SERVICE
-            .generate_and_save("a1", "u1", "t1", "m1", "   ")
+            .generate_and_save("u1", "t1", "m1", "   ")
             .await
             .unwrap();
         *testing::GENERATE.write() = None;
@@ -331,14 +328,7 @@ mod tests {
             .events
             .on_change(move |change| sink.lock().push(change.clone()));
 
-        THREAD_TITLE_SERVICE.on_first_user_message(
-            "a1",
-            "u1",
-            "t1",
-            "m1",
-            "hello there",
-            "hello there",
-        );
+        THREAD_TITLE_SERVICE.on_first_message("u1", "t1", "m1", "hello there", "hello there");
         // The placeholder is announced before the call returns.
         assert_eq!(
             *changes.lock(),

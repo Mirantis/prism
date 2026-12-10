@@ -27,6 +27,7 @@ use crate::db::sql_types::DbDateTime;
 use crate::lib::agent_message_kind::agent_message_kind;
 use crate::lib::context_window::{ContextUsageSnapshot, build_context_snapshot};
 use crate::lib::log_redaction::err_json;
+use crate::lib::spend_context::current_spend_context;
 use crate::lib::telemetry::{agent_props, track_event};
 use crate::protocol::chat_protocol::AgentMessageKind;
 use crate::services::attachment_service::{ATTACHMENT_SERVICE, HasMessageId, WithAttachments};
@@ -36,6 +37,7 @@ use crate::services::runtime_state_service::{RUNTIME_STATE_SERVICE, SINGLE_THREA
 use crate::services::thread_provider_interface::{
     MessageReadOptions, MessageView, ThreadMessageProvider,
 };
+use crate::services::thread_title_service::THREAD_TITLE_SERVICE;
 use crate::services::web_thread::web_thread;
 use crate::support::js;
 use crate::utils::thread_title::derive_thread_title;
@@ -112,9 +114,8 @@ impl MessageInput {
 #[derive(Debug, Clone)]
 pub struct AddedMessage {
     pub message: ConversationMessage,
-    /// The title just assigned to the thread from this (first user) message, or
-    /// `None` when no title was set (non-USER, empty content, or the thread is
-    /// already titled). Callers use it to push a live title update to clients.
+    /// The title this message just gave the thread (see `names_thread`), or `None`
+    /// when it set none. Callers use it to push a live title update to clients.
     pub title_set: Option<String>,
 }
 
@@ -231,12 +232,18 @@ impl ClientThreadFilter {
     }
 }
 
+/// The placeholder title of a thread the daily session reset starts.
+pub const DAILY_THREAD_TITLE: &str = "Daily thread";
+
 /// Options of `start_new_thread`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartThreadOptions {
     /// The working directory this conversation is rooted in (e.g. the CLI's launch
     /// cwd). Empty / whitespace-only values are ignored.
     pub workspace_root: Option<String>,
+    /// The daily session reset starts the thread, which then has the title
+    /// `DAILY_THREAD_TITLE`.
+    pub daily: bool,
 }
 
 /// A thread whose history the channel keeps, read through the provider
@@ -376,6 +383,26 @@ fn message_row(thread_id: &str, input: &MessageInput) -> NewConversationMessage 
     row.internal_step = input.internal_step.unwrap_or(false);
     row.step = input.step.unwrap_or(false);
     row
+}
+
+/// Whether `input` may name a thread that has no title: a USER row, or a message
+/// that an autonomous run posts. A reply in a chat turn answers a message that
+/// already had the chance. An internal row is written for model context alone.
+fn names_thread(input: &MessageInput) -> bool {
+    if input.internal_step.unwrap_or(false) {
+        return false;
+    }
+    match input.role {
+        MessageRole::User => true,
+        MessageRole::Agent => matches!(
+            input.triggered_by,
+            MessageTrigger::Heartbeat
+                | MessageTrigger::CronTask
+                | MessageTrigger::Goal
+                | MessageTrigger::Webhook
+        ),
+        MessageRole::System => false,
+    }
 }
 
 /// `message added` telemetry for a stored message.
@@ -648,12 +675,17 @@ impl ConversationService {
         if thread_mode() == ThreadMode::Single {
             return self.get_or_create_latest_thread(agent_id, user_id).await;
         }
+        let options = options.unwrap_or_default();
         let workspace_root = options
-            .and_then(|options| options.workspace_root)
+            .workspace_root
             .map(|root| js::trim(&root).to_string())
             .filter(|root| !root.is_empty());
         let mut row = NewConversationThread::new(agent_id, user_id);
         row.workspace_root = workspace_root;
+        if options.daily {
+            row.title = Some(DAILY_THREAD_TITLE.to_string());
+            row.title_is_placeholder = true;
+        }
         let thread = insert_thread(row).await?;
         log_info!(
             "Started new conversation thread for user {} (threadId: {})",
@@ -1022,11 +1054,11 @@ impl ConversationService {
 
         // Update the thread's updatedAt.
         let id = thread_id.to_string();
-        let (agent_id, user_id) = crate::db::run(move |conn| {
+        let (agent_id, user_id, external_thread_id) = crate::db::run(move |conn| {
             let owner = diesel::update(t::conversation_threads.filter(t::id.eq(id)))
                 .set(t::updated_at.eq(DbDateTime::now()))
-                .returning((t::agent_id, t::user_id))
-                .get_result::<(String, String)>(conn)
+                .returning((t::agent_id, t::user_id, t::external_thread_id))
+                .get_result::<(String, String, Option<String>)>(conn)
                 .optional()?;
             owner.ok_or_else(record_not_found)
         })
@@ -1034,12 +1066,29 @@ impl ConversationService {
 
         track_message_added(&agent_id, thread_id, &input);
         self.events.emit_message(&MessageStored {
-            user_id,
+            user_id: user_id.clone(),
             agent_id,
             thread_id: thread_id.to_string(),
             triggered_by: input.triggered_by,
         });
-        let title_set = self.title_from_first_message(thread_id, &input).await?;
+        let title_set = self.title_from_message(thread_id, &input).await?;
+        // The conversation engine asks for the generated title of a person's message,
+        // since it knows the turn that answers it. An autonomous run's post asks here.
+        // A thread keyed by a channel's id is listed by no client, so it gets none.
+        if let Some(title) = &title_set
+            && input.role == MessageRole::Agent
+            && external_thread_id.is_none()
+        {
+            let request_id = current_spend_context()
+                .map_or_else(|| message.id.clone(), |context| context.request_id);
+            THREAD_TITLE_SERVICE.on_first_message(
+                &user_id,
+                thread_id,
+                &request_id,
+                &input.content,
+                title,
+            );
+        }
         Ok((AddedMessage { message, title_set }, written))
     }
 
@@ -1105,55 +1154,50 @@ impl ConversationService {
             thread_id: thread_id.to_string(),
             triggered_by: last.triggered_by,
         });
-        let titled = inputs.iter().find(|input| {
-            input.role == MessageRole::User
-                && !input.internal_step.unwrap_or(false)
-                && !derive_thread_title(&input.content).is_empty()
-        });
+        let titled = inputs
+            .iter()
+            .find(|input| names_thread(input) && !derive_thread_title(&input.content).is_empty());
         if let Some(titled) = titled {
-            self.title_from_first_message(thread_id, titled).await?;
+            self.title_from_message(thread_id, titled).await?;
         }
         Ok(())
     }
 
-    /// Name the thread after the user's first message (first 3 words, capped).
-    /// Returns the title when this message set it.
-    async fn title_from_first_message(
+    /// Name a thread that has no title yet after `input` (first 3 words, capped),
+    /// when `input` is a message that names a thread (`names_thread`). Returns the
+    /// title when this message set it.
+    async fn title_from_message(
         &self,
         thread_id: &str,
         input: &MessageInput,
     ) -> anyhow::Result<Option<String>> {
-        // `title IS NULL` makes this atomic and one-shot — it fires only for the very
-        // first user message with text and is a no-op for every later message.
-        // A changed row means this call actually set it, so callers can broadcast it.
-        // Never from an internal row: those are written for model context and are not
-        // the user's words. A first message carrying only a file leaves the title unset
-        // (its text is empty), and the turn's recalled memories would otherwise be the
-        // next USER row with text and name the thread after themselves.
-        let mut title_set = None;
-        if input.role == MessageRole::User && !input.internal_step.unwrap_or(false) {
-            let title = derive_thread_title(&input.content);
-            if !title.is_empty() {
-                let (id, new_title) = (thread_id.to_string(), title.clone());
-                let count = crate::db::run(move |conn| {
-                    Ok(diesel::update(
-                        t::conversation_threads
-                            .filter(t::id.eq(id))
-                            .filter(t::title.is_null()),
-                    )
-                    .set((
-                        t::title.eq(Some(new_title)),
-                        t::updated_at.eq(DbDateTime::now()),
-                    ))
-                    .execute(conn)?)
-                })
-                .await?;
-                if count > 0 {
-                    title_set = Some(title);
-                }
-            }
+        // The title condition in the update makes this atomic and one-shot: only the
+        // first message with text names the thread, and a changed row means this call
+        // set the title, so callers can broadcast it. A first message carrying only a
+        // file leaves the title unset (its text is empty).
+        if !names_thread(input) {
+            return Ok(None);
         }
-        Ok(title_set)
+        let title = derive_thread_title(&input.content);
+        if title.is_empty() {
+            return Ok(None);
+        }
+        let (id, new_title) = (thread_id.to_string(), title.clone());
+        let count = crate::db::run(move |conn| {
+            Ok(diesel::update(
+                t::conversation_threads
+                    .filter(t::id.eq(id))
+                    .filter(t::title.is_null().or(t::title_is_placeholder)),
+            )
+            .set((
+                t::title.eq(Some(new_title)),
+                t::title_is_placeholder.eq(false),
+                t::updated_at.eq(DbDateTime::now()),
+            ))
+            .execute(conn)?)
+        })
+        .await?;
+        Ok((count > 0).then_some(title))
     }
 
     /// Store the external message ID on a persisted message: the id the channel
@@ -1402,16 +1446,11 @@ impl ConversationService {
     /// Update thread title.
     pub async fn update_thread_title(
         &self,
-        agent_id: &str,
         user_id: &str,
         thread_id: &str,
         title: &str,
     ) -> anyhow::Result<()> {
-        let (id, agent, user) = (
-            thread_id.to_string(),
-            agent_id.to_string(),
-            user_id.to_string(),
-        );
+        let (id, user) = (thread_id.to_string(), user_id.to_string());
         let changes = ConversationThreadChangeset {
             title: Some(Some(title.to_string())),
             ..ConversationThreadChangeset::default()
@@ -1420,7 +1459,6 @@ impl ConversationService {
             diesel::update(
                 t::conversation_threads
                     .filter(t::id.eq(id))
-                    .filter(t::agent_id.eq(agent))
                     .filter(t::user_id.eq(user)),
             )
             .set(&changes)

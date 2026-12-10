@@ -130,9 +130,15 @@ mod tests {
             let Some(live) = Live::start().await else {
                 return;
             };
+            live.page
+                .set_content(r#"<input type="password" value="a-password">"#, 10_000)
+                .await
+                .unwrap();
             let context = live.browser.contexts()[0].clone();
             let mut tabs = Vec::new();
-            for _ in 0..3 {
+            // Two wedged tabs keep a core free on a three-core runner. A clear that took one
+            // frame after another would still take two timeouts.
+            for _ in 0..2 {
                 let page = context.new_page().await.unwrap();
                 // The evaluation never returns: the timeout drops it and the renderer stays in
                 // the loop.
@@ -143,10 +149,6 @@ mod tests {
                 .await;
                 tabs.push(page);
             }
-            live.page
-                .set_content(r#"<input type="password" value="a-password">"#, 10_000)
-                .await
-                .unwrap();
             tabs.push(live.page.clone());
 
             let started = Instant::now();

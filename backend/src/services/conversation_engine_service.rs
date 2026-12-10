@@ -1466,7 +1466,7 @@ impl ConversationEngineService {
             .show_closed_in_chat(&input.agent_id, &input.user_id, closed_cards)
             .await;
 
-        // First user message named the thread: announce the placeholder title and
+        // The message named the thread: announce the placeholder title and
         // kick off the cheap-model upgrade (fire-and-forget, never blocks the
         // turn). Channel-agnostic — transports subscribe to the title service.
         //
@@ -1491,8 +1491,7 @@ impl ConversationEngineService {
             let request_id = THREAD_TURN_SERVICE
                 .request_of(thread_id)
                 .unwrap_or_else(|| added.message.id.clone());
-            THREAD_TITLE_SERVICE.on_first_user_message(
-                &input.agent_id,
+            THREAD_TITLE_SERVICE.on_first_message(
                 &input.user_id,
                 thread_id,
                 &request_id,
