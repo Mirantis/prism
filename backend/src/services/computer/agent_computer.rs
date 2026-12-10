@@ -384,22 +384,25 @@ impl AgentComputer {
         self.state.lock().desktop_env.clone()
     }
 
-    /// Make the tab in front the browser's active one, with the focused window's title
-    /// where this runtime owns the display, and return it. `None` when no tab is visible.
+    /// The focused window's title, where this runtime owns the display.
+    async fn focused_window(&self) -> Option<String> {
+        self.control()?;
+        match focused_window_title(&self.desktop_env()).await {
+            Ok(title) => Some(title),
+            Err(err) => {
+                log_debug!(
+                    json!({ "err": err_json(&err) }),
+                    "[VoiceChat:Desktop] focused window unknown"
+                );
+                None
+            }
+        }
+    }
+
+    /// Make the tab in front the browser's active one and return it. `None` when no tab
+    /// is visible.
     async fn observe_front(&self, browser: &BrowserStack) -> Option<PageHandle> {
-        let window = match self.control() {
-            Some(_) => match focused_window_title(&self.desktop_env()).await {
-                Ok(title) => Some(title),
-                Err(err) => {
-                    log_debug!(
-                        json!({ "err": err_json(&err) }),
-                        "[VoiceChat:Desktop] focused window unknown"
-                    );
-                    None
-                }
-            },
-            None => None,
-        };
+        let window = self.focused_window().await;
         browser.observe_front(window.as_deref()).await
     }
 
@@ -911,7 +914,11 @@ impl ComputerBrowser for AgentComputer {
                     return BrowserResult::message(false, "There is no browser on this computer.");
                 };
                 self.observe_front(&browser).await;
-                match self.run_browse_command(&browser, command).await {
+                let result = self.run_browse_command(&browser, command).await;
+                // The command chose the tab, so a later read follows only a focus change
+                // that comes after it.
+                browser.note_focus(self.focused_window().await.as_deref());
+                match result {
                     Ok(mut result) => {
                         let tabs = browser.list_tabs();
                         let front = browser.front();
@@ -1513,7 +1520,11 @@ impl Computer for AgentComputer {
     }
 
     async fn tab_target(&self, tab: Option<i64>) -> anyhow::Result<Option<String>> {
-        match self.tab_page(tab) {
+        let front = match (tab.filter(|tab| *tab != 0), self.browser()) {
+            (None, Some(browser)) => self.observe_front(&browser).await,
+            _ => None,
+        };
+        match front.or_else(|| self.tab_page(tab)) {
             Some(page) => self.target_of(&page).await,
             None => Ok(None),
         }
