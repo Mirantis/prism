@@ -167,8 +167,13 @@ export interface ConversationThread {
   id: string;
   agentId: string;
   userId: string;
-  /** Auto-generated from the first user message; null until then. */
+  /** Generated from the first message that names the thread; null or a placeholder until then. */
   title?: string | null;
+  /**
+   * The title is a placeholder, such as the daily thread's, that the first message naming the
+   * thread replaces.
+   */
+  titleIsPlaceholder?: boolean;
   externalThreadId: string | null;
   threadSource?: ThreadSource;
   /** The directory this conversation is rooted in (the CLI's launch cwd); null for web threads. */

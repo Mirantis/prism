@@ -1093,6 +1093,10 @@ pub struct ThreadEventPayload {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    /// A created thread's title is a placeholder, such as the daily thread's, that the
+    /// first message naming the thread replaces. Sent only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_is_placeholder: bool,
 }
 
 /// Everything the stream carries. Each has a `seq`, so a client that misses some

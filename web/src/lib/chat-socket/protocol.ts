@@ -47,6 +47,8 @@ export interface ThreadEvent {
   title: string | null;
   /** Present when the thread was just created, absent on a new title. */
   createdAt?: string;
+  /** A created thread's title is a placeholder, such as the daily thread's. Sent only when true. */
+  titleIsPlaceholder?: boolean;
 }
 
 /** `single`: the agent has one conversation, and no client starts or switches one. */

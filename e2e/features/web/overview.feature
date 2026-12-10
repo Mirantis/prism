@@ -17,6 +17,11 @@ Feature: Overview setup checklist
     When I navigate to the overview page
     Then the "conversation" setup step is not done
 
+  Scenario: A daily thread does not count as the first conversation
+    Given a daily thread that no message has named
+    When I navigate to the overview page
+    Then the "conversation" setup step is not done
+
   Scenario: A step ticks off once it is done, and the next one is marked
     Given a conversation thread titled "Database Schema Migration" rooted at "/work/project-one"
     When I navigate to the overview page

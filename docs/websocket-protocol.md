@@ -132,9 +132,13 @@ see a gap, reconnect and resume from the last `seq` you applied.
     the error.
   - A conversation's work ends only at `turn` `idle`. A `message` event does not
     end it: the agent can post several messages in one turn.
-- **`thread`** `{ threadId, title, createdAt? }`: a conversation was created, or
-  it got a new title. Add it to your list. `GET /threads` gives the list, newest
-  first. Add `workspaceRoot=<folder>` for the conversations rooted in that folder.
+- **`thread`** `{ threadId, title, createdAt?, titleIsPlaceholder? }`: a
+  conversation was created, or it got a new title. Add it to your list.
+  `GET /threads` gives the list, newest first. Add `workspaceRoot=<folder>` for
+  the conversations rooted in that folder.
+  - `titleIsPlaceholder: true` marks a created conversation whose title, such as
+    the daily thread's, the first message that names it replaces. `GET /threads`
+    has the same field on each conversation. A new title is never a placeholder.
 - **`context`**, **`compaction`**, **`computer`**, **`update`**: how full a
   conversation's context is, compaction progress, the agent's computer, and
   runtime updates.

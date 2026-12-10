@@ -12,7 +12,11 @@ use crate::db::models::NewAgentWorkspace;
 use crate::db::schema::agent_workspaces;
 use crate::lib::model_call::ModelCallMeta;
 use crate::lib::spend_context::{SpendContext, with_spend_context};
+use crate::services::outbound_message_service::{
+    OUTBOUND_MESSAGE_SERVICE, SEND_MESSAGE_TOOL_NAME, WithheldRun,
+};
 use crate::services::thread_title_service::testing as title_testing;
+use crate::types::ToolCallRecord;
 
 const AGENT: &str = "agent-123";
 const USER: &str = "user-123";
@@ -515,6 +519,11 @@ async fn names_the_thread_after_the_first_user_message_once() {
 async fn the_first_message_replaces_the_daily_thread_title() {
     let _db = crate::db::testing::test_db();
     seed_agent().await;
+    let created = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&created);
+    CONVERSATION_SERVICE
+        .events
+        .on_thread(move |event| sink.lock().push(event.clone()));
     let daily = CONVERSATION_SERVICE
         .start_new_thread(
             AGENT,
@@ -528,6 +537,14 @@ async fn the_first_message_replaces_the_daily_thread_title() {
         .unwrap();
     assert_eq!(daily.title.as_deref(), Some(DAILY_THREAD_TITLE));
     assert!(daily.title_is_placeholder);
+    // Clients learn the title is a placeholder from the announcement too.
+    let announced = created
+        .lock()
+        .iter()
+        .find(|event| event.thread_id == daily.id)
+        .cloned()
+        .unwrap();
+    assert!(announced.title_is_placeholder);
 
     let first = MessageInput::new(
         "plan the release",
@@ -585,6 +602,57 @@ async fn a_title_that_reads_like_the_placeholder_is_kept() {
         .await
         .unwrap();
     assert_eq!(added.title_set, None);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_withheld_runs_record_names_no_thread() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    let daily = CONVERSATION_SERVICE
+        .start_new_thread(
+            AGENT,
+            USER,
+            Some(StartThreadOptions {
+                daily: true,
+                ..StartThreadOptions::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let sent = ToolCallRecord {
+        tool: SEND_MESSAGE_TOOL_NAME.into(),
+        input: json!({ "target": "slack:C1", "text": "The backup failed." }).to_string(),
+        output: String::new(),
+        success: true,
+        timestamp: String::new(),
+        rendered: false,
+        truncated: None,
+    };
+
+    let stored = OUTBOUND_MESSAGE_SERVICE
+        .keep_withheld_run(WithheldRun {
+            agent_id: AGENT.into(),
+            user_id: USER.into(),
+            thread_id: None,
+            content: String::new(),
+            triggered_by: MessageTrigger::Heartbeat,
+            trigger_name: None,
+            tool_calls: vec![sent],
+        })
+        .await
+        .unwrap();
+
+    assert!(stored.is_some());
+    let thread = CONVERSATION_SERVICE
+        .list_threads(USER, AGENT, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|thread| thread.id == daily.id)
+        .unwrap();
+    assert_eq!(thread.title.as_deref(), Some(DAILY_THREAD_TITLE));
+    assert!(thread.title_is_placeholder);
 }
 
 #[tokio::test]

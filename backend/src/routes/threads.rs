@@ -49,6 +49,9 @@ pub struct ThreadIdResponse {
 pub struct ThreadSummary {
     pub id: String,
     pub title: Option<String>,
+    /// The title is a placeholder, such as the daily thread's, that the first message
+    /// naming the thread replaces.
+    pub title_is_placeholder: bool,
     #[serde(with = "crate::support::serde_iso")]
     pub updated_at: DateTime<Utc>,
     pub workspace_root: Option<String>,
@@ -171,6 +174,7 @@ async fn list_threads(query: QueryParams) -> Response {
                 ),
                 id: t.id,
                 title: t.title,
+                title_is_placeholder: t.title_is_placeholder,
                 updated_at: t.updated_at,
                 workspace_root: t.workspace_root,
             })

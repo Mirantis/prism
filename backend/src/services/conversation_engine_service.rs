@@ -1492,6 +1492,7 @@ impl ConversationEngineService {
                 .request_of(thread_id)
                 .unwrap_or_else(|| added.message.id.clone());
             THREAD_TITLE_SERVICE.on_first_message(
+                &input.agent_id,
                 &input.user_id,
                 thread_id,
                 &request_id,

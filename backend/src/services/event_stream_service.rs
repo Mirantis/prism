@@ -261,6 +261,7 @@ mod tests {
             thread_id: "t".into(),
             title: None,
             created_at: None,
+            title_is_placeholder: false,
         }));
         assert_eq!((first.seq, second.seq, stream.seq()), (1, 2, 2));
         assert_eq!(

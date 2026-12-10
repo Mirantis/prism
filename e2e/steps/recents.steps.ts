@@ -37,6 +37,14 @@ Given(
   },
 );
 
+Given('a daily thread that no message has named', async () => {
+  // As the daily reset starts it: the placeholder title, which the first message replaces.
+  await dbHelper.createThread(getCurrentAgentId(), {
+    title: 'Daily thread',
+    titleIsPlaceholder: true,
+  });
+});
+
 Given('a conversation thread with no workspace root', async () => {
   await dbHelper.createThread(getCurrentAgentId());
 });
