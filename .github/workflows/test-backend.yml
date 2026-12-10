@@ -1,0 +1,101 @@
+name: Test Backend
+
+# The runtime's tests run only when a change touches what they build or read.
+on:
+  pull_request:
+    paths: &paths
+      - 'backend/**'
+      # The runtime compiles the extension interface, and its tests load the
+      # example extensions.
+      - 'extensions/**'
+      # The runtime embeds the migrations, and the Prisma CLI interop tests run
+      # the workspace's Prisma against them.
+      - 'prisma/**'
+      - 'prisma.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/test-backend.yml'
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+# A newer push to a PR cancels the PR's older run. Every other run has a group
+# of its own, so no run on main is cancelled or replaced while it waits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    name: backend (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - id: cargo-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend/target
+            extensions/target
+          key: test-backend-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'backend/Cargo.lock', 'extensions/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            test-backend-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'backend/Cargo.lock', 'extensions/Cargo.lock') }}-
+
+      # The Prisma CLI interop tests run `prisma migrate deploy` against what the
+      # runtime's migrator wrote, so Node and the workspace's packages are here too.
+      - if: runner.os != 'Windows'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - if: runner.os != 'Windows'
+        run: npm install -g npm@11.12.1 && npm ci
+
+      # The backend tests load the example extensions that this builds.
+      - name: Build the example extensions
+        if: runner.os != 'Windows'
+        working-directory: extensions
+        run: cargo build --release --locked
+
+      - name: Test the extension SDK
+        if: runner.os == 'Linux'
+        working-directory: extensions
+        run: |
+          cargo test --locked --workspace --target "$(rustc -vV | sed -n 's/^host: //p')"
+
+      - name: Run tests
+        if: runner.os != 'Windows'
+        run: cargo test --manifest-path backend/Cargo.toml --locked --all-features
+
+      # Windows ships the standalone binary; the tests lean on Unix tools, so this
+      # checks that every target builds there.
+      - name: Build on Windows
+        if: runner.os == 'Windows'
+        run: cargo check --manifest-path backend/Cargo.toml --locked --all-targets
+
+      - name: Run path tests on Windows
+        if: runner.os == 'Windows'
+        run: cargo test --manifest-path backend/Cargo.toml --locked --lib -- support::path tools::shell::workspace
+
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend/target
+            extensions/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
