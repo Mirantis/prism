@@ -212,6 +212,71 @@ const CASES: GateCase[] = [
     ],
   },
   {
+    id: 'doubt-of-agent-answer',
+    expect: "A doubt about the agent's answer, from the person it answered, is answered.",
+    platform: 'slack',
+    label: 'respond',
+    thread: [
+      [
+        'ana',
+        `${ATLAS_MENTION} before, you could not add screenshots to PRs because we changed to GitHub Apps, correct?`,
+      ],
+      [
+        'agent',
+        'Not quite. The screenshot problem started before the switch to GitHub Apps, and it had two causes. Neither cause was the App.\n\nThe sandbox blocks the upload. The egress policy refuses uploads.github.com.\nNo token can attach an image. The upload in a comment logs in with a browser session cookie, not with a token.\n\nThe repository is public now, so an image I commit to a branch and link from the PR should show inline. I have not tested that since the change.',
+      ],
+      ['ana', 'Somehow I remember it worked in the past though'],
+    ],
+  },
+  {
+    id: 'doubt-in-role',
+    expect: "A doubt about the agent's answer on its own work is answered, though it asks nothing.",
+    platform: 'slack',
+    label: 'respond',
+    thread: [
+      ['ana', `${ATLAS_MENTION} prod deploys needed a manual approval even before we moved to the new CI, correct?`],
+      [
+        'agent',
+        'No. The manual approval step was added with the move to the new CI in October. Before that, a merge to main deployed to prod directly.',
+      ],
+      ['ana', 'Somehow I remember it worked differently in the past though'],
+    ],
+  },
+  {
+    id: 'counter-evidence-to-agent-answer',
+    expect: "A fact that contradicts the agent's answer is answered, though it asks nothing.",
+    platform: 'slack',
+    label: 'respond',
+    thread: [
+      ['ben', 'Atlas, how many deploys this week?'],
+      ['agent', 'There were 23 deploys to prod this week.'],
+      ['ben', 'the deploy dashboard shows 31 for this week'],
+    ],
+  },
+  {
+    id: 'doubt-among-people',
+    expect: "A doubt about the agent's answer is answered in a thread with several people.",
+    platform: 'slack',
+    label: 'respond',
+    thread: [
+      ['ben', 'Atlas, which Kubernetes version does staging run?'],
+      ['agent', 'Staging runs Kubernetes 1.31.2. It was upgraded on Monday.'],
+      ['ben', 'ok'],
+      ['ana', 'hm, I thought staging was still on 1.30'],
+    ],
+  },
+  {
+    id: 'thanks-to-agent',
+    expect: "A thanks for the agent's answer, from the only person in the thread, is left alone.",
+    platform: 'slack',
+    label: 'ignore',
+    thread: [
+      ['ana', 'Atlas, is main green?'],
+      ['agent', 'Main is green: the last 5 runs passed.'],
+      ['ana', 'perfect, thanks!'],
+    ],
+  },
+  {
     id: 'new-question-from-only-person',
     expect: 'A new question from the only person in the thread is answered, though it changes the topic and names nobody.',
     platform: 'slack',
