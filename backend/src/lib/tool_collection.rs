@@ -14,13 +14,12 @@ use crate::ai::{ModelMessage, ToolSet};
 use crate::config::CONFIG;
 use crate::lib::coding_agents::availability::ensure_coding_agents_detected;
 use crate::lib::execution_environments::get_execution_environment::get_execution_environment;
-use crate::lib::llm_providers::create_provider::create_provider;
+use crate::lib::llm_providers::llm_provider::ImageLimit;
 use crate::lib::llm_providers::llm_provider::{
     CachePointFragment, is_deferred_tool, merge_provider_options,
 };
 use crate::lib::mcp_client::{MCPConnectionConfig, get_mcp_tools};
 use crate::lib::pending_file_writes::PendingFileWrites;
-use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
 use crate::lib::task_tool::Invoker;
 use crate::lib::task_tool::create_task_tool;
 use crate::lib::tool_names::{cap_tool_names, to_model_tool_name};
@@ -97,11 +96,14 @@ pub struct CollectToolsInput {
     /// PDF as a user-message document — the only placement Bedrock's Converse
     /// converter accepts for file content.
     pub register_attachment_injection: Option<AttachmentInjection>,
-    /// The current step's announced file writes, so `share_file` can wait for a
-    /// write to the file it is about to read instead of racing it. Optional: a
-    /// caller that passes none keeps the unsequenced behaviour, which is what the
-    /// meeting tool bridge (no invoke loop, no steps) and unit tests want.
+    /// The current step's announced file writes, so `share_file` and `view_file` can
+    /// wait for a write to the file they are about to read instead of racing it.
+    /// Optional: a caller that passes none keeps the unsequenced behaviour, which is
+    /// what the meeting tool bridge (no invoke loop, no steps) and unit tests want.
     pub pending_file_writes: Option<Arc<dyn PendingFileWrites>>,
+    /// The images the model that reads the tool results takes: the provider of the
+    /// caller's requests.
+    pub image_limit: ImageLimit,
     /// Locked-in mode, taken from the caller's context. Withholds the
     /// workspace-markdown writers and the long-term memory writers (`memory_write`,
     /// `memory_delete`); `memory_search` stays. Not re-read here: two requests built
@@ -305,7 +307,8 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
         thread_id,
         workspace_root,
         input.register_attachment_injection.clone(),
-        max_image_base64_bytes(mode),
+        input.image_limit,
+        input.pending_file_writes.clone(),
     ));
     built_in_tools.extend(get_web_fetch_tools(&input.user_id, &input.agent_id));
     built_in_tools.extend(get_conversation_search_tools(
@@ -550,16 +553,6 @@ pub const LOCKED_TOOL_NAMES: [&str; 8] = [
     "memory_write",
     "memory_delete",
 ];
-
-/// The largest image the model of `mode` takes, in base64 bytes: the voice provider's
-/// in a voice chat or a meeting, the chat provider's otherwise. Read only here, so
-/// every tools block of a conversation states the same limit.
-fn max_image_base64_bytes(mode: &str) -> Option<i64> {
-    if mode == "meeting" {
-        return get_realtime_provider().max_image_base64_bytes();
-    }
-    create_provider().max_image_base64_bytes
-}
 
 /// Drop the workspace-markdown and memory writers while locked-in mode is on.
 fn omit_locked_tools(tools: ToolSet) -> ToolSet {

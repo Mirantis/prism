@@ -14,6 +14,7 @@
 //! - The voice is billed per second, reported in `session.usage.updated`; the backend's
 //!   tokens arrive with each forwarded `response.completed`.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -61,6 +62,18 @@ const REPLAY_CHUNK_BYTES: usize = 4_800;
 
 /// The event id prefix of a text request's `response.create`.
 const TEXT_REQUEST_PREFIX: &str = "prism-text-";
+
+/// The backend's input limit for one session: "Backend response input history is limited
+/// to 128 items and 4194304 UTF-8 bytes per session."
+const BACKEND_INPUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Room kept in the backend's input for the requests the voice model hands it, which the
+/// session does not see.
+const UNSEEN_INPUT_BYTES: usize = 64 * 1024;
+
+/// The largest image a tool can give the backend, in base64-encoded bytes. It leaves room
+/// for the voice model's requests and for the call and the text that come with the image.
+pub const MAX_IMAGE_BASE64_BYTES: usize = BACKEND_INPUT_BYTES - 2 * UNSEEN_INPUT_BYTES;
 
 /// Appended to the voice model's instructions. The agent's tools are declared to the
 /// backend alone, and a voice model left to judge for itself answered "I'll remember
@@ -143,6 +156,9 @@ struct SessionState {
     /// Backend items held until the open function calls have their outputs, since an
     /// item between a call and its output breaks the backend's input.
     held_items: Vec<Value>,
+    /// The UTF-8 bytes of the backend's input so far: each item sent, and each item the
+    /// backend's responses added.
+    input_bytes: Cell<usize>,
     text_request: Option<TextRequest>,
     counter: u64,
     tools: Vec<RealtimeFunctionTool>,
@@ -162,6 +178,13 @@ impl SessionState {
         let Some(outbound) = &self.outbound else {
             return;
         };
+        if let Some(item) = payload
+            .get("item")
+            .filter(|_| payload["type"] == "response.item.create")
+        {
+            self.input_bytes
+                .set(self.input_bytes.get() + item.to_string().len());
+        }
         if outbound.send(Message::text(payload.to_string())).is_ok() {
             #[cfg(test)]
             self.frames_sent
@@ -221,6 +244,7 @@ impl LiveSession {
                 delegations: HashMap::new(),
                 call_delegations: HashMap::new(),
                 held_items: Vec::new(),
+                input_bytes: Cell::new(0),
                 text_request: None,
                 counter: 0,
                 tools,
@@ -484,6 +508,14 @@ impl LiveSession {
         }
     }
 
+    /// Count an item a backend response added to the backend's input.
+    fn note_backend_item(&self, item: &Value) {
+        let state = self.state.lock();
+        state
+            .input_bytes
+            .set(state.input_bytes.get() + item.to_string().len());
+    }
+
     /// Tie a text request to the delegation its `response.create` opened.
     fn note_delegation(&self, event: &Value) {
         let (Some(client_event_id), Some(delegation_id)) = (
@@ -512,6 +544,7 @@ impl LiveSession {
         match str_field(inner, "type").unwrap_or_default() {
             "response.output_item.done" => {
                 let item = inner.get("item").unwrap_or(&Value::Null);
+                self.note_backend_item(item);
                 match str_field(item, "type").unwrap_or_default() {
                     "function_call" => self.note_function_call(&delegation_id, item),
                     "message" => {
@@ -639,7 +672,25 @@ impl LiveSession {
     /// Answers whether it was sent now.
     pub fn send_backend_message(&self, content: Vec<Value>) -> bool {
         let item = json!({ "type": "message", "role": "user", "content": content });
+        Self::add_backend_item(&mut self.state.lock(), item)
+    }
+
+    /// `send_backend_message` for a message that has to fit in the backend's input with
+    /// what the session already gave it. Answers false, and sends nothing, when it does not
+    /// fit, since the backend refuses an input over its limit.
+    pub fn offer_backend_message(&self, content: Vec<Value>) -> bool {
+        let item = json!({ "type": "message", "role": "user", "content": content });
         let mut state = self.state.lock();
+        let held: usize = state.held_items.iter().map(|i| i.to_string().len()).sum();
+        let total = state.input_bytes.get() + held + item.to_string().len();
+        if total + UNSEEN_INPUT_BYTES > BACKEND_INPUT_BYTES {
+            return false;
+        }
+        Self::add_backend_item(&mut state, item);
+        true
+    }
+
+    fn add_backend_item(state: &mut SessionState, item: Value) -> bool {
         if !state.call_delegations.is_empty() {
             state.held_items.push(item);
             return false;

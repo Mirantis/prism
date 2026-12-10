@@ -1856,7 +1856,7 @@ export const SCENARIOS: Scenario[] = [
             if (views === 1 && input.attachmentId) {
               return {
                 success: false,
-                error: 'Image exceeds the 3.93 MB size limit for inline viewing. Write it to disk with hydrate_attachment, shrink it with a shell command, and view the smaller copy by path.',
+                error: 'Image exceeds the 3.75 MB size limit for inline viewing. Write it to disk with hydrate_attachment, shrink it with a shell command, and view the smaller copy by path.',
               };
             }
             return {

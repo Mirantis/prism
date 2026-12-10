@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use crate::config::{CONFIG, NameVoices};
+use crate::lib::llm_providers::llm_provider::ImageLimit;
 use crate::lib::realtime_providers::dictation::{Dictation, DictationOptions};
 use crate::lib::realtime_providers::openai_realtime::dictation_session::DictationSession;
 use crate::lib::realtime_providers::openai_realtime::voice_conversation::VoiceConversation;
@@ -35,8 +36,8 @@ impl RealtimeProvider for OpenAiRealtimeProvider {
     }
 
     /// A session took an image the size of the upload cap.
-    fn max_image_base64_bytes(&self) -> Option<i64> {
-        None
+    fn image_limit(&self) -> ImageLimit {
+        ImageLimit::UploadCap
     }
 
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>> {

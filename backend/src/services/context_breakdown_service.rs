@@ -252,6 +252,7 @@ async fn request_from_history(
         task_invoker: never_invoke(),
         register_attachment_injection: None,
         pending_file_writes: None,
+        image_limit: provider.image_limit,
         locked_in: context.locked_in,
     })
     .await?;

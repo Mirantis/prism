@@ -33,7 +33,7 @@ use crate::lib::llm_providers::deferred_tools::{
     OPENAI_DEFERRED_TOOLS, deferred_tools_when, supports_open_ai_deferred_tools,
 };
 use crate::lib::llm_providers::llm_provider::{
-    CacheTtl, LlmProvider, ProviderOptionsFragment, provider_options,
+    CacheTtl, ImageLimit, LlmProvider, ProviderOptionsFragment, provider_options,
 };
 use crate::lib::llm_providers::openai_compatible::{
     OpenAiCompatibleOptions, create_open_ai_compatible_provider,
@@ -49,7 +49,7 @@ pub fn create_open_ai_provider(base_url: Option<&str>) -> LlmProvider {
     provider.cache_request = Some(Arc::new(open_ai_cache_request));
     provider.cache_ttl_ms = Some(Arc::new(open_ai_cache_ttl_ms));
     // The Responses API takes an image the size of the upload cap in a tool result.
-    provider.max_image_base64_bytes = None;
+    provider.image_limit = ImageLimit::UploadCap;
     provider
 }
 

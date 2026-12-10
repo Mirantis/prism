@@ -302,10 +302,11 @@ decides how to consume the file using two tools:
   inspection, PDFs as documents the model reads directly (layout, tables, and
   embedded images included — richer than a `pdftotext` dump). It takes an
   attachment's id or the path of a file in the agent's workspace, so the agent
-  can also look at a chart or screenshot it made itself, in a voice chat or
-  meeting too. Not auto-inlined — the agent invokes this on demand. An image
-  larger than the model accepts is shrunk with a shell command and viewed by
-  path; `pdftotext` via hydrate remains the fallback for oversized PDFs.
+  can also look at a chart or screenshot it made itself. In a voice chat or
+  meeting it views images only. Not auto-inlined — the agent invokes this on
+  demand. An image larger than the model accepts is shrunk with a shell command
+  and viewed by path; `pdftotext` via hydrate remains the fallback for oversized
+  PDFs.
 
 **Retention:** attachment content is kept for **7 days** (168 hours,
 configurable via `ATTACHMENT_TTL_HOURS` — see

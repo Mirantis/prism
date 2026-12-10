@@ -35,7 +35,9 @@ use tokio_util::sync::CancellationToken;
 use crate::ai::{Tool, ToolSet, execute_fn, on_input_available_fn, tool, zod_schema};
 use crate::lib::execution_environments::get_execution_environment::get_execution_environment;
 use crate::lib::execution_environments::workspace::resolve_workspace;
-use crate::lib::pending_file_writes::{PendingFileWrites, PendingWaitOutcome, WaitForOptions};
+use crate::lib::pending_file_writes::{
+    PENDING_WRITE_TIMEOUT_MS, PendingFileWrites, WaitForOptions, await_step_writes,
+};
 use crate::lib::read_settled_file::read_settled_file;
 use crate::services::attachment_service::{
     ATTACHMENT_SERVICE, AttachmentSource, CreateAttachmentInput, classify_media_type,
@@ -43,7 +45,6 @@ use crate::services::attachment_service::{
 };
 use crate::tools::shell::file_access::reject_path;
 use crate::tools::shell::workspace::{basename, resolve_path};
-use crate::{log_info, log_warn};
 
 pub const SHARE_FILE_TOOL_NAME: &str = "share_file";
 pub const SHARE_FILE_DESCRIPTION: &str = "Share a file from your workspace with the user as a downloadable attachment. Use this whenever the user asks for a file, report, export, document, or generated artifact — first create it on disk (e.g. with shell_write_file or shell_exec), then call share_file with its path. Announcing a file you have not shared yet leaves the user with nothing to open. The file is delivered as a download in the web/CLI chat and uploaded natively to Slack. Max 10 MB per file. Do not paste large file contents into your reply or invent download links — use this tool. To show an image (PNG, JPEG, GIF, WebP or SVG) inside your reply instead, write ![description](path) where it belongs: the path of an image file in your workspace, or attachment:<id> for an image in this conversation. That needs no share_file call. When your reply explains an image, such as a chart, show it inline; share it as a file when the user wants a file to keep.";
@@ -122,13 +123,6 @@ pub struct ShareFileDeps {
     /// Overridable for tests.
     pub pending_write_timeout_ms: Option<u64>,
 }
-
-/// How long to wait for a sibling write before refusing to share. Covers the
-/// write itself plus the tool risk gate's own pre-execute model call, which can
-/// delay a write by up to `RISK_EVALUATION_TIMEOUT_MS` after this read begins. A
-/// constant rather than a setting: an operator has no way to know a better
-/// value, and the wait costs no wall-clock in the normal case.
-pub const PENDING_WRITE_TIMEOUT_MS: u64 = 20_000;
 
 /// Read a workspace file and persist it as an agent-sourced attachment.
 /// Pure (no closure over user/agent) so it's unit-testable; `workspace`
@@ -212,65 +206,26 @@ async fn run_share_file(
 
 /// Wait for the step's writes that can change `full_path`. Returns a failure to
 /// hand straight back to the model, or `None` to carry on with the read.
-///
-/// The canary is the `was_announced` check. An empty registry is ambiguous — it
-/// means either "no writes in this step" or "the announce hook never ran" — and
-/// those must not be treated alike, or a future SDK change would silently restore
-/// the defect. A share that cannot find its own id gives up on sequencing loudly
-/// rather than concluding the step is clear.
 async fn await_pending_writes(full_path: &str, deps: &ShareFileDeps) -> Option<ShareFileFailure> {
     let pending_writes = deps.pending_writes.as_ref()?;
-    let tool_call_id = deps.tool_call_id.as_deref();
-
-    if !pending_writes.was_announced(tool_call_id) {
-        let fields = match tool_call_id {
-            Some(id) => json!({ "toolCallId": id }),
-            None => json!({}),
-        };
-        log_warn!(
-            fields,
-            "share_file was not announced before executing — not sequencing it against this step's writes"
-        );
-        return None;
-    }
-
-    let outcome = pending_writes
-        .wait_for(
-            full_path,
-            WaitForOptions {
-                timeout_ms: deps
-                    .pending_write_timeout_ms
-                    .unwrap_or(PENDING_WRITE_TIMEOUT_MS),
-                abort_signal: deps.abort_signal.clone(),
-            },
-        )
-        .await;
-    let (tool_names, reason) = match outcome {
-        PendingWaitOutcome::None => return None,
-        PendingWaitOutcome::Settled {
-            tool_names,
-            elapsed_ms,
-        } => {
-            log_info!(
-                json!({ "toolNames": tool_names, "elapsedMs": elapsed_ms }),
-                "share_file waited for writes in its own step that can change the file"
-            );
-            return None;
-        }
-        PendingWaitOutcome::Aborted { tool_names, .. } => (tool_names, "the turn was cancelled"),
-        PendingWaitOutcome::Cleared { tool_names, .. } => {
-            (tool_names, "it was abandoned before it finished")
-        }
-        PendingWaitOutcome::Timeout { tool_names, .. } => (tool_names, "it has not returned"),
-    };
-
-    let writer = tool_names
-        .first()
-        .map_or("a write", String::as_str)
-        .to_string();
+    let unsettled = await_step_writes(
+        pending_writes.as_ref(),
+        SHARE_FILE_TOOL_NAME,
+        deps.tool_call_id.as_deref(),
+        full_path,
+        WaitForOptions {
+            timeout_ms: deps
+                .pending_write_timeout_ms
+                .unwrap_or(PENDING_WRITE_TIMEOUT_MS),
+            abort_signal: deps.abort_signal.clone(),
+        },
+    )
+    .await?;
     Some(ShareFileFailure::new(format!(
-        "Not shared: {writer} can change {}, ran in this same tool block, and {reason}. share_file captures the file when it runs, so the attachment would have held the bytes from before that write. Check that write's result: if it succeeded, share the file again in your next step and the download will match what you describe; if it was rejected or failed, say so instead of describing a file you did not write.",
-        basename(full_path)
+        "Not shared: {} can change {}, ran in this same tool block, and {}. share_file captures the file when it runs, so the attachment would have held the bytes from before that write. Check that write's result: if it succeeded, share the file again in your next step and the download will match what you describe; if it was rejected or failed, say so instead of describing a file you did not write.",
+        unsettled.writer,
+        basename(full_path),
+        unsettled.reason
     )))
 }
 

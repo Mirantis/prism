@@ -103,6 +103,7 @@ pub async fn prepare_meeting_tools(input: MeetingToolBridgeInput) -> anyhow::Res
         task_invoker: Arc::new(|request| Box::pin(crate::invoke::invoke(request))),
         register_attachment_injection: None,
         pending_file_writes: None,
+        image_limit: get_realtime_provider().image_limit(),
         locked_in: input.locked_in,
     })
     .await?;

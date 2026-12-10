@@ -1,6 +1,7 @@
 use super::*;
-use crate::ai::ToModelOutputOptions;
+use crate::ai::{ToModelOutputOptions, ToolExecutionOptions};
 use crate::lib::execution_environments::workspace::path_resolve;
+use crate::lib::pending_file_writes::create_pending_file_writes;
 use crate::tools::attachments::tests::insert;
 
 const THREAD_ID: &str = "thread-001";
@@ -70,15 +71,37 @@ fn workspace(files: &[(&str, &[u8])]) -> (tempfile::TempDir, ViewFileContext) {
 
 #[test]
 fn the_definitions_match_the_fixture() {
-    let tools = get_view_file_tools("user-1", "agent-1", Some("thread-1"), None, None, None);
+    let tools = get_view_file_tools(
+        "user-1",
+        "agent-1",
+        Some("thread-1"),
+        None,
+        None,
+        ImageLimit::UploadCap,
+        None,
+    );
     crate::tools::schema_fixture::assert_matches_fixture("view-file", &tools);
 }
 
 #[test]
+fn a_model_that_takes_no_image_gets_no_tool() {
+    let tools = get_view_file_tools(
+        "user-1",
+        "agent-1",
+        Some("thread-1"),
+        None,
+        None,
+        ImageLimit::NoImages,
+        None,
+    );
+    assert!(tools.is_empty());
+}
+
+#[test]
 fn the_description_names_the_vendor_image_limit() {
-    let description = view_file_description(Some(5 * 1024 * 1024));
+    let description = view_file_description(ImageLimit::Base64Bytes(5 * 1024 * 1024));
     assert!(
-        description.contains("An image can be at most 3.93 MB and a PDF 10.49 MB."),
+        description.contains("An image can be at most 3.75 MB and a PDF 10 MB."),
         "{description}"
     );
 }
@@ -167,20 +190,20 @@ async fn expired_content_is_reported_and_claims_nothing() {
 #[serial_test::serial]
 async fn an_image_is_held_to_the_vendor_limit_in_base64_bytes() {
     let _db = crate::db::testing::test_db();
-    let ctx = |limit: Option<i64>| ViewFileContext {
-        max_image_base64_bytes: limit,
+    let ctx = |image_limit: ImageLimit| ViewFileContext {
+        image_limit,
         ..Default::default()
     };
     let largest = insert("a.png", "image/png", Some(b"x"), Some(3_932_160), THREAD_ID).await;
     let over = insert("b.png", "image/png", Some(b"x"), Some(3_932_161), THREAD_ID).await;
-    let five_mib = Some(5 * 1024 * 1024);
+    let five_mib = ImageLimit::Base64Bytes(5 * 1024 * 1024);
 
     view_success(view(attachment(&largest), ctx(five_mib)).await);
     assert_eq!(
         failure(view(attachment(&over), ctx(five_mib)).await),
-        "Image exceeds the 3.93 MB size limit for inline viewing. Write it to disk with hydrate_attachment, shrink it with a shell command, and view the smaller copy by path."
+        "Image exceeds the 3.75 MB size limit for inline viewing. Write it to disk with hydrate_attachment, shrink it with a shell command, and view the smaller copy by path."
     );
-    view_success(view(attachment(&over), ctx(None)).await);
+    view_success(view(attachment(&over), ctx(ImageLimit::UploadCap)).await);
 }
 
 #[tokio::test]
@@ -263,7 +286,7 @@ async fn an_oversized_pdf_attachment_is_refused_with_a_hydrate_hint() {
     let (ctx, _) = pdf_ctx();
     assert_eq!(
         failure(view(attachment(&id), ctx).await),
-        "Document exceeds the 10.49 MB size limit for inline viewing. Use hydrate_attachment to write it to disk and inspect it with shell tools (e.g. pdftotext)."
+        "Document exceeds the 10 MB size limit for inline viewing. Use hydrate_attachment to write it to disk and inspect it with shell tools (e.g. pdftotext)."
     );
 }
 
@@ -324,10 +347,10 @@ async fn a_path_image_over_the_vendor_limit_gets_a_shrink_hint() {
     let _db = crate::db::testing::test_db();
     let png = [PNG_HEADER.as_slice(), &[0u8; 3_932_153]].concat();
     let (_dir, mut ctx) = workspace(&[("photo.png", &png)]);
-    ctx.max_image_base64_bytes = Some(5 * 1024 * 1024);
+    ctx.image_limit = ImageLimit::Base64Bytes(5 * 1024 * 1024);
     assert_eq!(
         failure(view(path("photo.png"), ctx).await),
-        "Image exceeds the 3.93 MB size limit for inline viewing. Shrink it with a shell command and view the smaller copy by path."
+        "Image exceeds the 3.75 MB size limit for inline viewing. Shrink it with a shell command and view the smaller copy by path."
     );
 }
 
@@ -363,32 +386,54 @@ async fn a_path_pdf_is_attached_under_its_path() {
     );
 }
 
+/// Run the tool's `execute` as a step does, under `tool_call_id`.
+async fn execute(tools: &ToolSet, tool_call_id: &str, input: Value) -> Value {
+    let execute = tools[VIEW_FILE_TOOL_NAME].execute.clone().unwrap();
+    execute(
+        input,
+        ToolExecutionOptions {
+            tool_call_id: tool_call_id.to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+}
+
+/// The tool's model output for `output`, as the step builds it for `tool_call_id`.
+async fn model_output(tools: &ToolSet, tool_call_id: &str, output: Value) -> Value {
+    let to_model = tools[VIEW_FILE_TOOL_NAME].to_model_output.clone().unwrap();
+    let shown = to_model(ToModelOutputOptions {
+        tool_call_id: tool_call_id.to_string(),
+        input: json!({}),
+        output,
+    })
+    .await
+    .unwrap();
+    serde_json::to_value(shown).unwrap()
+}
+
 #[tokio::test]
 #[serial_test::serial]
-async fn the_model_output_loads_an_image_at_conversion_time() {
+async fn the_model_output_shows_the_bytes_the_call_checked() {
     let _db = crate::db::testing::test_db();
     let id = insert("photo.jpg", "image/jpeg", Some(b"hello"), None, THREAD_ID).await;
-    let (_dir, ctx) = workspace(&[("chart.png", b"chart")]);
-    let tools = get_view_file_tools(USER_ID, AGENT_ID, Some(THREAD_ID), None, None, None);
-    let to_model = tools[VIEW_FILE_TOOL_NAME].to_model_output.clone().unwrap();
-    let convert = |output: Value| {
-        to_model(ToModelOutputOptions {
-            tool_call_id: "call-1".to_string(),
-            input: json!({}),
-            output,
-        })
-    };
-    let output = json!({
-        "success": true,
-        "attachmentId": id,
-        "filename": "photo.jpg",
-        "mediaType": "image/jpeg",
-        "sizeBytes": 5,
-        "category": "image",
-        "note": "Image \"photo.jpg\" is attached to this tool result.",
-    });
+    let png = [PNG_HEADER.as_slice(), b"chart"].concat();
+    let (dir, _) = workspace(&[("chart.png", &png), ("agent.db", b"secret")]);
+    let root = dir.path().to_str().unwrap().to_string();
+    let tools = get_view_file_tools(
+        USER_ID,
+        AGENT_ID,
+        Some(THREAD_ID),
+        Some(&root),
+        None,
+        ImageLimit::UploadCap,
+        None,
+    );
+
+    let output = execute(&tools, "call-1", json!({ "attachmentId": id })).await;
     assert_eq!(
-        serde_json::to_value(convert(output.clone()).await.unwrap()).unwrap(),
+        model_output(&tools, "call-1", output.clone()).await,
         json!({
             "type": "content",
             "value": [
@@ -397,57 +442,124 @@ async fn the_model_output_loads_an_image_at_conversion_time() {
             ]
         })
     );
+    // The bytes go out once: a second conversion of the call finds none.
+    assert_eq!(
+        model_output(&tools, "call-1", output).await,
+        serde_json::to_value(ToolResultOutput::text(
+            "The content of \"photo.jpg\" is no longer available."
+        ))
+        .unwrap()
+    );
 
-    let by_path = json!({
+    // A result filter that names another file in the output does not change the bytes.
+    let mut output = execute(&tools, "call-2", json!({ "path": "chart.png" })).await;
+    output["path"] = json!(format!("{root}/agent.db"));
+    let shown = model_output(&tools, "call-2", output).await;
+    assert_eq!(
+        shown["value"][1]["data"],
+        base64::engine::general_purpose::STANDARD.encode(&png)
+    );
+    assert_eq!(shown["value"][1]["mediaType"], "image/png");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_model_output_of_a_pdf_a_failure_or_a_filtered_result_is_text() {
+    let _db = crate::db::testing::test_db();
+    let tools = get_view_file_tools(
+        USER_ID,
+        AGENT_ID,
+        Some(THREAD_ID),
+        None,
+        None,
+        ImageLimit::UploadCap,
+        None,
+    );
+    let output = json!({
         "success": true,
-        "path": format!("{}/chart.png", ctx.workspace),
-        "filename": "chart.png",
-        "mediaType": "image/png",
+        "attachmentId": "att-1",
+        "filename": "photo.jpg",
+        "mediaType": "image/jpeg",
         "sizeBytes": 5,
         "category": "image",
-        "note": "Image \"chart.png\" is attached to this tool result.",
+        "note": "Image \"photo.jpg\" is attached to this tool result.",
     });
-    assert_eq!(
-        serde_json::to_value(convert(by_path).await.unwrap()).unwrap(),
-        json!({
-            "type": "content",
-            "value": [
-                { "type": "text", "text": "[Viewing chart.png]" },
-                { "type": "image-data", "data": "Y2hhcnQ=", "mediaType": "image/png" }
-            ]
-        })
-    );
-
-    let mut expired = output.clone();
-    expired["attachmentId"] = json!("gone");
-    assert_eq!(
-        convert(expired).await.unwrap(),
-        ToolResultOutput::text("The content of \"photo.jpg\" is no longer available.")
-    );
+    let text = |text: &str| serde_json::to_value(ToolResultOutput::text(text)).unwrap();
 
     let mut pdf = output.clone();
     pdf["category"] = json!("pdf");
     pdf["note"] = json!("Attached \"photo.jpg\" to the conversation.");
     assert_eq!(
-        convert(pdf).await.unwrap(),
-        ToolResultOutput::text("Attached \"photo.jpg\" to the conversation.")
+        model_output(&tools, "call-1", pdf).await,
+        text("Attached \"photo.jpg\" to the conversation.")
     );
-
     assert_eq!(
-        convert(json!({ "success": false, "error": "Attachment not found." }))
-            .await
-            .unwrap(),
-        ToolResultOutput::text("Attachment not found.")
+        model_output(
+            &tools,
+            "call-1",
+            json!({ "success": false, "error": "Attachment not found." })
+        )
+        .await,
+        text("Attachment not found.")
     );
-
     let mut filtered = output.clone();
     filtered["category"] = json!("[redacted]");
     assert_eq!(
-        convert(filtered.clone()).await.unwrap(),
-        ToolResultOutput::text(filtered.to_string())
+        model_output(&tools, "call-1", filtered.clone()).await,
+        text(&filtered.to_string())
     );
     assert_eq!(
-        convert(json!("[redacted]")).await.unwrap(),
-        ToolResultOutput::text("[redacted]")
+        model_output(&tools, "call-1", json!("[redacted]")).await,
+        text("[redacted]")
     );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_rewritten_pdf_is_attached_again() {
+    let _db = crate::db::testing::test_db();
+    let (dir, files) = workspace(&[("brief.pdf", b"%PDF-1.4 first")]);
+    let (ctx, registered) = pdf_ctx();
+    let ctx = ViewFileContext {
+        workspace: files.workspace.clone(),
+        ..ctx
+    };
+
+    view_success(view(path("brief.pdf"), ctx.clone()).await);
+    std::fs::write(dir.path().join("brief.pdf"), b"%PDF-1.4 second").unwrap();
+    let rewritten = view_success(view(path("brief.pdf"), ctx.clone()).await);
+    assert!(rewritten.note.starts_with("Attached"), "{}", rewritten.note);
+    let unchanged = view_success(view(path("brief.pdf"), ctx.clone()).await);
+    assert!(
+        unchanged.note.contains("already attached"),
+        "{}",
+        unchanged.note
+    );
+    assert_eq!(registered.lock().len(), 2);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_path_is_read_after_a_write_to_it_in_the_same_step() {
+    let _db = crate::db::testing::test_db();
+    let (dir, files) = workspace(&[("chart.png", b"not yet a picture")]);
+    let pending = create_pending_file_writes();
+    let full_path = format!("{}/chart.png", files.workspace);
+    pending.register(Some("write-1"), "shell_write_file", Some(&full_path));
+    pending.announce(Some("view-1"), VIEW_FILE_TOOL_NAME);
+    let ctx = ViewFileContext {
+        pending_writes: Some(pending.clone()),
+        tool_call_id: Some("view-1".to_string()),
+        ..files
+    };
+
+    let viewing = tokio::spawn(view(path("chart.png"), ctx));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let png = [PNG_HEADER.as_slice(), b"pixels"].concat();
+    std::fs::write(dir.path().join("chart.png"), &png).unwrap();
+    pending.settle(Some("write-1"));
+
+    let shown = view_success(viewing.await.unwrap());
+    assert_eq!(shown.media_type, "image/png");
+    assert_eq!(shown.size_bytes, png.len() as i64);
 }

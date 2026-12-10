@@ -331,6 +331,38 @@ async fn hands_a_picture_to_the_backend_after_the_outputs_its_call_waits_for() {
     );
 }
 
+/// A picture of `base64_bytes` bytes of base64, as a tool shows it.
+fn picture(base64_bytes: usize) -> Vec<Value> {
+    vec![
+        json!({ "type": "input_text", "text": "This is the image your view_file call returned." }),
+        json!({ "type": "input_image", "image_url": format!("data:image/png;base64,{}", "A".repeat(base64_bytes)) }),
+    ]
+}
+
+/// The backend's input holds 4,194,304 bytes per session, its own answers included.
+#[tokio::test]
+async fn refuses_a_picture_that_does_not_fit_beside_the_backends_input() {
+    let h = harness().await;
+    assert!(
+        h.session
+            .offer_backend_message(picture(MAX_IMAGE_BASE64_BYTES))
+    );
+    h.complete("d1");
+    // The backend's own answer counts too.
+    h.backend(
+        "d1",
+        json!({ "type": "response.output_item.done", "item": { "type": "message", "content": [{ "type": "output_text", "text": "A chart." }] } }),
+    );
+    h.handled(3).await;
+
+    assert!(!h.session.offer_backend_message(picture(UNSEEN_INPUT_BYTES)));
+    assert!(h.session.offer_backend_message(picture(1_024)));
+    eventually("both pictures", || {
+        h.of_type("response.item.create").len() == 2
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn answers_a_text_request_from_the_delegation_its_request_opened() {
     let h = harness().await;

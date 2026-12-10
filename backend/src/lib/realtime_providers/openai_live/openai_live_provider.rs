@@ -6,8 +6,10 @@
 use std::sync::Arc;
 
 use crate::config::{CONFIG, NameVoices};
+use crate::lib::llm_providers::llm_provider::ImageLimit;
 use crate::lib::realtime_providers::dictation::{Dictation, DictationOptions};
 use crate::lib::realtime_providers::openai_live::live_conversation::LiveConversation;
+use crate::lib::realtime_providers::openai_live::live_session::MAX_IMAGE_BASE64_BYTES;
 use crate::lib::realtime_providers::openai_realtime::dictation_session::DictationSession;
 use crate::lib::realtime_providers::realtime_provider::RealtimeProvider;
 use crate::lib::realtime_providers::voice_session::{VoiceSession, VoiceSessionOptions};
@@ -35,10 +37,10 @@ impl RealtimeProvider for OpenAiLiveProvider {
         CONFIG.openai_realtime_name_voices
     }
 
-    /// The backend's whole input budget for a session: "Backend response input history is
-    /// limited to 128 items and 4194304 UTF-8 bytes per session."
-    fn max_image_base64_bytes(&self) -> Option<i64> {
-        Some(4 * 1024 * 1024)
+    /// The backend's input limit for a session, less room for the text around an image.
+    /// A session also refuses an image that does not fit beside what its input holds.
+    fn image_limit(&self) -> ImageLimit {
+        ImageLimit::Base64Bytes(MAX_IMAGE_BASE64_BYTES as i64)
     }
 
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>> {

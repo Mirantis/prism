@@ -476,8 +476,8 @@ pub async fn render_and_spill(
 /// could never reach the stored record.
 ///
 /// A result that fits comes back **unchanged**: `extract_attachment_ids` reads
-/// `share_file`'s structured return off the step, and `view_file` loads bytes
-/// out of its own return inside its own hook. Only an oversized result is replaced,
+/// `share_file`'s structured return off the step, and `view_file` reads its own
+/// return inside its own hook. Only an oversized result is replaced,
 /// and even then the original travels along in the envelope.
 ///
 /// Per tool:
@@ -486,7 +486,7 @@ pub async fn render_and_spill(
 ///   a [`SpilledToolOutput`] envelope ([`SpilledToolOutput::into_value`]).
 /// - `to_model_output`: a tool's own hook is called with
 ///   [`unwrap_tool_output`] of the output — it must see exactly what it would have
-///   seen; an image tool loads bytes out of its return there — and its result goes
+///   seen — and its result goes
 ///   through [`cap_model_output`] with the envelope's text, or `None` when it was not
 ///   cut. A tool without a hook gets one answering `{ type: 'text', value }` with the
 ///   envelope's text, or [`render_tool_result`] of the output with `max_chars` and

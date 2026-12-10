@@ -1503,6 +1503,7 @@ async fn run_invocation(
             injections.lock().push(message);
         })),
         pending_file_writes: Some(pending_file_writes.clone()),
+        image_limit: provider.image_limit,
         // While locked in, the workspace-markdown writers are withheld.
         locked_in: context.locked_in,
     })

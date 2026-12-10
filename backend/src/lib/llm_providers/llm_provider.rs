@@ -440,9 +440,19 @@ pub struct LlmProvider {
     /// entirely — the same omit-rather-than-track rule the main invoke path applies
     /// to sampling params.
     pub classification_sampling_params: Option<ClassificationSamplingParams>,
-    /// The largest image a request may hold, in base64-encoded bytes, or `None`
-    /// when the vendor takes any image an attachment can hold.
-    pub max_image_base64_bytes: Option<i64>,
+    /// The images a request may hold.
+    pub image_limit: ImageLimit,
+}
+
+/// The images a model takes in a tool result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageLimit {
+    /// No image: a voice session that shows the model none.
+    NoImages,
+    /// An image of up to this many base64-encoded bytes.
+    Base64Bytes(i64),
+    /// Any image an attachment can hold.
+    UploadCap,
 }
 
 /// The image limit a vendor has unless it declares its own: the smallest one
@@ -470,7 +480,7 @@ impl LlmProvider {
             classification_provider_options: None,
             classification_min_output_tokens: None,
             classification_sampling_params: None,
-            max_image_base64_bytes: Some(DEFAULT_MAX_IMAGE_BASE64_BYTES),
+            image_limit: ImageLimit::Base64Bytes(DEFAULT_MAX_IMAGE_BASE64_BYTES),
         }
     }
 
