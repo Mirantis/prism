@@ -202,7 +202,9 @@ fn binding_issues(at: &str, value: &Value, issues: &mut Issues) {
 
 fn check_table(at: &str, table: &UiTableProps, issues: &mut Issues) -> usize {
     issues.count(&format!("{at}.props.columns"), table.columns.len(), 1, 20);
-    issues.count(&format!("{at}.props.rows"), table.rows.len(), 1, 99);
+    // A page's table can be empty, such as a list before its first item.
+    let min_rows = usize::from(issues.limited());
+    issues.count(&format!("{at}.props.rows"), table.rows.len(), min_rows, 99);
     for (index, row) in table.rows.iter().enumerate() {
         if row.len() != table.columns.len() {
             issues.add(

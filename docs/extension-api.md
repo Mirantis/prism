@@ -367,7 +367,8 @@ agent's `show_ui` tool: a map of elements by id and the id of the root element.
 Prism calls it when the page opens and after each `refresh`, so read the
 page's data in `render` and keep it in `store`. A page has none of the
 catalog's maximum sizes and counts; it keeps the minimums and the rules that
-drawing it needs, such as one cell per column. An `Image` gives its `attachment` as a `data:` URI
+drawing it needs, such as one cell per column. A `Table` may have no rows. An
+`Image` gives its `attachment` as a `data:` URI
 of a base64 PNG, JPEG, GIF or WebP image; the crate's `pages::image` builds one.
 An error, or a spec that breaks the rules, is shown on the page with the
 issues to fix.
