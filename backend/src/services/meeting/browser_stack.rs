@@ -163,14 +163,21 @@ fn front_tab(tabs: &[TabView], active: Option<&PageHandle>) -> Option<PageHandle
         .map(|tab| tab.page.clone())
 }
 
-/// The visible tab a window titled `window` shows: the tab with the longest title that the
-/// window title is, or starts with followed by " - ". Among tabs with that title the active
-/// one wins, and two others name no tab.
+/// How the browser ends its windows' titles, after the tab's title.
+const BROWSER_WINDOW_SUFFIXES: [&str; 2] = [" - Chromium", " - Google Chrome"];
+
+/// The visible tab a browser window titled `window` shows: the tab with the longest title
+/// that the window title, without the browser's suffix, is or starts with followed by
+/// " - ". Among tabs with that title the active one wins, and two others name no tab. A
+/// window without the suffix belongs to another program and names no tab.
 fn tab_in_window(
     tabs: &[TabView],
     window: &str,
     active: Option<&PageHandle>,
 ) -> Option<PageHandle> {
+    let window = BROWSER_WINDOW_SUFFIXES
+        .iter()
+        .find_map(|suffix| window.strip_suffix(suffix))?;
     let shown: Vec<&TabView> = tabs
         .iter()
         .filter(|tab| tab.visible == Some(true) && !tab.title.is_empty())
@@ -3413,23 +3420,27 @@ impl BrowserStack {
     /// strip or another window, and return it. `window` is the focused window's title, when
     /// the display can tell. `None` means no tab is visible.
     ///
-    /// When focus moved to another window since the last call, the tab that window names
-    /// comes first. Then the active tab comes, unless a read found it hidden, then the
-    /// first visible tab. A tab that became active during the read stays active and is
-    /// the one returned.
+    /// When focus moved to another window since the last call or `note_focus`, the tab
+    /// that window names comes first. Then the active tab comes, unless a read found it
+    /// hidden, then the first visible tab. A tab that became active during the read stays
+    /// active and is the one returned. A new title that names no tab is tried again on the
+    /// next call when a tab did not answer this read.
     pub async fn observe_front(&self, window: Option<&str>) -> Option<PageHandle> {
         let active = self.tabs.current();
         let tabs = self.read_tabs().await;
-        let moved = {
+        let named = {
             let mut focused = self.focused_window.lock();
-            let moved = focused.as_deref() != window;
-            *focused = window.map(str::to_string);
-            moved
+            if focused.as_deref() == window {
+                None
+            } else {
+                let named = window.and_then(|window| tab_in_window(&tabs, window, active.as_ref()));
+                if named.is_some() || tabs.iter().all(|tab| tab.visible.is_some()) {
+                    *focused = window.map(str::to_string);
+                }
+                named
+            }
         };
-        let front = window
-            .filter(|_| moved)
-            .and_then(|window| tab_in_window(&tabs, window, active.as_ref()))
-            .or_else(|| front_tab(&tabs, active.as_ref()));
+        let front = named.or_else(|| front_tab(&tabs, active.as_ref()));
         if let Some(page) = &front {
             self.tabs.observe_if(active.as_ref(), page);
         }
@@ -3438,6 +3449,12 @@ impl BrowserStack {
             return current;
         }
         front
+    }
+
+    /// Record the focused window's title after a command chose the active tab, so that
+    /// `observe_front` follows only a later focus change.
+    pub fn note_focus(&self, window: Option<&str>) {
+        *self.focused_window.lock() = window.map(str::to_string);
     }
 
     /// Put the active tab back in front, if there is one.
@@ -4300,6 +4317,8 @@ mod tests {
         assert_eq!(shown("Acme - Chromium"), Some(home.clone()));
         assert_eq!(shown("Mail - Chromium"), None);
         assert_eq!(shown("Acme Files"), None);
+        assert_eq!(shown("Acme - Mousepad"), None);
+        assert_eq!(shown("Acme - Audio playing - Chromium"), Some(home.clone()));
 
         let popup = fake.page("https://d.example");
         let twins = [
@@ -4424,8 +4443,19 @@ mod tests {
 
             // The agent switches tabs while focus stays on the older window.
             stack.select_tab(1).await.unwrap();
+            stack.note_focus(Some("Older - Chromium"));
             let kept = stack.observe_front(Some("Older - Chromium")).await;
             assert_eq!(kept, Some(opened.clone()));
+
+            // Focus goes to the opened window with the switch, and a person raises the
+            // older window again before the next read.
+            opened
+                .set_content("<title>Opened</title>", 10_000)
+                .await
+                .unwrap();
+            stack.note_focus(Some("Opened - Chromium"));
+            let raised = stack.observe_front(Some("Older - Chromium")).await;
+            assert_eq!(raised, Some(live.page.clone()));
             live.stop().await;
         }
 
