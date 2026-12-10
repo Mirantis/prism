@@ -1507,6 +1507,8 @@ impl CronSchedulerService {
                 Some(workflow) => workflow.as_ref().map(Workflow::stored),
                 None => task.workflow.clone(),
             };
+            let new_prompt = effective_instruction(&new_name, &new_instruction)
+                != effective_instruction(&task.name, &task.instruction);
             let unchanged = new_name == task.name
                 && new_instruction == task.instruction
                 && timing.0 == task.schedule
@@ -1539,8 +1541,8 @@ impl CronSchedulerService {
                 workflow: Some(new_workflow.clone()),
                 ..CronTaskChangeset::default()
             };
-            // A new instruction or workflow starts with no send record.
-            if new_instruction != task.instruction || new_workflow != task.workflow {
+            // A new prompt or workflow starts with no send record.
+            if new_prompt || new_workflow != task.workflow {
                 write.last_send = Some(None);
             }
             // A resume, and a new check (it just ran fine), start the failures over.
@@ -1737,7 +1739,7 @@ impl CronSchedulerService {
     }
 
     /// Change the task's send record in one transaction with the check that the task still has the
-    /// instruction and workflow the run started with, so a run an edit overtook records nothing.
+    /// prompt and workflow the run started with, so a run an edit overtook records nothing.
     /// `change` gets the stored record and answers the one to store; `None` leaves it as it is. A
     /// failed write is logged.
     async fn change_last_send(
@@ -1746,19 +1748,21 @@ impl CronSchedulerService {
         change: impl FnOnce(Option<TaskLastSend>) -> Option<TaskLastSend> + Send + 'static,
     ) {
         let id = task.id.clone();
-        let instruction = task.instruction.clone();
+        let prompt = effective_instruction(&task.name, &task.instruction);
         let workflow = task.workflow.clone();
         let written = crate::db::run(move |conn| {
             conn.immediate_transaction(|conn| {
                 let row = ct::cron_tasks
                     .filter(ct::id.eq(&id))
-                    .select((ct::instruction, ct::workflow, ct::last_send))
-                    .first::<(String, Option<String>, Option<String>)>(conn)
+                    .select((ct::name, ct::instruction, ct::workflow, ct::last_send))
+                    .first::<(String, String, Option<String>, Option<String>)>(conn)
                     .optional()?;
-                let Some((stored_instruction, stored_workflow, stored)) = row else {
+                let Some((stored_name, stored_instruction, stored_workflow, stored)) = row else {
                     return Ok(());
                 };
-                if stored_instruction != instruction || stored_workflow != workflow {
+                if effective_instruction(&stored_name, &stored_instruction) != prompt
+                    || stored_workflow != workflow
+                {
                     return Ok(());
                 }
                 let stored = stored.and_then(|json| serde_json::from_str(&json).ok());
@@ -1897,11 +1901,7 @@ impl CronSchedulerService {
         }
         let start_time = now_ms();
         let bound_thread_id = task.thread_id.clone().filter(|thread| !thread.is_empty());
-        // A task saved without an instruction runs on its name, the only text its author gave.
-        let instruction = match js::trim(&task.instruction) {
-            "" => task.name.clone(),
-            instruction => instruction.to_string(),
-        };
+        let instruction = effective_instruction(&task.name, &task.instruction);
 
         log_info!(
             "[CronScheduler] Executing \"{}\" for user {}",
@@ -2406,6 +2406,15 @@ fn ends_when_it_acted(workflow: Option<&str>, on_items: bool) -> bool {
     on_items || Workflow::from_stored(workflow).is_some()
 }
 
+/// The prompt a run of the task uses: its instruction, or its name for a task saved without one,
+/// as the name is then the only text its author gave.
+fn effective_instruction(name: &str, instruction: &str) -> String {
+    match js::trim(instruction) {
+        "" => name.to_string(),
+        instruction => instruction.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2697,6 +2706,52 @@ mod tests {
         // A run that started on the old instruction ends after the edit.
         assert!(service.note_sends(&task, &[chat_send("Q-8 is new")]).await);
         assert_eq!(service.last_send_of(&edited).await, None);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_rename_of_a_task_that_runs_on_its_name_clears_the_send_record() {
+        let _db = crate::db::testing::test_db();
+        let id = insert_event_task("true").await.id;
+        let row = id.clone();
+        crate::db::run(move |conn| {
+            diesel::update(ct::cron_tasks.filter(ct::id.eq(&row)))
+                .set(&CronTaskChangeset {
+                    instruction: Some(String::new()),
+                    ..CronTaskChangeset::default()
+                })
+                .execute(conn)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let task = to_backend_cron_task(&read_task(&id).await);
+        let service = &*CRON_SCHEDULER_SERVICE;
+        service
+            .note_sends(&task, &[chat_send("host-a is full")])
+            .await;
+        service
+            .update_task(
+                &id,
+                CronTaskChanges {
+                    name: Some("check disk on host-b".to_string()),
+                    ..CronTaskChanges::default()
+                },
+                UpdateTaskOptions::default(),
+            )
+            .await
+            .unwrap();
+        service.stop_job(&id);
+        let renamed = to_backend_cron_task(&read_task(&id).await);
+        assert_eq!(service.last_send_of(&renamed).await, None);
+
+        // A run that started on the old name ends after the rename.
+        assert!(
+            service
+                .note_sends(&task, &[chat_send("host-a is still full")])
+                .await
+        );
+        assert_eq!(service.last_send_of(&renamed).await, None);
     }
 
     #[tokio::test]
