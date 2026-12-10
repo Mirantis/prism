@@ -424,6 +424,12 @@ reference. When you add, change, or remove a feature, flag, env var, command,
 slash command, or UI surface, update the relevant doc page (and the root
 `README.md` if it covers the same thing) so the docs never drift from behavior.
 
+**The screenshots in `docs/images/` stay in sync with the real clients.** A
+change in `web/` or `cli/` that alters what a screenshot shows replaces that
+screenshot in the same PR. Take the new one from the running client, with
+invented data (`scripts/site-pages/seed.mjs` has a set), at the pixel size of the
+one it replaces.
+
 **Write what the user does and sees, never how the feature decides it.** A page
 in `docs/` answers three questions: what the feature does for me, how I turn it
 on and configure it, and what to do when it goes wrong. A reader who wants the
