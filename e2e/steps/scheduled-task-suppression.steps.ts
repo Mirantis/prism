@@ -128,8 +128,8 @@ When('the recurring task has run {int} times', async ({}, runs: number) => {
 When('the recurring task has sent {int} message', async ({}, count: number) => {
   expect(recurringTask).toBeTruthy();
   const { id, createdAt } = recurringTask as { id: string; createdAt: Date };
-  // A run stores what it sent before its run time, and runs of one task do not overlap, so a run
-  // time after the last message means the run that sent it has stored its record.
+  // A run stores its send record before it writes lastRunAt, and runs of one task do not overlap,
+  // so a lastRunAt after the last message means that run stored its record.
   await expect
     .poll(
       async () => {

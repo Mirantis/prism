@@ -4,7 +4,7 @@ Feature: CLI management commands
 
   Scenario: /help lists the management commands with descriptions
     When I run "/help"
-    Then I see "Manage scheduled cron tasks"
+    Then I see "Manage tasks"
     And I see "Control the heartbeat"
 
   Scenario: /rename updates the agent name preserving spaces
