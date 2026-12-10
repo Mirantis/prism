@@ -72,10 +72,11 @@ impl TabSet {
         state.active.clone()
     }
 
-    /// Remember the tab the user selected without changing the display.
-    pub fn observe(&self, page: &PageHandle) {
+    /// Make `page` active without changing the display, if `was` is still the active tab.
+    /// A tab a site opened in the meantime stays active.
+    pub fn observe_if(&self, was: Option<&PageHandle>, page: &PageHandle) {
         let mut state = self.state.lock();
-        if state.pages.contains(page) && !page.is_closed() {
+        if state.active.as_ref() == was && state.pages.contains(page) && !page.is_closed() {
             state.active = Some(page.clone());
         }
     }
@@ -143,5 +144,31 @@ impl TabSet {
         let mut state = self.state.lock();
         state.pages.clear();
         state.active = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::meeting::browser_stack::testing::FakeBrowser;
+
+    #[tokio::test]
+    async fn keeps_a_tab_a_site_opened_while_the_front_tab_was_read() {
+        let fake = FakeBrowser::new();
+        let tabs = TabSet::new();
+        let (older, active, opened) = (
+            fake.page("https://a.example"),
+            fake.page("https://b.example"),
+            fake.page("https://c.example"),
+        );
+        tabs.add(older.clone());
+        tabs.add(active.clone());
+
+        tabs.add(opened.clone());
+        tabs.observe_if(Some(&active), &older);
+        assert_eq!(tabs.current(), Some(opened.clone()));
+
+        tabs.observe_if(Some(&opened), &older);
+        assert_eq!(tabs.current(), Some(older));
     }
 }
