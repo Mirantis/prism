@@ -326,9 +326,17 @@ async fn publishes_the_tool_only_turn_when_the_call_failed() {
     chat().await.unwrap();
     settle().await;
 
-    let rows = agent_rows().await;
-    assert_eq!(rows.len(), 1);
-    assert!(!rows[0].1);
+    assert_eq!(
+        agent_rows().await,
+        vec![
+            (
+                String::new(),
+                true,
+                Some(serde_json::to_value(vec![asked(false)]).unwrap())
+            ),
+            (String::new(), false, None),
+        ]
+    );
 }
 
 #[tokio::test]

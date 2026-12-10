@@ -185,6 +185,13 @@ fn tab_on_screen(tabs: &[TabView], window: &str) -> Option<PageHandle> {
     }
 }
 
+/// Whether a window titled `window` is one of the browser's.
+pub fn is_browser_window(window: &str) -> bool {
+    BROWSER_WINDOW_SUFFIXES
+        .iter()
+        .any(|suffix| window.ends_with(suffix))
+}
+
 /// The visible tab a browser window titled `window` shows: the tab with the longest title
 /// that the window title, without the browser's suffix, is or starts with followed by
 /// " - ". Among tabs with that title the active one wins, and two others name no tab. A

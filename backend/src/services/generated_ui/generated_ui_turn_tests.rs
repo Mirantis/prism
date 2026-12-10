@@ -136,10 +136,11 @@ async fn in_verbose_mode_an_earlier_steps_text_before_a_textless_ui_step_is_a_st
         .filter(|row| row.role == MessageRole::Agent)
         .map(|row| (row.content, row.step))
         .collect();
-    assert_eq!(marks.len(), 3);
+    assert_eq!(marks.len(), 4);
     assert_eq!(marks[0], ("Let me pull the numbers.".to_string(), true));
     assert!(!marks[1].1, "the UI is no step");
-    assert_eq!(marks[2], ("Monday was the busiest.".to_string(), false));
+    assert_eq!(marks[2], (String::new(), false), "the UI step's hidden row");
+    assert_eq!(marks[3], ("Monday was the busiest.".to_string(), false));
 }
 
 #[tokio::test]
