@@ -1,6 +1,6 @@
 //! The `prism:extension` world as wasmtime bindings, and the host side of every
 //! import: the log, the key-value store, outbound HTTP and WebSocket connections,
-//! the agent's model and the conversation of the call.
+//! the agent's model, the conversation of the call and the refresh of a page.
 //! WASI gives an extension its declared environment variables, clocks and random
 //! numbers, and nothing that reaches files, processes or sockets.
 
@@ -13,6 +13,7 @@ use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use super::http_host::{self, HostAllowlist, HttpResponse, OutboundRequest};
+use super::page_service::PAGE_SERVICE;
 use super::websocket_host::{self, WsConnection, WsMessage};
 use super::{conversation_host, kv_store, model_host};
 use crate::services::task_notification_service::TaskNotificationTarget;
@@ -30,10 +31,10 @@ wasmtime::component::bindgen!({
 });
 
 pub use exports::prism::extension::{
-    commands, embeddings, llm, realtime, tool_policy, tools, triggers,
+    commands, embeddings, llm, pages, realtime, tool_policy, tools, triggers,
 };
 pub use prism::extension::types::{Error as ExtensionError, ErrorCode};
-pub use prism::extension::{conversation, model};
+pub use prism::extension::{conversation, model, page_refresh};
 
 /// A provider call's error as the model-call layer reads it. `rate-limited` and
 /// `unavailable` become a retryable `ApiCallError`, so the call backs off and retries
@@ -81,6 +82,8 @@ pub struct CallScope {
     pub env: Arc<Vec<(String, String)>>,
     /// The details declare access to the agent's model.
     pub model: bool,
+    /// The names of the pages the details declare.
+    pub pages: Arc<Vec<String>>,
 }
 
 /// The data of one store: one instance of one extension.
@@ -237,6 +240,19 @@ impl conversation::Host for HostState {
     ) -> Result<(), ExtensionError> {
         let target = self.own_conversation(&conversation_id)?;
         conversation_host::show_ui(&target, &spec).await
+    }
+}
+
+impl page_refresh::Host for HostState {
+    async fn refresh(&mut self, page: String) -> Result<(), ExtensionError> {
+        if !self.scope.pages.contains(&page) {
+            return Err(ExtensionError {
+                code: ErrorCode::InvalidInput,
+                message: format!("the details declare no page `{page}`"),
+            });
+        }
+        PAGE_SERVICE.refresh(&self.scope.extension_id, &page);
+        Ok(())
     }
 }
 

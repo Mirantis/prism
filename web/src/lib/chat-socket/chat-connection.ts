@@ -4,6 +4,7 @@ import type {
   ComputerStatus,
   ContextUsage,
   ConversationMessage,
+  PageEvent,
   UpdateEvent,
 } from '@/types';
 import {
@@ -39,6 +40,7 @@ export interface ChatListener {
   compaction?: (event: CompactionEvent) => void;
   computer?: (status: ComputerStatus) => void;
   update?: (event: UpdateEvent) => void;
+  page?: (event: PageEvent) => void;
   voice?: (event: VoiceEvent) => void;
   /**
    * A frame of the agent's speech. Called from the socket handler with no await in
@@ -371,6 +373,9 @@ export class ChatConnection {
         return;
       case 'update':
         this.emit('update', frame.payload as UpdateEvent);
+        return;
+      case 'page':
+        this.emit('page', frame.payload as PageEvent);
         return;
     }
   }

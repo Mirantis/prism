@@ -482,6 +482,15 @@ export const runtimeApi = {
   uninstallExtension: (id: string) =>
     request<void>(`/agents/extensions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listExtensionCommands: () => request<ExtensionCommand[]>('/agents/extensions/commands'),
+  /** An extension's page as the extension draws it now. */
+  getExtensionPage: (id: string, page: string) =>
+    request<{ ui: GeneratedUiBlock }>(`/agents/extensions/${encodeURIComponent(id)}/pages/${encodeURIComponent(page)}`),
+  /** Hands the press of a page's button to its extension. */
+  pressExtensionPageButton: (id: string, page: string, elementId: string) =>
+    request<void>(`/agents/extensions/${encodeURIComponent(id)}/pages/${encodeURIComponent(page)}/press`, {
+      method: 'POST',
+      body: JSON.stringify({ elementId }),
+    }),
   /** Without a thread id the runtime uses the latest thread. */
   runExtensionCommand: (name: string, args: string, threadId?: string) =>
     request<ExtensionCommandResult>(`/agents/extensions/commands/${encodeURIComponent(name)}/run`, {

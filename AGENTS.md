@@ -45,7 +45,8 @@ to clear.
   turns, so a new one is one folder plus one entry in the selector.
 - **Extensions use the same seams.** A Prism Extension (`services/extensions/`,
   interface `extensions/wit/extension.wit`) adds an LLM, embedding or realtime
-  provider behind the seams above, and slash commands to both clients. A provider
+  provider behind the seams above, slash commands to both clients, and pages to the
+  web UI (`services/extensions/page_service.rs`). A provider
   setting of `extension:<name>` selects an extension's provider
   (`lib/provider_selection.rs`). Its tools merge in `collect_tools` beside the plugin
   MCP tools, its tool policies and result filters wrap every tool in `invoke.rs`

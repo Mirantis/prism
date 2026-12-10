@@ -13,8 +13,9 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { useAgent, useSingleThreadMode } from '@/lib/agent-context';
-import { NAV_GROUPS } from '@/lib/nav';
+import { NAV_GROUPS, NAV_ITEM_CLASS } from '@/lib/nav';
 import { AgentPresence } from './agent-presence';
+import { ExtensionPagesNav } from './extension-pages-nav';
 import { NewChatButton } from './new-chat-button';
 import { SearchButton } from './search-button';
 import { RecentsNav } from './recents-nav';
@@ -65,9 +66,7 @@ export function AppSidebar() {
                       isActive={isActive}
                       tooltip={label}
                       render={<Link to={to} aria-current={isActive ? 'page' : undefined} />}
-                      // The page on screen: a tinted row, its icon in the accent, and a short bar
-                      // at its left edge.
-                      className="relative before:absolute before:top-1/2 before:-left-2 before:h-4 before:w-0.5 before:-translate-y-1/2 before:rounded-full before:bg-primary before:opacity-0 before:transition-opacity data-active:bg-primary/10 data-active:text-strong data-active:before:opacity-100 data-active:[&>svg]:text-primary group-data-[collapsible=icon]:before:hidden"
+                      className={NAV_ITEM_CLASS}
                     >
                       <Icon className="size-4" />
                       <span>{label}</span>
@@ -78,6 +77,7 @@ export function AppSidebar() {
             </SidebarMenu>
           </SidebarGroup>
         ))}
+        <ExtensionPagesNav />
 
         {/* Conversation threads — only on the Chat page, and only when there can be more than one. */}
         {!singleThread && pathname.startsWith('/chat') && <RecentsNav />}

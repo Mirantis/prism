@@ -2,7 +2,7 @@
 //! JSON built at compile time.
 
 /// The version of the `prism:extension` interface that this SDK builds.
-pub const INTERFACE: &str = "1.1.0";
+pub const INTERFACE: &str = "1.2.0";
 
 /// The longest prompt section, in characters.
 const MAX_PROMPT_CHARS: usize = 4000;
@@ -36,6 +36,7 @@ pub struct Details<'a> {
     pub prompt: &'a str,
     pub tools: &'a [ToolSpec],
     pub triggers: &'a [TriggerSpec],
+    pub pages: &'a [PageSpec],
 }
 
 /// A tool the agent can call. [`Extension::call_tool`](crate::Extension::call_tool)
@@ -60,6 +61,17 @@ pub struct TriggerSpec {
     /// What the trigger watches. The person who enables the extension reads it.
     pub description: &'static str,
     pub schedule: Schedule,
+}
+
+/// A page of the web UI that the extension draws. The sidebar lists its title.
+/// [`Extension::render_page`](crate::Extension::render_page) draws it.
+#[derive(Clone, Copy, Debug)]
+pub struct PageSpec {
+    /// Lowercase letters, digits, `_` and `-`, starting with a letter, at most
+    /// 64 characters.
+    pub name: &'static str,
+    /// What the sidebar shows.
+    pub title: &'static str,
 }
 
 /// When Prism asks a trigger for events.
@@ -129,6 +141,16 @@ impl Details<'_> {
                     "a trigger polls at least once a week (604800 seconds)"
                 );
             }
+            index += 1;
+        }
+        let mut index = 0;
+        while index < self.pages.len() {
+            let page = &self.pages[index];
+            assert!(
+                is_feature_name(page.name.as_bytes()),
+                "a page name is 1 to 64 of a-z, 0-9, `_` and `-`, starting with a letter"
+            );
+            assert!(!page.title.is_empty(), "a page has a title");
             index += 1;
         }
     }
@@ -213,6 +235,23 @@ impl Details<'_> {
                     }
                     Schedule::Webhook => json.raw(b",\"webhook\":true"),
                 }
+                json.byte(b'}');
+                index += 1;
+            }
+            json.byte(b']');
+        }
+        if !self.pages.is_empty() {
+            json.raw(b",\"pages\":[");
+            let mut index = 0;
+            while index < self.pages.len() {
+                let page = &self.pages[index];
+                if index > 0 {
+                    json.byte(b',');
+                }
+                json.raw(b"{\"name\":");
+                json.string(page.name, false);
+                json.raw(b",\"title\":");
+                json.string(page.title, false);
                 json.byte(b'}');
                 index += 1;
             }
@@ -376,6 +415,7 @@ mod tests {
             prompt: "",
             tools: &[],
             triggers: &[],
+            pages: &[],
         }
     }
 
@@ -389,7 +429,7 @@ mod tests {
     fn writes_every_field() {
         assert_eq!(
             json(&details()),
-            r#"{"interface":"1.1.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","source":"https://github.com/example/hello-command","description":"Says hello.","hosts":["api.example.com","$EXAMPLE_URL"],"env":["EXAMPLE_URL"]}"#
+            r#"{"interface":"1.2.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","source":"https://github.com/example/hello-command","description":"Says hello.","hosts":["api.example.com","$EXAMPLE_URL"],"env":["EXAMPLE_URL"]}"#
         );
     }
 
@@ -404,7 +444,7 @@ mod tests {
         };
         assert_eq!(
             json(&details),
-            r#"{"interface":"1.1.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","hosts":[],"env":[]}"#
+            r#"{"interface":"1.2.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","hosts":[],"env":[]}"#
         );
     }
 
@@ -432,20 +472,25 @@ mod tests {
                     schedule: Schedule::Webhook,
                 },
             ],
+            pages: &[PageSpec {
+                name: "activity",
+                title: "Tool activity",
+            }],
             ..details()
         };
         details.check();
         assert_eq!(
             json(&details),
             concat!(
-                r#"{"interface":"1.1.0","id":"hello-command","name":"Hello command","version":"0.1.0","#,
+                r#"{"interface":"1.2.0","id":"hello-command","name":"Hello command","version":"0.1.0","#,
                 r#""author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","#,
                 r#""hosts":[],"env":[],"model":true,"toolPolicy":true,"resultFilter":true,"#,
                 r#""prompt":"Use \"word_count\".","#,
                 r#""tools":[{"name":"word_count","description":"Counts words.","#,
                 r#""parameters":{"type":"object","properties":{"text":{"type":"string"}}}}],"#,
                 r#""triggers":[{"name":"feed","description":"Polls a feed.","intervalSeconds":300},"#,
-                r#"{"name":"push","description":"Receives pushes.","webhook":true}]}"#
+                r#"{"name":"push","description":"Receives pushes.","webhook":true}],"#,
+                r#""pages":[{"name":"activity","title":"Tool activity"}]}"#
             )
         );
     }
@@ -514,6 +559,7 @@ mod tests {
                 description: "",
                 schedule: Schedule::Every(60),
             }],
+            pages: &[],
         };
         const LEN: usize = {
             DETAILS.check();
@@ -526,7 +572,7 @@ mod tests {
         };
         assert_eq!(
             std::str::from_utf8(&JSON).unwrap(),
-            r#"{"interface":"1.1.0","id":"a","name":"A","version":"1.0.0","author":"A","license":"MIT","hosts":[],"env":[],"model":true,"triggers":[{"name":"feed","description":"","intervalSeconds":60}]}"#
+            r#"{"interface":"1.2.0","id":"a","name":"A","version":"1.0.0","author":"A","license":"MIT","hosts":[],"env":[],"model":true,"triggers":[{"name":"feed","description":"","intervalSeconds":60}]}"#
         );
     }
 

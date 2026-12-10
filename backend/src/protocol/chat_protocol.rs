@@ -1095,6 +1095,14 @@ pub struct ThreadEventPayload {
     pub created_at: Option<String>,
 }
 
+/// An extension's page has new data, so an open copy of it reads the page again.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageEventPayload {
+    pub extension_id: String,
+    pub page: String,
+}
+
 /// Everything the stream carries. Each has a `seq`, so a client that misses some
 /// can say where it stopped and have them again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1107,6 +1115,7 @@ pub enum StreamEvent {
     Compaction(Map<String, Value>),
     Computer(Map<String, Value>),
     Update(Map<String, Value>),
+    Page(PageEventPayload),
 }
 
 impl StreamEvent {
@@ -1120,6 +1129,7 @@ impl StreamEvent {
             Self::Compaction(_) => "compaction",
             Self::Computer(_) => "computer",
             Self::Update(_) => "update",
+            Self::Page(_) => "page",
         }
     }
 }

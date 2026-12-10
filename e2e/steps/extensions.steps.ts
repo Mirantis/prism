@@ -1,16 +1,18 @@
 /**
  * Extension step definitions (web): install an example extension through the
- * Extensions page, switch it off, uninstall it, and run its command in the chat.
- * The examples' commands answer without a model call.
+ * Extensions page, switch it off, uninstall it, run its command in the chat, and
+ * keep its page open in a second tab. The examples' commands answer without a
+ * model call.
  *
- * The After hook uninstalls what a scenario installed, so the next scenario starts
- * with no extension.
+ * The After hook closes that tab and uninstalls what a scenario installed, so the
+ * next scenario starts with no extension.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { createBdd } from 'playwright-bdd';
-import { expect } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { ExtensionPageView } from '../pages/extension-page.page';
 import { ExtensionsPage } from '../pages/extensions.page';
 
 const { When, Then, After } = createBdd();
@@ -18,8 +20,17 @@ const { When, Then, After } = createBdd();
 const EXTENSIONS_BUILD_DIR = path.resolve(__dirname, '..', '..', 'extensions', 'target', 'wasm32-wasip2', 'release');
 
 let installed = false;
+/** The second tab that holds an extension's page while the first one chats. */
+let pageTab: Page | undefined;
+
+function openPage(): ExtensionPageView {
+  if (!pageTab) throw new Error('No extension page is open in a second tab');
+  return new ExtensionPageView(pageTab);
+}
 
 After(async ({ page }) => {
+  await pageTab?.close();
+  pageTab = undefined;
   if (!installed) return;
   installed = false;
   const res = await page.request.get('/agents/extensions');
@@ -62,4 +73,22 @@ When('I uninstall the extension {string}', async ({ page }, name: string) => {
 
 Then('the extensions page says no extension is installed', async ({ page }) => {
   await expect(new ExtensionsPage(page).emptyState).toBeVisible();
+});
+
+When('I open the extension page {string} from the sidebar in a second tab', async ({ context }, title: string) => {
+  pageTab = await context.newPage();
+  await openPage().openFromSidebar(title);
+});
+
+Then('the extension page says {string}', async ({}, text: string) => {
+  await expect(openPage().content.getByText(text, { exact: true })).toBeVisible({ timeout: 10_000 });
+});
+
+Then('the extension page shows a table with the cell {string}', async ({}, text: string) => {
+  // The tab is not reloaded: the cell appears when the extension refreshes the page.
+  await expect(openPage().cell(text)).toBeVisible({ timeout: 10_000 });
+});
+
+When('I press {string} on the extension page', async ({}, label: string) => {
+  await openPage().button(label).click();
 });

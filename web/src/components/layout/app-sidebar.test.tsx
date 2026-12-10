@@ -14,6 +14,7 @@ vi.mock('./recents-nav', () => ({ RecentsNav: () => <div>Recents</div> }));
 vi.mock('./agent-presence', () => ({ AgentPresence: () => null }));
 vi.mock('./new-chat-button', () => ({ NewChatButton: () => <div>New chat</div> }));
 vi.mock('./search-button', () => ({ SearchButton: () => null }));
+vi.mock('./extension-pages-nav', () => ({ ExtensionPagesNav: () => null }));
 vi.mock('@/components/ui/sidebar', () => {
   const passthrough =
     (tag: string) =>

@@ -368,3 +368,98 @@ fn a_recorded_message_matches_the_schema_and_its_text_version() {
         recorded["content"].as_str().unwrap()
     );
 }
+
+fn page_has_issue(spec: Value, part: &str) -> bool {
+    let found = parse_page_spec(&spec).expect_err("the page has issues");
+    assert!(
+        found.iter().any(|issue| issue.contains(part)),
+        "no issue contains {part:?}: {found:#?}"
+    );
+    true
+}
+
+#[test]
+fn a_page_has_none_of_the_catalogs_limits() {
+    let rows: Vec<Value> = (0..150).map(|_| json!(["x".repeat(200)])).collect();
+    let table = json!({ "type": "Table", "props": { "columns": ["c"], "rows": rows } });
+    let categories: Vec<String> = (0..30).map(|i| format!("a category named {i}")).collect();
+    let values: Vec<f64> = (0..30).map(f64::from).collect();
+    let chart = json!({ "type": "Chart", "props": { "kind": "bar", "title": "t".repeat(80), "categories": categories, "series": [{ "name": "s", "values": values }] } });
+    let buttons: Vec<String> = (0..7).map(|i| format!("b{i}")).collect();
+    let mut extra = json!({
+        "t1": table, "t2": table, "c1": chart, "c2": chart, "c3": chart,
+        "h": { "type": "Heading", "props": { "text": "h".repeat(500) } },
+        "a": { "type": "Actions", "children": buttons },
+    });
+    for id in &buttons {
+        extra[id] = json!({ "type": "Button", "props": { "label": id } });
+    }
+    let spec = card_with(&["t1", "t2", "c1", "c2", "c3", "h", "a"], extra);
+    parse_page_spec(&spec).unwrap();
+    assert!(
+        parse_spec(&spec).is_err(),
+        "the agent's show_ui keeps the limits"
+    );
+}
+
+#[test]
+fn a_page_keeps_the_rules_that_drawing_it_needs() {
+    assert!(page_has_issue(
+        card_with(
+            &["t"],
+            json!({ "t": { "type": "Table", "props": { "columns": ["a", "b"], "rows": [["1"]] } } })
+        ),
+        "one cell per column (2), not 1"
+    ));
+    assert!(page_has_issue(
+        card_with(
+            &["p"],
+            json!({ "p": { "type": "Chart", "props": { "kind": "pie", "title": "P", "categories": ["a"], "series": [{ "name": "x", "values": [1] }, { "name": "y", "values": [2] }] } } })
+        ),
+        "a pie chart has 1 series"
+    ));
+    assert!(page_has_issue(
+        card_with(
+            &["c"],
+            json!({ "c": { "type": "Chart", "props": { "kind": "bar", "title": "C", "categories": [], "series": [] } } })
+        ),
+        "must have at least 1 entry"
+    ));
+    assert!(page_has_issue(
+        card_with(
+            &["a"],
+            json!({ "a": { "type": "Actions", "children": [] } })
+        ),
+        "an Actions holds at least one button"
+    ));
+    assert!(page_has_issue(
+        card_with(
+            &["a"],
+            json!({ "a": { "type": "Actions", "children": ["l"] }, "l": { "type": "LinkButton", "props": { "label": "Docs", "url": "http://example.com" } } })
+        ),
+        "must be an https URL"
+    ));
+    assert!(page_has_issue(
+        json!({ "root": "missing", "elements": { "a": { "type": "Divider" } } }),
+        "is not an element id"
+    ));
+}
+
+#[test]
+fn a_page_embeds_each_image_as_a_data_uri() {
+    let image = |attachment: &str| {
+        card_with(
+            &["i"],
+            json!({ "i": { "type": "Image", "props": { "attachment": attachment, "alt": "A" } } }),
+        )
+    };
+    parse_page_spec(&image("data:image/png;base64,iVBORw0KGgo=")).unwrap();
+    parse_page_spec(&image("data:image/webp;base64,UklGRg==")).unwrap();
+    for refused in [
+        "attachment:6b0d6a4e-2f1c-4d8e-9c55-1e2f3a4b5c6d",
+        "https://example.com/a.png",
+        "data:image/svg+xml;base64,PHN2Zz4=",
+    ] {
+        assert!(page_has_issue(image(refused), "must be a data: URI"));
+    }
+}

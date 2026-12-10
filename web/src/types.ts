@@ -142,6 +142,12 @@ export interface UpdateEvent {
   errorCode?: string;
 }
 
+/** WS `page` envelope: an extension's page has new data, so an open copy reads it again. */
+export interface PageEvent {
+  extensionId: string;
+  page: string;
+}
+
 /** GET /agents/update/status response. */
 export interface UpdateStatus {
   enabled: boolean;
@@ -520,6 +526,12 @@ export interface ExtensionProvider {
 }
 
 /** An installed Prism extension, as listed by GET /agents/extensions. */
+/** A page of the web UI that an extension draws. */
+export interface ExtensionPage {
+  name: string;
+  title: string;
+}
+
 export interface ExtensionSummary {
   id: string;
   name: string;
@@ -550,6 +562,8 @@ export interface ExtensionSummary {
   tools: { name: string; description: string }[];
   /** A polled trigger has `intervalSeconds`; a webhook trigger has `webhookPath`, a path on the webhook port. */
   triggers: { name: string; description: string; intervalSeconds: number | null; webhookPath: string | null }[];
+  /** The pages it draws, which the sidebar lists while it is loaded. */
+  pages: ExtensionPage[];
   /** Calls the agent's model. */
   model: boolean;
   /** Sees every tool call and may refuse it. */

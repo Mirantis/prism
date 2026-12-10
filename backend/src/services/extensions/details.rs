@@ -17,7 +17,7 @@ pub const DETAILS_SECTION: &str = "prism-extension";
 /// The interface version this runtime implements. An extension built for another
 /// major version is refused; a later minor version loads when it imports nothing
 /// this runtime lacks.
-pub const INTERFACE_VERSION: semver::Version = semver::Version::new(1, 1, 0);
+pub const INTERFACE_VERSION: semver::Version = semver::Version::new(1, 2, 0);
 
 static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_-]{0,63}$").unwrap());
 static HOST: LazyLock<Regex> = LazyLock::new(|| {
@@ -25,7 +25,7 @@ static HOST: LazyLock<Regex> = LazyLock::new(|| {
 });
 static ENV_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap());
-/// A tool or trigger name.
+/// A tool, trigger or page name.
 static FEATURE_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_-]{0,63}$").unwrap());
 
@@ -74,6 +74,8 @@ pub struct ExtensionDetails {
     pub tools: Vec<ToolDeclaration>,
     #[serde(default)]
     pub triggers: Vec<TriggerDeclaration>,
+    #[serde(default)]
+    pub pages: Vec<PageDeclaration>,
 }
 
 /// A tool the model can call.
@@ -95,6 +97,14 @@ pub struct TriggerDeclaration {
     pub interval_seconds: Option<u64>,
     #[serde(default)]
     pub webhook: bool,
+}
+
+/// A page of the web UI that the extension draws.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageDeclaration {
+    pub name: String,
+    /// What the sidebar shows.
+    pub title: String,
 }
 
 /// The details of a component, checked. Fails for a core module, for a component
@@ -303,6 +313,21 @@ fn validate_features(details: &ExtensionDetails) -> anyhow::Result<()> {
             ),
         }
     }
+    let mut seen = std::collections::HashSet::new();
+    for page in &details.pages {
+        if !FEATURE_NAME.is_match(&page.name) {
+            bail!(
+                "the page name `{}` is not valid: use lowercase letters, digits, `-` and `_`, starting with a letter",
+                page.name
+            );
+        }
+        if !seen.insert(page.name.as_str()) {
+            bail!("the page `{}` is declared twice", page.name);
+        }
+        if page.title.trim().is_empty() {
+            bail!("the page `{}` has no title", page.name);
+        }
+    }
     Ok(())
 }
 
@@ -457,6 +482,39 @@ mod tests {
             !before.contains("tools") && !before.contains("triggers"),
             "an extension without tools or triggers keeps its earlier approval: {before}"
         );
+    }
+
+    #[test]
+    fn a_page_needs_a_valid_name_once_and_a_title() {
+        let page = |name: &str, title: &str| serde_json::json!({ "name": name, "title": title });
+        let with_pages = |pages: serde_json::Value| {
+            let mut json = valid();
+            json["pages"] = pages;
+            validate(&details(json))
+        };
+        with_pages(serde_json::json!([page("activity", "Tool activity")])).unwrap();
+        for (pages, expected) in [
+            (serde_json::json!([page("Activity", "A")]), "is not valid"),
+            (
+                serde_json::json!([page("activity", "A"), page("activity", "B")]),
+                "declared twice",
+            ),
+            (serde_json::json!([page("activity", " ")]), "has no title"),
+        ] {
+            let err = with_pages(pages).unwrap_err().to_string();
+            assert!(err.contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_page_leaves_the_access_fingerprint_unchanged() {
+        let base = details(valid());
+        let mut with_page = base.clone();
+        with_page.pages.push(PageDeclaration {
+            name: "activity".into(),
+            title: "Tool activity".into(),
+        });
+        assert_eq!(access_fingerprint(&base), access_fingerprint(&with_page));
     }
 
     #[test]

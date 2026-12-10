@@ -35,13 +35,14 @@ mod exports;
 pub mod http;
 pub mod log;
 pub mod model;
+pub mod pages;
 mod sessions;
 pub mod store;
 pub mod websocket;
 
 #[doc(hidden)]
 pub use details::Details;
-pub use details::{INTERFACE, Schedule, ToolSpec, TriggerSpec};
+pub use details::{INTERFACE, PageSpec, Schedule, ToolSpec, TriggerSpec};
 pub use error::require_env;
 #[doc(hidden)]
 pub use exports::Exports;
@@ -212,6 +213,27 @@ pub trait Extension {
         Err(Error::new(
             ErrorCode::InvalidInput,
             format!("unknown trigger: {trigger}"),
+        ))
+    }
+
+    /// Draws one of the pages that [`export!`] declares: a UI spec as JSON,
+    /// `{"root": "<id>", "elements": {"<id>": {...}}}`, in the catalog of the
+    /// agent's `show_ui` tool. Prism calls it when the page opens and after
+    /// each [`pages::refresh`] of it.
+    fn render_page(page: String) -> Result<String, Error> {
+        Err(Error::new(
+            ErrorCode::InvalidInput,
+            format!("unknown page: {page}"),
+        ))
+    }
+
+    /// Handles the press of the button `element_id` on `page`. The page draws
+    /// again afterwards.
+    fn press_page(page: String, element_id: String) -> Result<(), Error> {
+        let _ = element_id;
+        Err(Error::new(
+            ErrorCode::InvalidInput,
+            format!("unknown page: {page}"),
         ))
     }
 }

@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAgent } from '@/lib/agent-context';
 import type { ChatConnection } from '@/lib/chat-socket/chat-connection';
+import { EXTENSION_PAGES_QUERY_KEY, extensionPageQueryKey } from '@/lib/extensions';
 import type { ConversationThread } from '@/types';
 import { useComputerStatusFeed } from './use-computer-status';
 import { recentThreadsQueryKey } from './use-recent-threads';
@@ -9,8 +10,9 @@ import { threadQueryKey, upsertIntoHistory, type LoadedThread } from './use-thre
 
 /**
  * Write the chat socket's events into the caches the pages read: each message into its
- * thread, each new or retitled thread into Recents, and the desktop's state. A thread
- * that is not cached is left alone, and loads with the message when it is opened.
+ * thread, each new or retitled thread into Recents, the desktop's state, and each
+ * extension page that has new data. A thread that is not cached is left alone, and
+ * loads with the message when it is opened.
  */
 export function useConversationFeed(connection: ChatConnection) {
   const { agentId, userId } = useAgent();
@@ -57,12 +59,15 @@ export function useConversationFeed(connection: ChatConnection) {
           void queryClient.invalidateQueries({ queryKey: threadQueryKey(agentId, threadId) });
         },
         computer: writeComputerStatus,
+        page: ({ extensionId, page }) =>
+          void queryClient.invalidateQueries({ queryKey: extensionPageQueryKey(extensionId, page) }),
         // A resync can follow a restart, which can change the thread mode too.
         resync: () =>
           Promise.all([
             queryClient.invalidateQueries({ queryKey: ['thread', agentId] }),
             queryClient.invalidateQueries({ queryKey: recentThreadsQueryKey(agentId) }),
             queryClient.invalidateQueries({ queryKey: ['agent', 'me'] }),
+            queryClient.invalidateQueries({ queryKey: EXTENSION_PAGES_QUERY_KEY }),
           ]),
       }),
     [connection, queryClient, agentId, userId, writeComputerStatus],

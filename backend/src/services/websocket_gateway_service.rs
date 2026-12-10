@@ -59,6 +59,7 @@ use crate::services::computer::computer_service::COMPUTER_SERVICE;
 use crate::services::context_usage_service::CONTEXT_USAGE_SERVICE;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::event_stream_service::{EVENT_STREAM_SERVICE, StreamEntry, Unsubscribe};
+use crate::services::extensions::page_service::PAGE_SERVICE;
 use crate::services::inbound_message_service::{
     INBOUND_MESSAGE_SERVICE, InboundMessage, InboundMessageError, InboundSender,
 };
@@ -509,6 +510,10 @@ impl WebSocketGatewayService {
             let mut payload = object_of(compaction);
             payload.shift_remove("userId");
             EVENT_STREAM_SERVICE.publish(StreamEvent::Compaction(payload));
+        });
+
+        PAGE_SERVICE.events.on_refresh(|page| {
+            EVENT_STREAM_SERVICE.publish(StreamEvent::Page(page.clone()));
         });
 
         let mut updates = UPDATE_SERVICE.events.subscribe();

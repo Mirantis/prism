@@ -11,13 +11,15 @@ import { useAgent } from '@/lib/agent-context';
 import { navItemFor } from '@/lib/nav';
 import { threadDisplayName } from '@/lib/thread-name';
 import { useCurrentConversation } from '@/hooks/use-current-conversation';
+import { useCurrentExtensionPage } from '@/hooks/use-extension-pages';
 
-/** Where you are: the agent, the page, and on the Chat page the conversation on screen. */
+/** Where you are: the agent, the page, and on the Chat page the conversation on screen. An extension's page names itself. */
 export function AppBreadcrumb() {
   const agent = useAgent();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const conversation = useCurrentConversation();
   const page = navItemFor(pathname);
+  const extensionPage = useCurrentExtensionPage();
   const isRoot = pathname === '/';
 
   return (
@@ -39,6 +41,14 @@ export function AppBreadcrumb() {
               ) : (
                 <BreadcrumbPage>{page.label}</BreadcrumbPage>
               )}
+            </BreadcrumbItem>
+          </>
+        )}
+        {extensionPage && (
+          <>
+            <BreadcrumbSeparator />
+            <BreadcrumbItem>
+              <BreadcrumbPage>{extensionPage.title}</BreadcrumbPage>
             </BreadcrumbItem>
           </>
         )}

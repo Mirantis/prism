@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Link } from '@tanstack/react-router';
 import { Badge } from '@/components/ui/badge';
 import { formatInterval } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -92,6 +93,24 @@ export function ExtensionDetails({ extension }: { extension: ExtensionSummary })
               description: trigger.description,
             }))}
           />
+        </Detail>
+      )}
+      {extension.pages.length > 0 && (
+        <Detail label="Pages">
+          {extension.pages.map((page) =>
+            extension.status === 'loaded' ? (
+              <Link
+                key={page.name}
+                to="/pages/$extensionId/$page"
+                params={{ extensionId: extension.id, page: page.name }}
+                className="text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
+              >
+                {page.title}
+              </Link>
+            ) : (
+              <span key={page.name}>{page.title}</span>
+            ),
+          )}
         </Detail>
       )}
       {extension.llmProviders.length > 0 && (

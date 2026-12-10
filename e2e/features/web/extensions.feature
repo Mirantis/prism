@@ -1,7 +1,8 @@
 Feature: Extensions
   As a user I want to install a WebAssembly extension from the Extensions page,
-  run the chat command it adds, let the agent call its tool, switch it off and
-  uninstall it. The example extensions' commands answer without a model call.
+  run the chat command it adds, let the agent call its tool, open the page it
+  draws, switch it off and uninstall it. The example extensions' commands answer
+  without a model call.
 
   Background:
     Given I am logged in
@@ -46,3 +47,18 @@ Feature: Extensions
     And I type "/stats one two three" in the chat input
     And I send the message
     Then the UI shows the heading "Text statistics"
+
+  Scenario: An extension's page follows the agent's tool calls while it is open
+    When I navigate to the extensions page
+    And I install the example extension "tool_activity"
+    Then the extension "Tool activity" is listed as "Loaded"
+    When I open the extension page "Tool activity" from the sidebar in a second tab
+    Then the extension page says "No tool calls yet. This page updates as the agent works."
+    When I navigate to the agent chat page
+    And I type "Search my past conversations for the word kumquat with the search_conversations tool, then reply with exactly the word FINISHED." in the chat input
+    And I send the message
+    Then the extension page shows a table with the cell "search_conversations"
+    And the agent reply contains "FINISHED"
+    And the chat composer should be ready for input again
+    When I press "Reset" on the extension page
+    Then the extension page says "No tool calls yet. This page updates as the agent works."

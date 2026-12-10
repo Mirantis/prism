@@ -143,6 +143,8 @@ see a gap, reconnect and resume from the last `seq` you applied.
     sat idle.
   - `computer` lists every computer the agent can use in `computers`, as
     `GET /agents/computers` does.
+- **`page`** `{ extensionId, page }`: an extension's page has new data. If you
+  show that page, read it again with `GET /agents/extensions/<extensionId>/pages/<page>`.
 
 ## Requests
 
