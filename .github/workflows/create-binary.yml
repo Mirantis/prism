@@ -1,17 +1,31 @@
 name: Create Binary
 
 # Build the distributable `prism` (the terminal UI) and `prism-server` (the
-# runtime) Rust binaries for macOS, Linux and Windows on every PR + push to
-# main, smoke-test them, and upload them as workflow artifacts (so they're
-# downloadable from the Actions run). Running on PRs catches packaging breakage
-# before merge. `release-production.yml` runs the same pipeline at
-# release time and attaches archives to each GitHub Release.
+# runtime) Rust binaries for macOS, Linux and Windows, smoke-test them, and
+# upload them as workflow artifacts (so they're downloadable from the Actions
+# run). A PR or a push to main runs it when it changes what the build compiles
+# or packages per platform; the web bundle is the same on every platform, and
+# the Test workflow builds it. Running on PRs catches packaging breakage before
+# merge. `release-production.yml` runs the same pipeline at release time and
+# attaches archives to each GitHub Release.
 
 on:
   push:
     branches: [main]
+    paths: &paths
+      - 'backend/**'
+      - 'cli/**'
+      - 'extensions/**'
+      - 'prisma/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'rust-toolchain.toml'
+      - 'scripts/build-binaries.sh'
+      - 'scripts/smoke-binaries.mjs'
+      - '.github/workflows/create-binary.yml'
   pull_request:
     branches: [main]
+    paths: *paths
   workflow_call:
     inputs:
       ref:
@@ -39,28 +53,48 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Test Backend and Test CLI compile and test the code on macOS, so a PR builds
+  # the macos-latest archive only when it changes how the binaries are built.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      build-macos: ${{ steps.diff.outputs.build-macos }}
+    steps:
+      # The PR's merge commit, whose first parent is the base branch.
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 2
+
+      - id: diff
+        if: github.event_name == 'pull_request'
+        run: |
+          files=$(git diff --name-only HEAD^1 HEAD)
+          pattern='^((backend|cli)/Cargo\.(toml|lock)|rust-toolchain\.toml|package(-lock)?\.json|scripts/(build-binaries\.sh|smoke-binaries\.mjs)|\.github/workflows/create-binary\.yml)$'
+          if grep -qE "$pattern" <<<"$files"; then
+            echo "build-macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build-macos=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
         # `name` feeds the artifact name; the first three match the old
         # `matrix.os` values so existing artifact consumers see no change.
-        # linux-arm64 runs on GitHub's arm64 hosted runner — the build
-        # scripts key off process.platform/process.arch and produce the
-        # prism-*-linux-arm64 archive natively.
-        include:
-          - name: macos-latest
-            runner: macos-latest
-          - name: ubuntu-latest
-            runner: ubuntu-latest
-          - name: windows-latest
-            runner: windows-latest
-          - name: linux-arm64
-            runner: ubuntu-24.04-arm
-          # GitHub's Intel macOS image builds the darwin-x64 archive natively.
-          - name: darwin-x64
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
+        name: [macos-latest, ubuntu-latest, windows-latest, linux-arm64, darwin-x64]
+        # A PR builds no darwin-x64 archive: it compiles the same code as the
+        # macos-latest build, and the Intel macOS runner takes the longest. A push
+        # to main and a release build every archive.
+        exclude:
+          - name: ${{ github.event_name == 'pull_request' && 'darwin-x64' || '' }}
+          - name: ${{ needs.changes.outputs.build-macos == 'false' && 'macos-latest' || '' }}
+    # linux-arm64 runs on GitHub's arm64 hosted runner and darwin-x64 on its Intel
+    # macOS image; the build scripts key off process.platform/process.arch and
+    # produce each archive natively. Every other name is its runner's label.
+    runs-on: ${{ (matrix.name == 'linux-arm64' && 'ubuntu-24.04-arm') || (matrix.name == 'darwin-x64' && 'macos-15-intel') || matrix.name }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:

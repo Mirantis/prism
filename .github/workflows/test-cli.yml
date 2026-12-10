@@ -1,0 +1,60 @@
+name: Test CLI
+
+# The terminal UI's tests run only when a change touches what they build or read.
+on:
+  pull_request:
+    paths: &paths
+      - 'cli/**'
+      # The client tests replay the session the runtime recorded.
+      - 'backend/src/protocol/fixtures/**'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/test-cli.yml'
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+# A newer push to a PR cancels the PR's older run. Every other run has a group
+# of its own, so no run on main is cancelled or replaced while it waits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The tests run on each OS the release builds the terminal UI for. linux-arm64
+  # shares the Linux x64 code, so it has no job of its own.
+  cli:
+    name: cli (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - id: cargo-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            cli/target
+          key: test-cli-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'cli/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            test-cli-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'cli/Cargo.lock') }}-
+
+      - name: Run tests
+        run: cargo test --manifest-path cli/Cargo.toml --locked
+
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            cli/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
