@@ -17,10 +17,20 @@ use crate::services::meeting::browser_stack::PageHandle;
 struct TabState {
     pages: Vec<PageHandle>,
     active: Option<PageHandle>,
+    /// The tab that was active before `active`, such as the page that opened a popup.
+    previous: Option<PageHandle>,
 }
 
 impl TabState {
-    /// Drop tabs that the site or the agent closed.
+    /// Make `page` the active tab.
+    fn activate(&mut self, page: PageHandle) {
+        if self.active.as_ref() != Some(&page) {
+            self.previous = self.active.replace(page);
+        }
+    }
+
+    /// Drop tabs that the site or the agent closed. When the active tab closed, the tab
+    /// active before it takes over if it is open, else the newest tab.
     fn prune(&mut self) {
         self.pages.retain(|page| !page.is_closed());
         if self
@@ -29,7 +39,11 @@ impl TabState {
             .map(|active| active.is_closed())
             .unwrap_or(true)
         {
-            self.active = self.pages.last().cloned();
+            let previous = self
+                .previous
+                .take()
+                .filter(|page| self.pages.contains(page));
+            self.active = previous.or_else(|| self.pages.last().cloned());
         }
     }
 }
@@ -55,7 +69,7 @@ impl TabSet {
             return;
         }
         state.pages.push(page.clone());
-        state.active = Some(page);
+        state.activate(page);
     }
 
     /// The open tabs, oldest first.
@@ -77,7 +91,7 @@ impl TabSet {
     pub fn observe_if(&self, was: Option<&PageHandle>, page: &PageHandle) {
         let mut state = self.state.lock();
         if state.active.as_ref() == was && state.pages.contains(page) && !page.is_closed() {
-            state.active = Some(page.clone());
+            state.activate(page.clone());
         }
     }
 
@@ -89,7 +103,7 @@ impl TabSet {
             let Some(page) = state.pages.get(index).cloned() else {
                 return Ok(None);
             };
-            state.active = Some(page.clone());
+            state.activate(page.clone());
             page
         };
         page.bring_to_front().await?;
@@ -124,13 +138,12 @@ impl TabSet {
         let _ = page.close().await;
         let next = {
             let mut state = self.state.lock();
-            if index < state.pages.len() {
-                state.pages.remove(index);
-            }
+            state.pages.retain(|open| open != &page);
             if !was_active {
                 return Ok(true);
             }
             state.active = state.pages.get(index.saturating_sub(1)).cloned();
+            state.previous = None;
             state.active.clone()
         };
         if let Some(next) = next {
@@ -144,6 +157,7 @@ impl TabSet {
         let mut state = self.state.lock();
         state.pages.clear();
         state.active = None;
+        state.previous = None;
     }
 }
 
@@ -170,5 +184,23 @@ mod tests {
 
         tabs.observe_if(Some(&opened), &older);
         assert_eq!(tabs.current(), Some(older));
+    }
+
+    #[tokio::test]
+    async fn returns_to_the_opener_when_a_popup_closes_itself() {
+        let fake = FakeBrowser::new();
+        let tabs = TabSet::new();
+        let (opener, other, popup) = (
+            fake.page("https://a.example"),
+            fake.page("https://b.example"),
+            fake.page("https://c.example"),
+        );
+        tabs.add(opener.clone());
+        tabs.add(other.clone());
+        tabs.select(0).await.unwrap();
+
+        tabs.add(popup.clone());
+        fake.close_from_site(&popup);
+        assert_eq!(tabs.current(), Some(opener));
     }
 }

@@ -27,7 +27,9 @@ use super::computer_tools::{
 use super::desktop_control::{DesktopControl, MouseButton, Point};
 use super::desktop_input::DesktopInput;
 use super::desktop_session::DesktopSession;
-use super::desktop_windows::{WindowAction, act_on_window, find_windows, list_windows};
+use super::desktop_windows::{
+    WindowAction, act_on_window, find_windows, focused_window_title, list_windows,
+};
 use super::picture_stream::{FrameSink, PictureStream};
 use super::screen_elements::{describe_elements, find_elements, read_screen_elements};
 use super::screen_size::{DEFAULT_SCREEN, OCR_SCALE, ScreenSize, clamp_screen, size_text};
@@ -380,6 +382,25 @@ impl AgentComputer {
 
     fn desktop_env(&self) -> IndexMap<String, String> {
         self.state.lock().desktop_env.clone()
+    }
+
+    /// Make the tab in front the browser's active one, with the focused window's title
+    /// where this runtime owns the display, and return it. `None` when no tab is visible.
+    async fn observe_front(&self, browser: &BrowserStack) -> Option<PageHandle> {
+        let window = match self.control() {
+            Some(_) => match focused_window_title(&self.desktop_env()).await {
+                Ok(title) => Some(title),
+                Err(err) => {
+                    log_debug!(
+                        json!({ "err": err_json(&err) }),
+                        "[VoiceChat:Desktop] focused window unknown"
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
+        browser.observe_front(window.as_deref()).await
     }
 
     /// Bring up the display, the desktop and the browser, at `screen` when given. Fails with
@@ -889,7 +910,7 @@ impl ComputerBrowser for AgentComputer {
                 let Some(browser) = self.browser() else {
                     return BrowserResult::message(false, "There is no browser on this computer.");
                 };
-                browser.observe_front().await;
+                self.observe_front(&browser).await;
                 match self.run_browse_command(&browser, command).await {
                     Ok(mut result) => {
                         let tabs = browser.list_tabs();
@@ -916,7 +937,7 @@ impl ComputerBrowser for AgentComputer {
     async fn look_at_screen(&self) -> anyhow::Result<ScreenLook> {
         let browser = self.browser();
         let visible = match &browser {
-            Some(browser) => browser.observe_front().await,
+            Some(browser) => self.observe_front(browser).await,
             None => None,
         };
 
@@ -1095,22 +1116,12 @@ impl ComputerDesktop for AgentComputer {
         };
         let message = format!("{} \"{}\"", window_action_done(input.action), window.title);
         let action = input.action;
-        let title = window.title.clone();
-        let result = self
+        Ok(self
             .desktop_action(
                 |_| async move { act_on_window(&env, &window, action).await },
                 message,
             )
-            .await;
-        // A raised browser window shows a tab that the browser does not report as the one
-        // in front, so the window's title names it.
-        if result.success
-            && action == WindowAction::Focus
-            && let Some(browser) = self.browser()
-        {
-            browser.observe_window(&title).await;
-        }
-        Ok(result)
+            .await)
     }
 
     /// Where a control or some words are on the screen right now, in picture coordinates.

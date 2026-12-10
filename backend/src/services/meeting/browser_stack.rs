@@ -3165,6 +3165,8 @@ pub struct BrowserStack {
     /// page the agent never asked for, and a list without it would report a click that did
     /// nothing.
     tabs: Arc<TabSet>,
+    /// The focused window's title at the last `observe_front`.
+    focused_window: Mutex<Option<String>>,
     /// Tail of the browser's stderr, for explaining a launch failure.
     browser_stderr: Arc<Mutex<String>>,
 }
@@ -3211,6 +3213,7 @@ impl BrowserStack {
         Self {
             state: Mutex::new(BrowserStackState::default()),
             tabs: Arc::new(TabSet::new()),
+            focused_window: Mutex::new(None),
             browser_stderr: Arc::new(Mutex::new(String::new())),
         }
     }
@@ -3406,25 +3409,35 @@ impl BrowserStack {
         .await
     }
 
-    /// Make the tab in front the active one after the user has used the tab strip, and
-    /// return it. `None` means no tab is visible.
-    pub async fn observe_front(&self) -> Option<PageHandle> {
+    /// Make the tab in front the active one, after the user or the agent has used the tab
+    /// strip or another window, and return it. `window` is the focused window's title, when
+    /// the display can tell. `None` means no tab is visible.
+    ///
+    /// When focus moved to another window since the last call, the tab that window names
+    /// comes first. Then the active tab comes, unless a read found it hidden, then the
+    /// first visible tab. A tab that became active during the read stays active and is
+    /// the one returned.
+    pub async fn observe_front(&self, window: Option<&str>) -> Option<PageHandle> {
         let active = self.tabs.current();
-        let front = front_tab(&self.read_tabs().await, active.as_ref());
-        if let Some(page) = front.as_ref().filter(|page| Some(*page) != active.as_ref()) {
+        let tabs = self.read_tabs().await;
+        let moved = {
+            let mut focused = self.focused_window.lock();
+            let moved = focused.as_deref() != window;
+            *focused = window.map(str::to_string);
+            moved
+        };
+        let front = window
+            .filter(|_| moved)
+            .and_then(|window| tab_in_window(&tabs, window, active.as_ref()))
+            .or_else(|| front_tab(&tabs, active.as_ref()));
+        if let Some(page) = &front {
             self.tabs.observe_if(active.as_ref(), page);
         }
-        front
-    }
-
-    /// Make the tab that the window titled `window` shows the active one, after that window
-    /// was raised.
-    pub async fn observe_window(&self, window: &str) {
-        let active = self.tabs.current();
-        let shown = tab_in_window(&self.read_tabs().await, window, active.as_ref());
-        if let Some(page) = shown.filter(|page| Some(page) != active.as_ref()) {
-            self.tabs.observe_if(active.as_ref(), &page);
+        let current = self.tabs.current();
+        if current != active || front.as_ref().is_some_and(|page| page.is_closed()) {
+            return current;
         }
+        front
     }
 
     /// Put the active tab back in front, if there is one.
@@ -4401,8 +4414,18 @@ mod tests {
             assert_eq!(visible(&live.page).await, json!("visible"));
             assert_eq!(visible(&opened).await, json!("visible"));
 
-            assert_eq!(stack.observe_front().await, Some(opened.clone()));
-            assert_eq!(stack.front(), Some(opened));
+            assert_eq!(stack.observe_front(None).await, Some(opened.clone()));
+            assert_eq!(stack.front(), Some(opened.clone()));
+
+            live.show("<title>Older</title>").await;
+            let raised = stack.observe_front(Some("Older - Chromium")).await;
+            assert_eq!(raised, Some(live.page.clone()));
+            assert_eq!(stack.front(), Some(live.page.clone()));
+
+            // The agent switches tabs while focus stays on the older window.
+            stack.select_tab(1).await.unwrap();
+            let kept = stack.observe_front(Some("Older - Chromium")).await;
+            assert_eq!(kept, Some(opened.clone()));
             live.stop().await;
         }
 
