@@ -514,6 +514,7 @@ async fn turn(
         task_invoker,
         register_attachment_injection: None,
         pending_file_writes: None,
+        image_limit: provider.image_limit,
         locked_in: context.locked_in,
     })
     .await?;
@@ -705,6 +706,7 @@ async fn risk_gate(params: RiskGateParams) -> anyhow::Result<Value> {
         task_invoker,
         register_attachment_injection: None,
         pending_file_writes: None,
+        image_limit: create_provider().image_limit,
         locked_in: context.locked_in,
     })
     .await?;
@@ -963,6 +965,7 @@ async fn prompt_size() -> anyhow::Result<Value> {
         task_invoker,
         register_attachment_injection: None,
         pending_file_writes: None,
+        image_limit: create_provider().image_limit,
         locked_in: false,
     })
     .await?;

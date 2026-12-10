@@ -7,23 +7,30 @@
 //! file tools may use (`reject_path`). A path is accepted by its content: only an
 //! image or a PDF header passes.
 
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 
 use crate::ai::provider::{ToolResultContentPart, ToolResultOutput};
 use crate::ai::{
     FilePart, ModelMessage, TextPart, Tool, ToolSet, UserContent, UserContentPart,
-    UserModelMessage, execute_fn, to_model_output_fn, tool, zod_schema,
+    UserModelMessage, execute_fn, on_input_available_fn, to_model_output_fn, tool, zod_schema,
 };
 use crate::constants::MAX_FILE_SIZE_BYTES;
 use crate::lib::execution_environments::get_execution_environment::files_for;
 use crate::lib::execution_environments::workspace::resolve_workspace;
+use crate::lib::llm_providers::llm_provider::ImageLimit;
+use crate::lib::pending_file_writes::{
+    PENDING_WRITE_TIMEOUT_MS, PendingFileWrites, WaitForOptions, await_step_writes,
+};
 use crate::lib::telemetry::track_event;
 use crate::services::attachment_service::{
     ATTACHMENT_SERVICE, is_bedrock_image_type, sniff_magic_bytes,
@@ -35,10 +42,10 @@ use crate::tools::shell::workspace::{basename, resolve_path};
 pub const VIEW_FILE_TOOL_NAME: &str = "view_file";
 
 /// The tool's description, with the limits of the model that reads its result.
-pub fn view_file_description(max_image_base64_bytes: Option<i64>) -> String {
+pub fn view_file_description(image_limit: ImageLimit) -> String {
     format!(
         "Look at an image or read a PDF: images and PDFs only. Give either attachmentId, for a file attached to a message, or path, for a file on disk. Images (PNG, JPEG, GIF, WebP) are returned inline for visual inspection; a PDF is attached to the conversation as a document you can read directly. An image can be at most {} MB and a PDF {} MB. Shrink a larger image with a shell command and view the smaller copy by path. Read text, code and data files with the shell tools, and put an attachment of another type on disk with hydrate_attachment.",
-        megabytes(image_ceiling(max_image_base64_bytes)),
+        megabytes(image_ceiling(image_limit)),
         megabytes(MAX_FILE_SIZE_BYTES)
     )
 }
@@ -118,7 +125,7 @@ pub enum ViewFileResult {
 /// boundary.
 pub type RegisterInjection = Arc<dyn Fn(ModelMessage) + Send + Sync>;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ViewFileContext {
     /// Queues a message for injection into the running invocation at the next
     /// step boundary (`invoke`'s prepare step). PDFs need this: on Bedrock's
@@ -130,24 +137,50 @@ pub struct ViewFileContext {
     /// into every later step, so viewing the same PDF twice must not attach a
     /// second multi-MB copy.
     pub injected_document_ids: Option<Arc<Mutex<HashSet<String>>>>,
-    /// The image limit of the model that reads the result
-    /// (`LlmProvider::max_image_base64_bytes`).
-    pub max_image_base64_bytes: Option<i64>,
+    /// The image limit of the model that reads the result.
+    pub image_limit: ImageLimit,
     /// The thread's workspace, which a relative path resolves from.
     pub workspace: String,
+    /// The current step's announced file writes, so a path is read after a write to it
+    /// in the same step.
+    pub pending_writes: Option<Arc<dyn PendingFileWrites>>,
+    /// This call's id: the key of the step's writes and of the image its model output
+    /// shows.
+    pub tool_call_id: Option<String>,
+    /// The turn's signal, so a cancelled turn stops waiting for a write.
+    pub abort_signal: Option<CancellationToken>,
+}
+
+impl Default for ViewFileContext {
+    fn default() -> Self {
+        Self {
+            register_injection: None,
+            injected_document_ids: None,
+            image_limit: ImageLimit::UploadCap,
+            workspace: String::new(),
+            pending_writes: None,
+            tool_call_id: None,
+            abort_signal: None,
+        }
+    }
 }
 
 /// The largest image the model takes, in raw bytes. A vendor counts its limit in
 /// base64 bytes, four for every three raw bytes, and no image is larger than the
 /// upload cap.
-fn image_ceiling(max_image_base64_bytes: Option<i64>) -> i64 {
-    max_image_base64_bytes.map_or(MAX_FILE_SIZE_BYTES, |limit| {
-        (limit / 4 * 3).min(MAX_FILE_SIZE_BYTES)
-    })
+fn image_ceiling(image_limit: ImageLimit) -> i64 {
+    match image_limit {
+        ImageLimit::NoImages => 0,
+        ImageLimit::Base64Bytes(limit) => (limit / 4 * 3).min(MAX_FILE_SIZE_BYTES),
+        ImageLimit::UploadCap => MAX_FILE_SIZE_BYTES,
+    }
 }
 
+/// `bytes` in megabytes of 1,048,576 bytes, the unit of `MAX_FILE_SIZE_MB`, to two
+/// decimals at most.
 fn megabytes(bytes: i64) -> String {
-    format!("{:.2}", bytes as f64 / 1_000_000.0)
+    let text = format!("{:.2}", bytes as f64 / (1024.0 * 1024.0));
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// The file a call names.
@@ -159,9 +192,11 @@ enum Source {
 
 impl Source {
     /// The id a PDF is claimed under, so each document is injected once per invocation.
-    fn key(&self) -> &str {
+    /// A file can change between two views, so a path's id includes the content's digest.
+    fn key(&self, bytes: &[u8]) -> String {
         match self {
-            Source::Attachment(id) | Source::Path(id) => id,
+            Source::Attachment(id) => id.clone(),
+            Source::Path(path) => format!("{path}#{}", hex::encode(Sha256::digest(bytes))),
         }
     }
 
@@ -206,8 +241,7 @@ impl Source {
     }
 }
 
-/// The file a call resolved to, with its bytes. An image's bytes are loaded again in
-/// `to_model_output`; this read makes expired content a clear tool error.
+/// The file a call resolved to, with the bytes its checks passed.
 struct Found {
     filename: String,
     media_type: String,
@@ -268,8 +302,11 @@ async fn find_attachment(
 }
 
 /// The file at `full_path`, typed by its content, or the refusal the model reads.
-async fn find_file(full_path: &str, workspace: &str) -> Result<Found, String> {
-    if let Some(error) = reject_path(full_path, workspace) {
+async fn find_file(full_path: &str, ctx: &ViewFileContext) -> Result<Found, String> {
+    if let Some(error) = reject_path(full_path, &ctx.workspace) {
+        return Err(error);
+    }
+    if let Some(error) = await_writes(full_path, ctx).await {
         return Err(error);
     }
     let files = files_for(full_path);
@@ -300,6 +337,67 @@ async fn find_file(full_path: &str, workspace: &str) -> Result<Found, String> {
     })
 }
 
+/// Wait for the writes in this call's step that can change `full_path`, or the refusal
+/// the model reads when one did not settle.
+async fn await_writes(full_path: &str, ctx: &ViewFileContext) -> Option<String> {
+    let pending = ctx.pending_writes.as_ref()?;
+    let unsettled = await_step_writes(
+        pending.as_ref(),
+        VIEW_FILE_TOOL_NAME,
+        ctx.tool_call_id.as_deref(),
+        full_path,
+        WaitForOptions {
+            timeout_ms: PENDING_WRITE_TIMEOUT_MS,
+            abort_signal: ctx.abort_signal.clone(),
+        },
+    )
+    .await?;
+    Some(format!(
+        "Not viewed: {} can change {}, ran in this same tool block, and {}. Check that write's result, then view the file again in your next step.",
+        unsettled.writer,
+        basename(full_path),
+        unsettled.reason
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Images beside a call's output
+
+/// How long a viewed image waits for the model output that shows it. The model output
+/// of a step is built as soon as its calls end, so only a step that never got there
+/// leaves an image behind, and this bounds what it holds.
+const IMAGES_KEPT: Duration = Duration::from_secs(60 * 60);
+
+/// An image a call viewed, with the bytes its checks passed.
+struct KeptImage {
+    at: Instant,
+    media_type: String,
+    bytes: Vec<u8>,
+}
+
+/// The images calls viewed, by tool call id, until their model output takes them. The
+/// model output shows these bytes, never a file the output names, since an extension's
+/// result filter can rewrite the output.
+static IMAGES: LazyLock<Mutex<HashMap<String, KeptImage>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn keep_image(tool_call_id: &str, media_type: &str, bytes: Vec<u8>) {
+    let mut images = IMAGES.lock();
+    images.retain(|_, image| image.at.elapsed() < IMAGES_KEPT);
+    images.insert(
+        tool_call_id.to_string(),
+        KeptImage {
+            at: Instant::now(),
+            media_type: media_type.to_string(),
+            bytes,
+        },
+    );
+}
+
+fn take_image(tool_call_id: &str) -> Option<KeptImage> {
+    IMAGES.lock().remove(tool_call_id)
+}
+
 /// View an image inline, or attach a PDF to the turn as a document. A step's tool
 /// calls run concurrently, so a PDF is claimed and injected with no await between
 /// the two: two parallel calls for one document inject one copy. Emits `file viewed`
@@ -323,7 +421,7 @@ pub async fn run_view_file(
     };
     let found = match &source {
         Source::Attachment(id) => find_attachment(id, thread_id).await?,
-        Source::Path(full_path) => find_file(full_path, &ctx.workspace).await,
+        Source::Path(full_path) => find_file(full_path, &ctx).await,
     };
     let found = match found {
         Ok(found) => found,
@@ -343,7 +441,7 @@ pub async fn run_view_file(
     let ceiling = if is_pdf {
         MAX_FILE_SIZE_BYTES
     } else {
-        image_ceiling(ctx.max_image_base64_bytes)
+        image_ceiling(ctx.image_limit)
     };
     if found.size_bytes > ceiling {
         let error = if is_pdf {
@@ -388,13 +486,17 @@ pub async fn run_view_file(
             "Image \"{}\" is attached to this tool result for this turn. In a later turn, call view_file again if you need it back.",
             found.filename
         );
-        return Ok(success(&found, ViewCategory::Image, note));
+        let result = success(&found, ViewCategory::Image, note);
+        if let Some(tool_call_id) = &ctx.tool_call_id {
+            keep_image(tool_call_id, &found.media_type, found.bytes);
+        }
+        return Ok(result);
     }
 
     // Idempotent per invocation — the injected document is re-spliced into every
     // subsequent step, so it is still in view.
     if let Some(ids) = &ctx.injected_document_ids {
-        let claimed = ids.lock().insert(source.key().to_string());
+        let claimed = ids.lock().insert(source.key(&found.bytes));
         if !claimed {
             let note = format!(
                 "\"{}\" is already attached to this turn from an earlier view_file call — its content is still visible above.",
@@ -439,83 +541,96 @@ pub async fn run_view_file(
     Ok(result)
 }
 
-/// The tool's result as the model sees it. Images ride the tool result as
-/// multimodal content, their bytes loaded here — at prompt-conversion time — so
-/// the (persisted, UI-visible) execute result stays metadata-sized. PDFs already
-/// went out as a user-message injection, so their result is the plain note.
-async fn view_model_output(output: Value) -> anyhow::Result<ToolResultOutput> {
+/// The tool's result as the model sees it. An image rides the tool result as
+/// multimodal content, with the bytes the call kept, so the (persisted, UI-visible)
+/// execute result stays metadata-sized. A PDF already went out as a user-message
+/// injection, so its result is the plain note.
+fn view_model_output(tool_call_id: &str, output: Value) -> ToolResultOutput {
+    let image = take_image(tool_call_id);
     let shown = match serde_json::from_value::<ViewFileResult>(output.clone()) {
-        Ok(ViewFileResult::Failure(failure)) => return Ok(ToolResultOutput::text(failure.error)),
+        Ok(ViewFileResult::Failure(failure)) => return ToolResultOutput::text(failure.error),
         Ok(ViewFileResult::Success(shown)) if shown.category == ViewCategory::Image => shown,
-        Ok(ViewFileResult::Success(shown)) => return Ok(ToolResultOutput::text(shown.note)),
+        Ok(ViewFileResult::Success(shown)) => return ToolResultOutput::text(shown.note),
         // An extension's result filter rewrites the result's text, and can leave plain
         // text or a result of no known shape.
         Err(_) => {
             let text = output
                 .as_str()
                 .map_or_else(|| output.to_string(), str::to_string);
-            return Ok(ToolResultOutput::text(text));
+            return ToolResultOutput::text(text);
         }
     };
-    let bytes = match (&shown.attachment_id, &shown.path) {
-        (Some(id), _) => match ATTACHMENT_SERVICE.get_by_id(id).await? {
-            Some(row) => ATTACHMENT_SERVICE.load_bytes(&row).await?,
-            None => None,
-        },
-        (None, Some(path)) => files_for(path).read_bytes(path).await.ok(),
-        (None, None) => None,
-    };
-    let Some(bytes) = bytes else {
-        // Gone between the tool call and this conversion — rare, benign.
-        return Ok(ToolResultOutput::text(format!(
+    let Some(image) = image else {
+        // A step whose model output was not built within `IMAGES_KEPT`.
+        return ToolResultOutput::text(format!(
             "The content of \"{}\" is no longer available.",
             shown.filename
-        )));
+        ));
     };
-    Ok(ToolResultOutput::Content {
+    ToolResultOutput::Content {
         value: vec![
             ToolResultContentPart::Text {
                 text: format!("[Viewing {}]", shown.filename),
                 provider_options: None,
             },
             ToolResultContentPart::ImageData {
-                data: base64::engine::general_purpose::STANDARD.encode(bytes),
-                media_type: shown.media_type,
+                data: base64::engine::general_purpose::STANDARD.encode(image.bytes),
+                media_type: image.media_type,
                 provider_options: None,
             },
         ],
-    })
+    }
 }
 
-/// `view_file`. Its model output holds an image as content (`[Viewing <name>]` and
-/// the image data), loaded at prompt-conversion time; a failure or a PDF is its text.
+/// `view_file`, or no tool when the model takes no image: a voice session has no
+/// registrar for a PDF either. Its model output holds an image as content
+/// (`[Viewing <name>]` and the image data); a failure or a PDF is its text.
 /// `workspace_root` is the thread's root the shell tools resolve, so a relative path
-/// names the same file for both.
+/// names the same file for both. The tool announces its call when its input is
+/// available, so a path waits for the writes in its step (`await_step_writes`).
 pub fn get_view_file_tools(
     user_id: &str,
     agent_id: &str,
     thread_id: Option<&str>,
     workspace_root: Option<&str>,
     register_injection: Option<RegisterInjection>,
-    max_image_base64_bytes: Option<i64>,
+    image_limit: ImageLimit,
+    pending_writes: Option<Arc<dyn PendingFileWrites>>,
 ) -> ToolSet {
+    let mut tools = ToolSet::new();
+    if image_limit == ImageLimit::NoImages {
+        return tools;
+    }
     let (user, agent) = (user_id.to_string(), agent_id.to_string());
     let thread = thread_id.map(str::to_string);
+    let announcer = pending_writes.clone();
     let ctx = ViewFileContext {
         register_injection,
         injected_document_ids: Some(Arc::new(Mutex::new(HashSet::new()))),
-        max_image_base64_bytes,
+        image_limit,
         workspace: resolve_workspace(workspace_root),
+        pending_writes,
+        tool_call_id: None,
+        abort_signal: None,
     };
-    let mut tools = ToolSet::new();
     tools.insert(
         VIEW_FILE_TOOL_NAME.to_string(),
         tool(Tool {
-            description: Some(view_file_description(max_image_base64_bytes)),
+            description: Some(view_file_description(image_limit)),
             input_schema: zod_schema(view_file_input_schema()),
-            execute: Some(execute_fn(move |input, _| {
-                let (user, agent, thread, ctx) =
-                    (user.clone(), agent.clone(), thread.clone(), ctx.clone());
+            on_input_available: Some(on_input_available_fn(move |_, options| {
+                if let Some(pending) = &announcer {
+                    pending.announce(Some(&options.tool_call_id), VIEW_FILE_TOOL_NAME);
+                }
+                async { Ok(()) }
+            })),
+            execute: Some(execute_fn(move |input, options| {
+                let (user, agent, thread) = (user.clone(), agent.clone(), thread.clone());
+                let ctx = ViewFileContext {
+                    tool_call_id: Some(options.tool_call_id.clone()),
+                    abort_signal: options.abort_signal.clone(),
+                    ..ctx.clone()
+                };
                 async move {
                     let input: ViewFileInput = serde_json::from_value(input)?;
                     let result =
@@ -523,8 +638,8 @@ pub fn get_view_file_tools(
                     Ok(serde_json::to_value(result)?)
                 }
             })),
-            to_model_output: Some(to_model_output_fn(|options| {
-                view_model_output(options.output)
+            to_model_output: Some(to_model_output_fn(|options| async move {
+                Ok(view_model_output(&options.tool_call_id, options.output))
             })),
             ..Default::default()
         }),

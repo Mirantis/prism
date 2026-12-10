@@ -21,6 +21,7 @@ use super::extension_service::{EXTENSION_SERVICE, LoadedExtension, report_failur
 use super::host::realtime;
 use crate::config::NameVoices;
 use crate::lib::inference_gate::INFERENCE_GATE;
+use crate::lib::llm_providers::llm_provider::ImageLimit;
 use crate::lib::realtime_providers::dictation::{
     Dictation, DictationCancelReason, DictationOptions, MAX_DICTATION_AUDIO_MS,
     track_dictation_finished, track_dictation_started,
@@ -108,8 +109,8 @@ impl RealtimeProvider for ExtensionRealtimeProvider {
     }
 
     /// An extension's session shows the model no image.
-    fn max_image_base64_bytes(&self) -> Option<i64> {
-        None
+    fn image_limit(&self) -> ImageLimit {
+        ImageLimit::NoImages
     }
 
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>> {

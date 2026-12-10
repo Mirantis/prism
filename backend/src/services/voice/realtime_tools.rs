@@ -20,7 +20,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::ai::provider::{ToolResultContentPart, ToolResultOutput};
+use crate::ai::provider::{FileData, ToolResultContentPart, ToolResultOutput};
 use crate::ai::{ToModelOutputOptions, Tool, ToolExecutionOptions, ToolSet};
 use crate::lib::llm_providers::deferred_tools::{LOAD_TOOLS_NAME, describe_load};
 use crate::lib::llm_providers::llm_provider::ToolLoad;
@@ -215,8 +215,9 @@ fn describe_tool(tool: &Tool) -> Option<String> {
 /// Run one tool call and render the result as text for the model.
 ///
 /// An image the tool's model output holds goes to the session on `channel`, since
-/// a function output is text. A call whose image the session did not take answers
-/// an error, so the model never describes a picture it did not see.
+/// a function output is text. A call whose image the session did not take, or whose
+/// model output failed, answers an error, so the model never describes a picture it
+/// did not see.
 ///
 /// Never fails: a failed tool becomes an error string the model can speak
 /// ("I couldn't check that because…"), which is far better in a live call than a
@@ -273,7 +274,19 @@ async fn execute_tool(
             if let Some(render) = render {
                 return render(serde_json::from_value(result).unwrap_or_default());
             }
-            let images = result_images(tool, tool_call_id, args, &result).await;
+            let images = match result_images(tool, tool_call_id, args, &result).await {
+                Ok(images) => images,
+                Err(err) => {
+                    let message = err.to_string();
+                    log_warn!(
+                        "[{}] Tool {} output failed: {}",
+                        options.label,
+                        name,
+                        message
+                    );
+                    return json!({ "error": message }).to_string();
+                }
+            };
             if !show_images(&images, &name, channel.as_deref()) {
                 log_warn!(
                     "[{}] Tool {} returned an image the session did not take",
@@ -313,28 +326,42 @@ async fn result_images(
     tool_call_id: String,
     input: Value,
     output: &Value,
-) -> Vec<String> {
+) -> anyhow::Result<Vec<String>> {
     let Some(to_model_output) = tool.to_model_output.clone() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let shown = to_model_output(ToModelOutputOptions {
         tool_call_id,
         input,
         output: output.clone(),
     })
-    .await;
-    let Ok(ToolResultOutput::Content { value }) = shown else {
-        return Vec::new();
+    .await?;
+    let ToolResultOutput::Content { value } = shown else {
+        return Ok(Vec::new());
     };
-    value
-        .into_iter()
-        .filter_map(|part| match part {
-            ToolResultContentPart::ImageData {
-                data, media_type, ..
-            } => Some(format!("data:{media_type};base64,{data}")),
-            _ => None,
-        })
-        .collect()
+    Ok(value.into_iter().filter_map(image_url).collect())
+}
+
+/// A content part's image as a data URL: image data, or an image as inline file data,
+/// which an MCP tool returns.
+fn image_url(part: ToolResultContentPart) -> Option<String> {
+    let (data, media_type) = match part {
+        ToolResultContentPart::ImageData {
+            data, media_type, ..
+        }
+        | ToolResultContentPart::FileData {
+            data, media_type, ..
+        } => (data, media_type),
+        ToolResultContentPart::File {
+            data: FileData::Data { data },
+            media_type,
+            ..
+        } => (data.to_base64(), media_type),
+        _ => return None,
+    };
+    media_type
+        .starts_with("image/")
+        .then(|| format!("data:{media_type};base64,{data}"))
 }
 
 /// Show each image on the channel. False when one did not get through.
@@ -593,6 +620,69 @@ mod tests {
         assert_eq!(
             image_tool().execute("view_file", "{}", Some(closed)).await,
             refused
+        );
+    }
+
+    /// An MCP tool's image arrives as inline file data (`mcp_to_model_output`).
+    #[tokio::test]
+    async fn shows_an_mcp_tool_image_to_the_session() {
+        let result = json!({
+            "content": [
+                { "type": "text", "text": "The dashboard." },
+                { "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" },
+            ],
+        });
+        let mut tools = ToolSet::new();
+        tools.insert(
+            "grafana__render".into(),
+            Tool {
+                to_model_output: Some(crate::ai::to_model_output_fn(|options| async move {
+                    Ok(crate::ai::mcp::mcp_to_model_output(&options.output))
+                })),
+                ..tool_returning(result)
+            },
+        );
+        let prepared = prepare_realtime_tools(&tools, options());
+        let session = Arc::new(Session {
+            open: true,
+            shown: Mutex::new(Vec::new()),
+        });
+        let channel: Arc<dyn ModelChannel> = session.clone();
+        prepared
+            .execute("grafana__render", "{}", Some(channel))
+            .await;
+        assert_eq!(
+            session
+                .shown
+                .lock()
+                .iter()
+                .map(|(image, _)| image.as_str())
+                .collect::<Vec<_>>(),
+            ["data:image/png;base64,aGVsbG8="]
+        );
+        assert_eq!(
+            prepared.execute("grafana__render", "{}", None).await,
+            "{\"error\":\"The image from grafana__render cannot be shown in this call.\"}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_model_output_is_an_error() {
+        let mut tools = ToolSet::new();
+        tools.insert(
+            "view_file".into(),
+            Tool {
+                to_model_output: Some(crate::ai::to_model_output_fn(|_options| async {
+                    anyhow::bail!("The attachment store is unavailable.")
+                })),
+                ..tool_returning(json!({ "success": true, "note": "Image attached." }))
+            },
+        );
+        assert_eq!(
+            prepare_realtime_tools(&tools, options())
+                .execute("view_file", "{}", None)
+                .await,
+            "{\"error\":\"The attachment store is unavailable.\"}"
         );
     }
 

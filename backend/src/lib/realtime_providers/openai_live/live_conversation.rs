@@ -474,16 +474,15 @@ impl ModelChannel for LiveConversation {
         self.session.send_context(text);
     }
 
-    /// Show the backend a picture. Returns whether it was sent.
+    /// Show the backend a picture. Returns whether the backend's input took it.
     fn show_image(&self, image_url: &str, note: &str) -> bool {
         if !self.is_live() {
             return false;
         }
-        self.session.send_backend_message(vec![
+        self.session.offer_backend_message(vec![
             json!({ "type": "input_text", "text": note }),
             json!({ "type": "input_image", "image_url": image_url }),
-        ]);
-        true
+        ])
     }
 }
 

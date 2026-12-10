@@ -40,8 +40,8 @@ use tokio_util::sync::CancellationToken;
 
 use std::time::Duration;
 
-use crate::log_warn;
 use crate::support::now_ms;
+use crate::{log_info, log_warn};
 
 /// What a wait for pending writes ended with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +100,74 @@ pub trait PendingFileWrites: Send + Sync {
     /// as `Cleared` rather than `Settled`, because a write abandoned at a step
     /// boundary is precisely the case where nobody knows what is on disk.
     fn clear(&self);
+}
+
+/// How long a reader waits for a write in its own step before it refuses to read. Covers
+/// the write itself plus the tool risk gate's own pre-execute model call, which can delay
+/// a write by up to `RISK_EVALUATION_TIMEOUT_MS` after the read begins. A constant rather
+/// than a setting: an operator has no way to know a better value, and the wait costs no
+/// wall-clock in the normal case.
+pub const PENDING_WRITE_TIMEOUT_MS: u64 = 20_000;
+
+/// A write in the reader's own step that can change the file and did not settle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsettledWrite {
+    /// The tool that writes, or "a write".
+    pub writer: String,
+    /// Why the wait ended before the write did.
+    pub reason: &'static str,
+}
+
+/// Wait for the writes in the reader's own step that can change `full_path`. `None` when
+/// the read can go ahead.
+///
+/// The canary is the `was_announced` check. An empty registry is ambiguous: it means
+/// either "no writes in this step" or "the announce hook never ran", and those must not
+/// be treated alike, or a future SDK change would silently restore the defect. A reader
+/// that cannot find its own id gives up on sequencing loudly rather than concluding the
+/// step is clear.
+pub async fn await_step_writes(
+    pending: &dyn PendingFileWrites,
+    reader: &str,
+    tool_call_id: Option<&str>,
+    full_path: &str,
+    options: WaitForOptions,
+) -> Option<UnsettledWrite> {
+    if !pending.was_announced(tool_call_id) {
+        let fields = match tool_call_id {
+            Some(id) => json!({ "toolCallId": id }),
+            None => json!({}),
+        };
+        log_warn!(
+            fields,
+            "{reader} was not announced before executing — not sequencing it against this step's writes"
+        );
+        return None;
+    }
+
+    let (tool_names, reason) = match pending.wait_for(full_path, options).await {
+        PendingWaitOutcome::None => return None,
+        PendingWaitOutcome::Settled {
+            tool_names,
+            elapsed_ms,
+        } => {
+            log_info!(
+                json!({ "toolNames": tool_names, "elapsedMs": elapsed_ms }),
+                "{reader} waited for writes in its own step that can change the file"
+            );
+            return None;
+        }
+        PendingWaitOutcome::Aborted { tool_names, .. } => (tool_names, "the turn was cancelled"),
+        PendingWaitOutcome::Cleared { tool_names, .. } => {
+            (tool_names, "it was abandoned before it finished")
+        }
+        PendingWaitOutcome::Timeout { tool_names, .. } => (tool_names, "it has not returned"),
+    };
+    let writer = tool_names
+        .first()
+        .map_or("a write", String::as_str)
+        .to_string();
+    Some(UnsettledWrite { writer, reason })
 }
 
 /// How a registered write was released.
