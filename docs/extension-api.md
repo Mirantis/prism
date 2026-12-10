@@ -248,11 +248,12 @@ clients then show no reply.
 refresh: func(page: string) -> result<_, error>;
 ```
 
-Every open copy of `page` reads it again with `pages.render`. Call it from any
-call after the page's data has changed: a tool call, a tool policy check, a
-trigger poll, a command or a press. Prism sends the refreshes of a page within
-a tenth of a second as one. A page the details do not list fails with
-`invalid-input`.
+Every open copy of `page` reads it again with `pages.render`. Call it from a
+tool call, a tool policy check, a trigger poll or a command after the page's
+data has changed. Never call it from `render`. A `press` does not need it:
+Prism draws the page again after every press. Prism sends the refreshes of a
+page within a tenth of a second as one. A page the details do not list fails
+with `invalid-input`.
 
 ## Exports
 
@@ -365,8 +366,8 @@ extension is loaded. `render` draws the page as a UI spec in the catalog of the
 agent's `show_ui` tool: a map of elements by id and the id of the root element.
 Prism calls it when the page opens and after each `refresh`, so read the
 page's data in `render` and keep it in `store`. A page has none of the
-catalog's limits on sizes and counts; it keeps the rules that drawing it needs,
-such as one cell per column. An `Image` gives its `attachment` as a `data:` URI
+catalog's maximum sizes and counts; it keeps the minimums and the rules that
+drawing it needs, such as one cell per column. An `Image` gives its `attachment` as a `data:` URI
 of a base64 PNG, JPEG, GIF or WebP image; the crate's `pages::image` builds one.
 An error, or a spec that breaks the rules, is shown on the page with the
 issues to fix.

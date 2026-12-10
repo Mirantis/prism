@@ -110,4 +110,10 @@ describe('niceScale', () => {
   it('gives all-zero values an axis of its own', () => {
     expect(niceScale([0, 0])).toEqual({ min: 0, max: 1, ticks: [1, 0.5, 0] });
   });
+
+  it('takes more values than a function call takes arguments', () => {
+    const values = Array.from({ length: 500_000 }, (_, i) => i % 7);
+    values[123_456] = -30;
+    expect(niceScale(values)).toEqual({ min: -30, max: 10, ticks: [10, 0, -10, -20, -30] });
+  });
 });

@@ -11,9 +11,17 @@ export interface ExtensionPageEntry {
   title: string;
 }
 
-/** The pages of the loaded extensions, in the order the runtime lists the extensions. */
+/**
+ * The pages of the loaded extensions, in the order the runtime lists the extensions. The
+ * list reads again when the window gets focus back, which shows an install or a disable
+ * made in the terminal or in another tab.
+ */
 export function useExtensionPages(): ExtensionPageEntry[] {
-  const { data } = useQuery({ queryKey: EXTENSIONS_QUERY_KEY, queryFn: () => runtimeApi.listExtensions() });
+  const { data } = useQuery({
+    queryKey: EXTENSIONS_QUERY_KEY,
+    queryFn: () => runtimeApi.listExtensions(),
+    refetchOnWindowFocus: true,
+  });
   return (data ?? [])
     .filter((extension) => extension.status === 'loaded')
     .flatMap((extension) =>

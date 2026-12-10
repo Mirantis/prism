@@ -12,7 +12,7 @@ export class ExtensionPageView extends BasePage {
     super(page);
   }
 
-  /** Open the page through its link in the sidebar's Extensions group. */
+  /** Open the page through its link in the sidebar's Extension pages group. */
   async openFromSidebar(title: string) {
     await this.goto('/');
     await this.page

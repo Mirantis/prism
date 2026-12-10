@@ -423,14 +423,35 @@ fn a_page_keeps_the_rules_that_drawing_it_needs() {
             &["c"],
             json!({ "c": { "type": "Chart", "props": { "kind": "bar", "title": "C", "categories": [], "series": [] } } })
         ),
-        "must have at least 1 entry"
+        "categories: must have at least 1 entry, not 0"
     ));
     assert!(page_has_issue(
         card_with(
             &["a"],
             json!({ "a": { "type": "Actions", "children": [] } })
         ),
-        "an Actions holds at least one button"
+        "children: must have at least 1 entry, not 0"
+    ));
+    assert!(page_has_issue(
+        card_with(
+            &["a"],
+            json!({ "a": { "type": "Actions", "children": ["b"] }, "b": { "type": "Button", "props": { "label": "" } } })
+        ),
+        "label: must be at least 1 character, not 0"
+    ));
+    assert!(page_has_issue(
+        card_with(
+            &["i"],
+            json!({ "i": { "type": "Image", "props": { "attachment": "data:image/png;base64,iVBORw0KGgo=", "alt": "" } } })
+        ),
+        "alt: must be at least 1 character, not 0"
+    ));
+    assert!(page_has_issue(
+        card_with(
+            &["c"],
+            json!({ "c": { "type": "Comparison", "props": { "rows": ["r"], "options": [{ "title": "A", "values": ["1"] }] } } })
+        ),
+        "options: must have at least 2 entries, not 1"
     ));
     assert!(page_has_issue(
         card_with(

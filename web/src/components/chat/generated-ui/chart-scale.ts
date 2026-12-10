@@ -24,8 +24,13 @@ export interface Scale {
 
 /** A value axis with round steps that covers every value and zero. */
 export function niceScale(values: number[]): Scale {
-  const low = Math.min(0, ...values);
-  const high = Math.max(0, ...values);
+  // A loop, since a page's chart can hold more values than a function call takes arguments.
+  let low = 0;
+  let high = 0;
+  for (const value of values) {
+    if (value < low) low = value;
+    if (value > high) high = value;
+  }
   if (low === high) return { min: 0, max: 1, ticks: [1, 0.5, 0] };
   const rough = (high - low) / 4;
   const power = 10 ** Math.floor(Math.log10(rough));
