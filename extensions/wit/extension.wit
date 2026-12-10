@@ -650,8 +650,10 @@ interface pages {
 interface page-refresh {
     use types.{error};
 
-    /// Every open copy of `page` draws again. Call it from any call, after the
-    /// page's data has changed. `page` is a page the details list.
+    /// Every open copy of `page` draws again. Call it from a tool, tool policy,
+    /// trigger or command call after the page's data has changed, never from
+    /// `render`, and not from `press`, after which Prism draws the page again.
+    /// `page` is a page the details list.
     refresh: func(page: string) -> result<_, error>;
 }
 

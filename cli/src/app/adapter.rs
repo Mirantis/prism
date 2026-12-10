@@ -256,7 +256,7 @@ impl Adapter {
                     out.push(Out::Update(u));
                 }
             }
-            // `thread` and `computer` events have no place in the terminal UI.
+            // `thread`, `computer` and `page` events have no place in the terminal UI.
             _ => {}
         }
         out

@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { ApiError } from '@/api/errors';
 import { runtimeApi } from '@/api/runtime-client';
 import { Card } from '@/components/ui/card';
@@ -20,14 +20,12 @@ function issuesOf(error: unknown): string[] {
 /**
  * A page an extension draws with the generated-UI components. It reads the page when it
  * opens and again whenever the extension says the page has new data. A button press goes
- * to the extension, and the page reads itself again when the press is handled.
+ * to the extension, and the runtime's `page` event after it makes the page read itself again.
  */
 export function ExtensionPageView({ extensionId, page }: { extensionId: string; page: string }) {
-  const queryClient = useQueryClient();
-  const queryKey = extensionPageQueryKey(extensionId, page);
   const declared = useExtensionPages().find((entry) => entry.extensionId === extensionId && entry.name === page);
   const { data, error, isLoading } = useQuery({
-    queryKey,
+    queryKey: extensionPageQueryKey(extensionId, page),
     queryFn: () => runtimeApi.getExtensionPage(extensionId, page),
     retry: false,
   });
@@ -40,7 +38,6 @@ export function ExtensionPageView({ extensionId, page }: { extensionId: string; 
     setPressError(null);
     try {
       await runtimeApi.pressExtensionPageButton(extensionId, page, elementId);
-      await queryClient.invalidateQueries({ queryKey });
     } catch (failure) {
       setPressError(failure instanceof Error ? failure.message : 'Couldn’t send the press. Try again.');
     } finally {
@@ -64,7 +61,8 @@ export function ExtensionPageView({ extensionId, page }: { extensionId: string; 
     );
   }
 
-  if (!data) {
+  // A failed read after a good one keeps the old `data`, so the error comes first.
+  if (error || !data) {
     const issues = issuesOf(error);
     return (
       <Page>

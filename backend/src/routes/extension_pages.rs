@@ -14,6 +14,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
+use crate::services::extensions::extension_service::EXTENSION_SERVICE;
 use crate::services::extensions::page_service::{PAGE_SERVICE, PageError};
 use crate::support::http::{JsonBody, empty, error_json, json};
 
@@ -24,6 +25,7 @@ pub fn router() -> Router {
 }
 
 async fn render(Path((id, page)): Path<(String, String)>) -> Response {
+    EXTENSION_SERVICE.refresh().await;
     match PAGE_SERVICE.render(&id, &page).await {
         Ok(ui) => json(200, json!({ "ui": ui })),
         Err(err) => page_error(err),
@@ -34,6 +36,7 @@ async fn press(Path((id, page)): Path<(String, String)>, body: JsonBody) -> Resp
     let Some(element_id) = body.field("elementId").and_then(Value::as_str) else {
         return error_json(400, "Name the button you pressed in elementId.");
     };
+    EXTENSION_SERVICE.refresh().await;
     match PAGE_SERVICE.press(&id, &page, element_id).await {
         Ok(()) => empty(204),
         Err(err) => page_error(err),

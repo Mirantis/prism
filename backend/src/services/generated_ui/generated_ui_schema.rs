@@ -1,7 +1,7 @@
 //! What a generated UI may hold: the catalog's limits, the `show_ui` input schema,
 //! and the check that turns the tool's input into a UI or into the issues the
 //! agent fixes. An extension's page passes the same check without the catalog's
-//! limits, and gives each image as a `data:` URI. `docs/websocket-protocol.md`
+//! maximums, and gives each image as a `data:` URI. `docs/websocket-protocol.md`
 //! states the same rules for clients.
 
 use std::collections::{HashMap, HashSet};
@@ -60,7 +60,7 @@ const PAGE_IMAGE_PREFIXES: [&str; 4] = [
 enum Author {
     /// The agent's `show_ui`: the catalog's limits, and images it shared in the turn.
     Agent,
-    /// An extension's page: no limits, and images as `data:` URIs.
+    /// An extension's page: no maximums, and images as `data:` URIs.
     Page,
 }
 
@@ -137,7 +137,7 @@ impl Issues {
         }
     }
 
-    /// Whether the catalog's limits apply.
+    /// Whether the catalog's maximums apply.
     fn limited(&self) -> bool {
         self.author == Author::Agent
     }
@@ -146,27 +146,29 @@ impl Issues {
         self.list.push(format!("{at}: {}", message.into()));
     }
 
-    /// A text that has to hold `min..=max` UTF-16 code units. A limit of the catalog.
+    /// A text that has to hold `min..=max` UTF-16 code units. `max` is a limit of
+    /// the catalog; `min` is a rule of the element's shape, so a page keeps it.
     fn length(&mut self, at: &str, text: &str, min: usize, max: usize) {
-        if !self.limited() {
-            return;
-        }
         let length = utf16_len(text);
-        if length < min || length > max {
+        if self.limited() && (length < min || length > max) {
             self.add(
                 at,
                 format!("must be {min} to {max} characters, not {length}"),
             );
+        } else if length < min {
+            let unit = if min == 1 { "character" } else { "characters" };
+            self.add(at, format!("must be at least {min} {unit}, not {length}"));
         }
     }
 
-    /// A list that has to hold `min..=max` entries. A limit of the catalog.
+    /// A list that has to hold `min..=max` entries. `max` is a limit of the
+    /// catalog; `min` is a rule of the element's shape, so a page keeps it.
     fn count(&mut self, at: &str, count: usize, min: usize, max: usize) {
-        if !self.limited() {
-            return;
-        }
-        if count < min || count > max {
+        if self.limited() && (count < min || count > max) {
             self.add(at, format!("must have {min} to {max} entries, not {count}"));
+        } else if count < min {
+            let unit = if min == 1 { "entry" } else { "entries" };
+            self.add(at, format!("must have at least {min} {unit}, not {count}"));
         }
     }
 }
@@ -282,9 +284,6 @@ fn check_chart(at: &str, chart: &UiChartProps, issues: &mut Issues) {
         1,
         max_categories,
     );
-    if !issues.limited() {
-        chart_shape(at, chart, issues);
-    }
     for (index, category) in chart.categories.iter().enumerate() {
         issues.length(&format!("{at}.props.categories[{index}]"), category, 1, 20);
     }
@@ -300,6 +299,9 @@ fn check_chart(at: &str, chart: &UiChartProps, issues: &mut Issues) {
         1,
         max_series,
     );
+    if !issues.limited() && chart.kind == UiChartKind::Pie && chart.series.len() > 1 {
+        issues.add(&format!("{at}.props.series"), "a pie chart has 1 series");
+    }
     let names: Vec<String> = chart.series.iter().map(|s| s.name.clone()).collect();
     check_unique(&format!("{at}.props.series"), &names, issues);
     for (index, series) in chart.series.iter().enumerate() {
@@ -324,24 +326,6 @@ fn check_chart(at: &str, chart: &UiChartProps, issues: &mut Issues) {
                 "a pie chart's values must be greater than 0",
             );
         }
-    }
-}
-
-/// What a chart needs to be drawn at all: a category, and a series, which a pie
-/// chart has exactly one of. The catalog's counts check the same for the agent.
-fn chart_shape(at: &str, chart: &UiChartProps, issues: &mut Issues) {
-    if chart.categories.is_empty() {
-        issues.add(
-            &format!("{at}.props.categories"),
-            "must have at least 1 entry",
-        );
-    }
-    let series_at = format!("{at}.props.series");
-    if chart.series.is_empty() {
-        issues.add(&series_at, "must have at least 1 entry");
-    }
-    if chart.kind == UiChartKind::Pie && chart.series.len() > 1 {
-        issues.add(&series_at, "a pie chart has 1 series");
     }
 }
 
@@ -472,12 +456,6 @@ fn check_tree(spec: &ParsedSpec, issues: &mut Issues) {
     for (id, element) in &spec.elements {
         let at = format!("elements.{id}");
         if let GeneratedUiElement::Actions { children } = element {
-            if !issues.limited() && children.is_empty() {
-                issues.add(
-                    &format!("{at}.children"),
-                    "an Actions holds at least one button",
-                );
-            }
             issues.count(
                 &format!("{at}.children"),
                 children.len(),

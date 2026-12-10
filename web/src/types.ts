@@ -530,13 +530,13 @@ export interface ExtensionProvider {
   selected: boolean;
 }
 
-/** An installed Prism extension, as listed by GET /agents/extensions. */
 /** A page of the web UI that an extension draws. */
 export interface ExtensionPage {
   name: string;
   title: string;
 }
 
+/** An installed Prism extension, as listed by GET /agents/extensions. */
 export interface ExtensionSummary {
   id: string;
   name: string;

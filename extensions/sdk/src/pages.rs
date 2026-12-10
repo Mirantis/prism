@@ -9,7 +9,9 @@ use crate::Error;
 use crate::bindings::prism::extension::page_refresh;
 
 /// Every open copy of `page` draws again. Call it after the page's data has
-/// changed, from any call: a tool call, a trigger poll, a command or a press.
+/// changed, from a tool call, a tool policy check, a trigger poll or a command.
+/// Never call it from `render_page`, and `press_page` does not need it: Prism
+/// draws the page again after every press.
 pub fn refresh(page: &str) -> Result<(), Error> {
     page_refresh::refresh(page)
 }

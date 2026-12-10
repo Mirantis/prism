@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAgent } from '@/lib/agent-context';
 import type { ChatConnection } from '@/lib/chat-socket/chat-connection';
-import { EXTENSION_PAGES_QUERY_KEY, extensionPageQueryKey } from '@/lib/extensions';
+import { EXTENSIONS_QUERY_KEY, EXTENSION_PAGES_QUERY_KEY, extensionPageQueryKey } from '@/lib/extensions';
 import type { ConversationThread } from '@/types';
 import { useComputerStatusFeed } from './use-computer-status';
 import { recentThreadsQueryKey } from './use-recent-threads';
@@ -70,6 +70,7 @@ export function useConversationFeed(connection: ChatConnection) {
             queryClient.invalidateQueries({ queryKey: ['thread', agentId] }),
             queryClient.invalidateQueries({ queryKey: recentThreadsQueryKey(agentId) }),
             queryClient.invalidateQueries({ queryKey: ['agent', 'me'] }),
+            queryClient.invalidateQueries({ queryKey: EXTENSIONS_QUERY_KEY }),
             queryClient.invalidateQueries({ queryKey: EXTENSION_PAGES_QUERY_KEY }),
           ]),
       }),

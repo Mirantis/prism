@@ -84,18 +84,21 @@ impl PageService {
             Ok(Err(err)) => Err(PageError::Failed(err.message)),
             Ok(Ok(spec)) => checked(&spec, &format!("{extension_key}:{page}")),
         };
-        let status = match &outcome {
-            Ok(_) => "shown",
-            Err(PageError::Invalid(_)) => "invalid",
-            Err(_) => "error",
+        // Each open copy draws again on every refresh, so only a failure is an event.
+        let failure = match &outcome {
+            Ok(_) => None,
+            Err(PageError::Invalid(_)) => Some("invalid"),
+            Err(_) => Some("error"),
         };
-        track_page_event(
-            "extension page shown",
-            &extension,
-            page,
-            status,
-            started.elapsed(),
-        );
+        if let Some(status) = failure {
+            track_page_event(
+                "extension page failed",
+                &extension,
+                page,
+                status,
+                started.elapsed(),
+            );
+        }
         outcome
     }
 
