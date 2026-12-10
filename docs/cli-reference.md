@@ -57,7 +57,7 @@ or **Enter** to complete the selection, then **Enter** to run.
 | `/rename` | `<name>` | Rename the agent (up to 64 characters of letters, digits, spaces and `- ' . &`). |
 | `/model` | `<id>` \| `reset` | Set the agent's model, or reset to the server default. |
 | `/heartbeat-model` | `<id>` \| `reset` | Set the heartbeat model, or `reset` to inherit the main model. |
-| `/cron-model` | `<id>` \| `reset` | Set the scheduled-task model, or `reset` to inherit the main model. |
+| `/task-model` | `<id>` \| `reset` | Set the task model, or `reset` to inherit the main model. |
 | `/model-mode` | none \| `auto` \| `fixed` | Show the model mode, or switch between Auto and Fixed; the Auto models are set on the Profile page. |
 | `/heartbeat` | `status` \| `start` \| `stop` \| `trigger` \| `every <N>m`\|`<N>h` | Control the heartbeat (interval 1 min – 7 days). |
 | `/goal` | `<objective>` \| `status` \| `list` \| `pause` \| `resume` \| `stop` | Set or manage a background goal the agent pursues across turns. |
@@ -66,7 +66,7 @@ or **Enter** to complete the selection, then **Enter** to run.
 | `/extensions` | — | Open the [extensions](extensions.md) panel. Enabled extensions' commands appear in the popup too. |
 | `/compact` | — | Summarize older history to free up context ([compaction](compaction.md)). |
 | `/update` | — | Check for a newer Prism release and install it (native installs only). |
-| `/schedules` | — | Open the scheduled-tasks panel. |
+| `/tasks` | — | Open the tasks panel. |
 | `/webhooks` | — | Open the webhooks panel. |
 | `/config` | — | Open the identity/config viewer panel. |
 | `/agent-guide` | — | Edit the agent guide in `$EDITOR` (the agent cannot write it). |
@@ -103,14 +103,16 @@ or **Enter** to complete the selection, then **Enter** to run.
 | `Enter` | Resume the selected thread. |
 | `Esc` | Cancel and exit. |
 
-### Schedules panel (`/schedules`)
+### Tasks panel (`/tasks`)
 
 | Key | Action |
 |-----|--------|
 | `Up` / `Down` | Navigate the list. |
-| `n` | Create a new schedule. |
-| `e` | Edit the selected schedule. |
-| `d` | Delete the selected schedule (`y` to confirm). |
+| `n` | Create a new task. |
+| `e` | Edit the selected task. |
+| `w` | Show the workflow of the selected task, when it has one. |
+| `p` | Pause or resume the selected task. |
+| `d` | Delete the selected task (`y` to confirm). |
 | `Tab` / arrows | Move between fields in the form. |
 | `Enter` | Submit the form. |
 | `Esc` | Close the panel / cancel. |
@@ -174,7 +176,7 @@ fall back to defaults, and a malformed file is ignored.
 | `agentName` | Display name in the header and chat | `Prism` |
 | `modelId` | Model label shown in the status bar *until the runtime reports the model it actually ran*, which then takes over; also seeds the main model when the runtime first bootstraps an agent | runtime default |
 | `heartbeatModelId` | Seeds the heartbeat model when the runtime first bootstraps an agent | unset (inherits main model) |
-| `cronModelId` | Seeds the scheduled-task model when the runtime first bootstraps an agent | unset (inherits main model) |
+| `cronModelId` | Seeds the task model when the runtime first bootstraps an agent | unset (inherits main model) |
 | `httpUrl` | Runtime base URL | `http://localhost:3003` |
 | `hideCursor` | Hide the input cursor (accessibility) | `false` |
 | `hideStatusBar` | Hide the bottom status bar (accessibility) | `false` |

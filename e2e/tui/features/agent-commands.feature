@@ -39,10 +39,10 @@ Feature: CLI management commands
     When I run "/heartbeat-model reset"
     Then the heartbeat model is cleared to the main model
 
-  Scenario: /cron-model sets then resets the scheduled-task model override
-    When I run "/cron-model cron-test-model"
+  Scenario: /task-model sets then resets the task model override
+    When I run "/task-model cron-test-model"
     Then the cron model is set to "cron-test-model"
-    When I run "/cron-model reset"
+    When I run "/task-model reset"
     Then the cron model is cleared to the main model
 
   Scenario: /model-mode switches between Auto and Fixed

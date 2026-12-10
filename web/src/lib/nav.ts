@@ -30,7 +30,7 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     label: 'Automation',
     items: [
       { to: '/channels', label: 'Channels', icon: MessagesSquare },
-      { to: '/cron', label: 'Scheduled Tasks', icon: Clock },
+      { to: '/cron', label: 'Tasks', icon: Clock },
       { to: '/webhooks', label: 'Webhooks', icon: Webhook },
     ],
   },

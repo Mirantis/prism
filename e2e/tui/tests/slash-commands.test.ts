@@ -66,7 +66,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       // Assert on the top of the list (stable as commands are added) rather
       // than a command that may scroll past the window.
       await session.waitForFrame(/\/copy/, 5_000);
-      await session.waitForFrame(/\/schedules/, 5_000);
+      await session.waitForFrame(/\/tasks/, 5_000);
     });
     And('the first command is highlighted', async () => {
       await session.waitForFrame(/▸\s*\/copy/, 2_000);

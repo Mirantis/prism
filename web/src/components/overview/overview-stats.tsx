@@ -79,14 +79,14 @@ function ScheduledTasksStat() {
   const detail = isError
     ? 'Could not be read'
     : !tasks || tasks.length === 0
-      ? 'No tasks scheduled'
+      ? 'No tasks'
       : nextRun
         ? `Next run ${formatRelativeTime(nextRun)}`
         : `${activeTasks.length} active`;
 
   return (
     <StatCard
-      label="Scheduled tasks"
+      label="Tasks"
       icon={Clock}
       tone={activeTasks.length > 0 ? 'warning' : 'neutral'}
       to="/cron"

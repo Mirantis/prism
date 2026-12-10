@@ -263,10 +263,10 @@ user's words, and the agent's answer appears there.
 A command is left out when its name is a built-in command of either client or
 another enabled extension already provides it. Installed extensions claim names
 before development ones. The reserved names are
-`agent-guide`, `attach`, `compact`, `config`, `copy`, `cron-model`, `detach`,
-`exit`, `extensions`, `goal`, `heartbeat`, `heartbeat-model`, `help`, `model`,
-`model-mode`, `plugins`, `rename`, `save`, `schedules`, `skills`, `update` and
-`webhooks`.
+`agent-guide`, `attach`, `compact`, `config`, `copy`, `detach`, `exit`,
+`extensions`, `goal`, `heartbeat`, `heartbeat-model`, `help`, `model`,
+`model-mode`, `plugins`, `rename`, `save`, `skills`, `task-model`, `tasks`,
+`update` and `webhooks`.
 
 ### `tools`
 

@@ -86,8 +86,8 @@ When('I start a voice message from the composer', async ({ page }) => {
   await page.waitForFunction(() => window.slowMicrophone.requested);
 });
 
-When('I open Scheduled Tasks from the sidebar', async ({ page }) => {
-  await page.getByRole('link', { name: 'Scheduled Tasks', exact: true }).click();
+When('I open Tasks from the sidebar', async ({ page }) => {
+  await page.getByRole('link', { name: 'Tasks', exact: true }).click();
   await expect(page).toHaveURL(/\/cron$/);
   await expect(page.getByTestId('dictation-button')).toHaveCount(0);
 });

@@ -607,7 +607,7 @@ time, so the same value keeps working if you switch back to `bedrock`.
 
 **Heartbeat and scheduled (cron) runs** can each use their own model, set the
 same ways — the Web UI Profile page or the TUI `/heartbeat-model` /
-`/cron-model` commands. Both default to empty and fall back to the main model
+`/task-model` commands. Both default to empty and fall back to the main model
 (which in turn falls back to the active platform's main model), so you can run
 routine heartbeats on a cheaper model while chat stays on a stronger one.
 
@@ -616,7 +616,7 @@ routine heartbeats on a cheaper model while chat stays on a stronger one.
 In **Auto** mode the agent runs each turn on one of three models you name: a
 **small**, an optional **medium** and a **large** model. All three come from the
 active platform and use its model ID format. Auto replaces the main, heartbeat
-and scheduled-task models; switching back to **Fixed** restores them.
+and task models; switching back to **Fixed** restores them.
 
 Set the models and choose **Auto** in the **Models** card on the Profile
 page; `/model-mode auto|fixed` in the TUI switches between the two.
@@ -716,7 +716,7 @@ model overrides from `~/.prism/settings.json` if present — the same file the
 |-----|-------|
 | `modelId` | the main model |
 | `heartbeatModelId` | the heartbeat model |
-| `cronModelId` | the scheduled-task model |
+| `cronModelId` | the task model |
 
 Each is optional; an unset, blank, or malformed value leaves that override empty
 (and it falls back as above). These apply **only at creation** — editing them

@@ -1,5 +1,5 @@
 /**
- * Interactive panels driven through the real PTY: /schedules and /config.
+ * Interactive panels driven through the real PTY: /tasks and /config.
  *
  * The create form moves between its fields with the Down arrow. State is seeded
  * and verified through the runtime's REST API. Panel-close via Esc is isolated to
@@ -60,8 +60,8 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     Step('I see {string}', async (_ctx, text: string) => {
       await session.waitForFrame(text, 10_000);
     });
-    Step('I open the schedules panel', async () => {
-      await dispatch('/schedules');
+    Step('I open the tasks panel', async () => {
+      await dispatch('/tasks');
     });
     Step('I open the config panel', async () => {
       await dispatch('/config');
@@ -80,11 +80,11 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     });
   });
 
-  Scenario('/schedules opens an empty panel', () => {
+  Scenario('/tasks opens an empty panel', () => {
     // Covered by the shared "open" + "I see" steps.
   });
 
-  Scenario('/schedules lists a seeded task and deletes it via the UI', ({ When }) => {
+  Scenario('/tasks lists a seeded task and deletes it via the UI', ({ When }) => {
     When('I delete the selected task and confirm', async () => {
       // One seeded row → it's selected (index 0); delete needs no navigation.
       session.send('d');
@@ -94,11 +94,11 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     // "Then I see …" and "And no cron tasks remain" come from the shared steps.
   });
 
-  Scenario('/schedules edits the selected task', ({ When, And }) => {
+  Scenario('/tasks edits the selected task', ({ When, And }) => {
     When('I edit the selected task and add {string} to its instruction', async (_ctx, suffix: string) => {
       // One seeded row → it's selected; the form opens on its stored fields.
       session.send('e');
-      await session.waitForFrame(new RegExp(`Edit schedule[\\s\\S]*Name\\s+${SEEDED_TASK}`), 5_000);
+      await session.waitForFrame(new RegExp(`Edit task[\\s\\S]*Name\\s+${SEEDED_TASK}`), 5_000);
       session.send(KEYS.DOWN);
       await sleep(300);
       session.send(KEYS.DOWN);
@@ -124,7 +124,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     );
   });
 
-  Scenario("/schedules shows an event-triggered task's check in its edit form", ({ Given, When }) => {
+  Scenario("/tasks shows an event-triggered task's check in its edit form", ({ Given, When }) => {
     Given(
       'an event-triggered task {string} runs {string} every {int} minutes',
       async (_ctx, name: string, command: string, minutes: number) => {
@@ -147,29 +147,61 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     );
     When('I edit the selected event-triggered task', async () => {
       session.send('e');
-      await session.waitForFrame(/Edit schedule/, 5_000);
+      await session.waitForFrame(/Edit task/, 5_000);
     });
   });
 
-  Scenario('/schedules shows the workflow of the selected task', ({ When }) => {
+  Scenario('/tasks shows the workflow of a task that has one', ({ Given, When }) => {
+    Given('a cron task {string} with a workflow exists', async (_ctx, name: string) => {
+      const task = await runtimeRequest<{ id: string }>(env.port, 'POST', '/agents/cron-tasks', {
+        name,
+        schedule: '0 5 * * *',
+        instruction: 'noop',
+      });
+      // The REST API takes no workflow; the row gets one as the schedule_task tool stores it.
+      const workflow = {
+        start: 'check',
+        steps: [
+          { id: 'check', name: 'Check the queue', kind: 'code', code: "return { next: 'report' };", next: ['report'] },
+          { id: 'report', name: 'Report', kind: 'agent', prompt: 'Report the queue', next: [] },
+        ],
+      };
+      const db = new Database(env.dbPath);
+      try {
+        db.prepare('UPDATE cron_tasks SET workflow = ? WHERE id = ?').run(JSON.stringify(workflow), task.id);
+      } finally {
+        db.close();
+      }
+    });
     When('I open the workflow of the selected task', () => {
-      // One seeded row → it's selected; a task stored without a workflow shows one agent step.
+      // One seeded row → it's selected.
       session.send('w');
     });
   });
 
-  Scenario('/schedules opens the create form', ({ When }) => {
+  Scenario('/tasks offers no workflow for a task that runs its instruction', ({ And }) => {
+    And('the panel offers no workflow', async () => {
+      await session.waitForFrame('p pause/resume', 5_000);
+      expect(session.screen()).not.toContain('w workflow');
+      session.send('w');
+      await sleep(500);
+      expect(session.screen()).not.toContain('Workflow ·');
+      expect(session.screen()).toContain(SEEDED_TASK);
+    });
+  });
+
+  Scenario('/tasks opens the create form', ({ When }) => {
     When('I open the create form', async () => {
       session.send('n');
     });
-    // Assertions ("New schedule", "Name", … and "no cron tasks remain") are
+    // Assertions ("New task", "Name", … and "no cron tasks remain") are
     // covered by the shared steps.
   });
 
-  Scenario('/schedules creates a task only once it has an instruction', ({ When, And, Then }) => {
+  Scenario('/tasks creates a task only once it has an instruction', ({ When, And, Then }) => {
     When('I open the create form', async () => {
       session.send('n');
-      await session.waitForFrame('New schedule', 10_000);
+      await session.waitForFrame('New task', 10_000);
     });
     And(
       'I fill in the name {string} and the schedule {string}',

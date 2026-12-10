@@ -91,7 +91,7 @@ export function RestoreBackupDialog({ open, onOpenChange }: Props) {
               <AlertTriangle />
               <AlertTitle>This is destructive</AlertTitle>
               <AlertDescription>
-                Chat history, memory, scheduled tasks, settings, and Slack mappings will all
+                Chat history, memory, tasks, settings, and Slack mappings will all
                 be replaced.
               </AlertDescription>
             </Alert>

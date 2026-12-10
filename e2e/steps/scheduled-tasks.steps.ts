@@ -133,8 +133,14 @@ Then('the task {string} shows its next run', async ({ page }, name: string) => {
   await expect(new ScheduledTasksPage(page).taskRow(name).getByText(/^Next run in /)).toBeVisible();
 });
 
+Then('the task {string} offers no workflow', async ({ page }, name: string) => {
+  const row = new ScheduledTasksPage(page).taskRow(name);
+  await expect(row.getByRole('button', { name: `Edit ${name}` })).toBeVisible();
+  await expect(row.getByRole('button', { name: 'View workflow' })).toHaveCount(0);
+});
+
 Then('no scheduled task is listed', async ({ page }) => {
-  await expect(page.getByText('No scheduled tasks', { exact: true })).toBeVisible();
+  await expect(page.getByText('No tasks', { exact: true })).toBeVisible();
 });
 
 Then('the task {string} has the instruction {string}', async ({ page }, name: string, instruction: string) => {

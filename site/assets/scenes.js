@@ -293,8 +293,8 @@ export async function schedule(host, p) {
   await p.wait(2200);
   await ui.point(ui.root.querySelector('[data-nav="cron"]'));
   ui.hidePointer();
-  const page = ui.page('cron', 'Scheduled Tasks', `
-    <div class="pw-ptitle"><div><h2>Scheduled Tasks</h2><p>Agent runs on a schedule, or when a check finds something new. Each run can report back to you.</p></div>
+  const page = ui.page('cron', 'Tasks', `
+    <div class="pw-ptitle"><div><h2>Tasks</h2><p>Agent runs on a schedule, or when a check finds something new. Each run can report back to you.</p></div>
       <span class="pw-primary-btn">${icon('plus')} New task</span></div>
     <div class="pw-card"><ul class="pw-tasks"></ul></div>`);
   const list = page.querySelector('.pw-tasks');

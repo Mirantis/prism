@@ -1,5 +1,5 @@
 /**
- * Scheduled Tasks Page Object — /cron.
+ * Tasks Page Object — /cron.
  *
  * Covers the New-task and Edit dialogs with their schedule presets, and each
  * task's card in the list. Selectors mirror web/src/routes/cron.tsx and

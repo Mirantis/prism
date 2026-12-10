@@ -56,12 +56,12 @@ describe('SpendingBreakdown', () => {
     const rows = screen.getAllByTestId('spending-breakdown-row');
     expect(rows.map((row) => row.textContent)).toEqual([
       'Conversations60%$6.00',
-      'Scheduled tasks30%$3.00',
+      'Tasks30%$3.00',
       'Background work10%$1.00',
     ]);
     expect(mockSources).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByText('Scheduled tasks'));
+    fireEvent.click(screen.getByText('Tasks'));
 
     await waitFor(() => expect(screen.getAllByTestId('spending-source')).toHaveLength(2));
     expect(mockSources).toHaveBeenCalledWith('scheduled-tasks', RANGE);

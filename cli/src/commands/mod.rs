@@ -124,8 +124,8 @@ pub const COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         id: CommandId::Schedules,
-        name: "/schedules",
-        description: "Manage scheduled cron tasks (list, create, delete)",
+        name: "/tasks",
+        description: "Manage tasks (list, create, delete)",
         args: "",
         needs_args: false,
         group: Group::Automation,
@@ -180,8 +180,8 @@ pub const COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         id: CommandId::CronModel,
-        name: "/cron-model",
-        description: "Set the scheduled-task model",
+        name: "/task-model",
+        description: "Set the task model",
         args: "<id> | reset",
         needs_args: true,
         group: Group::Agent,
@@ -475,10 +475,7 @@ mod tests {
             .iter()
             .map(|c| c.name)
             .collect();
-        assert_eq!(
-            names,
-            vec!["/copy", "/compact", "/context", "/cron-model", "/config"]
-        );
+        assert_eq!(names, vec!["/copy", "/compact", "/context", "/config"]);
     }
 
     #[test]

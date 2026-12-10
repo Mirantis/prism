@@ -36,7 +36,7 @@ Four ways to run the same agent. Pick one.
 How you talk to the agent.
 
 - **[Web UI](web-ui.md)** — the browser UI served by the runtime: chat, threads,
-  agent profile, scheduled tasks, heartbeat controls, and Slack linking.
+  agent profile, tasks, heartbeat controls, and Slack linking.
 - **[Chat socket protocol](websocket-protocol.md)** — for writing a client of your
   own: how to connect, send messages and catch up after a dropped connection.
 - **[Computer link protocol](computer-link-protocol.md)** — for writing the client
@@ -67,7 +67,7 @@ What the agent can do.
   (or with `/compact`) while the newest messages stay verbatim.
 - **[Heartbeat](heartbeat.md)** — the always-on monitoring loop, where it may
   post, and Slack triggers.
-- **[Scheduled tasks](scheduled-tasks.md)** — putting one-shot and recurring
+- **[Tasks](scheduled-tasks.md)** — putting one-shot and recurring
   work on the agent's calendar with natural language or cron; a run with
   nothing to report posts nothing.
 - **[Webhooks](webhooks.md)** — named HTTP endpoints external systems

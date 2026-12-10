@@ -4,7 +4,7 @@ import { icon } from './icons.js';
 const LOGO = new URL('./prism-logo.svg', import.meta.url).href;
 const NAV = [
   ['Workspace', [['overview', 'Overview', 'layout-dashboard'], ['chat', 'Chat', 'message-square']]],
-  ['Automation', [['channels', 'Channels', 'messages-square'], ['cron', 'Scheduled Tasks', 'clock'], ['webhooks', 'Webhooks', 'webhook']]],
+  ['Automation', [['channels', 'Channels', 'messages-square'], ['cron', 'Tasks', 'clock'], ['webhooks', 'Webhooks', 'webhook']]],
   ['Agent', [['profile', 'Profile', 'bot'], ['computer', 'Computer', 'monitor-play'], ['extensions', 'Extensions', 'puzzle'], ['activity', 'Activity', 'activity'], ['spending', 'Spending', 'circle-dollar-sign']]],
 ];
 

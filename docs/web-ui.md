@@ -12,7 +12,7 @@ to the runtime.)
 ![Prism Agent Web UI](images/web-ui.png)
 
 The left sidebar groups the pages: **Overview** and **Chat**; **Channels**,
-**Scheduled Tasks** and **Webhooks**; **Profile**, **Activity** and **Spending**. **New chat** at
+**Tasks** and **Webhooks**; **Profile**, **Activity** and **Spending**. **New chat** at
 its top starts a conversation from any page, and the dot on the agent's mark shows
 what it is doing right now (green idle, blue working, red error). Press **Ctrl+B**
 (**⌘B** on a Mac), or the button at the top left, to collapse the sidebar to icons.
@@ -25,7 +25,7 @@ there too.
 ## Overview
 
 The landing page. It shows the agent's status (Working / Idle / Error), its
-model, and four cards: heartbeat state, linked Slack channels, scheduled tasks,
+model, and four cards: heartbeat state, linked Slack channels, tasks,
 and tokens used in the last 24 hours. Each card opens the page that manages it.
 Below them are your most recent conversations, and a setup checklist that ticks
 off each step you have done and marks the next one. When every step is done, the
@@ -211,7 +211,7 @@ channel so that incoming messages wake the agent's heartbeat, with a
 configurable throttle (minutes : seconds) between triggers. See
 **[Heartbeat](heartbeat.md#slack-triggered-heartbeats)**.
 
-## Scheduled Tasks
+## Tasks
 
 List, create, edit, and delete the agent's cron-driven runs.
 
@@ -230,14 +230,14 @@ List, create, edit, and delete the agent's cron-driven runs.
   reads **Event-triggered task** and its check in the list. Its form shows the
   check, when it checks next and when it last ran, and has a check interval in
   place of a schedule.
-- **View workflow** shows the task's steps and the links between them, and the
-  code or prompt of the step you select.
+- **View workflow**, on a task with a workflow, shows its steps and the links
+  between them, and the code or prompt of the step you select.
 - **Pause** and **Resume** stop a task and start it again.
 - **Delete** removes a task after a confirmation.
 
 The Web UI's form takes raw cron expressions. (The agent itself, and the
 TUI, also accept natural-language schedules like "every weekday at 9am" — see
-**[Scheduled tasks](scheduled-tasks.md)**.)
+**[Tasks](scheduled-tasks.md)**.)
 
 ## Webhooks
 
@@ -275,7 +275,7 @@ The agent's identity and runtime controls.
 
 - **Name.** Edit the agent's display name inline: up to 64 characters of letters, digits, spaces and `- ' . &`.
 - **Models.** **Fixed** runs every turn on one model; **Reset to default**
-  returns it to the runtime default. **Heartbeats** and **Scheduled tasks** can
+  returns it to the runtime default. **Heartbeats** and **Tasks** can
   each use their own model; leave one empty to use the chat model. **Auto** runs
   each turn on your **Small**, **Medium** or **Large** model. Auto needs a small
   and a large model; choosing it before both are set asks for them, and **Save and
@@ -326,7 +326,7 @@ The agent's identity and runtime controls.
   See **[Configuration → Coding tasks on a Claude subscription](configuration.md#coding-tasks-on-a-claude-subscription)**
   and **[Codex tasks on a ChatGPT subscription](configuration.md#codex-tasks-on-a-chatgpt-subscription)**.
 - **Backup & restore.** **Export** downloads a `.prism` snapshot of the entire
-  agent — chat history, memory, scheduled tasks, settings, and Slack mappings.
+  agent — chat history, memory, tasks, settings, and Slack mappings.
   **Restore** replaces the agent from a `.prism` file (a destructive operation;
   the runtime restarts and the page reconnects when it's back).
 
@@ -399,8 +399,8 @@ What the agent spent on models, estimated from each model's list price. See
   month, split into the agent's own model, the coding agent and voice. Hover a
   bar for its amounts; select one to show only that period below it.
 - **Where it went.** The period's spend by category (conversations, the coding
-  agent, voice, heartbeat, scheduled tasks, webhooks, goals and background work)
-  or by model. Expand scheduled tasks, webhooks or goals to see each one.
+  agent, voice, heartbeat, tasks, webhooks, goals and background work)
+  or by model. Expand tasks, webhooks or goals to see each one.
 - **Top conversations.** Conversations ranked by spend. Select one to see the
   cost of each message you sent in it; expand a message to see its model calls.
   Calls not linked to a message show as one **Not linked to a request** row.

@@ -1,11 +1,11 @@
-# Scheduled tasks
+# Tasks
 
-The agent can put work on its own calendar. A scheduled task is an instruction
+The agent can put work on its own calendar. A task is an instruction
 plus a time — run once at a moment, or repeatedly on a cadence. Tasks survive
 restarts, and the agent can create, list, edit, run, and cancel them itself.
 
 Where the [heartbeat](heartbeat.md) is a single recurring monitoring loop,
-scheduled tasks are arbitrary one-off or recurring jobs: "summarize the
+tasks are arbitrary one-off or recurring jobs: "summarize the
 overnight alerts every weekday at 9am," "remind me in 30 minutes," "every hour,
 check the deploy queue."
 
@@ -19,7 +19,7 @@ check the deploy queue."
 ## Specifying the schedule
 
 You can describe the timing in natural language or with a raw cron expression.
-The agent (and the Terminal UI) accept both; the **[Web UI](web-ui.md#scheduled-tasks)**
+The agent (and the Terminal UI) accept both; the **[Web UI](web-ui.md#tasks)**
 form takes cron expressions.
 
 **Natural language** (handled when you ask the agent to schedule something):
@@ -49,8 +49,8 @@ Schedules run in the agent's configured **timezone** (see
 | Where | How |
 |-------|-----|
 | Conversation | "Schedule a daily 9am summary of failing pods." or "Move that summary to 8am." The agent creates or changes the task. |
-| Web UI | **Scheduled Tasks** page — create (name + cron + instruction + delivery), list, edit, pause, resume, delete. |
-| Terminal UI | `/schedules` panel — list, **n** to create, **e** to edit, **p** to pause or resume, **d** to delete. |
+| Web UI | **Tasks** page — create (name + cron + instruction + delivery), list, edit, pause, resume, delete. |
+| Terminal UI | `/tasks` panel — list, **n** to create, **e** to edit, **p** to pause or resume, **d** to delete. |
 | Voice meeting | "Look into that and get back to me." The agent schedules a one-off task and says when it runs — see [Voice meetings](voice-meetings.md). |
 
 Each task has a **name**, a **schedule**, and an **instruction** — the prompt the
@@ -74,7 +74,7 @@ only when something happens sends it again only when it happens again.
 
 Scheduled runs use the agent's main model by default, but you can give them
 their own model from the **[Web UI → Profile](web-ui.md#profile)** or the
-**[Terminal UI](terminal-ui.md#slash-commands)** (`/cron-model <id>`).
+**[Terminal UI](terminal-ui.md#slash-commands)** (`/task-model <id>`).
 In **[Auto](configuration.md#auto-model-selection)** mode the instruction
 chooses the tier instead, and routine tasks run on the medium model when one
 is set.
@@ -103,7 +103,7 @@ check finds items it has not seen, with those items.
 - A check is a shell command the agent writes, or a read-only MCP tool the agent
   already has with a jq expression that picks out the items. The tool's server
   must mark it read-only (`readOnlyHint`); a tool with no such mark can't be a
-  check, so use a command instead. The **Scheduled Tasks** page shows the
+  check, so use a command instead. The **Tasks** page shows the
   command or the MCP tool, and the task's edit form shows the whole check.
 - A check makes no model call. It runs 5 minutes after the last new item, then
   less often while nothing is new, up to once an hour. Ask for a fixed interval
@@ -129,8 +129,8 @@ Ask the agent to split a task into steps when part of the work needs no
 judgement: "check the queue file every minute, and only when it has lines, have
 the agent report them." Code steps fetch, filter and post with no model call, and
 agent steps run where the agent has to decide. To see a task's steps and how they
-connect, select **View workflow** on the Scheduled Tasks page, or press `w` in
-the terminal UI's `/schedules` panel. A step that fails ends the run and posts
+connect, select **View workflow** on the Tasks page, or press `w` in
+the terminal UI's `/tasks` panel. A step that fails ends the run and posts
 what went wrong.
 
 A task with steps runs them, not its instruction, which then only describes the
@@ -171,12 +171,12 @@ timestamp advances and a one-shot still deletes itself.
   overlapped: the new tick is skipped (and logged), never queued or run
   concurrently.
 
-## Heartbeat vs. scheduled task — which to use?
+## Heartbeat vs. task — which to use?
 
 Both post only when there's something worth saying.
 
 - Use the **[heartbeat](heartbeat.md)** for the single standing *monitoring*
   loop with its own configured checks and cadence.
-- Use a **scheduled task** for *specific work at specific times* — reports,
+- Use a **task** for *specific work at specific times* — reports,
   reminders, periodic actions. A task that asks for output unconditionally
   always delivers.

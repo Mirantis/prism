@@ -63,7 +63,7 @@ function CronPage() {
   return (
     <Page>
       <PageHeader
-        title="Scheduled Tasks"
+        title="Tasks"
         description="Agent runs on a schedule, or when a check finds something new. Each run can report back to you."
         actions={
           <Button onClick={() => setDialog({})}>
@@ -77,7 +77,7 @@ function CronPage() {
         <Card>
           <EmptyState
             icon={TriangleAlert}
-            title="Scheduled tasks could not be loaded"
+            title="Tasks could not be loaded"
             action={
               <Button variant="outline" size="sm" onClick={() => refetch()}>
                 Try again
@@ -86,7 +86,7 @@ function CronPage() {
           />
         </Card>
       ) : tasks && tasks.length > 0 ? (
-        <Card className="gap-0 py-0" aria-label="Scheduled tasks">
+        <Card className="gap-0 py-0" aria-label="Tasks">
           <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5 text-xs text-muted-foreground sm:px-5">
             <span>
               {tasks.length} {tasks.length === 1 ? 'task' : 'tasks'} · {activeCount} active
@@ -110,7 +110,7 @@ function CronPage() {
         <Card>
           <EmptyState
             icon={Clock}
-            title="No scheduled tasks"
+            title="No tasks"
             description="Create a task to run the agent on a schedule, or ask it in chat: “every morning at 9, check my inbox”."
             action={
               <Button variant="outline" onClick={() => setDialog({})}>
@@ -131,7 +131,7 @@ function CronPage() {
           onClose={() => setDeleteTarget(null)}
           onConfirm={() => deleteMut.mutate(deleteTarget.id)}
           isDeleting={deleteMut.isPending}
-          entityType="scheduled task"
+          entityType="task"
           entityName={deleteTarget.name}
         />
       )}

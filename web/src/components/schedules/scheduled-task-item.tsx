@@ -116,16 +116,18 @@ export function ScheduledTaskItem({
         >
           {task.isActive ? <Pause className="size-4" /> : <Play className="size-4" />}
         </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          title="View workflow"
-          aria-label="View workflow"
-          className="text-muted-foreground"
-          onClick={onViewWorkflow}
-        >
-          <Workflow className="size-4" />
-        </Button>
+        {task.hasWorkflow && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            title="View workflow"
+            aria-label="View workflow"
+            className="text-muted-foreground"
+            onClick={onViewWorkflow}
+          >
+            <Workflow className="size-4" />
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="icon-sm"
