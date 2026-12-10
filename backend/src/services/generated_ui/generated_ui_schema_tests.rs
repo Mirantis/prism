@@ -467,6 +467,19 @@ fn a_page_keeps_the_rules_that_drawing_it_needs() {
 }
 
 #[test]
+fn a_page_draws_a_table_with_no_rows() {
+    let spec = card_with(
+        &["t"],
+        json!({ "t": { "type": "Table", "props": { "columns": ["Time", "Tool"], "rows": [] } } }),
+    );
+    parse_page_spec(&spec).unwrap();
+    assert!(
+        parse_spec(&spec).is_err(),
+        "the agent's show_ui keeps one row"
+    );
+}
+
+#[test]
 fn a_page_embeds_each_image_as_a_data_uri() {
     let image = |attachment: &str| {
         card_with(
