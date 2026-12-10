@@ -143,6 +143,51 @@ async fn clear_stale_profile_locks(user_data_dir: &Path) {
     }
 }
 
+/// A tab as `observe_front` read it. `visible` is `None` when the read failed.
+struct TabView {
+    page: PageHandle,
+    visible: Option<bool>,
+    title: String,
+}
+
+/// How long `observe_front` waits for each tab to say whether it is visible.
+const TAB_STATE_TIMEOUT_MS: u64 = 5_000;
+
+/// The tab in front of `tabs`: the active tab unless a read found it hidden, else the first
+/// visible tab. Every window of the agent's browser reports its tab as visible, covered or
+/// not, so visibility alone cannot pick between two windows.
+fn front_tab(tabs: &[TabView], active: Option<&PageHandle>) -> Option<PageHandle> {
+    tabs.iter()
+        .find(|tab| Some(&tab.page) == active && tab.visible != Some(false))
+        .or_else(|| tabs.iter().find(|tab| tab.visible == Some(true)))
+        .map(|tab| tab.page.clone())
+}
+
+/// The visible tab a window titled `window` shows: the tab with the longest title that the
+/// window title is, or starts with followed by " - ". Among tabs with that title the active
+/// one wins, and two others name no tab.
+fn tab_in_window(
+    tabs: &[TabView],
+    window: &str,
+    active: Option<&PageHandle>,
+) -> Option<PageHandle> {
+    let shown: Vec<&TabView> = tabs
+        .iter()
+        .filter(|tab| tab.visible == Some(true) && !tab.title.is_empty())
+        .filter(|tab| window == tab.title || window.starts_with(&format!("{} - ", tab.title)))
+        .collect();
+    let longest = shown.iter().map(|tab| tab.title.len()).max()?;
+    let shown: Vec<&&TabView> = shown
+        .iter()
+        .filter(|tab| tab.title.len() == longest)
+        .collect();
+    match shown.iter().find(|tab| Some(&tab.page) == active) {
+        Some(tab) => Some(tab.page.clone()),
+        None if shown.len() == 1 => Some(shown[0].page.clone()),
+        None => None,
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct BrowserStackOptions {
     /// DISPLAY, PULSE_SINK, PULSE_SOURCE and friends from the audio stack.
@@ -3337,19 +3382,48 @@ impl BrowserStack {
         self.tabs.list()
     }
 
-    /// Match the browser's visible tab after the user has used its tab strip.
-    pub async fn observe_front(&self) {
-        for page in self.tabs.list() {
-            let visible = page
-                .evaluate("document.visibilityState === 'visible'")
-                .await
-                .ok()
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false);
-            if visible {
-                self.tabs.observe(&page);
-                return;
+    /// Each tab's visibility and title, read at the same time.
+    async fn read_tabs(&self) -> Vec<TabView> {
+        let pages = self.tabs.list();
+        futures::future::join_all(pages.into_iter().map(|page| async move {
+            let state = tokio::time::timeout(
+                Duration::from_millis(TAB_STATE_TIMEOUT_MS),
+                page.evaluate("[document.visibilityState === 'visible', document.title]"),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok);
+            let field = |index: usize| state.as_ref().and_then(|state| state.get(index));
+            TabView {
+                visible: field(0).and_then(Value::as_bool),
+                title: field(1)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                page,
             }
+        }))
+        .await
+    }
+
+    /// Make the tab in front the active one after the user has used the tab strip, and
+    /// return it. `None` means no tab is visible.
+    pub async fn observe_front(&self) -> Option<PageHandle> {
+        let active = self.tabs.current();
+        let front = front_tab(&self.read_tabs().await, active.as_ref());
+        if let Some(page) = front.as_ref().filter(|page| Some(*page) != active.as_ref()) {
+            self.tabs.observe_if(active.as_ref(), page);
+        }
+        front
+    }
+
+    /// Make the tab that the window titled `window` shows the active one, after that window
+    /// was raised.
+    pub async fn observe_window(&self, window: &str) {
+        let active = self.tabs.current();
+        let shown = tab_in_window(&self.read_tabs().await, window, active.as_ref());
+        if let Some(page) = shown.filter(|page| Some(page) != active.as_ref()) {
+            self.tabs.observe_if(active.as_ref(), &page);
         }
     }
 
@@ -4158,6 +4232,74 @@ mod tests {
         assert_eq!(commit.loader, "OTHER");
     }
 
+    fn tab(page: &PageHandle, visible: Option<bool>, title: &str) -> TabView {
+        TabView {
+            page: page.clone(),
+            visible,
+            title: title.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_the_active_tab_unless_a_read_finds_it_hidden() {
+        let fake = FakeBrowser::new();
+        let (older, active) = (
+            fake.page("https://a.example"),
+            fake.page("https://b.example"),
+        );
+
+        let front = |visible: Option<bool>| {
+            front_tab(
+                &[
+                    tab(&older, Some(true), "Older"),
+                    tab(&active, visible, "Active"),
+                ],
+                Some(&active),
+            )
+        };
+
+        assert_eq!(front(Some(true)), Some(active.clone()));
+        assert_eq!(front(None), Some(active.clone()));
+        assert_eq!(front(Some(false)), Some(older.clone()));
+        let hidden = [
+            tab(&older, Some(false), "Older"),
+            tab(&active, Some(false), "Active"),
+        ];
+        assert_eq!(front_tab(&hidden, Some(&active)), None);
+    }
+
+    #[tokio::test]
+    async fn finds_the_visible_tab_a_window_title_names() {
+        let fake = FakeBrowser::new();
+        let (home, report, hidden) = (
+            fake.page("https://a.example"),
+            fake.page("https://b.example"),
+            fake.page("https://c.example"),
+        );
+        let tabs = [
+            tab(&home, Some(true), "Acme"),
+            tab(&report, Some(true), "Acme - Report"),
+            tab(&hidden, Some(false), "Mail"),
+        ];
+
+        let shown = |window: &str| tab_in_window(&tabs, window, None);
+        assert_eq!(shown("Acme - Report - Chromium"), Some(report));
+        assert_eq!(shown("Acme - Chromium"), Some(home.clone()));
+        assert_eq!(shown("Mail - Chromium"), None);
+        assert_eq!(shown("Acme Files"), None);
+
+        let popup = fake.page("https://d.example");
+        let twins = [
+            tab(&home, Some(true), "Acme"),
+            tab(&popup, Some(true), "Acme"),
+        ];
+        assert_eq!(
+            tab_in_window(&twins, "Acme - Chromium", Some(&home)),
+            Some(home)
+        );
+        assert_eq!(tab_in_window(&twins, "Acme - Chromium", None), None);
+    }
+
     /// Against a real headless browser, when the host has one.
     mod live {
         use super::super::testing::Live;
@@ -4240,6 +4382,27 @@ mod tests {
             close_other_pages(pages, &live.page).await;
 
             assert_eq!(context.pages(), vec![live.page.clone()]);
+            live.stop().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn keeps_the_active_tab_in_front_while_an_older_tab_is_visible_too() {
+            let Some(live) = Live::start().await else {
+                return;
+            };
+            let opened = live.browser.contexts()[0].new_page().await.unwrap();
+            let stack = live.stack();
+            stack.adopt_tab(live.page.clone());
+            stack.adopt_tab(opened.clone());
+            let visible = |page: &PageHandle| {
+                let page = page.clone();
+                async move { page.evaluate("document.visibilityState").await.unwrap() }
+            };
+            assert_eq!(visible(&live.page).await, json!("visible"));
+            assert_eq!(visible(&opened).await, json!("visible"));
+
+            assert_eq!(stack.observe_front().await, Some(opened.clone()));
+            assert_eq!(stack.front(), Some(opened));
             live.stop().await;
         }
 

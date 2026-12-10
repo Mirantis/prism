@@ -910,31 +910,41 @@ impl ComputerBrowser for AgentComputer {
     }
 
     /// Show the model the screen: the whole desktop where the runtime owns the display,
-    /// else the browser tab in front. The tab's reading goes along in both cases, since
-    /// the words on the page are worth more to a voice model than pixels.
+    /// else the browser tab in front. The reading of the tab in front goes along, since
+    /// the words on the page are worth more to a voice model than pixels. On the desktop,
+    /// only a visible tab gives one.
     async fn look_at_screen(&self) -> anyhow::Result<ScreenLook> {
         let browser = self.browser();
-        if let Some(browser) = &browser {
-            browser.observe_front().await;
-        }
-        let page = browser.as_ref().and_then(|browser| browser.front());
+        let visible = match &browser {
+            Some(browser) => browser.observe_front().await,
+            None => None,
+        };
 
         if let Some(control) = self.control() {
             return Ok(match self.show_desktop(&control, SCREEN_LOOK_NOTE).await {
                 Ok(shown) => {
-                    let reading = match &page {
+                    let reading = match &visible {
                         Some(page) => Some(read(page).await),
                         None => None,
                     };
-                    let message = if shown {
-                        format!(
+                    let message = match (shown, reading.is_some()) {
+                        (true, _) => format!(
                             "This is my whole screen, as a {} by {} picture; the desktop tools take coordinates from it.",
                             control.picture_width(),
                             control.picture_height()
-                        )
-                    } else {
-                        "Here is what the browser tab says. I could not get the picture through."
-                            .to_string()
+                        ),
+                        (false, true) => {
+                            "Here is what the browser tab says. I could not get the picture through."
+                                .to_string()
+                        }
+                        (false, false) => {
+                            return Ok(screen_look(
+                                false,
+                                "I could not get the picture through, and no browser tab is on the screen."
+                                    .to_string(),
+                                None,
+                            ));
+                        }
                     };
                     screen_look(true, message, reading)
                 }
@@ -952,7 +962,7 @@ impl ComputerBrowser for AgentComputer {
             });
         }
 
-        let Some(page) = page else {
+        let Some(page) = browser.as_ref().and_then(|browser| browser.front()) else {
             return Ok(screen_look(
                 false,
                 "There is no browser window open.".to_string(),
@@ -1085,12 +1095,22 @@ impl ComputerDesktop for AgentComputer {
         };
         let message = format!("{} \"{}\"", window_action_done(input.action), window.title);
         let action = input.action;
-        Ok(self
+        let title = window.title.clone();
+        let result = self
             .desktop_action(
                 |_| async move { act_on_window(&env, &window, action).await },
                 message,
             )
-            .await)
+            .await;
+        // A raised browser window shows a tab that the browser does not report as the one
+        // in front, so the window's title names it.
+        if result.success
+            && action == WindowAction::Focus
+            && let Some(browser) = self.browser()
+        {
+            browser.observe_window(&title).await;
+        }
+        Ok(result)
     }
 
     /// Where a control or some words are on the screen right now, in picture coordinates.
