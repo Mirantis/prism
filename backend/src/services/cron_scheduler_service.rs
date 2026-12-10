@@ -1692,6 +1692,50 @@ impl CronSchedulerService {
         .await;
     }
 
+    /// End a run a shutdown stopped. It delivers nothing, and a message it sent stays in history
+    /// and, for an unbound task, in the send record the next process reads. Answers whether the
+    /// run ends: one that sent nothing stays due, and one that sent already reached people, as a
+    /// run again after the restart would send it twice. A run on new items, and an agent step of a
+    /// workflow, ends as well when it did anything a second run would repeat (`acted_outside`),
+    /// such as a comment an MCP tool posted.
+    async fn end_stopped_run(
+        &self,
+        task: &BackendCronTask,
+        bound_thread_id: Option<&str>,
+        items: Option<&[CheckItem]>,
+        tool_calls: &[ToolCallRecord],
+        last_text: &str,
+    ) -> anyhow::Result<bool> {
+        let visible = visible_text(last_text);
+        let stopped_text = if visible.is_empty() {
+            WITHHELD_RUN_TEXT.to_string()
+        } else {
+            visible
+        };
+        let content = match bound_thread_id {
+            Some(_) => stopped_text,
+            None => format!("**Task: {}**\n\n{}", task.name, stopped_text),
+        };
+        OUTBOUND_MESSAGE_SERVICE
+            .keep_withheld_run(WithheldRun {
+                agent_id: task.agent_id.clone(),
+                user_id: task.user_id.clone(),
+                thread_id: bound_thread_id.map(str::to_string),
+                content,
+                triggered_by: MessageTrigger::CronTask,
+                trigger_name: None,
+                tool_calls: tool_calls.to_vec(),
+            })
+            .await?;
+        let sent = match bound_thread_id {
+            Some(_) => !sent_message_list(tool_calls).is_empty(),
+            None => self.note_sends(task, tool_calls).await,
+        };
+        Ok(sent
+            || (ends_when_it_acted(task.workflow.as_deref(), items.is_some())
+                && outside_actions::acted_outside(tool_calls).await))
+    }
+
     /// Change the task's send record in one transaction with the check that the task still has the
     /// instruction and workflow the run started with, so a run an edit overtook records nothing.
     /// `change` gets the stored record and answers the one to store; `None` leaves it as it is. A
@@ -2131,30 +2175,11 @@ impl CronSchedulerService {
             .last()
             .map(|step| step.text.clone())
             .unwrap_or_default();
-        // A shutdown stopped the run. It delivers nothing, and a message it sent stays
-        // in history. A run that sent nothing stays due; one that sent already reached
-        // people, so it ends, as a run again after the restart would send it twice.
-        // A run on new items, and an agent step of a workflow, ends as well when it did
-        // anything a second run would repeat (`acted_outside`), such as a comment an MCP
-        // tool posted.
         // From here the run delivers, so a shutdown that starts later lets it end.
         if shutdown.is_cancelled() {
-            let visible = visible_text(&last_text);
-            let stopped_text = if visible.is_empty() {
-                WITHHELD_RUN_TEXT.to_string()
-            } else {
-                visible
-            };
-            let content = match bound_thread_id {
-                Some(_) => stopped_text,
-                None => format!("**Task: {}**\n\n{}", task.name, stopped_text),
-            };
-            OUTBOUND_MESSAGE_SERVICE
-                .keep_withheld_run(withheld(bound_thread_id, content))
-                .await?;
-            if !sent_message_list(&result.tool_calls).is_empty()
-                || (ends_when_it_acted(task.workflow.as_deref(), items.is_some())
-                    && outside_actions::acted_outside(&result.tool_calls).await)
+            if self
+                .end_stopped_run(task, bound_thread_id, items, &result.tool_calls, &last_text)
+                .await?
             {
                 return Ok(TurnEnd::skipped());
             }
@@ -2615,6 +2640,36 @@ mod tests {
             record.latest_report.map(|report| report.text),
             Some("The backup still fails".to_string())
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_run_a_shutdown_stopped_keeps_what_it_sent_in_the_send_record() {
+        let _db = crate::db::testing::test_db();
+        let task = to_backend_cron_task(&insert_event_task("true").await);
+        let service = CronSchedulerService::new();
+
+        // A run that sent nothing stays due and records nothing.
+        assert!(
+            !service
+                .end_stopped_run(&task, None, None, &[], "")
+                .await
+                .unwrap()
+        );
+        assert_eq!(service.last_send_of(&task).await, None);
+
+        // A run that sent ends, and the run after the restart reads what it sent.
+        assert!(
+            service
+                .end_stopped_run(&task, None, None, &[chat_send("The backup failed")], "")
+                .await
+                .unwrap()
+        );
+        let record = service
+            .last_send_of(&task)
+            .await
+            .expect("the task's row holds the stopped run's send");
+        assert_eq!(record.messages, "- To chat: The backup failed");
     }
 
     #[tokio::test]

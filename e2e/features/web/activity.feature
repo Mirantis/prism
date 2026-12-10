@@ -51,4 +51,4 @@ Feature: Activity page
   Scenario: Autonomous turns are labelled by what triggered them
     Given the agent has a stored tool call from a scheduled task
     When I navigate to the activity page
-    Then a tool call is labelled Scheduled
+    Then a tool call is labelled Task

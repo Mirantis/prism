@@ -46,7 +46,7 @@ Feature: Overview setup checklist
     And a webhook subscription "alerts" with the receiver on
     When I navigate to the overview page
     Then the "task" setup step is marked as next
-    When I open "Scheduled Tasks" from the sidebar
+    When I open "Tasks" from the sidebar
     Given a scheduled task "Morning brief" with the schedule "0 9 * * 1-5"
     When I open "Overview" from the sidebar
     Then the overview shows the conversation "Database Schema Migration" and no setup checklist
