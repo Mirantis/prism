@@ -999,6 +999,9 @@ pub struct CronTask {
     /// The steps a run goes through, as JSON (`Workflow`); `None` runs one agent
     /// step on `instruction`.
     pub workflow: Option<String>,
+    /// What the last sending run sent and what the newest run after it reported, as
+    /// JSON (`TaskLastSend`). A change of instruction or workflow clears it.
+    pub last_send: Option<String>,
 }
 
 /// One `CronTask` row to insert. [`Self::new`] takes the fields the schema requires
@@ -1031,6 +1034,7 @@ pub struct NewCronTask {
     pub failed_checks: i64,
     pub failing_since: Option<DateTime<Utc>>,
     pub workflow: Option<String>,
+    pub last_send: Option<String>,
 }
 
 impl NewCronTask {
@@ -1068,6 +1072,7 @@ impl NewCronTask {
             failed_checks: 0,
             failing_since: None,
             workflow: None,
+            last_send: None,
         }
     }
 }
@@ -1102,6 +1107,7 @@ pub struct CronTaskChangeset {
     pub failed_checks: Option<i64>,
     pub failing_since: Option<Option<DateTime<Utc>>>,
     pub workflow: Option<Option<String>>,
+    pub last_send: Option<Option<String>>,
 }
 
 impl Default for CronTaskChangeset {
@@ -1131,6 +1137,7 @@ impl Default for CronTaskChangeset {
             failed_checks: None,
             failing_since: None,
             workflow: None,
+            last_send: None,
         }
     }
 }

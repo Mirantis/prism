@@ -306,6 +306,8 @@ diesel::table! {
         #[sql_name = "failingSince"]
         failing_since -> Nullable<PrismaDateTime>,
         workflow -> Nullable<Text>,
+        #[sql_name = "lastSend"]
+        last_send -> Nullable<Text>,
     }
 }
 

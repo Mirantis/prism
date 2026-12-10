@@ -459,7 +459,7 @@ pub fn format_slack_message(
     {
         let context_text = match triggered_by {
             "HEARTBEAT" => "\u{1f493} Heartbeat Alert".to_string(),
-            "CRON_TASK" => "\u{23f0} Scheduled Task Result".to_string(),
+            "CRON_TASK" => "\u{23f0} Task Result".to_string(),
             other => format!("\u{1f4ec} {other}"),
         };
         blocks.push(SlackBlock::context(context_text));
@@ -666,7 +666,7 @@ mod tests {
         let result = format_slack_message("report", Some("CRON_TASK"), None, None);
         assert_eq!(
             block_json(&result.blocks[0]),
-            json!({ "type": "context", "elements": [{ "type": "mrkdwn", "text": "⏰ Scheduled Task Result" }] })
+            json!({ "type": "context", "elements": [{ "type": "mrkdwn", "text": "⏰ Task Result" }] })
         );
     }
 
