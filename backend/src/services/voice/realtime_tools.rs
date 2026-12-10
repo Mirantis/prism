@@ -250,10 +250,12 @@ async fn execute_tool(
     };
 
     log_info!("[{}] Executing tool {}", options.label, name);
+    // Calls of one response run at the same time, and `view_file` keeps its image under
+    // this id until the model output takes it, so each call needs an id of its own.
     let tool_call_id = format!(
         "{}-{}",
         options.label.to_lowercase(),
-        crate::support::now_ms()
+        uuid::Uuid::new_v4()
     );
     // The call context a chat turn would pass: built-in tools ignore it and MCP tools read
     // only the cancellation. A fresh token keeps the shape valid without promising a
@@ -476,6 +478,31 @@ mod tests {
         let seen = seen.lock();
         assert_eq!(seen[0].0, json!({ "limit": 5 }));
         assert!(seen[0].1.starts_with("meeting-"));
+    }
+
+    #[tokio::test]
+    async fn gives_each_of_two_calls_at_the_same_time_its_own_id() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = seen.clone();
+        let mut tools = ToolSet::new();
+        tools.insert(
+            "view_file".into(),
+            Tool {
+                execute: Some(execute_fn(move |_input, options: ToolExecutionOptions| {
+                    record.lock().push(options.tool_call_id);
+                    async { Ok(json!("ok")) }
+                })),
+                ..Default::default()
+            },
+        );
+        let prepared = prepare_realtime_tools(&tools, options());
+        tokio::join!(
+            prepared.execute("view_file", "{}", None),
+            prepared.execute("view_file", "{}", None)
+        );
+        let seen = seen.lock();
+        assert_eq!(seen.len(), 2);
+        assert_ne!(seen[0], seen[1]);
     }
 
     #[tokio::test]
