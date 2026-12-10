@@ -20,11 +20,13 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::ai::{Tool, ToolExecutionOptions, ToolSet};
+use crate::ai::provider::{ToolResultContentPart, ToolResultOutput};
+use crate::ai::{ToModelOutputOptions, Tool, ToolExecutionOptions, ToolSet};
 use crate::lib::llm_providers::deferred_tools::{LOAD_TOOLS_NAME, describe_load};
 use crate::lib::llm_providers::llm_provider::ToolLoad;
 use crate::lib::realtime_providers::voice_session::RealtimeFunctionTool;
 use crate::lib::tool_output_limiter::{ToolOutputCaptureOptions, render_and_spill};
+use crate::services::computer::agent_computer::ModelChannel;
 use crate::{log_debug, log_info, log_warn};
 
 /// Cap on a tool result handed back to the Realtime model.
@@ -47,8 +49,13 @@ pub const MAX_TOOL_RESULT_CHARS: usize = 12_000;
 pub type DeclarationsFn = Arc<dyn Fn() -> Arc<Vec<RealtimeFunctionTool>> + Send + Sync>;
 
 /// Run one call by name with the model's raw JSON arguments, answering the text the
-/// model reads. Never fails: a failure is an error the model can speak.
-pub type ExecuteFn = Arc<dyn Fn(String, String) -> BoxFuture<'static, String> + Send + Sync>;
+/// model reads. An image the call returns goes to the session on the channel. Never
+/// fails: a failure is an error the model can speak.
+pub type ExecuteFn = Arc<
+    dyn Fn(String, String, Option<Arc<dyn ModelChannel>>) -> BoxFuture<'static, String>
+        + Send
+        + Sync,
+>;
 
 /// A tool set a Realtime session can be given, and the way to run what it calls.
 #[derive(Clone)]
@@ -67,9 +74,15 @@ impl PreparedTools {
         (self.declarations)()
     }
 
-    /// Run one call and answer the text for the model.
-    pub async fn execute(&self, name: &str, arguments_json: &str) -> String {
-        (self.execute)(name.to_string(), arguments_json.to_string()).await
+    /// Run one call and answer the text for the model. `channel` is the session the
+    /// call's images go to; `None` for a session that takes no image.
+    pub async fn execute(
+        &self,
+        name: &str,
+        arguments_json: &str,
+        channel: Option<Arc<dyn ModelChannel>>,
+    ) -> String {
+        (self.execute)(name.to_string(), arguments_json.to_string(), channel).await
     }
 }
 
@@ -146,7 +159,7 @@ pub fn prepare_realtime_tools(tools: &ToolSet, options: RealtimeToolsOptions) ->
     let execute: ExecuteFn = {
         let state = state.clone();
         let options = options.clone();
-        Arc::new(move |name: String, arguments_json: String| {
+        Arc::new(move |name: String, arguments_json: String, channel| {
             if state.lock().0.contains(&name) {
                 let error =
                     json!({ "error": format!("Load {name} with {LOAD_TOOLS_NAME} first.") })
@@ -160,6 +173,7 @@ pub fn prepare_realtime_tools(tools: &ToolSet, options: RealtimeToolsOptions) ->
                 arguments_json,
                 options.clone(),
                 render,
+                channel,
             )
             .boxed()
         })
@@ -200,6 +214,10 @@ fn describe_tool(tool: &Tool) -> Option<String> {
 
 /// Run one tool call and render the result as text for the model.
 ///
+/// An image the tool's model output holds goes to the session on `channel`, since
+/// a function output is text. A call whose image the session did not take answers
+/// an error, so the model never describes a picture it did not see.
+///
 /// Never fails: a failed tool becomes an error string the model can speak
 /// ("I couldn't check that because…"), which is far better in a live call than a
 /// silent session or a dropped turn.
@@ -209,8 +227,12 @@ async fn execute_tool(
     arguments_json: String,
     options: Arc<RealtimeToolsOptions>,
     render: Option<RenderLoad>,
+    channel: Option<Arc<dyn ModelChannel>>,
 ) -> String {
-    let Some(execute) = tools.get(&name).and_then(|tool| tool.execute.clone()) else {
+    let Some((tool, execute)) = tools
+        .get(&name)
+        .and_then(|tool| Some((tool, tool.execute.clone()?)))
+    else {
         return json!({ "error": format!("Unknown tool: {name}") }).to_string();
     };
 
@@ -227,17 +249,18 @@ async fn execute_tool(
     };
 
     log_info!("[{}] Executing tool {}", options.label, name);
+    let tool_call_id = format!(
+        "{}-{}",
+        options.label.to_lowercase(),
+        crate::support::now_ms()
+    );
     // The call context a chat turn would pass: built-in tools ignore it and MCP tools read
     // only the cancellation. A fresh token keeps the shape valid without promising a
     // cancellation this path does not have.
     let result = execute(
-        args,
+        args.clone(),
         ToolExecutionOptions {
-            tool_call_id: format!(
-                "{}-{}",
-                options.label.to_lowercase(),
-                crate::support::now_ms()
-            ),
+            tool_call_id: tool_call_id.clone(),
             messages: Arc::new(Vec::new()),
             abort_signal: Some(CancellationToken::new()),
             context: Value::Null,
@@ -249,6 +272,18 @@ async fn execute_tool(
         Ok(result) => {
             if let Some(render) = render {
                 return render(serde_json::from_value(result).unwrap_or_default());
+            }
+            let images = result_images(tool, tool_call_id, args, &result).await;
+            if !show_images(&images, &name, channel.as_deref()) {
+                log_warn!(
+                    "[{}] Tool {} returned an image the session did not take",
+                    options.label,
+                    name
+                );
+                return json!({
+                    "error": format!("The image from {name} cannot be shown in this call.")
+                })
+                .to_string();
             }
             // The same store chat uses, so a call's saved outputs are read back the same
             // way and swept by the same janitor.
@@ -270,6 +305,48 @@ async fn execute_tool(
             json!({ "error": message }).to_string()
         }
     }
+}
+
+/// The images a tool's model output holds, as data URLs.
+async fn result_images(
+    tool: &Tool,
+    tool_call_id: String,
+    input: Value,
+    output: &Value,
+) -> Vec<String> {
+    let Some(to_model_output) = tool.to_model_output.clone() else {
+        return Vec::new();
+    };
+    let shown = to_model_output(ToModelOutputOptions {
+        tool_call_id,
+        input,
+        output: output.clone(),
+    })
+    .await;
+    let Ok(ToolResultOutput::Content { value }) = shown else {
+        return Vec::new();
+    };
+    value
+        .into_iter()
+        .filter_map(|part| match part {
+            ToolResultContentPart::ImageData {
+                data, media_type, ..
+            } => Some(format!("data:{media_type};base64,{data}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Show each image on the channel. False when one did not get through.
+fn show_images(images: &[String], name: &str, channel: Option<&dyn ModelChannel>) -> bool {
+    if images.is_empty() {
+        return true;
+    }
+    let Some(channel) = channel else {
+        return false;
+    };
+    let note = format!("This is the image your {name} call returned. Your user did not say this.");
+    images.iter().all(|image| channel.show_image(image, &note))
 }
 
 #[cfg(test)]
@@ -364,7 +441,7 @@ mod tests {
             },
         );
         let prepared = prepare_realtime_tools(&tools, options());
-        let output = prepared.execute("list_tasks", "{\"limit\":5}").await;
+        let output = prepared.execute("list_tasks", "{\"limit\":5}", None).await;
         assert_eq!(
             serde_json::from_str::<Value>(&output).unwrap(),
             json!({ "count": 2, "tasks": ["a", "b"] })
@@ -390,7 +467,7 @@ mod tests {
             },
         );
         let prepared = prepare_realtime_tools(&tools, options());
-        assert_eq!(prepared.execute("ping", "").await, "done");
+        assert_eq!(prepared.execute("ping", "", None).await, "done");
         assert_eq!(seen.lock()[0], json!({}));
     }
 
@@ -408,7 +485,7 @@ mod tests {
         );
         let prepared = prepare_realtime_tools(&tools, options());
         assert_eq!(
-            prepared.execute("boom", "{}").await,
+            prepared.execute("boom", "{}", None).await,
             "{\"error\":\"cluster unreachable\"}"
         );
     }
@@ -419,11 +496,11 @@ mod tests {
         tools.insert("ping".into(), tool_returning(json!("ok")));
         let prepared = prepare_realtime_tools(&tools, options());
         assert_eq!(
-            prepared.execute("nope", "{}").await,
+            prepared.execute("nope", "{}", None).await,
             "{\"error\":\"Unknown tool: nope\"}"
         );
         assert_eq!(
-            prepared.execute("ping", "{not json").await,
+            prepared.execute("ping", "{not json", None).await,
             "{\"error\":\"Invalid JSON arguments for ping\"}"
         );
     }
@@ -433,7 +510,90 @@ mod tests {
         let mut tools = ToolSet::new();
         tools.insert("say".into(), tool_returning(json!("three pods are down")));
         let prepared = prepare_realtime_tools(&tools, options());
-        assert_eq!(prepared.execute("say", "{}").await, "three pods are down");
+        assert_eq!(
+            prepared.execute("say", "{}", None).await,
+            "three pods are down"
+        );
+    }
+
+    /// A session that records the images it is shown, and takes them when `open`.
+    struct Session {
+        open: bool,
+        shown: Mutex<Vec<(String, String)>>,
+    }
+
+    impl ModelChannel for Session {
+        fn show_image(&self, image_url: &str, note: &str) -> bool {
+            self.shown
+                .lock()
+                .push((image_url.to_string(), note.to_string()));
+            self.open
+        }
+
+        fn notify(&self, _text: &str) {}
+    }
+
+    /// A tool whose model output holds an image, as `view_file`'s does.
+    fn image_tool() -> PreparedTools {
+        let mut tools = ToolSet::new();
+        tools.insert(
+            "view_file".into(),
+            Tool {
+                to_model_output: Some(crate::ai::to_model_output_fn(|_options| async {
+                    Ok(ToolResultOutput::Content {
+                        value: vec![
+                            ToolResultContentPart::Text {
+                                text: "[Viewing chart.png]".into(),
+                                provider_options: None,
+                            },
+                            ToolResultContentPart::ImageData {
+                                data: "aGVsbG8=".into(),
+                                media_type: "image/png".into(),
+                                provider_options: None,
+                            },
+                        ],
+                    })
+                })),
+                ..tool_returning(json!({ "success": true, "note": "Image attached." }))
+            },
+        );
+        prepare_realtime_tools(&tools, options())
+    }
+
+    #[tokio::test]
+    async fn shows_a_tool_image_to_the_session_before_the_output() {
+        let session = Arc::new(Session {
+            open: true,
+            shown: Mutex::new(Vec::new()),
+        });
+        let channel: Arc<dyn ModelChannel> = session.clone();
+        let output = image_tool().execute("view_file", "{}", Some(channel)).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&output).unwrap(),
+            json!({ "success": true, "note": "Image attached." })
+        );
+        assert_eq!(
+            *session.shown.lock(),
+            vec![(
+                "data:image/png;base64,aGVsbG8=".to_string(),
+                "This is the image your view_file call returned. Your user did not say this."
+                    .to_string()
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tool_image_the_session_does_not_take_is_an_error() {
+        let refused = "{\"error\":\"The image from view_file cannot be shown in this call.\"}";
+        assert_eq!(image_tool().execute("view_file", "{}", None).await, refused);
+        let closed: Arc<dyn ModelChannel> = Arc::new(Session {
+            open: false,
+            shown: Mutex::new(Vec::new()),
+        });
+        assert_eq!(
+            image_tool().execute("view_file", "{}", Some(closed)).await,
+            refused
+        );
     }
 
     #[tokio::test]
@@ -480,14 +640,14 @@ mod tests {
         );
         assert_eq!(
             prepared
-                .execute("gh__create_issue", "{\"title\":\"t\"}")
+                .execute("gh__create_issue", "{\"title\":\"t\"}", None)
                 .await,
             "{\"error\":\"Load gh__create_issue with load_tools first.\"}"
         );
         assert_eq!(created.load(Ordering::SeqCst), 0);
 
         let loaded = prepared
-            .execute("load_tools", "{\"names\":[\"gh__create_issue\"]}")
+            .execute("load_tools", "{\"names\":[\"gh__create_issue\"]}", None)
             .await;
         assert_eq!(loaded, "Loaded: gh__create_issue.");
 
@@ -498,7 +658,7 @@ mod tests {
         );
         assert_eq!(
             prepared
-                .execute("gh__create_issue", "{\"title\":\"t\"}")
+                .execute("gh__create_issue", "{\"title\":\"t\"}", None)
                 .await,
             "{\"id\":7}"
         );

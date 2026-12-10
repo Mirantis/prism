@@ -2164,25 +2164,28 @@
         "additionalProperties": false
       },
       "description": "Make a message attachment available on the workspace filesystem. Attachment bytes are not on disk until you call this: the filename in the attachment stub is not a path, so shell tools (`cat`, `grep`, `jq`, `unzip`, `python`) will fail with 'no such file' until the file is hydrated. Returns the absolute path to the hydrated file — use that path in shell commands. Use it for text, code, archives and data files, and for any file you want to inspect with `file`, `pdftotext`, `exiftool` or `hexdump`."
-    },
+    }
+  ],
+  "view-file": [
     {
       "type": "function",
-      "name": "view_attachment",
+      "name": "view_file",
       "inputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
         "properties": {
           "attachmentId": {
             "type": "string",
-            "description": "The id of the image or PDF attachment to view (from the message metadata)."
+            "description": "The id of an image or PDF attachment (from the message metadata)."
+          },
+          "path": {
+            "type": "string",
+            "description": "The path of an image or PDF file. Relative paths resolve from the workspace root."
           }
         },
-        "required": [
-          "attachmentId"
-        ],
         "additionalProperties": false
       },
-      "description": "Look at an image or read a PDF attachment without writing it to disk. Images (PNG, JPEG, GIF, WebP) are returned inline for visual inspection; a PDF is attached to the conversation as a document you can read directly. For other file types or oversized files, use hydrate_attachment instead."
+      "description": "Look at an image or read a PDF: images and PDFs only. Give either attachmentId, for a file attached to a message, or path, for a file on disk. Images (PNG, JPEG, GIF, WebP) are returned inline for visual inspection; a PDF is attached to the conversation as a document you can read directly. An image can be at most 10.49 MB and a PDF 10.49 MB. Shrink a larger image with a shell command and view the smaller copy by path. Read text, code and data files with the shell tools, and put an attachment of another type on disk with hydrate_attachment."
     }
   ],
   "web-fetch": [

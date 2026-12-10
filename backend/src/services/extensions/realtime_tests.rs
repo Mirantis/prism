@@ -149,7 +149,7 @@ async fn an_extension_voice_session_plays_speech_and_runs_a_function() {
         PreparedTools {
             declarations: Arc::new(|| Arc::new(Vec::new())),
             count: 0,
-            execute: Arc::new(move |name, arguments| {
+            execute: Arc::new(move |name, arguments, _channel| {
                 calls.lock().push((name, arguments));
                 Box::pin(async { "42".to_string() })
             }),

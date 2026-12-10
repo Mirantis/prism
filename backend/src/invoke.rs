@@ -1016,7 +1016,7 @@ impl Turn {
                 .push((insert_at, build_steering_message(&pending)));
         }
 
-        // Documents view_attachment registered since the last step boundary, pinned
+        // Documents view_file registered since the last step boundary, pinned
         // at this step's tail so each lands right after the tool result that
         // attached it, then re-spliced every later step like any other injection.
         let attached: Vec<ModelMessage> = self

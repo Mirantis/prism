@@ -297,13 +297,15 @@ decides how to consume the file using two tools:
   are automatically reaped by an hourly janitor. RBAC-scoped: only attachments
   belonging to the caller's own conversation thread are accessible.
 
-- **view_attachment** — pulls an **image** (PNG, JPEG, GIF, WebP) or a **PDF**
+- **view_file** — pulls an **image** (PNG, JPEG, GIF, WebP) or a **PDF**
   into the model's context without writing to disk: images for visual
   inspection, PDFs as documents the model reads directly (layout, tables, and
-  embedded images included — richer than a `pdftotext` dump). Not auto-inlined
-  — the agent invokes this on demand. Images larger than ~3.75 MB should be
-  hydrated instead; `pdftotext` via hydrate remains the fallback for oversized
-  PDFs.
+  embedded images included — richer than a `pdftotext` dump). It takes an
+  attachment's id or the path of a file in the agent's workspace, so the agent
+  can also look at a chart or screenshot it made itself, in a voice chat or
+  meeting too. Not auto-inlined — the agent invokes this on demand. An image
+  larger than the model accepts is shrunk with a shell command and viewed by
+  path; `pdftotext` via hydrate remains the fallback for oversized PDFs.
 
 **Retention:** attachment content is kept for **7 days** (168 hours,
 configurable via `ATTACHMENT_TTL_HOURS` — see

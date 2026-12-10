@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 use crate::lib::inference_gate::INFERENCE_GATE;
 use crate::lib::realtime_providers::voice_session::RealtimeFunctionTool;
 use crate::lib::spend_context::with_spend_context;
+use crate::services::computer::agent_computer::ModelChannel;
 use crate::services::meeting::realtime_usage::RealtimeSpend;
 use crate::services::voice::realtime_tools::PreparedTools;
 
@@ -57,15 +58,17 @@ impl VoiceTools {
 
     /// Run one call on a task of its own, then hand its outcome to `answer`. The session's
     /// spend context covers the model calls a tool makes, such as a coding-agent task.
-    /// While a secure takeover of the computer holds the inference gate, the agent acts on
-    /// nothing, so the call is refused instead of run.
+    /// An image the call returns goes to `channel`, the session itself. While a secure
+    /// takeover of the computer holds the inference gate, the agent acts on nothing, so
+    /// the call is refused instead of run.
     pub fn start(
         self: &Arc<Self>,
         name: String,
         arguments_json: String,
+        channel: Option<Arc<dyn ModelChannel>>,
         answer: impl FnOnce(CallOutcome) + Send + 'static,
     ) {
-        self.start_unless_held(INFERENCE_GATE.held(), name, arguments_json, answer);
+        self.start_unless_held(INFERENCE_GATE.held(), name, arguments_json, channel, answer);
     }
 
     /// `start`, with the gate read by the caller.
@@ -74,6 +77,7 @@ impl VoiceTools {
         held: bool,
         name: String,
         arguments_json: String,
+        channel: Option<Arc<dyn ModelChannel>>,
         answer: impl FnOnce(CallOutcome) + Send + 'static,
     ) {
         let this = self.clone();
@@ -87,7 +91,7 @@ impl VoiceTools {
             }
             let output = with_spend_context(
                 this.spend.context(),
-                this.tools.execute(&name, &arguments_json),
+                this.tools.execute(&name, &arguments_json, channel),
             )
             .await;
             answer(CallOutcome {

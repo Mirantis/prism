@@ -107,6 +107,11 @@ impl RealtimeProvider for ExtensionRealtimeProvider {
         }
     }
 
+    /// An extension's session shows the model no image.
+    fn max_image_base64_bytes(&self) -> Option<i64> {
+        None
+    }
+
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>> {
         Ok(Arc::new(ExtensionVoiceSession::new(&self.name, options)))
     }
@@ -449,7 +454,7 @@ async fn run_voice(
                 let call_id = call.call_id;
                 shared
                     .tools
-                    .start(call.name, call.arguments, move |outcome| {
+                    .start(call.name, call.arguments, None, move |outcome| {
                         // Declared before the result, so the answer it asks for can call
                         // what a `load_tools` call loaded.
                         if let Some(declarations) = outcome.changed_tools {

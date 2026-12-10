@@ -227,7 +227,9 @@ to clear.
   system-prompt section, the tools block, message assembly, a cache-point
   fragment — has to keep the cached prefix byte-identical from turn to turn. Put
   per-turn text after the stable prefix, and state in the PR what the change
-  does to the cache.
+  does to the cache. A change that alters the prefix once gives each
+  conversation one miss after the deploy that ships it. Deploys are rare, so
+  that miss is acceptable and needs no workaround.
 
 ## Commit messages
 

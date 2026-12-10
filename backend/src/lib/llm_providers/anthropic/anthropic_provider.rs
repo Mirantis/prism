@@ -109,6 +109,9 @@ fn create_anthropic_provider_for(config: &Config) -> LlmProvider {
     );
     provider.classification_provider_options = Some(ANTHROPIC_THINKING_OFF.clone());
     provider.classification_sampling_params = Some(ClassificationSamplingParams::default());
+    // The Claude API takes an image of up to 10 MB of base64, where a megabyte is
+    // 1,048,576 bytes.
+    provider.max_image_base64_bytes = Some(10 * 1024 * 1024);
     provider
 }
 

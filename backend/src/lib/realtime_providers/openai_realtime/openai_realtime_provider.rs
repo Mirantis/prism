@@ -34,6 +34,11 @@ impl RealtimeProvider for OpenAiRealtimeProvider {
         CONFIG.openai_realtime_name_voices
     }
 
+    /// A session took an image the size of the upload cap.
+    fn max_image_base64_bytes(&self) -> Option<i64> {
+        None
+    }
+
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>> {
         Ok(VoiceConversation::new(options, None)?)
     }

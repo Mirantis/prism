@@ -48,6 +48,8 @@ pub fn create_open_ai_provider(base_url: Option<&str>) -> LlmProvider {
     ));
     provider.cache_request = Some(Arc::new(open_ai_cache_request));
     provider.cache_ttl_ms = Some(Arc::new(open_ai_cache_ttl_ms));
+    // The Responses API takes an image the size of the upload cap in a tool result.
+    provider.max_image_base64_bytes = None;
     provider
 }
 

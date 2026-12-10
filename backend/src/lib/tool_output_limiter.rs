@@ -476,7 +476,7 @@ pub async fn render_and_spill(
 /// could never reach the stored record.
 ///
 /// A result that fits comes back **unchanged**: `extract_attachment_ids` reads
-/// `share_file`'s structured return off the step, and `view_attachment` loads bytes
+/// `share_file`'s structured return off the step, and `view_file` loads bytes
 /// out of its own return inside its own hook. Only an oversized result is replaced,
 /// and even then the original travels along in the envelope.
 ///

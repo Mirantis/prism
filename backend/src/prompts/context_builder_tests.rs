@@ -851,7 +851,7 @@ fn emits_a_text_metadata_stub_not_an_image_part_for_an_image_attachment() {
         "pic.png",
         "id=a",
         "image/png",
-        "view_attachment",
+        "view_file",
         "hydrate_attachment",
     ] {
         assert!(stub.contains(needle), "{needle}");
@@ -868,7 +868,7 @@ fn points_an_svg_attachment_at_hydrate_attachment_alone() {
     ));
     assert!(text.contains("image/svg+xml"));
     assert!(text.contains("hydrate_attachment"));
-    assert!(!text.contains("view_attachment"));
+    assert!(!text.contains("view_file"));
 }
 
 #[test]
@@ -883,7 +883,7 @@ fn emits_a_text_metadata_stub_not_a_file_part_for_a_pdf_attachment() {
         "doc.pdf",
         "id=a",
         "application/pdf",
-        "view_attachment",
+        "view_file",
         "hydrate_attachment",
     ] {
         assert!(text.contains(needle), "{needle}");
@@ -901,7 +901,7 @@ fn renders_an_expired_stub_with_no_tool_hint() {
     ));
     assert!(text.contains("old.pdf"));
     assert!(text.contains("content expired"));
-    assert!(!text.contains("view_attachment"));
+    assert!(!text.contains("view_file"));
     assert!(!text.contains("hydrate_attachment"));
 }
 
@@ -939,7 +939,7 @@ fn keeps_a_file_only_user_message() {
     // With a single stub, it collapses to plain string.
     let text = text_of(&messages[0]);
     assert!(text.contains("pic.png"));
-    assert!(text.contains("view_attachment"));
+    assert!(text.contains("view_file"));
 }
 
 // ---------------------------------------------------------------------------
@@ -970,7 +970,7 @@ fn a_steering_message_carries_an_image_as_a_metadata_stub() {
     assert_eq!(parts[0], json!({ "type": "text", "text": "look at this" }));
     assert_eq!(parts[1]["type"], json!("text"));
     let stub = parts[1]["text"].as_str().unwrap();
-    for needle in ["shot.png", "id=a", "view_attachment"] {
+    for needle in ["shot.png", "id=a", "view_file"] {
         assert!(stub.contains(needle), "{needle}");
     }
 }

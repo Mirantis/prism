@@ -20,6 +20,9 @@ pub trait RealtimeProvider: Send + Sync {
     fn voice(&self) -> &str;
     /// The two voices `auto` picks from.
     fn name_voices(&self) -> NameVoices;
+    /// The largest image a tool can show a voice session, in base64-encoded bytes, or
+    /// `None` when the session takes any image an attachment can hold.
+    fn max_image_base64_bytes(&self) -> Option<i64>;
     /// Build a voice session; `VoiceSession::start` opens it.
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>>;
     /// Build a dictation; `Dictation::start` opens it.

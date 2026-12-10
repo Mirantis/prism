@@ -80,7 +80,7 @@ pub struct ConversationMessage {
     #[serde(default)]
     pub internal_step: bool,
     /// Attachment metadata (no bytes): the agent pulls content on demand via
-    /// hydrate_attachment / view_attachment tools.
+    /// hydrate_attachment / view_file tools.
     #[serde(default)]
     pub attachments: Option<Vec<AttachmentMeta>>,
 }
@@ -1151,7 +1151,7 @@ pub fn with_sender_tag(
 ///
 /// Attachment bytes are never inlined here. Each attachment renders as a
 /// lightweight text stub so the agent knows what's available, and can pull
-/// content on demand via hydrate_attachment / view_attachment tools.
+/// content on demand via hydrate_attachment / view_file tools.
 ///
 /// A message from another agent is one part: its text and stubs inside the tag
 /// that names the sender.
@@ -1191,13 +1191,13 @@ fn attachment_stub(att: &AttachmentMeta) -> String {
     );
     // Category-aware hint: the stub is the instruction the model actually
     // follows (it sits right next to the file), so it points images and PDFs at
-    // view_attachment, which takes only the images a model reads.
+    // view_file, which takes only the images a model reads.
     let hint = match att.category {
         AttachmentCategory::Image if is_bedrock_image_type(&att.media_type) => {
-            "use view_attachment to look at it, or hydrate_attachment to save it to disk."
+            "use view_file to look at it, or hydrate_attachment to save it to disk."
         }
         AttachmentCategory::Pdf => {
-            "use view_attachment to read it, or hydrate_attachment + pdftotext for shell inspection."
+            "use view_file to read it, or hydrate_attachment + pdftotext for shell inspection."
         }
         _ => {
             "not on disk yet. Call hydrate_attachment to write it to the filesystem, then inspect it with shell tools."

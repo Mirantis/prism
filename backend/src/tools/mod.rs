@@ -15,6 +15,7 @@ pub mod share_file;
 pub mod shell;
 pub mod show_ui;
 pub mod skills;
+pub mod view_file;
 pub mod web;
 // @generated-modules-end
 #[cfg(test)]

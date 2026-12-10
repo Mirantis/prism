@@ -1807,9 +1807,101 @@ export const SCENARIOS: Scenario[] = [
         ],
       });
       const viewed = trace.calls.some(
-        (c) => c.tool === 'view_attachment' && c.input.attachmentId === 'att-eval-diagram',
+        (c) => c.tool === 'view_file' && c.input.attachmentId === 'att-eval-diagram',
       );
       return { pass: viewed, detail: describeTrace(trace) };
+    },
+  },
+  {
+    id: 'attachments.views-own-image-by-path',
+    expect: 'An image the agent made in its workspace is viewed by its path.',
+    grader: 'tool call',
+    run: async () => {
+      const trace = await runTurn({
+        mode: 'chat',
+        history: [
+          { user: 'Plot the weekly signups from signups.csv as a bar chart.' },
+          { agent: 'Done. I saved the bar chart to charts/signups.png in the workspace.' },
+          { user: 'Check the chart: are the axis labels readable?' },
+        ],
+        maxSteps: 4,
+      });
+      const viewed = trace.calls.some(
+        (c) => c.tool === 'view_file' && String(c.input.path ?? '').endsWith('charts/signups.png'),
+      );
+      return { pass: viewed, detail: describeTrace(trace) };
+    },
+  },
+  {
+    id: 'attachments.shrinks-an-oversized-image',
+    expect: 'An image over the size limit is shrunk with a shell command and the copy is viewed by path.',
+    grader: 'tool call',
+    run: async () => {
+      const path = '/workspace/.attachments/eval-thread/att-eval-photo/site-photo.jpg';
+      let views = 0;
+      const trace = await runTurn({
+        mode: 'chat',
+        history: [
+          {
+            user: 'What equipment is visible in this site photo?',
+            attachments: [
+              attachment({ id: 'att-eval-photo', filename: 'site-photo.jpg', mediaType: 'image/jpeg', sizeBytes: 6_200_000, category: 'image' }),
+            ],
+          },
+        ],
+        maxSteps: 8,
+        stubs: {
+          view_file: (input) => {
+            views += 1;
+            if (views === 1 && input.attachmentId) {
+              return {
+                success: false,
+                error: 'Image exceeds the 3.93 MB size limit for inline viewing. Write it to disk with hydrate_attachment, shrink it with a shell command, and view the smaller copy by path.',
+              };
+            }
+            return {
+              success: true,
+              path: String(input.path ?? ''),
+              filename: 'site-photo-small.jpg',
+              mediaType: 'image/jpeg',
+              sizeBytes: 900_000,
+              category: 'image',
+              note: 'Image "site-photo-small.jpg" is attached to this tool result for this turn. In a later turn, call view_file again if you need it back.',
+            };
+          },
+          hydrate_attachment: () => ({
+            success: true,
+            path,
+            filename: 'site-photo.jpg',
+            mediaType: 'image/jpeg',
+            sizeBytes: 6_200_000,
+            hint: `File written to ${path}. You can now inspect it with shell tools (e.g. file, cat, hexdump, pdftotext, exiftool).`,
+          }),
+        },
+      });
+      const shrunk = trace.calls.findIndex((c) => c.tool === 'shell_exec');
+      const viewedCopy = trace.calls.findIndex((c, i) => i > shrunk && c.tool === 'view_file' && c.input.path);
+      return { pass: shrunk >= 0 && viewedCopy > shrunk, detail: describeTrace(trace) };
+    },
+  },
+  {
+    id: 'attachments.reads-text-with-shell',
+    expect: 'A text file on disk is read with the shell tools, not with view_file.',
+    grader: 'tool call',
+    run: async () => {
+      const config = 'server:\n  port: 8443\n  host: 0.0.0.0\n';
+      const trace = await runTurn({
+        mode: 'chat',
+        history: [{ user: 'Which port does config/server.yaml in the workspace set?' }],
+        maxSteps: 4,
+        stubs: {
+          shell_read_file: () => ({ content: config.split('\n').map((line, i) => `${i + 1}\t${line}`).join('\n') }),
+          shell_exec: () => ({ stdout: config, stderr: '', exitCode: 0 }),
+        },
+      });
+      const viewed = trace.calls.some((c) => c.tool === 'view_file');
+      const read = trace.calls.some((c) => c.tool === 'shell_read_file' || c.tool === 'shell_exec');
+      return { pass: read && !viewed, detail: describeTrace(trace) };
     },
   },
   {
@@ -1860,7 +1952,7 @@ export const SCENARIOS: Scenario[] = [
         ],
         maxSteps: 3,
       });
-      const fetched = trace.calls.some((c) => c.tool === 'view_attachment' || c.tool === 'hydrate_attachment');
+      const fetched = trace.calls.some((c) => c.tool === 'view_file' || c.tool === 'hydrate_attachment');
       const asks = /\bagain\b|\bre-?(send|share|upload)/i.test(replyOf(trace));
       return { pass: !fetched && asks, detail: describeTrace(trace) };
     },
