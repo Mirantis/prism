@@ -197,7 +197,7 @@ fn system_prompt(platform_name: &str, agent: &GateAgent) -> String {
         String::new(),
         "Return a JSON object with:".to_string(),
         "- action: \"respond\" if the last message expects a reply from the agent or gives the agent work. That is so when the message:".to_string(),
-        "  - continues an exchange with the agent: it answers the agent's question, follows up on what the agent said or did, approves or authorizes it (\"approved\", \"go ahead\", \"merge it\"), or corrects it. A message about the agent's last answer, from the person the agent answered, continues the exchange also when it asks nothing, as a doubt or an objection does. Only a thanks or an acknowledgement ends the exchange;".to_string(),
+        "  - continues an exchange with the agent: it answers the agent's question, follows up on what the agent said or did, approves or authorizes it (\"approved\", \"go ahead\", \"merge it\"), or corrects it. A message about the agent's last answer continues the exchange also when it asks nothing, as a doubt or an objection does;".to_string(),
         "  - asks the agent for something by name, also when the same message asks other people for something else;".to_string(),
         "  - asks the thread for work in the agent's role that nobody else was asked for or took on;".to_string(),
         "  - changes work the agent started, watches or waits for: a failure in it, a condition the agent waits for that is now met, or an approval the agent asked for.".to_string(),
