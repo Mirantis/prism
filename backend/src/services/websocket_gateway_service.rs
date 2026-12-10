@@ -477,8 +477,9 @@ impl WebSocketGatewayService {
     /// owned by another service; the gateway only publishes it:
     ///
     /// - a thread title change → `thread` `{ threadId, title }`;
-    /// - a created thread → `thread` `{ threadId, title, createdAt }` (ISO text), so a
-    ///   conversation started on one device appears in every other device's list;
+    /// - a created thread → `thread` `{ threadId, title, createdAt, titleIsPlaceholder? }`
+    ///   (ISO text), so a conversation started on one device appears in every other
+    ///   device's list;
     /// - context usage → `context` (the event without `userId`);
     /// - a compaction → `compaction` (the event without `userId`);
     /// - an update event → `update`;
@@ -490,6 +491,7 @@ impl WebSocketGatewayService {
                 thread_id: change.thread_id.clone(),
                 title: Some(change.title.clone()),
                 created_at: None,
+                title_is_placeholder: false,
             }));
         });
 
@@ -498,6 +500,7 @@ impl WebSocketGatewayService {
                 thread_id: created.thread_id.clone(),
                 title: created.title.clone(),
                 created_at: Some(crate::support::iso(&created.created_at)),
+                title_is_placeholder: created.title_is_placeholder,
             }));
         });
 

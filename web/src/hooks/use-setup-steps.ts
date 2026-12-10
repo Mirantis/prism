@@ -95,8 +95,11 @@ export function useSetupSteps(): SetupSteps {
       title: 'Have a first conversation',
       description: 'Tell your agent what to watch and how to act.',
       // A thread is titled from its first message, so a title means somebody said something.
-      // The empty thread that opening Chat creates has none and does not count.
-      done: (threads.data ?? []).some((thread) => Boolean(thread.title)),
+      // The empty thread that opening Chat creates has none, and the daily thread's title is a
+      // placeholder until a message names it, so neither counts.
+      done: (threads.data ?? []).some(
+        (thread) => Boolean(thread.title) && !thread.titleIsPlaceholder,
+      ),
     },
     // Only with a Slack workspace connected: linking needs one, and that is set in the
     // runtime's environment rather than here.

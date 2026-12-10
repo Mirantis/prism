@@ -258,6 +258,7 @@ impl OutboundMessageService {
         let mut input = MessageInput::new(content, MessageRole::Agent, run.triggered_by);
         input.trigger_name = run.trigger_name.clone();
         input.tool_calls = Some(serde_json::to_value(&run.tool_calls)?);
+        input.withheld = true;
         if read_live || posted_to_web_chat {
             input.internal_step = Some(true);
         }

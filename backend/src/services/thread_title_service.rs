@@ -1,15 +1,14 @@
 //! Thread title generation (channel-agnostic).
 //!
 //! The synchronous title (the conversation service's `add_message`) is just the
-//! first 3 words of the user's message, truncated. This upgrades it to a proper
-//! short title via the classification model — a direct LLM inference call, no
-//! tools and no `invoke`, mirroring the heartbeat classification gate.
+//! first 3 words of the message that named the thread, truncated. This upgrades it
+//! to a proper short title via the classification model — a direct LLM inference
+//! call, no tools and no `invoke`, mirroring the heartbeat classification gate.
 //!
 //! `on_first_message` owns the placeholder → upgrade lifecycle and announces
-//! each title on `events`. The conversation engine triggers it for a person's
-//! message and the delivery service for an autonomous run's, so nothing here
-//! knows about a transport; transports subscribe to `events` to push updates.
-//! Fail-open: a generation failure just leaves the placeholder in place.
+//! each title on `events`. Nothing here knows about a transport; transports
+//! subscribe to `events` to push updates. Fail-open: a generation failure just
+//! leaves the placeholder in place.
 
 use std::sync::{Arc, LazyLock};
 
@@ -178,6 +177,7 @@ impl ThreadTitleService {
     /// `request_id`, the request that answers or posted the message.
     pub fn on_first_message(
         &'static self,
+        agent_id: &str,
         user_id: &str,
         thread_id: &str,
         request_id: &str,
@@ -189,7 +189,8 @@ impl ThreadTitleService {
             thread_id: thread_id.to_string(),
             title: placeholder_title.to_string(),
         });
-        let (user_id, thread_id, request_id, message) = (
+        let (agent_id, user_id, thread_id, request_id, message) = (
+            agent_id.to_string(),
             user_id.to_string(),
             thread_id.to_string(),
             request_id.to_string(),
@@ -197,7 +198,7 @@ impl ThreadTitleService {
         );
         spawn_after_accept(async move {
             match self
-                .generate_and_save(&user_id, &thread_id, &request_id, &message)
+                .generate_and_save(&agent_id, &user_id, &thread_id, &request_id, &message)
                 .await
             {
                 Ok(Some(title)) => self.events.emit_change(&ThreadTitleChange {
@@ -219,6 +220,7 @@ impl ThreadTitleService {
     /// was generated. Fails only when the title cannot be saved.
     pub async fn generate_and_save(
         &self,
+        agent_id: &str,
         user_id: &str,
         thread_id: &str,
         request_id: &str,
@@ -228,7 +230,7 @@ impl ThreadTitleService {
             return Ok(None);
         };
         CONVERSATION_SERVICE
-            .update_thread_title(user_id, thread_id, &title)
+            .update_thread_title(agent_id, user_id, thread_id, &title)
             .await?;
         log_info!(
             "[ThreadTitle] Set thread {} title to \"{}\"",
@@ -310,7 +312,7 @@ mod tests {
             panic!("no call for an empty message")
         }));
         let title = THREAD_TITLE_SERVICE
-            .generate_and_save("u1", "t1", "m1", "   ")
+            .generate_and_save("a1", "u1", "t1", "m1", "   ")
             .await
             .unwrap();
         *testing::GENERATE.write() = None;
@@ -328,7 +330,7 @@ mod tests {
             .events
             .on_change(move |change| sink.lock().push(change.clone()));
 
-        THREAD_TITLE_SERVICE.on_first_message("u1", "t1", "m1", "hello there", "hello there");
+        THREAD_TITLE_SERVICE.on_first_message("a1", "u1", "t1", "m1", "hello there", "hello there");
         // The placeholder is announced before the call returns.
         assert_eq!(
             *changes.lock(),

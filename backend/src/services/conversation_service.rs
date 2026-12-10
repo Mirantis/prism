@@ -84,6 +84,9 @@ pub struct MessageInput {
     /// A verbose turn's step, which the turn delivers before its reply. Clients fold
     /// steps above the reply.
     pub step: Option<bool>,
+    /// The record of a run whose final message was not delivered. It is runtime
+    /// text, not a post, so it never names a thread.
+    pub withheld: bool,
 }
 
 impl MessageInput {
@@ -106,6 +109,7 @@ impl MessageInput {
             external_message_id: None,
             internal_step: None,
             step: None,
+            withheld: false,
         }
     }
 }
@@ -134,6 +138,8 @@ pub struct ThreadCreated {
     pub user_id: String,
     pub thread_id: String,
     pub title: Option<String>,
+    /// The title is a placeholder that the first message naming the thread replaces.
+    pub title_is_placeholder: bool,
     #[serde(with = "crate::support::serde_iso")]
     pub created_at: DateTime<Utc>,
 }
@@ -387,9 +393,10 @@ fn message_row(thread_id: &str, input: &MessageInput) -> NewConversationMessage 
 
 /// Whether `input` may name a thread that has no title: a USER row, or a message
 /// that an autonomous run posts. A reply in a chat turn answers a message that
-/// already had the chance. An internal row is written for model context alone.
+/// already had the chance. An internal row is written for model context alone, and
+/// a withheld run's record is runtime text.
 fn names_thread(input: &MessageInput) -> bool {
-    if input.internal_step.unwrap_or(false) {
+    if input.internal_step.unwrap_or(false) || input.withheld {
         return false;
     }
     match input.role {
@@ -651,6 +658,7 @@ impl ConversationService {
             user_id: thread.user_id.clone(),
             thread_id: thread.id.clone(),
             title: thread.title.clone(),
+            title_is_placeholder: thread.title_is_placeholder,
             created_at: thread.created_at,
         });
     }
@@ -1019,11 +1027,9 @@ impl ConversationService {
 
     /// Add a message to a thread.
     ///
-    /// Returns the created message plus `title_set` — the title just assigned to
-    /// the thread from this (first user) message, or `None` when no title was set
-    /// (non-USER, empty content, or the thread is already titled). Callers use it
-    /// to push a live title update to clients. An internal row never names the
-    /// thread.
+    /// Returns the created message plus `title_set` — the title this message just
+    /// gave the thread (see `names_thread`), or `None` when it set none. Callers use
+    /// it to push a live title update to clients.
     pub async fn add_message(
         &self,
         thread_id: &str,
@@ -1067,7 +1073,7 @@ impl ConversationService {
         track_message_added(&agent_id, thread_id, &input);
         self.events.emit_message(&MessageStored {
             user_id: user_id.clone(),
-            agent_id,
+            agent_id: agent_id.clone(),
             thread_id: thread_id.to_string(),
             triggered_by: input.triggered_by,
         });
@@ -1082,6 +1088,7 @@ impl ConversationService {
             let request_id = current_spend_context()
                 .map_or_else(|| message.id.clone(), |context| context.request_id);
             THREAD_TITLE_SERVICE.on_first_message(
+                &agent_id,
                 &user_id,
                 thread_id,
                 &request_id,
@@ -1446,11 +1453,16 @@ impl ConversationService {
     /// Update thread title.
     pub async fn update_thread_title(
         &self,
+        agent_id: &str,
         user_id: &str,
         thread_id: &str,
         title: &str,
     ) -> anyhow::Result<()> {
-        let (id, user) = (thread_id.to_string(), user_id.to_string());
+        let (id, agent, user) = (
+            thread_id.to_string(),
+            agent_id.to_string(),
+            user_id.to_string(),
+        );
         let changes = ConversationThreadChangeset {
             title: Some(Some(title.to_string())),
             ..ConversationThreadChangeset::default()
@@ -1459,6 +1471,7 @@ impl ConversationService {
             diesel::update(
                 t::conversation_threads
                     .filter(t::id.eq(id))
+                    .filter(t::agent_id.eq(agent))
                     .filter(t::user_id.eq(user)),
             )
             .set(&changes)

@@ -401,6 +401,7 @@ async fn sends_every_event_to_every_client_and_resumes_a_returning_one() {
         thread_id: THREAD.into(),
         title: Some("Hello".into()),
         created_at: None,
+        title_is_placeholder: false,
     }));
     back.next(|f| f["seq"] == live.seq).await;
     let order: Vec<Value> = back
@@ -742,6 +743,7 @@ async fn plays_the_recorded_session_frame_for_frame() {
         user_id: CONFIG.owner_user_id(),
         thread_id: THREAD.into(),
         title: None,
+        title_is_placeholder: false,
         created_at: chrono::Utc::now(),
     });
 

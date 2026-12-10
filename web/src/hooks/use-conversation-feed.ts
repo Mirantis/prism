@@ -25,14 +25,16 @@ export function useConversationFeed(connection: ChatConnection) {
             thread ? upsertIntoHistory(thread, message) : thread,
           );
         },
-        thread: ({ threadId, title, createdAt }) => {
+        thread: ({ threadId, title, createdAt, titleIsPlaceholder = false }) => {
           queryClient.setQueryData<LoadedThread>(threadQueryKey(agentId, threadId), (thread) =>
             thread ? { ...thread, title } : thread,
           );
           queryClient.setQueryData<ConversationThread[]>(recentThreadsQueryKey(agentId), (threads) => {
             if (!threads) return threads;
             if (threads.some((t) => t.id === threadId)) {
-              return threads.map((t) => (t.id === threadId ? { ...t, title } : t));
+              return threads.map((t) =>
+                t.id === threadId ? { ...t, title, titleIsPlaceholder } : t,
+              );
             }
             // Only a created thread names its creation time. A title for a thread Recents
             // does not list belongs outside it: a Slack thread, or one older than the list.
@@ -42,6 +44,7 @@ export function useConversationFeed(connection: ChatConnection) {
               agentId,
               userId,
               title,
+              titleIsPlaceholder,
               externalThreadId: null,
               threadSource: 'DATABASE',
               createdAt,

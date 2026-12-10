@@ -41,7 +41,7 @@ use crate::invoke::invoke;
 use crate::lib::classification::get_gate_request;
 use crate::lib::log_redaction::err_json;
 use crate::lib::model_call::{ModelCallMeta, apply_telemetry, call_model};
-use crate::lib::spend_context::{SpendSource, SpendSourceKind};
+use crate::lib::spend_context::{SpendContext, SpendSource, SpendSourceKind, with_spend_context};
 use crate::lib::telemetry::{langfuse_telemetry, track_event};
 use crate::prompts::context_builder::format_time_ago;
 use crate::prompts::goal_prompt::{
@@ -1005,26 +1005,35 @@ impl GoalService {
             None,
         )
         .await;
-        MESSAGE_DELIVERY_SERVICE
-            .publish(
-                &goal.user_id,
-                &goal.thread_id,
-                &content,
-                MessageTrigger::Goal,
-                PublishOptions {
-                    tool_calls: tool_calls.filter(|calls| !calls.is_empty()),
-                    attachment_ids: Some(attachment_ids).filter(|ids| !ids.is_empty()),
-                    channel_context: Some(ChannelContext {
-                        channel: goal_channel(goal),
-                        channel_id: goal.origin_channel_id.clone(),
-                        channel_thread_id: None,
-                        thread_id: goal.thread_id.clone(),
-                        include_feedback: None,
-                    }),
-                    ..PublishOptions::default()
-                },
-            )
-            .await?;
+        // The delivery runs after the turn's `invoke` returned, so it is spent on the
+        // goal's request again: a thread title the post starts is part of the goal.
+        let spend = SpendContext {
+            request_id: goal.id.clone(),
+            thread_id: Some(goal.thread_id.clone()),
+            source: Some(SpendSource {
+                kind: SpendSourceKind::Goal,
+                id: Some(goal.id.clone()),
+            }),
+        };
+        let published = MESSAGE_DELIVERY_SERVICE.publish(
+            &goal.user_id,
+            &goal.thread_id,
+            &content,
+            MessageTrigger::Goal,
+            PublishOptions {
+                tool_calls: tool_calls.filter(|calls| !calls.is_empty()),
+                attachment_ids: Some(attachment_ids).filter(|ids| !ids.is_empty()),
+                channel_context: Some(ChannelContext {
+                    channel: goal_channel(goal),
+                    channel_id: goal.origin_channel_id.clone(),
+                    channel_thread_id: None,
+                    thread_id: goal.thread_id.clone(),
+                    include_feedback: None,
+                }),
+                ..PublishOptions::default()
+            },
+        );
+        with_spend_context(spend, published).await?;
         Ok(())
     }
 
@@ -1096,6 +1105,7 @@ mod tests {
     use crate::db::models::{NewAgentWorkspace, NewConversationThread};
     use crate::db::schema::agent_workspaces::dsl as aw;
     use crate::db::schema::conversation_threads::dsl as t;
+    use crate::services::thread_title_service::testing as title_testing;
 
     fn service() -> &'static GoalService {
         Box::leak(Box::new(GoalService::new()))
@@ -1132,6 +1142,35 @@ mod tests {
         .await
         .unwrap();
         id
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_title_call_that_a_goal_reply_starts_is_spent_on_the_goal() {
+        let _db = crate::db::testing::test_db();
+        let (agent_id, thread_id) = thread().await;
+        let goal_id = insert_goal(&agent_id, &thread_id, "active").await;
+        let goal = find_goal(&goal_id).await.unwrap().unwrap();
+        let spent = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&spent);
+        *title_testing::GENERATE.write() = Some(Arc::new(move |meta: &ModelCallMeta, _: &str| {
+            sink.lock().push(meta.request_id.clone());
+            Some("Release Notes Draft".into())
+        }));
+
+        service()
+            .deliver(&goal, "Drafted the release notes for v2.5", None, None)
+            .await
+            .unwrap();
+
+        for _ in 0..100 {
+            if !spent.lock().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        *title_testing::GENERATE.write() = None;
+        assert_eq!(*spent.lock(), vec![Some(goal_id)]);
     }
 
     #[tokio::test]

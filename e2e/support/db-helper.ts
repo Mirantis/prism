@@ -263,6 +263,7 @@ export async function createThread(
   agentId: string,
   opts?: {
     title?: string;
+    titleIsPlaceholder?: boolean;
     workspaceRoot?: string | null;
     threadSource?: 'DATABASE' | 'SLACK';
     externalThreadId?: string;
@@ -277,6 +278,7 @@ export async function createThread(
       agentId,
       userId: TEST_USER.id,
       ...(opts?.title ? { title: opts.title } : {}),
+      ...(opts?.titleIsPlaceholder ? { titleIsPlaceholder: true } : {}),
       ...(opts?.workspaceRoot != null ? { workspaceRoot: opts.workspaceRoot } : {}),
       ...(opts?.threadSource ? { threadSource: opts.threadSource } : {}),
       ...(opts?.externalThreadId ? { externalThreadId: opts.externalThreadId } : {}),
