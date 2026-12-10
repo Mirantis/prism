@@ -1,8 +1,8 @@
 # Extension API
 
 The interface between Prism and a [Prism Extension](extensions.md), version
-**1.1.0**. It is a WebAssembly component interface: the WIT package
-`prism:extension@1.1.0` in
+**1.2.0**. It is a WebAssembly component interface: the WIT package
+`prism:extension@1.2.0` in
 [`extensions/wit/extension.wit`](../extensions/wit/extension.wit) is its exact
 definition, and this page describes what each call means. Extensions are
 written in Rust with the `prism-extension` crate, which wraps this interface;
@@ -21,6 +21,7 @@ world extension {
     import websocket;
     import model;          // since 1.1.0
     import conversation;   // since 1.1.0
+    import page-refresh;   // since 1.2.0
 
     export commands;
     export llm;
@@ -29,14 +30,15 @@ world extension {
     export tools;          // since 1.1.0
     export tool-policy;    // since 1.1.0
     export triggers;       // since 1.1.0
+    export pages;          // since 1.2.0
 }
 ```
 
 An extension exports every interface. One that provides no commands returns an
 empty list from `commands.list`, and the same for the `providers` function of
-`llm`, `embeddings` and `realtime`. Prism calls `tools`, `tool-policy` and
-`triggers` only when the details declare the feature, and a component built for
-1.0.0, which has none of them, loads unchanged. The crate's `Extension` trait
+`llm`, `embeddings` and `realtime`. Prism calls `tools`, `tool-policy`,
+`triggers` and `pages` only when the details declare the feature, and a
+component built for 1.0.0, which has none of them, loads unchanged. The crate's `Extension` trait
 gives a default for every method an extension does not implement.
 
 From WASI, an extension gets its declared environment variables, clocks and
@@ -69,7 +71,8 @@ writes it from `Cargo.toml` and the macro's arguments.
   "tools": [{ "name": "word_count", "description": "Counts the words of a text.",
               "parameters": { "type": "object", "properties": { "text": { "type": "string" } } } }],
   "triggers": [{ "name": "feed", "description": "New feed items.", "intervalSeconds": 300 },
-               { "name": "push", "description": "Pushed feed items.", "webhook": true }]
+               { "name": "push", "description": "Pushed feed items.", "webhook": true }],
+  "pages": [{ "name": "activity", "title": "Tool activity" }]
 }
 ```
 
@@ -88,6 +91,7 @@ writes it from `Cargo.toml` and the macro's arguments.
 | `prompt` | Optional. At most 4,000 characters, added to the agent's system prompt while the extension is enabled. |
 | `tools` | Optional. Each tool's `name` (`[a-z][a-z0-9_-]{0,63}`, unique), `description` and `parameters`, a JSON Schema object. |
 | `triggers` | Optional. Each trigger's `name` (the same rule), `description`, and either `intervalSeconds` (60 to 604800, one week) or `webhook: true`. |
+| `pages` | Optional. Each page's `name` (the same rule) and `title`, which the web UI's sidebar shows. |
 
 The owner allows `hosts`, `env`, `model`, `toolPolicy`, `resultFilter` and
 `prompt` by enabling the extension. When a new file of an enabled extension
@@ -95,7 +99,8 @@ declares others, it stays disabled until the owner enables it again.
 
 The crate's `export!` macro takes these as optional arguments, in this order
 after `name`, `hosts` and `env`: `model`, `tool_policy`, `result_filter`,
-`prompt`, `tools` (a `&[ToolSpec]`) and `triggers` (a `&[TriggerSpec]`).
+`prompt`, `tools` (a `&[ToolSpec]`), `triggers` (a `&[TriggerSpec]`) and
+`pages` (a `&[PageSpec]`).
 
 ## Calls and limits
 
@@ -237,6 +242,18 @@ issues to fix. A press of one of its buttons reaches the agent as the agent's
 own UI does. A command that posted a UI may reply with empty text, and the
 clients then show no reply.
 
+### `page-refresh`
+
+```wit
+refresh: func(page: string) -> result<_, error>;
+```
+
+Every open copy of `page` reads it again with `pages.render`. Call it from any
+call after the page's data has changed: a tool call, a tool policy check, a
+trigger poll, a command or a press. Prism sends the refreshes of a page within
+a tenth of a second as one. A page the details do not list fails with
+`invalid-input`.
+
 ## Exports
 
 ### `commands`
@@ -335,6 +352,28 @@ it dropped as `dropped`. The new events of a poll or a request become
 one message in the owner's latest web conversation, the runtime's report of
 each event's `request` (at most 2,000 characters each), and the agent answers
 it.
+
+### `pages`
+
+```wit
+render: func(page: string) -> result<string, error>;
+press: func(page: string, element-id: string) -> result<_, error>;
+```
+
+The web UI lists each page the details declare in its sidebar while the
+extension is loaded. `render` draws the page as a UI spec in the catalog of the
+agent's `show_ui` tool: a map of elements by id and the id of the root element.
+Prism calls it when the page opens and after each `refresh`, so read the
+page's data in `render` and keep it in `store`. A page has none of the
+catalog's limits on sizes and counts; it keeps the rules that drawing it needs,
+such as one cell per column. An `Image` gives its `attachment` as a `data:` URI
+of a base64 PNG, JPEG, GIF or WebP image; the crate's `pages::image` builds one.
+An error, or a spec that breaks the rules, is shown on the page with the
+issues to fix.
+
+`press` runs when the person presses a `Button` on the page, with the button's
+element id. A button can be pressed again. Every open copy of the page draws
+again after the call, and an error is shown on the page.
 
 ### `llm`
 
@@ -480,6 +519,8 @@ the result after `commit`.
 The interface follows semantic versioning. A Prism release that changes it in a
 minor version only adds to it, so an extension built for 1.0.0 loads on every
 1.x Prism. 1.1.0 added the `model` and `conversation` imports, the `tools`,
-`tool-policy` and `triggers` exports, and their fields in the details. An extension built for a later 1.x loads on an earlier Prism when it
+`tool-policy` and `triggers` exports, and their fields in the details. 1.2.0
+added the `page-refresh` import, the `pages` export and the `pages` field. An
+extension built for a later 1.x loads on an earlier Prism when it
 uses nothing that Prism lacks; otherwise it is not loaded, and the extension
 list says why. An extension built for another major version is refused.

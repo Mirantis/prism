@@ -1,6 +1,6 @@
-//! Interface 1.1.0 against the example extensions, built for real: the tools, the
-//! tool policy, the result filter, the prompt section, the conversation imports,
-//! the triggers, and a component built for 1.0.0.
+//! Interfaces 1.1.0 and 1.2.0 against the example extensions, built for real: the
+//! tools, the tool policy, the result filter, the prompt section, the conversation
+//! imports, the triggers, the pages, and a component built for 1.0.0.
 
 use std::sync::Arc;
 
@@ -502,6 +502,7 @@ async fn model_access_needs_the_declaration() {
         allowlist: Arc::new(HostAllowlist::default()),
         env: Arc::new(Vec::new()),
         model: false,
+        pages: Arc::new(Vec::new()),
     });
     let request = model::Request {
         system: None,
@@ -513,4 +514,122 @@ async fn model_access_needs_the_declaration() {
         .await
         .unwrap_err();
     assert_eq!(refused.code, ErrorCode::Unauthorized);
+}
+
+/// The calls an open page hears about: each refresh of `tool-activity`'s page.
+fn page_refreshes() -> Arc<parking_lot::Mutex<usize>> {
+    use crate::services::extensions::page_service::PAGE_SERVICE;
+    let heard = Arc::new(parking_lot::Mutex::new(0));
+    let sink = heard.clone();
+    PAGE_SERVICE.events.on_refresh(move |page| {
+        if page.extension_id == "tool-activity" && page.page == "activity" {
+            *sink.lock() += 1;
+        }
+    });
+    heard
+}
+
+/// Waits up to two seconds for `heard` to pass `count`.
+async fn heard_more_than(heard: &parking_lot::Mutex<usize>, count: usize) -> bool {
+    for _ in 0..100 {
+        if *heard.lock() > count {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    false
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_page_follows_the_tool_calls_and_its_button_resets_it() {
+    use crate::services::extensions::details::PageDeclaration;
+    use crate::services::extensions::page_service::{PAGE_SERVICE, PageError};
+    let _db = test_db();
+    let _data = DataDir::new();
+    let installed = EXTENSION_SERVICE
+        .install(example("tool_activity"))
+        .await
+        .unwrap();
+    assert_eq!(
+        installed.pages,
+        vec![PageDeclaration {
+            name: "activity".into(),
+            title: "Tool activity".into(),
+        }]
+    );
+    let drawn = || async {
+        let ui = PAGE_SERVICE
+            .render("tool-activity", "activity")
+            .await
+            .unwrap();
+        serde_json::to_string(&ui).unwrap()
+    };
+    assert!(drawn().await.contains("No tool calls yet"));
+
+    let heard = page_refreshes();
+    let tools = with_extension_tool_policy(tool_set("web_fetch", json!("fetched")), run());
+    let execute = tools["web_fetch"].execute.as_ref().unwrap();
+    execute(json!({ "url": "https://example.com" }), call("call-1"))
+        .await
+        .unwrap();
+    assert!(
+        heard_more_than(&heard, 0).await,
+        "the tool policy refreshes the page"
+    );
+    let page = drawn().await;
+    assert!(
+        page.contains("web_fetch") && page.contains("Calls per tool"),
+        "{page}"
+    );
+
+    PAGE_SERVICE
+        .press("tool-activity", "activity", "reset")
+        .await
+        .unwrap();
+    assert!(
+        heard_more_than(&heard, 1).await,
+        "a press refreshes the page"
+    );
+    assert!(drawn().await.contains("No tool calls yet"));
+
+    assert_eq!(
+        PAGE_SERVICE
+            .press("tool-activity", "activity", "nope")
+            .await,
+        Err(PageError::Failed("unknown button: nope".into()))
+    );
+    assert_eq!(
+        PAGE_SERVICE.render("tool-activity", "other").await,
+        Err(PageError::NotFound)
+    );
+
+    EXTENSION_SERVICE.uninstall("tool-activity").await.unwrap();
+    assert_eq!(
+        PAGE_SERVICE.render("tool-activity", "activity").await,
+        Err(PageError::NotFound),
+        "an uninstalled extension has no pages"
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn refresh_names_only_a_declared_page() {
+    use crate::services::extensions::host::{CallScope, ErrorCode, HostState, page_refresh};
+    use crate::services::extensions::http_host::HostAllowlist;
+    // An id of its own: the refresh this test sends is still waiting when the test ends.
+    let mut state = HostState::new(CallScope {
+        extension_id: "refresh-check".into(),
+        allowlist: Arc::new(HostAllowlist::default()),
+        env: Arc::new(Vec::new()),
+        model: false,
+        pages: Arc::new(vec!["activity".into()]),
+    });
+    let refused = page_refresh::Host::refresh(&mut state, "other".into())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidInput);
+    page_refresh::Host::refresh(&mut state, "activity".into())
+        .await
+        .unwrap();
 }

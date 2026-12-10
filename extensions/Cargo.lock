@@ -249,6 +249,7 @@ dependencies = [
 name = "prism-extension"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "serde",
  "serde_json",
  "wit-bindgen",
@@ -341,6 +342,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "tool-activity"
+version = "0.1.0"
+dependencies = [
+ "prism-extension",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

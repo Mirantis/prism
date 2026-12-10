@@ -70,7 +70,7 @@ fn reads_the_details_the_sdk_writes() {
     assert_eq!(details.name, "Hello command");
     assert_eq!(details.author, "Prism Authors");
     assert_eq!(details.license, "Apache-2.0");
-    assert_eq!(details.interface, "1.1.0");
+    assert_eq!(details.interface, "1.2.0");
 }
 
 #[tokio::test]

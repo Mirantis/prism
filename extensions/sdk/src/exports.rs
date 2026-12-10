@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::marker::PhantomData;
 
 use crate::bindings::exports::prism::extension::{
-    commands, embeddings, llm, realtime, tool_policy, tools, triggers,
+    commands, embeddings, llm, pages, realtime, tool_policy, tools, triggers,
 };
 use crate::sessions::{DictationSession, VoiceSession};
 use crate::{Error, Extension};
@@ -112,6 +112,16 @@ impl<E: Extension> triggers::Guest for Exports<E> {
     }
 }
 
+impl<E: Extension> pages::Guest for Exports<E> {
+    fn render(page: String) -> Result<String, Error> {
+        E::render_page(page)
+    }
+
+    fn press(page: String, element_id: String) -> Result<(), Error> {
+        E::press_page(page, element_id)
+    }
+}
+
 /// Makes a type that implements [`Extension`] the component's exports, and
 /// writes the extension details into the `prism-extension` custom section.
 ///
@@ -127,6 +137,7 @@ impl<E: Extension> triggers::Guest for Exports<E> {
 ///     prompt = "Use the example tool when the person asks for an example.",
 ///     tools = TOOLS,
 ///     triggers = TRIGGERS,
+///     pages = PAGES,
 /// );
 /// ```
 ///
@@ -148,12 +159,15 @@ impl<E: Extension> triggers::Guest for Exports<E> {
 ///   [`Extension::call_tool`] runs.
 /// - `triggers`: a `&[TriggerSpec]` of the triggers that
 ///   [`Extension::poll_trigger`] and [`Extension::verify_trigger`] serve.
+/// - `pages`: a `&[PageSpec]` of the web UI pages that
+///   [`Extension::render_page`] draws.
 ///
 /// The version, authors, license, repository and description come from
 /// `Cargo.toml`.
 ///
 /// [`ToolSpec`]: crate::ToolSpec
 /// [`TriggerSpec`]: crate::TriggerSpec
+/// [`PageSpec`]: crate::PageSpec
 #[macro_export]
 macro_rules! export {
     (
@@ -167,6 +181,7 @@ macro_rules! export {
         $(, prompt = $prompt:expr)?
         $(, tools = $tools:expr)?
         $(, triggers = $triggers:expr)?
+        $(, pages = $pages:expr)?
         $(,)?
     ) => {
         const _: () = {
@@ -213,6 +228,11 @@ macro_rules! export {
                     let triggers: &[$crate::TriggerSpec] = &[];
                     $(let triggers: &[$crate::TriggerSpec] = $triggers;)?
                     triggers
+                },
+                pages: {
+                    let pages: &[$crate::PageSpec] = &[];
+                    $(let pages: &[$crate::PageSpec] = $pages;)?
+                    pages
                 },
             };
             const LEN: usize = {

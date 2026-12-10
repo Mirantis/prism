@@ -105,6 +105,8 @@ fn api_routes() -> Router {
         .merge(routes::telemetry_notice::router())
         // Prism Extensions and their commands (/agents/extensions).
         .merge(routes::extensions::router())
+        // The web UI pages that extensions draw (/agents/extensions/{id}/pages/{page}).
+        .merge(routes::extension_pages::router())
         // Thread and message routes: /threads, /latest-thread and /messages.
         .merge(routes::threads::router())
         .merge(routes::messages::router())

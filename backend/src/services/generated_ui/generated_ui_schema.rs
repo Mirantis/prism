@@ -1,6 +1,8 @@
 //! What a generated UI may hold: the catalog's limits, the `show_ui` input schema,
 //! and the check that turns the tool's input into a UI or into the issues the
-//! agent fixes. `docs/websocket-protocol.md` states the same rules for clients.
+//! agent fixes. An extension's page passes the same check without the catalog's
+//! limits, and gives each image as a `data:` URI. `docs/websocket-protocol.md`
+//! states the same rules for clients.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
@@ -44,6 +46,23 @@ pub const ELEMENT_TYPES: [&str; 14] = [
 ];
 
 pub const IMAGE_SCHEME: &str = "attachment:";
+
+/// The images an extension's page may embed, as the start of a `data:` URI.
+const PAGE_IMAGE_PREFIXES: [&str; 4] = [
+    "data:image/png;base64,",
+    "data:image/jpeg;base64,",
+    "data:image/gif;base64,",
+    "data:image/webp;base64,",
+];
+
+/// Who wrote a spec, which sets the rules it passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Author {
+    /// The agent's `show_ui`: the catalog's limits, and images it shared in the turn.
+    Agent,
+    /// An extension's page: no limits, and images as `data:` URIs.
+    Page,
+}
 
 static ELEMENT_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("^[A-Za-z0-9_-]{1,64}$").expect("the id pattern compiles"));
@@ -105,16 +124,33 @@ fn utf16_len(text: &str) -> usize {
 }
 
 /// Collects the issues of one spec, each prefixed with where it is.
-#[derive(Default)]
-struct Issues(Vec<String>);
+struct Issues {
+    list: Vec<String>,
+    author: Author,
+}
 
 impl Issues {
-    fn add(&mut self, at: &str, message: impl Into<String>) {
-        self.0.push(format!("{at}: {}", message.into()));
+    fn new(author: Author) -> Self {
+        Self {
+            list: Vec::new(),
+            author,
+        }
     }
 
-    /// A text that has to hold `min..=max` UTF-16 code units.
+    /// Whether the catalog's limits apply.
+    fn limited(&self) -> bool {
+        self.author == Author::Agent
+    }
+
+    fn add(&mut self, at: &str, message: impl Into<String>) {
+        self.list.push(format!("{at}: {}", message.into()));
+    }
+
+    /// A text that has to hold `min..=max` UTF-16 code units. A limit of the catalog.
     fn length(&mut self, at: &str, text: &str, min: usize, max: usize) {
+        if !self.limited() {
+            return;
+        }
         let length = utf16_len(text);
         if length < min || length > max {
             self.add(
@@ -124,7 +160,11 @@ impl Issues {
         }
     }
 
+    /// A list that has to hold `min..=max` entries. A limit of the catalog.
     fn count(&mut self, at: &str, count: usize, min: usize, max: usize) {
+        if !self.limited() {
+            return;
+        }
         if count < min || count > max {
             self.add(at, format!("must have {min} to {max} entries, not {count}"));
         }
@@ -242,6 +282,9 @@ fn check_chart(at: &str, chart: &UiChartProps, issues: &mut Issues) {
         1,
         max_categories,
     );
+    if !issues.limited() {
+        chart_shape(at, chart, issues);
+    }
     for (index, category) in chart.categories.iter().enumerate() {
         issues.length(&format!("{at}.props.categories[{index}]"), category, 1, 20);
     }
@@ -284,7 +327,37 @@ fn check_chart(at: &str, chart: &UiChartProps, issues: &mut Issues) {
     }
 }
 
+/// What a chart needs to be drawn at all: a category, and a series, which a pie
+/// chart has exactly one of. The catalog's counts check the same for the agent.
+fn chart_shape(at: &str, chart: &UiChartProps, issues: &mut Issues) {
+    if chart.categories.is_empty() {
+        issues.add(
+            &format!("{at}.props.categories"),
+            "must have at least 1 entry",
+        );
+    }
+    let series_at = format!("{at}.props.series");
+    if chart.series.is_empty() {
+        issues.add(&series_at, "must have at least 1 entry");
+    }
+    if chart.kind == UiChartKind::Pie && chart.series.len() > 1 {
+        issues.add(&series_at, "a pie chart has 1 series");
+    }
+}
+
 fn check_image(at: &str, attachment: &str, issues: &mut Issues) {
+    if issues.author == Author::Page {
+        if !PAGE_IMAGE_PREFIXES
+            .iter()
+            .any(|prefix| attachment.starts_with(prefix))
+        {
+            issues.add(
+                &format!("{at}.props.attachment"),
+                "must be a data: URI of a base64 PNG, JPEG, GIF or WebP image",
+            );
+        }
+        return;
+    }
     let id = attachment.strip_prefix(IMAGE_SCHEME).unwrap_or_default();
     if uuid::Uuid::parse_str(id).is_err() {
         issues.add(
@@ -296,6 +369,12 @@ fn check_image(at: &str, attachment: &str, issues: &mut Issues) {
 
 fn check_url(at: &str, url: &str, issues: &mut Issues) {
     let https = url::Url::parse(url).is_ok_and(|parsed| parsed.scheme() == "https");
+    if !issues.limited() {
+        if !https {
+            issues.add(at, "must be an https URL");
+        }
+        return;
+    }
     if !https || utf16_len(url) > 3_000 {
         issues.add(at, "must be an https URL of at most 3000 characters");
     }
@@ -393,6 +472,12 @@ fn check_tree(spec: &ParsedSpec, issues: &mut Issues) {
     for (id, element) in &spec.elements {
         let at = format!("elements.{id}");
         if let GeneratedUiElement::Actions { children } = element {
+            if !issues.limited() && children.is_empty() {
+                issues.add(
+                    &format!("{at}.children"),
+                    "an Actions holds at least one button",
+                );
+            }
             issues.count(
                 &format!("{at}.children"),
                 children.len(),
@@ -447,7 +532,16 @@ fn check_tree(spec: &ParsedSpec, issues: &mut Issues) {
 
 /// The `show_ui` input as a UI, or every issue in it.
 pub fn parse_spec(input: &Value) -> Result<ParsedSpec, Vec<String>> {
-    let mut issues = Issues::default();
+    parse(input, Author::Agent)
+}
+
+/// An extension's page as a UI, or every issue in it.
+pub fn parse_page_spec(input: &Value) -> Result<ParsedSpec, Vec<String>> {
+    parse(input, Author::Page)
+}
+
+fn parse(input: &Value, author: Author) -> Result<ParsedSpec, Vec<String>> {
+    let mut issues = Issues::new(author);
     let root = input.get("root").and_then(Value::as_str);
     let elements = input.get("elements").and_then(Value::as_object);
     let (Some(root), Some(elements)) = (root, elements) else {
@@ -467,9 +561,9 @@ pub fn parse_spec(input: &Value) -> Result<ParsedSpec, Vec<String>> {
                 "an element id is 1 to 64 characters of A-Z, a-z, 0-9, _ and -",
             );
         }
-        let before = issues.0.len();
+        let before = issues.list.len();
         binding_issues(&at, value, &mut issues);
-        if issues.0.len() > before {
+        if issues.list.len() > before {
             continue;
         }
         let element: GeneratedUiElement = match serde_json::from_value(value.clone()) {
@@ -487,16 +581,16 @@ pub fn parse_spec(input: &Value) -> Result<ParsedSpec, Vec<String>> {
         }
         parsed.insert(id.clone(), element);
     }
-    if tables > MAX_TABLES {
+    if issues.limited() && tables > MAX_TABLES {
         issues.add("elements", "a UI holds at most one Table or Comparison");
     }
-    if charts > MAX_CHARTS {
+    if issues.limited() && charts > MAX_CHARTS {
         issues.add(
             "elements",
             format!("a UI holds at most {MAX_CHARTS} charts, not {charts}"),
         );
     }
-    if table_chars > MAX_TABLE_CHARS {
+    if issues.limited() && table_chars > MAX_TABLE_CHARS {
         issues.add(
             "elements",
             format!("the table cells hold {table_chars} characters together; the most is {MAX_TABLE_CHARS}"),
@@ -506,13 +600,13 @@ pub fn parse_spec(input: &Value) -> Result<ParsedSpec, Vec<String>> {
         root: root.to_string(),
         elements: parsed,
     };
-    if issues.0.is_empty() {
+    if issues.list.is_empty() {
         check_tree(&spec, &mut issues);
     }
-    if issues.0.is_empty() {
+    if issues.list.is_empty() {
         Ok(spec)
     } else {
-        Err(issues.0)
+        Err(issues.list)
     }
 }
 

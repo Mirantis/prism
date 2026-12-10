@@ -18,6 +18,7 @@ pub mod computer;
 pub mod computers;
 pub mod cron_tasks;
 pub mod document_revisions;
+pub mod extension_pages;
 pub mod extension_triggers;
 pub mod extensions;
 pub mod feedback;

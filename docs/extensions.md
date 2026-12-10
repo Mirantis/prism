@@ -1,7 +1,7 @@
 # Extensions
 
-A Prism Extension adds slash commands, or LLM, embedding or realtime providers,
-to Prism, with no restart and no new release. An extension is one `.wasm` file,
+A Prism Extension adds slash commands, pages of the web UI, or LLM, embedding or
+realtime providers, to Prism, with no restart and no new release. An extension is one `.wasm` file,
 written in Rust. It runs inside the Prism runtime in a sandbox: it reaches only
 the hosts and environment variables it declares, and only after you enable it.
 A broken extension cannot stop Prism.
@@ -36,6 +36,9 @@ before it enables; with no terminal to ask on, it enables only with `--yes`.
 - **Commands** appear in the command list of the web UI and the terminal UI
   next to the built-in commands. A command answers you directly, sends a
   message to the agent in the current conversation, or shows a UI there.
+- **Pages** appear in the web UI's sidebar under **Extension pages**. The
+  extension draws each page and updates it while it is open, and the page's
+  buttons act in the extension.
 - **A tool policy** sees every tool call the agent makes and can refuse one,
   for example a command your team does not allow. It cannot allow a call that
   Prism refuses.
@@ -108,8 +111,9 @@ cargo build --release --target wasm32-wasip2
 
 The file is `target/wasm32-wasip2/release/<crate name>.wasm`, with each `-` in
 the crate name written as `_`. The `toolkit` example shows tools, a tool policy,
-a result filter, model access and a prompt section, and `feed-trigger` shows
-both kinds of trigger. An extension that
+a result filter, model access and a prompt section, `feed-trigger` shows
+both kinds of trigger, and `tool-activity` shows a page that follows the
+agent's tool calls. An extension that
 calls a service lists its hosts and variables in the macro, for example
 `hosts = ["api.example.com"], env = ["EXAMPLE_API_KEY"]`. A host listed by
 name must resolve to public internet addresses. `$NAME` in `hosts` allows the
@@ -158,6 +162,9 @@ The extension list shows the status **failed** and the reason. The common ones:
   own variables, which no extension may read.
 - *the address is not public*: a host the extension names resolves to a private
   address. Give the URL in a variable the extension lists as `$NAME` instead.
+
+A page that shows an error in place of its content names the cause: the
+extension's own error, or the rules of the UI catalog that the page breaks.
 
 When `LLM_PROVIDER=extension:<name>` names a provider that no enabled extension
 provides, every model call fails with a message that says so, and the startup

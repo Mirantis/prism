@@ -19,7 +19,7 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
 
-use super::details::{ExtensionDetails, access_fingerprint, read_details};
+use super::details::{ExtensionDetails, PageDeclaration, access_fingerprint, read_details};
 use super::engine::{self, Instance};
 use super::host::{CallScope, commands, embeddings, llm, realtime};
 use super::http_host::HostAllowlist;
@@ -449,6 +449,8 @@ pub struct ExtensionSummary {
     /// The tools, as `ext__<id>__<name>` names them to the model.
     pub tools: Vec<ToolSummary>,
     pub triggers: Vec<TriggerSummary>,
+    /// The pages the web UI lists in its sidebar.
+    pub pages: Vec<PageDeclaration>,
     /// Calls the agent's model.
     pub model: bool,
     /// Sees every tool call and may refuse it.
@@ -1094,6 +1096,7 @@ async fn load(
         allowlist: Arc::new(HostAllowlist::resolve(&details.hosts, &env)),
         env: Arc::new(env),
         model: details.model,
+        pages: Arc::new(details.pages.iter().map(|page| page.name.clone()).collect()),
     };
     let mut instance = engine::instantiate(&pre, scope.clone()).await?;
     let declared = engine::within(engine::CALL_DEADLINE, declare(&mut instance))
@@ -1248,6 +1251,7 @@ fn summarize(slot: &Slot, registry: &Registry, offers: &Offers) -> ExtensionSumm
                     .collect()
             })
             .unwrap_or_default(),
+        pages: details.map(|d| d.pages.clone()).unwrap_or_default(),
         model: details.is_some_and(|d| d.model),
         tool_policy: details.is_some_and(|d| d.tool_policy),
         result_filter: details.is_some_and(|d| d.result_filter),

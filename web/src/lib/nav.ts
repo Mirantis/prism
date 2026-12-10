@@ -46,6 +46,10 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   },
 ];
 
+/** A sidebar row. The page on screen: a tinted row, its icon in the accent, and a short bar at its left edge. */
+export const NAV_ITEM_CLASS =
+  'relative before:absolute before:top-1/2 before:-left-2 before:h-4 before:w-0.5 before:-translate-y-1/2 before:rounded-full before:bg-primary before:opacity-0 before:transition-opacity data-active:bg-primary/10 data-active:text-strong data-active:before:opacity-100 data-active:[&>svg]:text-primary group-data-[collapsible=icon]:before:hidden';
+
 /** The page a path belongs to: `/` exactly, any other page by prefix. */
 export function navItemFor(pathname: string): NavItem | undefined {
   return NAV_GROUPS.flatMap((g) => g.items).find((item) =>

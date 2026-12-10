@@ -7,7 +7,7 @@
 /// A minor version only adds to the package. Prism calls an export that a
 /// minor version added only when the extension's details declare the feature,
 /// so an extension built for an earlier 1.x version loads unchanged.
-package prism:extension@1.1.0;
+package prism:extension@1.2.0;
 
 /// Types that more than one interface uses.
 interface types {
@@ -630,11 +630,36 @@ interface triggers {
     verify: func(trigger: string, request: webhook-request) -> result<list<event>, error>;
 }
 
+/// Pages of the web UI that an extension draws. The details list each page
+/// with its name and title, and the web UI lists the titles in its sidebar.
+/// Since 1.2.0.
+interface pages {
+    use types.{error};
+
+    /// Draws `page`: a UI spec as JSON, in the catalog of the agent's own
+    /// `show_ui` tool. Prism calls it when the page opens and after each
+    /// `refresh` of it, so it reads the page's data each time.
+    render: func(page: string) -> result<string, error>;
+
+    /// Runs when the person presses the button `element-id` on `page`. Every
+    /// open copy of the page draws again after the call.
+    press: func(page: string, element-id: string) -> result<_, error>;
+}
+
+/// Draws a page again where the web UI shows it. Since 1.2.0.
+interface page-refresh {
+    use types.{error};
+
+    /// Every open copy of `page` draws again. Call it from any call, after the
+    /// page's data has changed. `page` is a page the details list.
+    refresh: func(page: string) -> result<_, error>;
+}
+
 /// What an extension imports and exports. An extension that provides no
 /// commands, LLM, embedding or realtime providers returns an empty list from
 /// that interface's `list` or `providers`. An extension that declares no tools,
-/// tool policy, result filter or triggers may leave out `tools`, `tool-policy`
-/// and `triggers`.
+/// tool policy, result filter, triggers or pages may leave out `tools`,
+/// `tool-policy`, `triggers` and `pages`.
 world extension {
     import log;
     import store;
@@ -642,6 +667,7 @@ world extension {
     import websocket;
     import model;
     import conversation;
+    import page-refresh;
 
     export commands;
     export llm;
@@ -650,4 +676,5 @@ world extension {
     export tools;
     export tool-policy;
     export triggers;
+    export pages;
 }

@@ -42,6 +42,7 @@ const hello: ExtensionSummary = {
   realtimeProviders: [{ name: 'example-voice', models: ['voice-1'], selected: false }],
   tools: [],
   triggers: [],
+  pages: [],
   model: false,
   toolPolicy: false,
   resultFilter: false,
