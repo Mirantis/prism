@@ -12,6 +12,8 @@ on:
       # the workspace's Prisma against them.
       - 'prisma/**'
       - 'prisma.config.ts'
+      # A runtime test starts this MCP server and checks its tool.
+      - 'e2e/fixtures/plugin-mcp-probe.mjs'
       - 'package.json'
       - 'package-lock.json'
       - 'rust-toolchain.toml'
