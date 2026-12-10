@@ -196,15 +196,15 @@ fn system_prompt(platform_name: &str, agent: &GateAgent) -> String {
         format!("The thread is oldest first. Each message starts with its author: [You: {name}] is the agent, [Bot: name] is another bot, [Person: name] is a person. A message over several lines continues on indented lines. A mention has the form <@ID:Name>. When the thread is longer than the messages shown, the first message is the one that started the thread."),
         String::new(),
         "Return a JSON object with:".to_string(),
-        "- action: \"respond\" if the last message gives the agent something to do. That is so when the message:".to_string(),
-        "  - continues an exchange with the agent: it answers the agent's question, follows up on what the agent said or did, approves or authorizes it (\"approved\", \"go ahead\", \"merge it\"), or corrects it;".to_string(),
+        "- action: \"respond\" if the last message expects a reply from the agent or gives the agent work. That is so when the message:".to_string(),
+        "  - continues an exchange with the agent: it answers the agent's question, follows up on what the agent said or did, approves or authorizes it (\"approved\", \"go ahead\", \"merge it\"), or corrects it. A message about the agent's last answer, from the person the agent answered, continues the exchange also when it asks nothing, as a doubt or an objection does. Only a thanks or an acknowledgement ends the exchange;".to_string(),
         "  - asks the agent for something by name, also when the same message asks other people for something else;".to_string(),
         "  - asks the thread for work in the agent's role that nobody else was asked for or took on;".to_string(),
         "  - changes work the agent started, watches or waits for: a failure in it, a condition the agent waits for that is now met, or an approval the agent asked for.".to_string(),
         "  An instruction counts even when it asks for no answer, because the agent acts on it by doing the work.".to_string(),
         "- action: \"no_reply\" if the last message gives the agent nothing to do. It answers, thanks or asks another person or bot about work that is theirs or that they took on, it continues an exchange that the agent takes no part in, or it asks for work that another bot does or a person took on. A greeting, a thanks or an aside is also \"no_reply\".".to_string(),
         String::new(),
-        "Decide by whether the agent has something to do, not by whether the message is a question or whom it names. A question to another member that gives the agent nothing to do is \"no_reply\", also when the agent knows the answer.".to_string(),
+        "Decide by whether the agent owes a reply or has work to do, not by whether the message is a question or whom it names. A question to another member that gives the agent nothing to do is \"no_reply\", also when the agent knows the answer.".to_string(),
     ]
     .join("\n")
 }
