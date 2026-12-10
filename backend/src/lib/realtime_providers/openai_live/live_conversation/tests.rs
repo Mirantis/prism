@@ -41,7 +41,7 @@ fn clock_tool(
     PreparedTools {
         declarations: Arc::new(move || declarations.clone()),
         count: 1,
-        execute: Arc::new(move |name: String, _args: String| {
+        execute: Arc::new(move |name: String, _args: String, _channel| {
             calls.lock().push(name);
             let release = release.clone();
             async move {
@@ -369,11 +369,15 @@ async fn reports_the_session_lost_when_the_server_ends_it() {
 async fn refuses_the_backends_calls_and_hears_silence_during_a_secure_sign_in() {
     let h = harness().await;
     let (answered, answer) = tokio::sync::oneshot::channel();
-    h.conversation
-        .tools
-        .start_unless_held(true, "get_time".into(), "{}".into(), move |outcome| {
+    h.conversation.tools.start_unless_held(
+        true,
+        "get_time".into(),
+        "{}".into(),
+        None,
+        move |outcome| {
             let _ = answered.send(outcome.output);
-        });
+        },
+    );
     h.conversation.hear(&[7; 960], true);
     assert_eq!(answer.await.unwrap(), HELD_FOR_SIGN_IN);
     assert!(h.calls.lock().is_empty());

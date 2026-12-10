@@ -105,7 +105,7 @@ impl ContextService {
     /// (`compaction_service.rs`) bounds it in steady state by folding older history
     /// into the thread's summary, so there is deliberately no count-based slice
     /// here. Attachment bytes are never loaded into the context window — the
-    /// agent pulls content on demand via hydrate_attachment / view_attachment
+    /// agent pulls content on demand via hydrate_attachment / view_file
     /// tools. Attachment keys differ by source: DB threads key by message id,
     /// live-read threads key by the channel's message id (externalMessageId).
     /// A message with no text is kept when it is an agent row with tool calls, or

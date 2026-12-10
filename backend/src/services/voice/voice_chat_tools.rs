@@ -90,11 +90,12 @@ pub fn prepare_voice_chat_tools(
     let execute = {
         let base = base.clone();
         let computer = computer.clone();
-        Arc::new(move |name: String, arguments_json: String| {
+        Arc::new(move |name: String, arguments_json: String, channel| {
             if computer_names.contains(&name)
                 && let Some(computer) = computer.clone()
             {
-                return async move { computer.execute(&name, &arguments_json).await }.boxed();
+                return async move { computer.execute(&name, &arguments_json, channel).await }
+                    .boxed();
             }
             if meeting_names.contains(&name) {
                 let error =
@@ -102,7 +103,7 @@ pub fn prepare_voice_chat_tools(
                 return async move { error }.boxed();
             }
             let base = base.clone();
-            async move { base.execute(&name, &arguments_json).await }.boxed()
+            async move { base.execute(&name, &arguments_json, channel).await }.boxed()
         })
     };
 
@@ -137,7 +138,7 @@ mod tests {
         let prepared = PreparedTools {
             declarations: Arc::new(move || declarations.clone()),
             count: names.len(),
-            execute: Arc::new(move |name: String, _arguments: String| {
+            execute: Arc::new(move |name: String, _arguments: String, _channel| {
                 record.lock().push(name.clone());
                 async move { name }.boxed()
             }),
@@ -173,7 +174,7 @@ mod tests {
         let tools = prepare_voice_chat_tools(base, None);
         assert_eq!(names(&tools), vec!["memory_search"]);
         assert_eq!(tools.count, 1);
-        let refused = tools.execute(MEETING_TOOL_NAMES[0], "{}").await;
+        let refused = tools.execute(MEETING_TOOL_NAMES[0], "{}", None).await;
         assert!(refused.contains("Unknown tool"), "{refused}");
         assert!(ran.lock().is_empty());
     }
@@ -189,7 +190,9 @@ mod tests {
         let base = PreparedTools {
             declarations: Arc::new(move || source.lock().clone()),
             count: 2,
-            execute: Arc::new(|_name: String, _arguments: String| async { String::new() }.boxed()),
+            execute: Arc::new(|_name: String, _arguments: String, _channel| {
+                async { String::new() }.boxed()
+            }),
             catalog: None,
         };
         let (computer, _) = set(&["computer_screen"]);
@@ -232,9 +235,9 @@ mod tests {
         let (base, base_ran) = set(&with_meeting_tools("memory_search"));
         let (computer, computer_ran) = set(&COMPUTER_NAMES);
         let tools = prepare_voice_chat_tools(base, Some(computer));
-        tools.execute("memory_search", "{}").await;
+        tools.execute("memory_search", "{}", None).await;
         for name in COMPUTER_NAMES {
-            tools.execute(name, "{}").await;
+            tools.execute(name, "{}", None).await;
         }
         assert_eq!(*base_ran.lock(), vec!["memory_search"]);
         assert_eq!(*computer_ran.lock(), COMPUTER_NAMES.to_vec());
@@ -245,7 +248,7 @@ mod tests {
         let (base, ran) = set(&["computer_inventory"]);
         let tools = prepare_voice_chat_tools(base, None);
         assert_eq!(names(&tools), vec!["computer_inventory"]);
-        tools.execute("computer_inventory", "{}").await;
+        tools.execute("computer_inventory", "{}", None).await;
         assert_eq!(*ran.lock(), vec!["computer_inventory"]);
     }
 
@@ -255,7 +258,7 @@ mod tests {
         let (computer, computer_ran) = set(&["computer_browse"]);
         let tools = prepare_voice_chat_tools(base, Some(computer));
         assert_eq!(names(&tools), vec!["computer_browse"]);
-        tools.execute("computer_browse", "{}").await;
+        tools.execute("computer_browse", "{}", None).await;
         assert!(base_ran.lock().is_empty());
         assert_eq!(*computer_ran.lock(), vec!["computer_browse"]);
     }

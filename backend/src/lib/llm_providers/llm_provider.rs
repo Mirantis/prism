@@ -440,10 +440,19 @@ pub struct LlmProvider {
     /// entirely — the same omit-rather-than-track rule the main invoke path applies
     /// to sampling params.
     pub classification_sampling_params: Option<ClassificationSamplingParams>,
+    /// The largest image a request may hold, in base64-encoded bytes, or `None`
+    /// when the vendor takes any image an attachment can hold.
+    pub max_image_base64_bytes: Option<i64>,
 }
 
+/// The image limit a vendor has unless it declares its own: the smallest one
+/// among the hosts that serve Claude. Bedrock refuses an image whose base64 is
+/// longer, on bedrock-runtime and on Mantle alike.
+pub const DEFAULT_MAX_IMAGE_BASE64_BYTES: i64 = 5 * 1024 * 1024;
+
 impl LlmProvider {
-    /// A provider with the two required members and every optional one unset.
+    /// A provider with the two required members, the default image limit, and
+    /// every other optional member unset.
     pub fn new(
         dispatch: ModelDispatcher,
         cache_point: Arc<dyn Fn(&str, Option<CacheTtl>) -> CachePointFragment + Send + Sync>,
@@ -461,6 +470,7 @@ impl LlmProvider {
             classification_provider_options: None,
             classification_min_output_tokens: None,
             classification_sampling_params: None,
+            max_image_base64_bytes: Some(DEFAULT_MAX_IMAGE_BASE64_BYTES),
         }
     }
 

@@ -331,7 +331,7 @@ fn skip_doctype(text: &str) -> Option<&str> {
 }
 
 /// Sniff well-known binary headers. Returns `None` when nothing matches.
-fn sniff_magic_bytes(buf: &[u8]) -> Option<&'static str> {
+pub fn sniff_magic_bytes(buf: &[u8]) -> Option<&'static str> {
     if buf.len() >= 4 && buf[..4] == [0x89, 0x50, 0x4e, 0x47] {
         return Some("image/png");
     }

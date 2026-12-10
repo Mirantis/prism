@@ -344,9 +344,11 @@ impl VoiceConversation {
             state.tool_calls += 1;
         }
         let call_id = call.call_id.clone();
+        let channel: Arc<dyn ModelChannel> = this.clone();
         self.tools.start(
             call.name.clone(),
             call.arguments_json.clone(),
+            Some(channel),
             move |outcome| this.answer_call(&call_id, outcome),
         );
     }

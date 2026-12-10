@@ -243,7 +243,7 @@ function pngChunk(type: string, data: Buffer): Buffer {
 }
 
 // ---------------------------------------------------------------------------
-// Step definitions for attachment tools (hydrate_attachment, view_attachment)
+// Step definitions for attachment tools (hydrate_attachment, view_file)
 // ---------------------------------------------------------------------------
 
 When(

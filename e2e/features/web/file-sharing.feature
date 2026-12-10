@@ -103,23 +103,31 @@ Feature: Share files with the agent
     And the agent response should contain "secret.txt"
     And the agent response should contain "PRISMZIP99"
 
-  # Two round-trips (stub → view_attachment → final text); same reasoning as above.
+  # Two round-trips (stub → view_file → final text); same reasoning as above.
   @slow
   Scenario: The agent views an uploaded image
     When I navigate to the agent chat page
     And I attach a small PNG image named "pixel.png"
-    And I type "I attached an image. Use view_attachment to look at it, then confirm you can see it by replying with the word IMAGEVIEWED." in the chat input
+    And I type "I attached an image. Use view_file to look at it, then confirm you can see it by replying with the word IMAGEVIEWED." in the chat input
     And I send the message
     Then I should see "pixel.png" as an attachment on my message
     And the agent response should contain "IMAGEVIEWED"
 
-  # Two round-trips (stub → view_attachment, which attaches the PDF as a
+  # The square is solid blue. Three round-trips: shell command → view_file by path → final text.
+  @slow
+  Scenario: The agent views an image it made in its workspace
+    When I navigate to the agent chat page
+    And I type "Run this exact shell command: printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAH0lEQVR4nGNQTX5NFcQwatCoQaMGjRo0atCoQQNvEABZoULu4chlggAAAABJRU5ErkJggg==' | base64 -d > square.png. Then use view_file on the path square.png and reply with only the color of the square, in one lowercase word." in the chat input
+    And I send the message
+    Then the agent response should contain "blue"
+
+  # Two round-trips (stub → view_file, which attaches the PDF as a
   # document → final text); same reasoning as the zip scenario above.
   @slow
-  Scenario: The agent reads an uploaded PDF via view_attachment
+  Scenario: The agent reads an uploaded PDF via view_file
     When I navigate to the agent chat page
     And I attach a small PDF named "brief.pdf" containing the text "PRISMPDF77"
-    And I type "Use view_attachment on the attached PDF and reply with the exact code word printed in it, nothing else." in the chat input
+    And I type "Use view_file on the attached PDF and reply with the exact code word printed in it, nothing else." in the chat input
     And I send the message
     Then I should see "brief.pdf" as an attachment on my message
     And the agent response should contain "PRISMPDF77"

@@ -35,6 +35,12 @@ impl RealtimeProvider for OpenAiLiveProvider {
         CONFIG.openai_realtime_name_voices
     }
 
+    /// The backend's whole input budget for a session: "Backend response input history is
+    /// limited to 128 items and 4194304 UTF-8 bytes per session."
+    fn max_image_base64_bytes(&self) -> Option<i64> {
+        Some(4 * 1024 * 1024)
+    }
+
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>> {
         Ok(LiveConversation::new(options, None)?)
     }

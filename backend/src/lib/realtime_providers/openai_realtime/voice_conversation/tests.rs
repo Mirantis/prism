@@ -31,7 +31,7 @@ fn no_tools() -> PreparedTools {
     PreparedTools {
         declarations: Arc::new(|| Arc::new(Vec::new())),
         count: 0,
-        execute: Arc::new(|_name: String, _args: String| async { String::new() }.boxed()),
+        execute: Arc::new(|_name: String, _args: String, _channel| async { String::new() }.boxed()),
         catalog: None,
     }
 }
@@ -554,7 +554,7 @@ async fn declares_what_a_load_tools_call_loaded_before_it_sends_the_calls_output
         declarations: Arc::new(move || read.lock().clone()),
         count: 2,
         catalog: Some("# Tool Catalog\n- gh__create_issue".into()),
-        execute: Arc::new(move |_name: String, _args: String| {
+        execute: Arc::new(move |_name: String, _args: String, _channel| {
             *write.lock() = Arc::new(vec![
                 declaration("gh__create_issue"),
                 declaration("load_tools"),
@@ -682,7 +682,7 @@ async fn runs_a_tool_inside_the_sessions_spend_context() {
         }),
         count: 1,
         catalog: None,
-        execute: Arc::new(move |_name: String, _args: String| {
+        execute: Arc::new(move |_name: String, _args: String, _channel| {
             let record = record.clone();
             async move {
                 *record.lock() = Some(current_spend_context());

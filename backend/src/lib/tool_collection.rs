@@ -14,11 +14,13 @@ use crate::ai::{ModelMessage, ToolSet};
 use crate::config::CONFIG;
 use crate::lib::coding_agents::availability::ensure_coding_agents_detected;
 use crate::lib::execution_environments::get_execution_environment::get_execution_environment;
+use crate::lib::llm_providers::create_provider::create_provider;
 use crate::lib::llm_providers::llm_provider::{
     CachePointFragment, is_deferred_tool, merge_provider_options,
 };
 use crate::lib::mcp_client::{MCPConnectionConfig, get_mcp_tools};
 use crate::lib::pending_file_writes::PendingFileWrites;
+use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
 use crate::lib::task_tool::Invoker;
 use crate::lib::task_tool::create_task_tool;
 use crate::lib::tool_names::{cap_tool_names, to_model_tool_name};
@@ -57,6 +59,7 @@ use crate::tools::share_file::get_share_file_tools;
 use crate::tools::shell::get_shell_tools;
 use crate::tools::show_ui::get_show_ui_tools;
 use crate::tools::skills::get_skill_tools;
+use crate::tools::view_file::get_view_file_tools;
 use crate::tools::web::web_fetch::get_web_fetch_tools;
 use crate::{log_info, log_warn};
 
@@ -90,7 +93,7 @@ pub struct CollectToolsInput {
     /// Runs a subagent Task; injected so this module never imports `invoke.rs`.
     pub task_invoker: Invoker,
     /// Queues a message for injection into the running invocation at the next step
-    /// boundary (`invoke.rs` prepare_step). `view_attachment` uses it to attach a
+    /// boundary (`invoke.rs` prepare_step). `view_file` uses it to attach a
     /// PDF as a user-message document — the only placement Bedrock's Converse
     /// converter accepts for file content.
     pub register_attachment_injection: Option<AttachmentInjection>,
@@ -295,7 +298,14 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
         &input.agent_id,
         thread_id,
         workspace_root,
+    ));
+    built_in_tools.extend(get_view_file_tools(
+        &input.user_id,
+        &input.agent_id,
+        thread_id,
+        workspace_root,
         input.register_attachment_injection.clone(),
+        max_image_base64_bytes(mode),
     ));
     built_in_tools.extend(get_web_fetch_tools(&input.user_id, &input.agent_id));
     built_in_tools.extend(get_conversation_search_tools(
@@ -541,6 +551,16 @@ pub const LOCKED_TOOL_NAMES: [&str; 8] = [
     "memory_delete",
 ];
 
+/// The largest image the model of `mode` takes, in base64 bytes: the voice provider's
+/// in a voice chat or a meeting, the chat provider's otherwise. Read only here, so
+/// every tools block of a conversation states the same limit.
+fn max_image_base64_bytes(mode: &str) -> Option<i64> {
+    if mode == "meeting" {
+        return get_realtime_provider().max_image_base64_bytes();
+    }
+    create_provider().max_image_base64_bytes
+}
+
 /// Drop the workspace-markdown and memory writers while locked-in mode is on.
 fn omit_locked_tools(tools: ToolSet) -> ToolSet {
     tools
@@ -683,11 +703,8 @@ pub fn filter_tools_by_mode(tools: ToolSet, mode: &str) -> ToolSet {
     // drop goal tools and attachment tools, and the message tools, whose sends have
     // to be stored in the history of the run that sent them.
     if mode == "subagent" {
-        let mut names: HashSet<&str> = HashSet::from([
-            SHARE_FILE_TOOL_NAME,
-            "hydrate_attachment",
-            "view_attachment",
-        ]);
+        let mut names: HashSet<&str> =
+            HashSet::from([SHARE_FILE_TOOL_NAME, "hydrate_attachment", "view_file"]);
         names.extend(MESSAGE_TOOL_NAMES);
         names.extend(goal_tool_names);
         names.extend(membership_tool_names);
@@ -936,7 +953,7 @@ mod tests {
         "create_goal",
         "get_goal",
         "hydrate_attachment",
-        "view_attachment",
+        "view_file",
         "send_message",
         "list_message_targets",
     ];
@@ -966,7 +983,7 @@ mod tests {
             "create_goal",
             "get_goal",
             "hydrate_attachment",
-            "view_attachment",
+            "view_file",
             "send_message",
             "list_message_targets",
             "join_meeting",

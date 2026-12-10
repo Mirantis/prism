@@ -16,7 +16,7 @@ const READ_ONLY_TOOLS: [&str; 15] = [
     "skill",
     "ui_reference",
     "list_message_targets",
-    "view_attachment",
+    "view_file",
     "hydrate_attachment",
     "search_conversations",
     "web_fetch",
