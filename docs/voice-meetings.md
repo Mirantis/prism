@@ -304,7 +304,7 @@ change that needs writing — it schedules a **one-off task** rather than leavin
 work unfinished, picks a time, and says out loud what it set up and when it runs. The
 result appears in your chat with the agent after the call, not in the room and not in
 the meeting's chat panel. It says it as something arranged, never as something already
-done. See [Scheduled tasks](scheduled-tasks.md).
+done. See [Tasks](scheduled-tasks.md).
 
 A tool result in a call is capped at **12,000 characters**, lower than chat's 30,000,
 because everything a tool returns stays in the call's live session and the agent has

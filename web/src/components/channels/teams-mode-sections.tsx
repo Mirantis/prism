@@ -199,7 +199,7 @@ export function TeamsModeSections({
       </div>
       <p className="text-sm text-muted-foreground mb-3">
         Add this agent to Teams channels to help your team. Heartbeat alerts post to
-        the <strong>main</strong> channel; scheduled tasks post to the channel they were
+        the <strong>main</strong> channel; tasks post to the channel they were
         created in (or the main channel).
       </p>
 

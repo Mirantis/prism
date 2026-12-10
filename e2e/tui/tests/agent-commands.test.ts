@@ -140,9 +140,9 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     });
   });
 
-  Scenario('/cron-model sets then resets the scheduled-task model override', ({ Then }) => {
+  Scenario('/task-model sets then resets the task model override', ({ Then }) => {
     Then('the cron model is set to {string}', async (_ctx, model: string) => {
-      await session.waitForFrame(`Scheduled-task model set to "${model}"`, 10_000);
+      await session.waitForFrame(`Task model set to "${model}"`, 10_000);
       const res = await runtimeRequest<{ model: string | null; effective: string }>(
         env.port,
         'GET',
@@ -151,7 +151,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       expect(res.model).toBe(model);
     });
     Then('the cron model is cleared to the main model', async () => {
-      await session.waitForFrame('Scheduled-task model reset', 10_000);
+      await session.waitForFrame('Task model reset', 10_000);
       const res = await runtimeRequest<{ model: string | null; effective: string }>(
         env.port,
         'GET',

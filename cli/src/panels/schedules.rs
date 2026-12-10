@@ -1,4 +1,4 @@
-//! The schedules panel: list, create, edit, pause and delete scheduled tasks.
+//! The tasks panel: list, create, edit, pause and delete tasks.
 
 use serde_json::{Map, Value, json};
 
@@ -161,6 +161,14 @@ impl SchedulesPanel {
             async move { api.list_cron_tasks().await.map_err(|e| error_text(&e)) },
             |result| PanelMsg::Schedules(Msg::Loaded(result)),
         );
+    }
+
+    /// The selected task, when it stores a workflow. A task without one runs its
+    /// instruction, which the edit form shows.
+    fn selected_workflow_task(&self) -> Option<&CronTask> {
+        self.tasks
+            .get(self.selected)
+            .filter(|task| task.has_workflow)
     }
 
     fn reset_form(&mut self) {
@@ -376,7 +384,7 @@ impl SchedulesPanel {
                 } else if ev.input == "d" && !self.tasks.is_empty() {
                     self.mode = Mode::ConfirmDelete;
                 } else if ev.input == "w" {
-                    self.workflow = self.tasks.get(self.selected).map(WorkflowView::open);
+                    self.workflow = self.selected_workflow_task().map(WorkflowView::open);
                 }
             }
             Mode::Form => {
@@ -407,10 +415,10 @@ impl SchedulesPanel {
 
     pub fn view(&self, input_active: bool, frame: usize) -> El {
         if self.load == Load::Loading {
-            return loading_view("Loading schedules…", Style::new().dim(), frame);
+            return loading_view("Loading tasks…", Style::new().dim(), frame);
         }
         if self.load == Load::Error {
-            return load_error_view(self.error.as_deref(), "Failed to load schedules");
+            return load_error_view(self.error.as_deref(), "Failed to load tasks");
         }
         if let Some(view) = &self.workflow {
             return view.view();
@@ -445,9 +453,9 @@ impl SchedulesPanel {
         ];
         let mut children = vec![styled(
             if self.editing.is_some() {
-                "Edit schedule"
+                "Edit task"
             } else {
-                "New schedule"
+                "New task"
             },
             Style::new().bold().fg(Color::Cyan),
         )];
@@ -575,13 +583,17 @@ impl SchedulesPanel {
             })
             .collect();
         ListPanel {
-            title: "Schedules",
+            title: "Tasks",
             columns: &COLUMNS,
             rows,
             selected: self.selected,
-            empty: "No scheduled tasks. Press n to create one.",
+            empty: "No tasks. Press n to create one.",
             error: self.error.as_deref(),
-            hint: "↑↓ select · n new · e edit · w workflow · p pause/resume · d delete · esc close",
+            hint: if self.selected_workflow_task().is_some() {
+                "↑↓ select · n new · e edit · w workflow · p pause/resume · d delete · esc close"
+            } else {
+                "↑↓ select · n new · e edit · p pause/resume · d delete · esc close"
+            },
         }
         .view()
     }

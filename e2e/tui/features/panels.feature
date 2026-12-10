@@ -1,31 +1,31 @@
 Feature: CLI interactive panels
-  As a user I want the /schedules and /config panels to open and operate
+  As a user I want the /tasks and /config panels to open and operate
   (panel state is seeded and verified via the runtime's REST API)
 
-  Scenario: /schedules opens an empty panel
-    When I open the schedules panel
-    Then I see "Schedules"
-    And I see "No scheduled tasks"
+  Scenario: /tasks opens an empty panel
+    When I open the tasks panel
+    Then I see "Tasks"
+    And I see "No tasks"
 
-  Scenario: /schedules lists a seeded task and deletes it via the UI
+  Scenario: /tasks lists a seeded task and deletes it via the UI
     Given a cron task "E2E Daily Report" exists
-    When I open the schedules panel
+    When I open the tasks panel
     Then I see "E2E Daily Report"
     When I delete the selected task and confirm
-    Then I see "No scheduled tasks"
+    Then I see "No tasks"
     And no cron tasks remain
 
-  Scenario: /schedules edits the selected task
+  Scenario: /tasks edits the selected task
     Given a cron task "E2E Daily Report" exists
-    When I open the schedules panel
+    When I open the tasks panel
     Then I see "E2E Daily Report"
     When I edit the selected task and add " edited" to its instruction
-    Then I see "Schedules"
+    Then I see "Tasks"
     And the task "E2E Daily Report" is saved with the instruction "noop edited"
 
-  Scenario: /schedules shows an event-triggered task's check in its edit form
+  Scenario: /tasks shows an event-triggered task's check in its edit form
     Given an event-triggered task "E2E Order watch" runs "cat orders.jsonl" every 10 minutes
-    When I open the schedules panel
+    When I open the tasks panel
     Then I see "E2E Order watch"
     When I edit the selected event-triggered task
     Then I see "Event-triggered task"
@@ -35,29 +35,36 @@ Feature: CLI interactive panels
     And I see "Not run yet"
     And I see "10 minutes"
 
-  Scenario: /schedules shows the workflow of the selected task
-    Given a cron task "E2E Daily Report" exists
-    When I open the schedules panel
+  Scenario: /tasks shows the workflow of a task that has one
+    Given a cron task "E2E Daily Report" with a workflow exists
+    When I open the tasks panel
     Then I see "E2E Daily Report"
+    And I see "w workflow"
     When I open the workflow of the selected task
     Then I see "Workflow · E2E Daily Report"
-    And I see "[agent] Instruction"
+    And I see "[code] Check the queue"
+    And I see "[agent] Report"
     And I see "→ end"
-    And I see "noop"
 
-  Scenario: /schedules opens the create form
-    When I open the schedules panel
-    Then I see "No scheduled tasks"
+  Scenario: /tasks offers no workflow for a task that runs its instruction
+    Given a cron task "E2E Daily Report" exists
+    When I open the tasks panel
+    Then I see "E2E Daily Report"
+    And the panel offers no workflow
+
+  Scenario: /tasks opens the create form
+    When I open the tasks panel
+    Then I see "No tasks"
     When I open the create form
-    Then I see "New schedule"
+    Then I see "New task"
     And I see "Name"
     And I see "Schedule"
     And I see "Instruction"
     And no cron tasks remain
 
-  Scenario: /schedules creates a task only once it has an instruction
-    When I open the schedules panel
-    Then I see "No scheduled tasks"
+  Scenario: /tasks creates a task only once it has an instruction
+    When I open the tasks panel
+    Then I see "No tasks"
     When I open the create form
     And I fill in the name "E2E Morning summary" and the schedule "0 5 * * *"
     And I press Enter

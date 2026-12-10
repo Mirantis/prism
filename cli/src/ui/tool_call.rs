@@ -108,7 +108,7 @@ impl ToolCall {
             "monitor" => pick("Watching", &["command"]),
             "ask_questions" => ("Asked".to_string(), "questions".to_string()),
             "ui_reference" => ("Read".to_string(), "the UI reference".to_string()),
-            "list_scheduled_tasks" => ("Listed".to_string(), "scheduled tasks".to_string()),
+            "list_scheduled_tasks" => ("Listed".to_string(), "tasks".to_string()),
             "update_scheduled_task" => pick("Updated task", &["name", "id"]),
             "create_goal" => pick("Set goal", &["objective"]),
             "get_goal" => ("Checked".to_string(), "the goal".to_string()),

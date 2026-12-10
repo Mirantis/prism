@@ -38,7 +38,7 @@ Clawdbot and Moltbot days.
 |---------------|----------------|
 | Soul, identity, user profile and long-term memory | The [identity documents](agent-identity.md) of the same purpose, and the agent's name |
 | Heartbeat checklist and interval | The [heartbeat](heartbeat.md) |
-| Scheduled jobs | [Scheduled tasks](scheduled-tasks.md) |
+| Scheduled jobs | [Tasks](scheduled-tasks.md) |
 | Skills | [Skills](skills.md) |
 | Workspace, daily notes and chat history | The `openclaw` folder in the agent's workspace |
 | Operating rules you added to `AGENTS.md` and `TOOLS.md` | The Agent Guide, for the rules you agree to keep |
@@ -60,7 +60,7 @@ profile, it asks you which one to move.
 |-------------------|----------------|
 | `SOUL.md`, the user profile and the agent's memory | The [identity documents](agent-identity.md) of the same purpose |
 | The profile's name | The agent's name |
-| Cron jobs | [Scheduled tasks](scheduled-tasks.md) |
+| Cron jobs | [Tasks](scheduled-tasks.md) |
 | Skills you wrote, installed or changed | [Skills](skills.md) |
 | Chat history, cron output and scripts | The `hermes` folder in the agent's workspace |
 | Your personality and your "Always" command approvals | The Soul and the Agent Guide, for the ones you agree to keep |

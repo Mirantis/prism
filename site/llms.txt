@@ -14,7 +14,7 @@ Install on macOS or Linux with `curl -fsSL https://raw.githubusercontent.com/Mir
 
 ## Interfaces
 
-- [Web UI](https://docs.lenshq.io/prism-agent/interfaces/web-ui/): chat, conversations, profile, scheduled tasks, computer and spending pages
+- [Web UI](https://docs.lenshq.io/prism-agent/interfaces/web-ui/): chat, conversations, profile, tasks, computer and spending pages
 - [Terminal UI](https://docs.lenshq.io/prism-agent/interfaces/terminal-ui/): the `prism` command
 - [CLI reference](https://docs.lenshq.io/prism-agent/reference/cli-reference/): flags, slash commands and keyboard shortcuts
 - [Slack](https://docs.lenshq.io/prism-agent/channels/slack/): direct messages, channels and threads
@@ -25,7 +25,7 @@ Install on macOS or Linux with `curl -fsSL https://raw.githubusercontent.com/Mir
 - [Agent identity](https://docs.lenshq.io/prism-agent/features/agent-identity/): the markdown documents that define an agent, with revision history
 - [Memory](https://docs.lenshq.io/prism-agent/features/memory/): curated long-term memory and a searchable store
 - [Heartbeat](https://docs.lenshq.io/prism-agent/features/heartbeat/): checks on an interval that post only what is new
-- [Scheduled tasks](https://docs.lenshq.io/prism-agent/features/scheduled-tasks/): one-shot and recurring work in plain words or cron
+- [Tasks](https://docs.lenshq.io/prism-agent/features/scheduled-tasks/): one-shot and recurring work in plain words or cron
 - [Webhooks](https://docs.lenshq.io/prism-agent/features/webhooks/): HTTP endpoints that start an agent run
 - [Computer](https://docs.lenshq.io/prism-agent/features/computer/): the agent's own desktop and browser, which you can watch and take over
 - [Voice chat](https://docs.lenshq.io/prism-agent/features/voice-chat/): a voice conversation with the agent in the browser

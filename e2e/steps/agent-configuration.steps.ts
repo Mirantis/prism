@@ -37,7 +37,7 @@ function revisionRows(page: Page) {
  * Edit one of the inline model fields on the Profile page: click its pencil,
  * type the value, Save, and wait for the editor to close on the new value.
  * `label` matches the field's visible label / aria-labels (e.g.
- * "Heartbeats", "Scheduled tasks").
+ * "Heartbeats", "Tasks").
  */
 async function setModelField(page: Page, label: string, value: string): Promise<void> {
   await page.getByRole('button', { name: `Edit ${label.toLowerCase()}` }).click();
@@ -87,7 +87,7 @@ When('I set the heartbeat model to {string}', async ({ page }, value: string) =>
 });
 
 When('I set the scheduled-task model to {string}', async ({ page }, value: string) => {
-  await setModelField(page, 'Scheduled tasks', value);
+  await setModelField(page, 'Tasks', value);
 });
 
 Then('the stored heartbeat model override is {string}', async ({ page }, value: string) => {
@@ -121,7 +121,7 @@ Then('the heartbeat model override is empty and falls back to the main model', a
 });
 
 When('I clear the scheduled-task model override', async ({ page }) => {
-  await page.getByRole('button', { name: 'Edit scheduled tasks' }).click();
+  await page.getByRole('button', { name: 'Edit tasks' }).click();
   await page.getByRole('button', { name: 'Clear' }).click();
 });
 

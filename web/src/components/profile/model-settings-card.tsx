@@ -19,7 +19,7 @@ const MODES = [
 ] as const;
 
 const MODE_SUMMARY: Record<Mode, string> = {
-  fixed: 'Every turn runs on the same model. Heartbeats and scheduled tasks can use their own.',
+  fixed: 'Every turn runs on the same model. Heartbeats and tasks can use their own.',
   auto: 'Each turn runs on the smallest model below that suits the request.',
 };
 
@@ -116,8 +116,8 @@ export function ModelSettingsCard() {
         fallbackLabel={() => 'Same as chat'}
       />
       <ModelField
-        label="Scheduled tasks"
-        description="Runs started by a schedule."
+        label="Tasks"
+        description="Runs started by a task."
         queryKey="agent-cron-model"
         load={() => runtimeApi.getCronModel()}
         save={(m) => runtimeApi.updateCronModel(m)}

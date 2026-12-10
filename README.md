@@ -34,7 +34,7 @@ and Docker), the [Web UI](docs/web-ui.md) and
 [Terminal UI](docs/terminal-ui.md), [Slack](docs/slack.md),
 [Microsoft Teams](docs/teams.md), and a guide to every
 feature: [identity](docs/agent-identity.md), [memory](docs/memory.md),
-[heartbeat](docs/heartbeat.md), [scheduled tasks](docs/scheduled-tasks.md),
+[heartbeat](docs/heartbeat.md), [tasks](docs/scheduled-tasks.md),
 [tools](docs/tools.md), and [configuration](docs/configuration.md).
 
 ## Web UI
@@ -189,7 +189,7 @@ Prism Agent exposes the following surfaces:
 
 - **[WebUI](docs/web-ui.md)** — a built-in browser UI served by the runtime. Chat with the
   agent, browse threads, view and edit all seven identity documents,
-  inspect scheduled tasks,
+  inspect tasks,
   and watch heartbeat history. Available on the same port as the runtime.
 - **[TUI](docs/terminal-ui.md)** — a terminal UI for chatting with the agent and managing its
   state from the shell. Useful for headless servers and SSH sessions.

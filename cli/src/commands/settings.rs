@@ -54,10 +54,10 @@ pub const HEARTBEAT_MODEL: RunModel = RunModel {
 };
 
 pub const CRON_MODEL: RunModel = RunModel {
-    command: "/cron-model",
+    command: "/task-model",
     path: "/agents/cron-model",
-    setting: "Scheduled-task model",
-    runs: "scheduled tasks",
+    setting: "Task model",
+    runs: "tasks",
 };
 
 pub async fn run_model(c: &CommandContext, kind: &RunModel) -> String {

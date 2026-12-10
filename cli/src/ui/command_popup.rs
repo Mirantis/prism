@@ -156,7 +156,7 @@ mod tests {
         assert!(lines[1].starts_with(" ▸ /copy"), "{lines:?}");
         assert!(lines[5].starts_with("  AUTOMATION"), "{lines:?}");
         assert!(
-            lines.iter().any(|l| l.starts_with("   /schedules")),
+            lines.iter().any(|l| l.starts_with("   /tasks")),
             "{lines:?}"
         );
         assert!(lines.last().unwrap().contains("more · type to narrow"));

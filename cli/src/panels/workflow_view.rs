@@ -1,4 +1,4 @@
-//! The schedules panel's read-only view of a task's workflow: its steps in the
+//! The tasks panel's read-only view of a task's workflow: its steps in the
 //! order a run can reach them, the links between them, and the selected step's
 //! code or prompt.
 

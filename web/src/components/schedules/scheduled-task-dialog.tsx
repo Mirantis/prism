@@ -76,7 +76,7 @@ export function ScheduledTaskDialog({ task, onClose }: ScheduledTaskDialogProps)
     <CreateModal
       isOpen
       onClose={onClose}
-      title={task ? `Edit ${task.name}` : 'New scheduled task'}
+      title={task ? `Edit ${task.name}` : 'New task'}
       onSubmit={async () => {
         try {
           await saveMut.mutateAsync();

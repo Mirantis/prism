@@ -219,7 +219,7 @@ impl ConfigPanel {
             ),
             styled(
                 format!(
-                    "Cron model {}",
+                    "Task model {}",
                     details
                         .cron_model
                         .clone()

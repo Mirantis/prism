@@ -364,7 +364,7 @@ function SlackModeSections({
       </div>
       <p className="text-sm text-muted-foreground mb-3">
         Invite this agent to Slack channels to help your team. Heartbeat alerts post to
-        the <strong>main</strong> channel; scheduled tasks post to the channel they were
+        the <strong>main</strong> channel; tasks post to the channel they were
         created in (or the main channel).
       </p>
 

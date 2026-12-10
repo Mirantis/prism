@@ -13,6 +13,7 @@ Feature: Scheduled tasks page
     Then the task "Weekday standup" is listed as "Weekdays at 09:00" with the expression "0 9 * * 1-5"
     And the task "Weekday standup" is active
     And the task "Weekday standup" shows its next run
+    And the task "Weekday standup" offers no workflow
     When I delete the task "Weekday standup"
     Then no scheduled task is listed
 

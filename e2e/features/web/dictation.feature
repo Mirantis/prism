@@ -29,7 +29,7 @@ Feature: Voice messages in the browser
     And the voice model has heard nothing yet
     And the browser is slow to open the microphone
     When I start a voice message from the composer
-    And I open Scheduled Tasks from the sidebar
+    And I open Tasks from the sidebar
     And the browser opens the microphone
     Then the browser's microphone is off
     And the voice model opened no session

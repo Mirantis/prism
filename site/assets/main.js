@@ -216,7 +216,7 @@ const CASES = {
   computer: [computer, { kind: 'web', title: 'localhost:3003/computer' },
     'Animated replica: the user asks Atlas to download the November invoice. The Computer page shows Atlas signing in to a billing portal in its own browser and downloading the invoice. The user takes control for a moment, then Atlas attaches the PDF in chat.'],
   schedule: [schedule, { kind: 'web', title: 'localhost:3003/cron' },
-    'Animated replica: the user asks for a weekday 9:00 summary of stale pull requests. Atlas creates the scheduled task, and the Scheduled Tasks page lists it with its cron expression and Slack delivery.'],
+    'Animated replica: the user asks for a weekday 9:00 summary of stale pull requests. Atlas creates the task, and the Tasks page lists it with its cron expression and Slack delivery.'],
   coding: [coding, { kind: 'tui', title: 'prism — ~/payments-api' },
     'Animated replica in the terminal UI: the user asks Atlas to have Claude Code add rate limiting and open a pull request. Atlas delegates the task, answers another question meanwhile, and reports when the pull request is up.'],
 };

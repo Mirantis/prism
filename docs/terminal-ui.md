@@ -55,7 +55,7 @@ made it, with its command and how it ended. Press **Ctrl+O** to see the latest
 reply's calls in full: the command, its output and its exit code.
 
 The footer shows the keys that work right now, then the model, how full its
-context is, how many [scheduled tasks](scheduled-tasks.md) are on, and an active
+context is, how many [tasks](scheduled-tasks.md) are on, and an active
 [goal](#goal).
 
 **Answer the agent's questions in place.** When the agent asks a
@@ -113,7 +113,7 @@ name runs it at once, unless the command needs an argument. The available comman
 | `/rename <name>` | Rename the agent (up to 64 characters of letters, digits, spaces and `- ' . &`) |
 | `/model <id\|reset>` | Set the agent's model, or `reset` to the server default |
 | `/heartbeat-model <id\|reset>` | Set the heartbeat model, or `reset` to inherit the main model |
-| `/cron-model <id\|reset>` | Set the scheduled-task model, or `reset` to inherit the main model |
+| `/task-model <id\|reset>` | Set the task model, or `reset` to inherit the main model |
 | `/model-mode [auto\|fixed]` | Show the model mode, or switch between Auto and Fixed; the Auto models are set on the Profile page |
 | `/heartbeat <…>` | Control the heartbeat — see below |
 | `/goal <…>` | Set or manage a background [goal](#goal) — see below |
@@ -124,7 +124,7 @@ name runs it at once, unless the command needs an argument. The available comman
 | `/clear` | Start a new conversation with empty context; `prism --resume` still opens the last one. Not listed for an agent that keeps one conversation |
 | `/context` | Show what fills the context window, as a pie chart on a terminal that draws images |
 | `/diff` | Show or hide the uncommitted changes in the conversation's folder beside the chat; **PageUp** and **PageDown** scroll them |
-| `/schedules` | Open the scheduled-tasks panel |
+| `/tasks` | Open the tasks panel |
 | `/webhooks` | Open the webhooks panel |
 | `/config` | Open the identity/config viewer panel |
 | `/theme` | Choose the colour theme — see [Themes](#themes) |
@@ -180,19 +180,19 @@ An image in a table cell always shows as `[image: …]`.
 
 Panels replace the chat view temporarily; **Escape** closes them.
 
-### Schedules panel (`/schedules`)
+### Tasks panel (`/tasks`)
 
-Lists the agent's [scheduled tasks](scheduled-tasks.md) with their name,
+Lists the agent's [tasks](scheduled-tasks.md) with their name,
 schedule, next run, and active state. From the list:
 
-- **n** — create a new schedule (a form with Name, Schedule, and Instruction
+- **n** — create a new task (a form with Name, Schedule, and Instruction
   fields; Tab/arrows to move between fields, Enter to submit)
-- **e** — edit the selected schedule in the same form. For an event-triggered
+- **e** — edit the selected task in the same form. For an event-triggered
   task the form takes a check interval in minutes in place of a schedule.
-- **w** — show the selected schedule's workflow: its steps, how they link, and
-  the code or prompt of the step you select
-- **p** — pause or resume the selected schedule
-- **d** — delete the selected schedule (confirm with **y**)
+- **w** — show the workflow of the selected task, when it has one: its steps,
+  how they link, and the code or prompt of the step you select
+- **p** — pause or resume the selected task
+- **d** — delete the selected task (confirm with **y**)
 - arrow keys to navigate
 
 ### Webhooks panel (`/webhooks`)
@@ -209,7 +209,7 @@ subscriptions and set their authentication on the Web UI's
 ### Config panel (`/config`)
 
 A two-pane viewer for the agent's identity. The left pane shows the agent's
-name, model (plus the heartbeat and scheduled-task models, or `(main)` when they
+name, model (plus the heartbeat and task models, or `(main)` when they
 inherit it), timezone, and heartbeat status, plus a list of the seven identity
 documents (Soul, User, Memory, Heartbeat, Vision, Agent, Bootstrap). The right pane shows the selected document's content. Use Tab or the
 left/right arrows to move between panes, up/down to scroll, and Page Up/Down to

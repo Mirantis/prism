@@ -56,7 +56,6 @@ pub const RESERVED_COMMANDS: &[&str] = &[
     "compact",
     "config",
     "copy",
-    "cron-model",
     "detach",
     "exit",
     "extensions",
@@ -69,8 +68,9 @@ pub const RESERVED_COMMANDS: &[&str] = &[
     "plugins",
     "rename",
     "save",
-    "schedules",
     "skills",
+    "task-model",
+    "tasks",
     "update",
     "webhooks",
 ];

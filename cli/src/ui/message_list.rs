@@ -385,7 +385,7 @@ fn agent_row(
     let mut out = Vec::new();
     let source = match message.triggered_by.as_str() {
         "HEARTBEAT" => Some(vec![Span::new("♥ heartbeat", theme::accent())]),
-        "CRON_TASK" => Some(vec![Span::new("◷ scheduled task", theme::dim())]),
+        "CRON_TASK" => Some(vec![Span::new("◷ task", theme::dim())]),
         "WEBHOOK" => Some(vec![Span::new("↯ webhook", theme::dim())]),
         _ => None,
     };

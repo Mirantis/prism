@@ -51,7 +51,7 @@ describe('ModelSettingsCard', () => {
     api.getModelSelection.mockResolvedValue(selection('fixed'));
     renderCard();
 
-    expect(await screen.findByText('Scheduled tasks')).toBeInTheDocument();
+    expect(await screen.findByText('Tasks')).toBeInTheDocument();
     expect(screen.queryByText('Small', { exact: true })).not.toBeInTheDocument();
   });
 

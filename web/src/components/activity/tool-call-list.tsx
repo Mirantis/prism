@@ -16,7 +16,7 @@ const PAGE_SIZE = 30;
 /** What started the turn a call belongs to. USER_INPUT needs no badge. */
 const TRIGGER_LABELS: Partial<Record<MessageTrigger, string>> = {
   HEARTBEAT: 'Heartbeat',
-  CRON_TASK: 'Scheduled',
+  CRON_TASK: 'Task',
   GOAL: 'Goal',
   WEBHOOK: 'Webhook',
 };

@@ -86,7 +86,7 @@ table; the first channel you link becomes main by default). **Heartbeat alerts**
 post to the main channel only — never fanned out to every linked channel. Use
 **Set main** in the table to move it.
 
-The main channel applies to heartbeats only. **Scheduled tasks** post to the
+The main channel applies to heartbeats only. **Tasks** post to the
 channel they were created in; if that channel can't be resolved (e.g. it was
 unlinked) the run is logged as undeliverable rather than rerouted elsewhere.
 **Replies** to your own messages always go back to the channel you wrote in.

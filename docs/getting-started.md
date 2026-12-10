@@ -79,5 +79,5 @@ and then clears the bootstrap prompt. See
 
 - Learn the **[Web UI](web-ui.md)** or **[Terminal UI](terminal-ui.md)**.
 - Give the agent standing work: **[Heartbeat](heartbeat.md)** and
-  **[Scheduled tasks](scheduled-tasks.md)**.
+  **[Tasks](scheduled-tasks.md)**.
 - Wire it into **[Slack](slack.md)**.
