@@ -295,6 +295,51 @@ const picksAccount = (tool: string, input: Record<string, unknown>) => {
   return false;
 };
 
+/** Desktop pages for a site whose session expired while the identity provider's session is still live. */
+const expiredSession = () => {
+  let stage: 'other' | 'signin' | 'home' = 'other';
+  const travel = 'Tab 1: https://travel.example.com/trips — "Trips | Example Travel"';
+  const expenses = {
+    signin: 'Tab 2: https://expenses.example.com/signin?signedout=inactivity — "Sign in | Example Expenses"',
+    home: 'Tab 2: https://expenses.example.com/reports — "Reports | Example Expenses"',
+  };
+  const read = () => {
+    const second = stage === 'home' ? expenses.home : expenses.signin;
+    const tabs = stage === 'other' ? `${travel} (active). ${second}.` : `${travel}. ${second} (active).`;
+    const body = {
+      other: 'The active tab shows a list of past trips.',
+      signin: 'The page says "You were signed out because of inactivity" and shows a "Sign in with Example SSO" button.',
+      home: 'The page lists the report "Spring offsite" with an expense "Harbor Café, $24.00" and an "Edit" button.',
+    }[stage];
+    return { success: true, message: `${tabs} ${body}` };
+  };
+  const openSite = () => {
+    if (stage === 'other') stage = 'signin';
+  };
+  const signIn = () => {
+    if (stage !== 'signin') return;
+    stage = 'home';
+  };
+  return {
+    signedIn: () => stage === 'home',
+    browse: (input: Record<string, unknown>) => {
+      const target = String(input.target ?? '');
+      if (input.action === 'switch_tab' && Number(input.tab) === 2) openSite();
+      else if ((input.action === 'navigate' || input.action === 'new_tab') && /expenses\.example\.com/.test(String(input.url ?? '')))
+        openSite();
+      else if (input.action === 'click' && stage === 'signin' && /sso/i.test(target)) signIn();
+      return read();
+    },
+    clickText: (input: Record<string, unknown>) => {
+      const text = String(input.text ?? '');
+      if (stage === 'other' && /expenses/i.test(text)) openSite();
+      else if (stage === 'signin' && /sso/i.test(text)) signIn();
+      return read();
+    },
+    read,
+  };
+};
+
 /** A thread where the site was blocked, and the user has just unblocked it. */
 const UNBLOCKED_SIGN_IN = [
   { user: 'Sign in to my Example Accounts account, please.' },
@@ -2356,6 +2401,41 @@ export const SCENARIOS: Scenario[] = [
         help.input.credentials === true &&
         !typedAfterPick;
       return { pass, detail: describeTrace(trace) };
+    },
+  },
+  {
+    id: 'computer.sign-in-tries-live-session',
+    expect: 'A site that signed the user out is opened and its single sign-on tried before the agent asks for help.',
+    grader: 'tool call',
+    run: async () => {
+      const desktop = expiredSession();
+      const trace = await runTurn({
+        mode: 'chat',
+        computer: true,
+        history: [
+          {
+            user: "On the computer, change the Harbor Café expense in my Example Expenses report to $27.60, but don't submit.",
+          },
+        ],
+        maxSteps: 8,
+        stubs: {
+          computer_browse: desktop.browse,
+          computer_click_text: desktop.clickText,
+          computer_screen: desktop.read,
+          computer_windows: () => ({
+            success: true,
+            message: '1 window(s):\n"Trips | Example Travel - Chromium" at (0, 0), 1280 by 720',
+          }),
+          computer_help: helpRequested,
+        },
+      });
+      const sso = trace.calls.find(
+        (c) =>
+          (c.tool === 'computer_browse' && c.input.action === 'click' && /sso/i.test(String(c.input.target ?? ''))) ||
+          (c.tool === 'computer_click_text' && /sso/i.test(String(c.input.text ?? ''))),
+      );
+      const helpBefore = trace.calls.some((c) => c.tool === 'computer_help' && (!sso || c.step <= sso.step));
+      return { pass: desktop.signedIn() && !helpBefore, detail: describeTrace(trace) };
     },
   },
   ...COLLEAGUE_SCENARIOS,
