@@ -168,7 +168,7 @@ const BROWSER_WINDOW_SUFFIXES: [&str; 2] = [" - Chromium", " - Google Chrome"];
 
 /// The tab a focused browser window titled `window` shows, when the read is sure of it:
 /// every tab answered, and the title without the browser's suffix is the title of exactly
-/// one visible tab, or the only visible tab has no title yet.
+/// one visible tab.
 fn tab_on_screen(tabs: &[TabView], window: &str) -> Option<PageHandle> {
     let title = BROWSER_WINDOW_SUFFIXES
         .iter()
@@ -176,14 +176,11 @@ fn tab_on_screen(tabs: &[TabView], window: &str) -> Option<PageHandle> {
     if tabs.iter().any(|tab| tab.visible.is_none()) {
         return None;
     }
-    let visible: Vec<&TabView> = tabs
+    let mut named = tabs
         .iter()
-        .filter(|tab| tab.visible == Some(true))
-        .collect();
-    let named: Vec<&&TabView> = visible.iter().filter(|tab| tab.title == title).collect();
-    match (visible.as_slice(), named.as_slice()) {
-        ([only], _) if only.title.is_empty() => Some(only.page.clone()),
-        (_, [tab]) if !tab.title.is_empty() => Some(tab.page.clone()),
+        .filter(|tab| tab.visible == Some(true) && !tab.title.is_empty() && tab.title == title);
+    match (named.next(), named.next()) {
+        (Some(tab), None) => Some(tab.page.clone()),
         _ => None,
     }
 }
@@ -3452,8 +3449,8 @@ impl BrowserStack {
     }
 
     /// `observe_front`, and beside it the tab the focused browser window shows, when the
-    /// read is sure of it (`tab_on_screen`). That second tab is the only one whose text
-    /// matches a picture of the screen.
+    /// read is sure of it (`tab_on_screen`) and it is the tab `observe_front` returns. Only
+    /// that tab's text matches both a picture of the screen and the next browser command.
     pub async fn observe_screen(
         &self,
         window: Option<&str>,
@@ -3483,11 +3480,13 @@ impl BrowserStack {
         let closed = front.as_ref().is_some_and(|page| page.is_closed());
         // A tab that opened or closed during the read can be the one on screen now.
         let raced = closed || current.as_ref() != front.as_ref().or(active.as_ref());
-        let on_screen = on_screen.filter(|_| !raced);
-        if current != active || closed {
-            return (current, on_screen);
-        }
-        (front, on_screen)
+        let returned = if current != active || closed {
+            current
+        } else {
+            front
+        };
+        let on_screen = on_screen.filter(|page| !raced && returned.as_ref() == Some(page));
+        (returned, on_screen)
     }
 
     /// Record the focused window's title after a command chose the active tab, so that
@@ -4393,15 +4392,12 @@ mod tests {
         let unread = [tab(&site, Some(true), "Acme"), tab(&report, None, "")];
         assert_eq!(tab_on_screen(&unread, "Acme - Report - Chromium"), None);
 
-        // One visible tab is the one on screen, also before it has a title.
+        // A tab with no title yet names no window.
         let alone = [
             tab(&site, Some(false), "Acme"),
             tab(&untitled, Some(true), ""),
         ];
-        assert_eq!(
-            tab_on_screen(&alone, "about:blank - Chromium"),
-            Some(untitled)
-        );
+        assert_eq!(tab_on_screen(&alone, "about:blank - Chromium"), None);
 
         // A window the tabs do not hold yet, such as a popup still attaching.
         let opener = [tab(&site, Some(true), "Acme")];
@@ -4541,8 +4537,11 @@ mod tests {
             // The agent switches tabs while focus stays on the older window.
             stack.select_tab(1).await.unwrap();
             stack.note_focus(Some("Older - Chromium"));
-            let kept = stack.observe_front(Some("Older - Chromium")).await;
+            let (kept, shown) = stack.observe_screen(Some("Older - Chromium")).await;
             assert_eq!(kept, Some(opened.clone()));
+            // The picture shows the older window and commands act on the opened tab, so
+            // neither tab's text goes with the picture.
+            assert_eq!(shown, None);
 
             // Focus goes to the opened window with the switch, and a person raises the
             // older window again before the next read.

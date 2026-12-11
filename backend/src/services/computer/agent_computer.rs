@@ -940,8 +940,9 @@ impl ComputerBrowser for AgentComputer {
     /// Show the model the screen: the whole desktop where the runtime owns the display,
     /// else the browser tab in front. The reading of the tab in front goes along, since
     /// the words on the page are worth more to a voice model than pixels. On the desktop,
-    /// only the tab the focused browser window shows gives one, so the text always
-    /// matches the picture.
+    /// a picture goes with the text of the tab the focused browser window names, when that
+    /// tab is also the one browser commands act on; without a picture, the visible tab
+    /// gives the text.
     async fn look_at_screen(&self) -> anyhow::Result<ScreenLook> {
         let browser = self.browser();
         let (visible, on_screen) = match &browser {
@@ -955,7 +956,7 @@ impl ComputerBrowser for AgentComputer {
         if let Some(control) = self.control() {
             return Ok(match self.show_desktop(&control, SCREEN_LOOK_NOTE).await {
                 Ok(shown) => {
-                    let reading = match &on_screen {
+                    let reading = match if shown { &on_screen } else { &visible } {
                         Some(page) => Some(read(page).await),
                         None => None,
                     };
@@ -977,7 +978,7 @@ impl ComputerBrowser for AgentComputer {
                         (false, false) => {
                             return Ok(screen_look(
                                 false,
-                                "I could not get the picture through, and I could not tell which browser tab is on the screen."
+                                "I could not get the picture through, and no browser tab is on the screen."
                                     .to_string(),
                                 None,
                             ));
