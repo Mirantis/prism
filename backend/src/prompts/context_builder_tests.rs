@@ -1521,6 +1521,9 @@ async fn gives_each_mode_its_own_mode_sections() {
     let context = test_context(Vec::new());
     let chat = prompt_text(&context, PromptMode::Chat).await;
     assert!(chat.contains("# Chat Mode") && chat.contains("Ask first"));
+    let turn_end = "Your turn ends with your final message. After it, you run again only when a message arrives in this conversation or when something you set up starts a new turn";
+    assert!(chat.contains(turn_end));
+    assert!(chat.contains("Never write that you will keep going, check back or finish something later unless you can name what will start that turn."));
     assert!(!chat.contains("# Subagent Mode") && !chat.contains("# Goal Mode"));
     let subagent = prompt_text(&context, PromptMode::Subagent).await;
     assert!(subagent.contains("# Subagent Mode") && !subagent.contains("# Chat Mode"));
@@ -1528,6 +1531,7 @@ async fn gives_each_mode_its_own_mode_sections() {
     let goal = prompt_text(&context, PromptMode::Goal).await;
     assert!(goal.contains("# Goal Mode") && !goal.contains("# Chat Mode"));
     assert!(!goal.contains("Ask first"));
+    assert!(!subagent.contains(turn_end) && !goal.contains(turn_end));
     assert!(goal.contains("Each turn's final message is posted top-level in the conversation or channel this goal reports into, so do not also post it there with send_message or another messaging tool; that sends it twice."));
     let heartbeat = prompt_text(&context, PromptMode::Heartbeat).await;
     assert!(heartbeat.contains("## Heartbeats") && heartbeat.contains("### Rules"));
@@ -1550,6 +1554,7 @@ async fn gives_each_mode_its_own_mode_sections() {
             .unwrap();
     for text in [&heartbeat, &cron, &webhook] {
         assert!(pattern.is_match(text));
+        assert!(!text.contains(turn_end));
     }
 }
 
