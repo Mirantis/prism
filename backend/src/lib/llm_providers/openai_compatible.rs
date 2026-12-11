@@ -28,18 +28,42 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use indexmap::IndexMap;
 use serde_json::json;
 
 use crate::ai::providers::openai::api::FetchFunction;
 use crate::ai::providers::openai::{OpenAIProviderSettings, create_openai};
 use crate::ai::{
-    LanguageModel, LanguageModelMiddleware, WrapLanguageModelOptions, with_llm_cache,
-    wrap_language_model,
+    LanguageModel, LanguageModelMiddleware, LanguageModelV4CallOptions, WrapLanguageModelOptions,
+    with_llm_cache, wrap_language_model,
 };
 use crate::lib::llm_providers::llm_provider::{
-    CacheTtl, ClassificationSamplingParams, LlmProvider, NO_CACHE_POINT, provider_options,
+    CacheTtl, ClassificationSamplingParams, LlmProvider, NO_CACHE_POINT, merge_provider_options,
+    provider_options,
 };
+
+/// Sends `store: false`, so the API keeps no response and every request sends the
+/// earlier items in full, which the SDK then asks back with the reasoning encrypted.
+/// A stored history replays those items for as long as the conversation lasts, and
+/// a reference to a stored response fails once the API deletes it. A ChatGPT
+/// subscription token is also refused for stored responses.
+pub struct NoStore;
+
+#[async_trait]
+impl LanguageModelMiddleware for NoStore {
+    async fn transform_params(
+        &self,
+        mut params: LanguageModelV4CallOptions,
+    ) -> anyhow::Result<LanguageModelV4CallOptions> {
+        let no_store = provider_options(json!({ "openai": { "store": false } }));
+        params.provider_options = Some(merge_provider_options([
+            params.provider_options.as_ref(),
+            Some(&no_store),
+        ]));
+        Ok(params)
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct OpenAiCompatibleOptions {

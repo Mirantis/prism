@@ -62,8 +62,8 @@ use crate::services::thread_turn_service::{PendingMessage, THREAD_TURN_SERVICE, 
 use crate::support::{js, now_ms};
 use crate::types::{
     AgentMessageOrigin, HistoryReadListener, InvokeError, InvokeErrorType, InvokeMode,
-    InvokeRequest, InvokeStep, PromptSource, ResumedReply, SteeringSource, TaskNotificationOrigin,
-    ToolCallRecord,
+    InvokeRequest, InvokeStep, PromptSource, ResumedReply, SteeringSource, StoredMessages,
+    TaskNotificationOrigin, ToolCallRecord,
 };
 use crate::{log_error, log_info};
 
@@ -290,6 +290,11 @@ pub struct ChatWork {
     /// before its first turn, so that turn reads them as its own tool results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsaved: Option<Vec<ToolCallRecord>>,
+    /// What the steps that made `unsaved` added to the model's conversation, so the
+    /// resumed turn's history holds what the model read. The row is written again after
+    /// every step, with the pictures those steps hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved_messages: Option<StoredMessages>,
     /// The files the turn shared that no delivered reply holds yet: they go out with
     /// the turn's last reply. A resumed exchange's first reply delivers them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -397,9 +402,10 @@ fn cut_strings(value: Value) -> Value {
     }
 }
 
-/// After each step: the tool calls no stored message holds yet, and the files no
-/// delivered reply holds yet.
-type OnUnsaved = Arc<dyn Fn(Vec<ToolCallRecord>, Vec<String>) + Send + Sync>;
+/// After each step: the tool calls no stored message holds yet, what their steps added
+/// to the model's conversation, and the files no delivered reply holds yet.
+type OnUnsaved =
+    Arc<dyn Fn(Vec<ToolCallRecord>, Option<StoredMessages>, Vec<String>) + Send + Sync>;
 
 /// One model invocation of an exchange.
 struct StreamTurnParams {
@@ -588,7 +594,9 @@ fn work_json(work: &ChatWork) -> Value {
 fn record_unsaved(work: &ChatWork, key: &str) -> OnUnsaved {
     let (work, key) = (work.clone(), key.to_string());
     Arc::new(
-        move |calls: Vec<ToolCallRecord>, attachment_ids: Vec<String>| {
+        move |calls: Vec<ToolCallRecord>,
+              messages: Option<StoredMessages>,
+              attachment_ids: Vec<String>| {
             let skip = calls.len().saturating_sub(UNSAVED_MAX_CALLS);
             let unsaved: Vec<ToolCallRecord> = calls
                 .into_iter()
@@ -603,6 +611,7 @@ fn record_unsaved(work: &ChatWork, key: &str) -> OnUnsaved {
             if !unsaved.is_empty() {
                 kept.unsaved = Some(unsaved);
             }
+            kept.unsaved_messages = messages;
             if !attachment_ids.is_empty() {
                 kept.unsent_attachment_ids = Some(attachment_ids);
             }
@@ -1078,10 +1087,11 @@ impl ConversationEngineService {
                         {
                             reply_id = id;
                         }
-                        // The tool calls the interrupted turn made after its last stored
-                        // step become history, then leave the rows. A restart between the
-                        // two stores them twice, and the model reads each call twice. The
-                        // files it shared stay owed on the row the first turn keeps.
+                        // The steps the interrupted turn ran after its last stored step
+                        // become history, as the model read them, then leave the rows. A
+                        // restart between the two stores them twice, and the model reads
+                        // each step twice. The files it shared stay owed on the row the
+                        // first turn keeps.
                         if !resumed.unsaved.is_empty() {
                             let mut row = MessageInput::new(
                                 "",
@@ -1090,13 +1100,18 @@ impl ConversationEngineService {
                             );
                             row.id = Some(hidden_step_id(reply_id));
                             row.tool_calls = Some(serde_json::to_value(&resumed.unsaved)?);
+                            row.model_messages = resumed.unsaved_messages.clone();
                             row.internal_step = Some(true);
                             CONVERSATION_SERVICE.add_message(&thread_id, row).await?;
                         }
                         // The first row takes every owed file before the others give theirs up.
                         let owed = exchange.lock().owed.clone();
                         if let Some(first) = owed.first() {
-                            record_unsaved(&work, first)(Vec::new(), unsent_attachment_ids.clone());
+                            record_unsaved(&work, first)(
+                                Vec::new(),
+                                None,
+                                unsent_attachment_ids.clone(),
+                            );
                         }
                         PENDING_WORK_SERVICE.flush().await;
                         for key in owed.iter().skip(1) {
@@ -1150,7 +1165,11 @@ impl ConversationEngineService {
                         let first_turn_id = exchange.lock().turn_ids.first().cloned();
                         let on_unsaved: OnUnsaved = match &first_turn_id {
                             Some(key) => record_unsaved(&work, key),
-                            None => Arc::new(|_: Vec<ToolCallRecord>, _: Vec<String>| {}),
+                            None => Arc::new(
+                                |_: Vec<ToolCallRecord>,
+                                 _: Option<StoredMessages>,
+                                 _: Vec<String>| {},
+                            ),
                         };
                         // Drained at every step boundary, so a message handed to us —
                         // even one that arrived while we were still storing or waiting for
@@ -1562,6 +1581,7 @@ impl ConversationEngineService {
                 )
             };
             Ok::<SteeringMessage, anyhow::Error>(SteeringMessage {
+                id: p.id,
                 text: p.text,
                 attachments,
                 agent_message: p.agent_message,
@@ -1589,9 +1609,9 @@ impl ConversationEngineService {
         let metadata = &params.metadata;
 
         let mut agent_message: Option<ConversationMessage> = None;
-        // The calls of each tool-only step that ran after the buffered text step. They are
-        // stored once that step is, so history replays every step in the order it ran.
-        let mut held_steps: Vec<Vec<ToolCallRecord>> = Vec::new();
+        // Each tool-only step that ran after the buffered text step. They are stored once
+        // that step is, so history replays every step in the order it ran.
+        let mut held_steps: Vec<InvokeStep> = Vec::new();
         let mut buffered_step: Option<InvokeStep> = None;
         let mut buffered_tool_calls: Vec<ToolCallRecord> = Vec::new();
         let mut response_texts: Vec<String> = Vec::new();
@@ -1688,7 +1708,7 @@ impl ConversationEngineService {
                 };
                 buffered_tool_calls = step.tool_calls.clone();
             } else if !step.tool_calls.is_empty() {
-                held_steps.push(step.tool_calls.clone());
+                held_steps.push(step.clone());
             }
             let shown: Vec<ParsedSpec> = step
                 .tool_calls
@@ -1749,11 +1769,14 @@ impl ConversationEngineService {
             if !step.tool_calls.is_empty() || !step.text.is_empty() {
                 let unsaved: Vec<ToolCallRecord> = buffered_tool_calls
                     .iter()
-                    .chain(held_steps.iter().flatten())
+                    .chain(held_steps.iter().flat_map(|held| held.tool_calls.iter()))
                     .cloned()
                     .collect();
+                let messages = (!unsaved.is_empty())
+                    .then(|| StoredMessages::of_steps(buffered_step.iter().chain(&held_steps)))
+                    .flatten();
                 owes = !unsaved.is_empty() || !all_attachment_ids.is_empty();
-                (params.on_unsaved)(unsaved, all_attachment_ids.clone());
+                (params.on_unsaved)(unsaved, messages, all_attachment_ids.clone());
             }
         }
 
@@ -1821,6 +1844,7 @@ impl ConversationEngineService {
                             reply_id: Some(params.reply_id),
                             tool_calls: non_empty(&buffered_tool_calls),
                             attachment_ids: non_empty(&attachment_ids),
+                            model_messages: buffered.stored.clone(),
                             channel_context: channel_context.clone().map(|context| {
                                 ChannelContext {
                                     include_feedback: Some(include_feedback),
@@ -1899,7 +1923,7 @@ impl ConversationEngineService {
         }
         // The stored rows hold the turn's calls and files now.
         if owes {
-            (params.on_unsaved)(Vec::new(), Vec::new());
+            (params.on_unsaved)(Vec::new(), None, Vec::new());
         }
 
         Ok(StreamedTurn {
@@ -1917,15 +1941,16 @@ impl ConversationEngineService {
 async fn store_held_steps(
     thread_id: &str,
     reply_id: Uuid,
-    held_steps: &mut Vec<Vec<ToolCallRecord>>,
+    held_steps: &mut Vec<InvokeStep>,
     agent_message: &mut Option<ConversationMessage>,
 ) -> anyhow::Result<()> {
-    for calls in std::mem::take(held_steps) {
+    for held in std::mem::take(held_steps) {
         let mut row =
             MessageInput::new(String::new(), MessageRole::Agent, MessageTrigger::UserInput);
         row.id = Some(hidden_step_id(reply_id));
-        row.tool_calls = Some(serde_json::to_value(&calls)?);
+        row.tool_calls = Some(serde_json::to_value(&held.tool_calls)?);
         row.internal_step = Some(true);
+        row.model_messages = held.stored;
         let stored = CONVERSATION_SERVICE
             .add_message(thread_id, row)
             .await?
@@ -1969,6 +1994,7 @@ async fn store_step(
         .map(serde_json::to_value)
         .transpose()?;
     row.internal_step = Some(true);
+    row.model_messages = step.stored.clone();
     Ok(CONVERSATION_SERVICE
         .add_message(&params.thread_id, row)
         .await?
@@ -2010,6 +2036,7 @@ async fn publish_step(
                 tool_calls: non_empty(tool_calls),
                 attachment_ids: non_empty(&placed.attachment_ids),
                 step: is_step,
+                model_messages: step.stored.clone(),
                 channel_context: params
                     .channel_context
                     .clone()
@@ -2188,7 +2215,7 @@ mod step_row_tests {
     use std::sync::Arc;
 
     use futures::StreamExt;
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::db::models::MessageRole;
@@ -2389,6 +2416,138 @@ mod step_row_tests {
                 row("Saved.", &[], false),
             ]
         );
+    }
+
+    /// `step` with the record of what it added to the model's conversation.
+    fn recorded(text: &str, tool: &str, call_id: &str) -> anyhow::Result<InvokeStep> {
+        let mut step = step(text, &[tool])?;
+        step.stored = Some(record(text, tool, call_id));
+        Ok(step)
+    }
+
+    fn record(text: &str, tool: &str, call_id: &str) -> StoredMessages {
+        let mut content = vec![json!({
+            "type": "tool-call", "toolCallId": call_id, "toolName": tool, "input": {},
+        })];
+        if !text.is_empty() {
+            content.insert(0, json!({ "type": "text", "text": text }));
+        }
+        serde_json::from_value(json!({ "messages": [
+            { "role": "assistant", "content": content },
+            { "role": "tool", "content": [{
+                "type": "tool-result", "toolCallId": call_id, "toolName": tool,
+                "output": { "type": "text", "value": "ok" },
+            }] },
+        ] }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn keeps_the_steps_no_row_holds_yet_as_the_model_read_them() {
+        let _db = agent().await;
+        let (reached, go_on) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        let steps = Arc::new(parking_lot::Mutex::new(Some(vec![
+            recorded("Checking the receipt.", "shell_exec", "toolu_01"),
+            recorded("", "memory_write", "toolu_02"),
+        ])));
+        let (reached_in, go_on_in) = (Arc::clone(&reached), Arc::clone(&go_on));
+        *testing::INVOKE.write() = Some(Arc::new(move |_: InvokeRequest| {
+            let (reached, go_on) = (Arc::clone(&reached_in), Arc::clone(&go_on_in));
+            let wait = futures::stream::once(async move {
+                reached.notify_one();
+                go_on.notified().await;
+            })
+            .filter_map(|_| async { None });
+            futures::stream::iter(steps.lock().take().unwrap_or_default())
+                .chain(wait)
+                .boxed()
+        }));
+        let chatted = Box::pin(CONVERSATION_ENGINE_SERVICE.chat(ChatInput {
+            agent_id: agent_id(),
+            user_id: USER.into(),
+            message: "read the receipt".into(),
+            thread_id: Some(THREAD.into()),
+            ..ChatInput::default()
+        }));
+        let pending = async {
+            reached.notified().await;
+            PENDING_WORK_SERVICE.flush().await;
+            let rows = PENDING_WORK_SERVICE
+                .rows(PendingWorkKind::Chat)
+                .await
+                .unwrap();
+            go_on.notify_one();
+            serde_json::from_value::<ChatWork>(rows[0].payload.clone()).unwrap()
+        };
+        let (chatted, work) = tokio::join!(chatted, pending);
+        *testing::INVOKE.write() = None;
+        chatted.unwrap();
+
+        let mut expected = record("Checking the receipt.", "shell_exec", "toolu_01");
+        expected
+            .messages
+            .extend(record("", "memory_write", "toolu_02").messages);
+        assert_eq!(work.unsaved_messages, Some(expected));
+        assert_eq!(work.unsaved.map(|calls| calls.len()), Some(2));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_resumed_turn_stores_the_steps_a_restart_cut_short_as_the_model_read_them() {
+        let _db = agent().await;
+        let asked = CONVERSATION_SERVICE
+            .add_message(
+                THREAD,
+                MessageInput::new(
+                    "read the receipt",
+                    MessageRole::User,
+                    MessageTrigger::UserInput,
+                ),
+            )
+            .await
+            .unwrap()
+            .message;
+        let steps = Arc::new(parking_lot::Mutex::new(Some(vec![step("Saved.", &[])])));
+        *testing::INVOKE.write() = Some(Arc::new(move |_: InvokeRequest| {
+            futures::stream::iter(steps.lock().take().unwrap_or_default()).boxed()
+        }));
+        let cut_short = record("Checking the receipt.", "shell_exec", "toolu_01");
+
+        let chatted = Box::pin(CONVERSATION_ENGINE_SERVICE.chat(ChatInput {
+            agent_id: agent_id(),
+            user_id: USER.into(),
+            message: asked.content.clone(),
+            thread_id: Some(THREAD.into()),
+            stored: Some(StoredMessage {
+                id: asked.id.clone(),
+                title_set: None,
+            }),
+            resumed: Some(ResumedReply {
+                message_ids: vec![asked.id.clone()],
+                unsaved: step("", &["shell_exec"]).unwrap().tool_calls,
+                unsaved_messages: Some(cut_short.clone()),
+                unsent_attachment_ids: Vec::new(),
+            }),
+            ..ChatInput::default()
+        }))
+        .await;
+        *testing::INVOKE.write() = None;
+        chatted.unwrap();
+
+        let resumed_row = rows(THREAD)
+            .await
+            .into_iter()
+            .find(|row| row.role == MessageRole::Agent && row.tool_calls.is_some())
+            .unwrap();
+        let stored = CONVERSATION_SERVICE
+            .get_stored_messages(vec![resumed_row.id.clone()])
+            .await
+            .unwrap();
+        assert_eq!(stored.get(&resumed_row.id), Some(&cut_short));
     }
 
     #[tokio::test]

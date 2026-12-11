@@ -61,7 +61,7 @@ use crate::services::webhook_run_service::{
     WebhookRunStatus,
 };
 use crate::support::js;
-use crate::types::{InvokeErrorType, InvokeMode, InvokeRequest};
+use crate::types::{InvokeErrorType, InvokeMode, InvokeRequest, StoredMessages};
 use crate::{log_error, log_info, log_warn};
 
 // ============================================================================
@@ -1163,6 +1163,7 @@ impl WebhookService {
             triggered_by: crate::db::models::MessageTrigger::Webhook,
             trigger_name: Some(subscription.name.clone()),
             tool_calls: result.tool_calls.clone(),
+            model_messages: StoredMessages::of_steps(&result.steps),
         };
         let last_text = result
             .steps

@@ -128,6 +128,10 @@ pub async fn resume_replies(items: Vec<PendingWorkItem>) -> anyhow::Result<()> {
                     .unwrap_or_default()
             })
             .collect();
+        // The row of the exchange's first turn keeps the unsaved steps.
+        let unsaved_messages = message_ids
+            .iter()
+            .find_map(|id| work.get(id).and_then(|owed| owed.unsaved_messages.clone()));
         // A restart while a resumed exchange moves these to its first row lists some twice.
         let mut unsent_attachment_ids: Vec<String> = Vec::new();
         for id in message_ids.iter().flat_map(|id| {
@@ -147,6 +151,7 @@ pub async fn resume_replies(items: Vec<PendingWorkItem>) -> anyhow::Result<()> {
         let resumed = ResumedReply {
             message_ids,
             unsaved,
+            unsaved_messages,
             unsent_attachment_ids,
         };
 
