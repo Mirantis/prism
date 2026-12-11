@@ -166,6 +166,27 @@ fn front_tab(tabs: &[TabView], active: Option<&PageHandle>) -> Option<PageHandle
 /// How the browser ends its windows' titles, after the tab's title.
 const BROWSER_WINDOW_SUFFIXES: [&str; 2] = [" - Chromium", " - Google Chrome"];
 
+/// Whether a window titled `window` is one of the browser's.
+pub fn is_browser_window(window: &str) -> bool {
+    BROWSER_WINDOW_SUFFIXES
+        .iter()
+        .any(|suffix| window.ends_with(suffix))
+}
+
+/// The tab a focused browser window titled `window` shows, when the read is sure of it:
+/// every tab answered, and the title names exactly one visible tab, or the only visible
+/// tab has no title yet.
+fn tab_on_screen(tabs: &[TabView], window: &str) -> Option<PageHandle> {
+    if !is_browser_window(window) || tabs.iter().any(|tab| tab.visible.is_none()) {
+        return None;
+    }
+    let mut visible = tabs.iter().filter(|tab| tab.visible == Some(true));
+    match (visible.next(), visible.next()) {
+        (Some(tab), None) if tab.title.is_empty() => Some(tab.page.clone()),
+        _ => tab_in_window(tabs, window, None),
+    }
+}
+
 /// The visible tab a browser window titled `window` shows: the tab with the longest title
 /// that the window title, without the browser's suffix, is or starts with followed by
 /// " - ". Among tabs with that title the active one wins, and two others name no tab. A
@@ -3426,6 +3447,16 @@ impl BrowserStack {
     /// active and is the one returned. A new title that names no tab is tried again on the
     /// next call when a tab did not answer this read.
     pub async fn observe_front(&self, window: Option<&str>) -> Option<PageHandle> {
+        self.observe_screen(window).await.0
+    }
+
+    /// `observe_front`, and beside it the tab the focused browser window shows, when the
+    /// read is sure of it (`tab_on_screen`). That second tab is the only one whose text
+    /// matches a picture of the screen.
+    pub async fn observe_screen(
+        &self,
+        window: Option<&str>,
+    ) -> (Option<PageHandle>, Option<PageHandle>) {
         let active = self.tabs.current();
         let tabs = self.read_tabs().await;
         let named = {
@@ -3440,15 +3471,18 @@ impl BrowserStack {
                 named
             }
         };
+        let on_screen = window
+            .and_then(|window| tab_on_screen(&tabs, window))
+            .filter(|page| !page.is_closed());
         let front = named.or_else(|| front_tab(&tabs, active.as_ref()));
         if let Some(page) = &front {
             self.tabs.observe_if(active.as_ref(), page);
         }
         let current = self.tabs.current();
         if current != active || front.as_ref().is_some_and(|page| page.is_closed()) {
-            return current;
+            return (current, on_screen);
         }
-        front
+        (front, on_screen)
     }
 
     /// Record the focused window's title after a command chose the active tab, so that
@@ -4332,6 +4366,43 @@ mod tests {
         assert_eq!(tab_in_window(&twins, "Acme - Chromium", None), None);
     }
 
+    #[tokio::test]
+    async fn gives_a_tab_on_screen_only_when_the_read_is_sure_of_it() {
+        let fake = FakeBrowser::new();
+        let (site, report, untitled) = (
+            fake.page("https://a.example"),
+            fake.page("https://b.example"),
+            fake.page("https://c.example"),
+        );
+        let two = [
+            tab(&site, Some(true), "Acme"),
+            tab(&report, Some(true), "Acme - Report"),
+        ];
+        assert_eq!(
+            tab_on_screen(&two, "Acme - Report - Chromium"),
+            Some(report.clone())
+        );
+        assert_eq!(tab_on_screen(&two, "Acme - Report - Mousepad"), None);
+
+        // The report did not answer, so its title cannot rule it out.
+        let unread = [tab(&site, Some(true), "Acme"), tab(&report, None, "")];
+        assert_eq!(tab_on_screen(&unread, "Acme - Report - Chromium"), None);
+
+        // One visible tab is the one on screen, also before it has a title.
+        let alone = [
+            tab(&site, Some(false), "Acme"),
+            tab(&untitled, Some(true), ""),
+        ];
+        assert_eq!(
+            tab_on_screen(&alone, "about:blank - Chromium"),
+            Some(untitled)
+        );
+
+        // A window the tabs do not hold yet, such as a popup still attaching.
+        let opener = [tab(&site, Some(true), "Acme")];
+        assert_eq!(tab_on_screen(&opener, "Popup - Chromium"), None);
+    }
+
     /// Against a real headless browser, when the host has one.
     mod live {
         use super::super::testing::Live;
@@ -4440,6 +4511,18 @@ mod tests {
             let raised = stack.observe_front(Some("Older - Chromium")).await;
             assert_eq!(raised, Some(live.page.clone()));
             assert_eq!(stack.front(), Some(live.page.clone()));
+
+            // Only a focused browser window whose title names one tab gives a tab on screen.
+            let on_screen = |window: Option<&'static str>| {
+                let stack = stack.clone();
+                async move { stack.observe_screen(window).await.1 }
+            };
+            assert_eq!(
+                on_screen(Some("Older - Chromium")).await,
+                Some(live.page.clone())
+            );
+            assert_eq!(on_screen(Some("Older - Mousepad")).await, None);
+            assert_eq!(on_screen(None).await, None);
 
             // The agent switches tabs while focus stays on the older window.
             stack.select_tab(1).await.unwrap();
