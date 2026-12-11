@@ -3489,6 +3489,11 @@ impl BrowserStack {
         (returned, on_screen)
     }
 
+    /// The id of the browser process this stack started, while it runs.
+    pub fn process_id(&self) -> Option<u32> {
+        self.state.lock().process.as_ref().and_then(Child::id)
+    }
+
     /// Record the focused window's title after a command chose the active tab, so that
     /// `observe_front` follows only a later focus change.
     pub fn note_focus(&self, window: Option<&str>) {
@@ -4390,7 +4395,7 @@ mod tests {
 
         // The report did not answer, so its title cannot rule it out.
         let unread = [tab(&site, Some(true), "Acme"), tab(&report, None, "")];
-        assert_eq!(tab_on_screen(&unread, "Acme - Report - Chromium"), None);
+        assert_eq!(tab_on_screen(&unread, "Acme - Chromium"), None);
 
         // A tab with no title yet names no window.
         let alone = [
