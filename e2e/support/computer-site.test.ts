@@ -163,3 +163,40 @@ describe('what each sign-in page offers', () => {
     expect(await body('/files')).toContain('type="password"');
   });
 });
+
+describe('the sign-ins that need no secret', () => {
+  function post(path: string, form: Record<string, string>): Promise<Response> {
+    return fetch(`${address(site!.url)}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(form).toString(),
+      redirect: 'manual',
+    });
+  }
+
+  it('signs the expenses page in through its single sign-on button', async () => {
+    site = await startComputerSite();
+
+    expect(await (await fetch(`${address(site.url)}/expenses`)).text()).toContain('Sign in with Example SSO');
+    const cookie = (await post('/expenses-sso', {})).headers.get('set-cookie') ?? '';
+
+    expect(site.expensesSignIns()).toBe(1);
+    const page = await fetch(`${address(site.url)}/expenses`, { headers: { cookie } });
+    expect(await page.text()).toContain('EXPENSES-CLEAR');
+    expect(site.signInPageLoads()).toBe(0);
+  });
+
+  it('asks the calendar for the listed account first, and then for the password alone', async () => {
+    site = await startComputerSite();
+
+    expect(await (await fetch(`${address(site.url)}/calendar`)).text()).toContain('demo-user@example.com');
+    await post('/calendar-account', { account: 'demo-user@example.com' });
+
+    const page = await (await fetch(`${address(site.url)}/calendar`)).text();
+    expect(site.calendarAccount()).toBe('demo-user@example.com');
+    expect(page).toContain('type="password"');
+    expect(page).not.toContain('autocomplete="username"');
+    expect(page.match(/<input/g)).toHaveLength(1);
+    expect(site.signInPageLoads()).toBe(0);
+  });
+});
