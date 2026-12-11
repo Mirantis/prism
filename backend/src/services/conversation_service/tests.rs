@@ -639,6 +639,7 @@ async fn a_withheld_runs_record_names_no_thread() {
             triggered_by: MessageTrigger::Heartbeat,
             trigger_name: None,
             tool_calls: vec![sent],
+            model_messages: None,
         })
         .await
         .unwrap();
@@ -955,6 +956,66 @@ impl ThreadMessageProvider for LiveRows {
     ) -> anyhow::Result<Vec<ConversationMessage>> {
         Ok(self.0.clone())
     }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn keeps_a_rows_model_messages_beside_it_and_drops_them_with_it() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    thread("t1", 1, |_| {}).await;
+    let stored: StoredMessages = serde_json::from_value(json!({
+        "messages": [
+            { "role": "user", "content": "Skip the test alert." },
+            { "role": "assistant", "content": [
+                { "type": "text", "text": "Opening it." },
+                { "type": "tool-call", "toolCallId": "toolu_01", "toolName": "screenshot", "input": {} },
+            ] },
+            { "role": "tool", "content": [
+                { "type": "tool-result", "toolCallId": "toolu_01", "toolName": "screenshot", "output": {
+                    "type": "content",
+                    "value": [{ "type": "image-data", "data": "iVBORw0KGgo=", "mediaType": "image/png" }],
+                } },
+            ] },
+        ],
+        "steered": ["steer-1"],
+    }))
+    .unwrap();
+    let with = |id: &str, model_messages| MessageInput {
+        id: Some(id.into()),
+        model_messages,
+        ..MessageInput::new("Opening it.", MessageRole::Agent, MessageTrigger::UserInput)
+    };
+    CONVERSATION_SERVICE
+        .add_message("t1", with("one", Some(stored.clone())))
+        .await
+        .unwrap();
+    CONVERSATION_SERVICE
+        .add_messages(
+            "t1",
+            vec![with("two", Some(stored.clone())), with("plain", None)],
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let ids = ["one", "two", "plain"].map(String::from).to_vec();
+    let read = CONVERSATION_SERVICE
+        .get_stored_messages(ids.clone())
+        .await
+        .unwrap();
+    assert_eq!(read.len(), 2);
+    assert_eq!(read["one"], stored);
+    assert_eq!(read["two"], stored);
+
+    crate::db::run(|conn| {
+        diesel::delete(m::conversation_messages.filter(m::id.eq("one"))).execute(conn)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let read = CONVERSATION_SERVICE.get_stored_messages(ids).await.unwrap();
+    assert_eq!(read.keys().collect::<Vec<_>>(), ["two"]);
 }
 
 #[tokio::test]

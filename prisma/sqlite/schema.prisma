@@ -300,10 +300,11 @@ model ConversationMessage {
 
   createdAt DateTime @default(now())
 
-  thread      ConversationThread  @relation(fields: [threadId], references: [id], onDelete: Cascade)
-  attachments MessageAttachment[]
-  webhookRun  WebhookRun?
-  searchEntry MessageSearchEntry?
+  thread        ConversationThread    @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  attachments   MessageAttachment[]
+  webhookRun    WebhookRun?
+  searchEntry   MessageSearchEntry?
+  modelMessages MessageModelMessages?
 
   @@index([role, createdAt])
   // A thread's history, whole or one page at a time. Without `id`, rows written in
@@ -332,6 +333,21 @@ model ChannelMessage {
 
   @@unique([threadId, externalMessageId])
   @@map("channel_messages")
+}
+
+// What a message adds to the model's conversation, exactly as the model read and
+// wrote it. History replays it in place of the message's text and tool calls.
+model MessageModelMessages {
+  messageId String @id
+  // The messages the model read inside this message, at the place it read them:
+  // each was handed to the turn while it ran. Before `messages`, so a read of it
+  // stops ahead of the pictures.
+  steered   Json?
+  messages  Json
+
+  message ConversationMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@map("message_model_messages")
 }
 
 // One message the conversation search can find: a stored message or a channel

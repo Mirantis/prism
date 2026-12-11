@@ -122,6 +122,7 @@ fn loads_every_model_from_the_migrated_schema_and_models_every_column() {
         conversation_messages => ConversationMessage,
         channel_messages => ChannelMessage,
         message_search_entries => MessageSearchEntry,
+        message_model_messages => MessageModelMessages,
         message_attachments => MessageAttachment,
         conversation_participants => ConversationParticipant,
         cron_tasks => CronTask,

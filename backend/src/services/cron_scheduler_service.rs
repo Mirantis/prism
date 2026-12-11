@@ -70,7 +70,8 @@ use crate::services::workflow::{RunProgress, StepKind, Workflow};
 use crate::support::js::round as js_round;
 use crate::support::{from_ms, iso, js, now_ms, parse_iso};
 use crate::types::{
-    InvokeErrorType, InvokeMode, InvokeRequest, TaskLastSend, TaskReport, ToolCallRecord,
+    InvokeErrorType, InvokeMode, InvokeRequest, StoredMessages, TaskLastSend, TaskReport,
+    ToolCallRecord,
 };
 use crate::{log_error, log_info, log_warn};
 
@@ -1280,6 +1281,7 @@ impl CronSchedulerService {
                     triggered_by: MessageTrigger::CronTask,
                     trigger_name: None,
                     tool_calls: Vec::new(),
+                    model_messages: None,
                 })
                 .await
                 .map(|_| ()),
@@ -1707,6 +1709,7 @@ impl CronSchedulerService {
         items: Option<&[CheckItem]>,
         tool_calls: &[ToolCallRecord],
         last_text: &str,
+        model_messages: Option<StoredMessages>,
     ) -> anyhow::Result<bool> {
         let visible = visible_text(last_text);
         let stopped_text = if visible.is_empty() {
@@ -1727,6 +1730,7 @@ impl CronSchedulerService {
                 triggered_by: MessageTrigger::CronTask,
                 trigger_name: None,
                 tool_calls: tool_calls.to_vec(),
+                model_messages,
             })
             .await?;
         let sent = match bound_thread_id {
@@ -2161,6 +2165,10 @@ impl CronSchedulerService {
         // Kept before any later step can fail, so a run that ends in an error still
         // reports what its tool calls did.
         *sent_calls = result.tool_calls.clone();
+        // A run that continues a conversation replies there as itself. One outside a
+        // conversation posts under the task's name, and its message replays from that
+        // text.
+        let model_messages = bound_thread_id.and(StoredMessages::of_steps(&result.steps));
         let withheld = |thread_id: Option<&str>, content: String| WithheldRun {
             agent_id: task.agent_id.clone(),
             user_id: task.user_id.clone(),
@@ -2169,6 +2177,7 @@ impl CronSchedulerService {
             triggered_by: MessageTrigger::CronTask,
             trigger_name: None,
             tool_calls: result.tool_calls.clone(),
+            model_messages: thread_id.and(model_messages.clone()),
         };
         let last_text = result
             .steps
@@ -2178,7 +2187,14 @@ impl CronSchedulerService {
         // From here the run delivers, so a shutdown that starts later lets it end.
         if shutdown.is_cancelled() {
             if self
-                .end_stopped_run(task, bound_thread_id, items, &result.tool_calls, &last_text)
+                .end_stopped_run(
+                    task,
+                    bound_thread_id,
+                    items,
+                    &result.tool_calls,
+                    &last_text,
+                    model_messages.clone(),
+                )
                 .await?
             {
                 return Ok(TurnEnd::skipped());
@@ -2305,6 +2321,7 @@ impl CronSchedulerService {
                         PublishOptions {
                             tool_calls,
                             attachment_ids: Some(attachment_ids).filter(|ids| !ids.is_empty()),
+                            model_messages: model_messages.clone(),
                             channel_context,
                             ..PublishOptions::default()
                         },
@@ -2661,7 +2678,7 @@ mod tests {
         // A run that sent nothing stays due and records nothing.
         assert!(
             !service
-                .end_stopped_run(&task, None, None, &[], "")
+                .end_stopped_run(&task, None, None, &[], "", None)
                 .await
                 .unwrap()
         );
@@ -2670,7 +2687,14 @@ mod tests {
         // A run that sent ends, and the run after the restart reads what it sent.
         assert!(
             service
-                .end_stopped_run(&task, None, None, &[chat_send("The backup failed")], "")
+                .end_stopped_run(
+                    &task,
+                    None,
+                    None,
+                    &[chat_send("The backup failed")],
+                    "",
+                    None
+                )
                 .await
                 .unwrap()
         );

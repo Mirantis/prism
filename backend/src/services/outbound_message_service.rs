@@ -31,7 +31,7 @@ use crate::services::message_delivery_service::{
     MESSAGE_DELIVERY_SERVICE, MessageTrigger, PublishOptions,
 };
 use crate::support::js;
-use crate::types::ToolCallRecord;
+use crate::types::{StoredMessages, ToolCallRecord};
 
 /// The tool that posts through this service.
 pub const SEND_MESSAGE_TOOL_NAME: &str = "send_message";
@@ -98,6 +98,8 @@ pub struct WithheldRun {
     /// The webhook subscription that produced the run, for the model's history.
     pub trigger_name: Option<String>,
     pub tool_calls: Vec<ToolCallRecord>,
+    /// Every step of the run, as the model read and wrote it.
+    pub model_messages: Option<StoredMessages>,
 }
 
 /// A message a run's tool calls posted: the target, where it went with the thread
@@ -259,6 +261,7 @@ impl OutboundMessageService {
         input.trigger_name = run.trigger_name.clone();
         input.tool_calls = Some(serde_json::to_value(&run.tool_calls)?);
         input.withheld = true;
+        input.model_messages = run.model_messages;
         if read_live || posted_to_web_chat {
             input.internal_step = Some(true);
         }
