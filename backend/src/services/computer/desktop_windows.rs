@@ -123,6 +123,12 @@ pub async fn focused_window_title(env: &IndexMap<String, String>) -> anyhow::Res
     Ok(crate::support::js::trim(&stdout).to_string())
 }
 
+/// The process id of the window that has the keyboard focus.
+pub async fn focused_window_pid(env: &IndexMap<String, String>) -> anyhow::Result<u32> {
+    let stdout = run("xdotool", &["getactivewindow", "getwindowpid"], env).await?;
+    Ok(crate::support::js::trim(&stdout).parse()?)
+}
+
 /// The windows whose title is or contains `query`, the way `find_elements` matches names.
 pub fn find_windows<'a, W: Titled>(windows: &'a [W], query: &str) -> Vec<&'a W> {
     let wanted = query.to_lowercase();

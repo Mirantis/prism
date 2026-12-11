@@ -28,7 +28,8 @@ use super::desktop_control::{DesktopControl, MouseButton, Point};
 use super::desktop_input::DesktopInput;
 use super::desktop_session::DesktopSession;
 use super::desktop_windows::{
-    WindowAction, act_on_window, find_windows, focused_window_title, list_windows,
+    WindowAction, act_on_window, find_windows, focused_window_pid, focused_window_title,
+    list_windows,
 };
 use super::picture_stream::{FrameSink, PictureStream};
 use super::screen_elements::{describe_elements, find_elements, read_screen_elements};
@@ -940,26 +941,56 @@ impl ComputerBrowser for AgentComputer {
     /// Show the model the screen: the whole desktop where the runtime owns the display,
     /// else the browser tab in front. The reading of the tab in front goes along, since
     /// the words on the page are worth more to a voice model than pixels. On the desktop,
-    /// only a visible tab gives one.
+    /// a picture goes with the text of the tab the focused window of this browser names,
+    /// when that tab is also the one browser commands act on; without a picture, the
+    /// visible tab gives the text.
     async fn look_at_screen(&self) -> anyhow::Result<ScreenLook> {
         let browser = self.browser();
-        let visible = match &browser {
-            Some(browser) => self.observe_front(browser).await,
-            None => None,
+        let (visible, on_screen) = match &browser {
+            Some(browser) => {
+                let window = self.focused_window().await;
+                let (visible, on_screen) = browser.observe_screen(window.as_deref()).await;
+                // Another browser on the desktop titles its windows the same way.
+                let on_screen = match on_screen {
+                    Some(page) => {
+                        let browser_pid = browser.process_id();
+                        let window_pid = match browser_pid {
+                            Some(_) => focused_window_pid(&self.desktop_env()).await.ok(),
+                            None => None,
+                        };
+                        let ours = browser_pid.is_some() && browser_pid == window_pid;
+                        if !ours {
+                            log_debug!(
+                                json!({ "browserPid": browser_pid, "windowPid": window_pid }),
+                                "[VoiceChat:Desktop] focused window belongs to another process"
+                            );
+                        }
+                        ours.then_some(page)
+                    }
+                    None => None,
+                };
+                (visible, on_screen)
+            }
+            None => (None, None),
         };
 
         if let Some(control) = self.control() {
             return Ok(match self.show_desktop(&control, SCREEN_LOOK_NOTE).await {
                 Ok(shown) => {
-                    let reading = match &visible {
+                    let reading = match if shown { &on_screen } else { &visible } {
                         Some(page) => Some(read(page).await),
                         None => None,
                     };
                     let message = match (shown, reading.is_some()) {
-                        (true, _) => format!(
-                            "This is my whole screen, as a {} by {} picture; the desktop tools take coordinates from it.",
+                        (true, has_reading) => format!(
+                            "This is my whole screen, as a {} by {} picture; the desktop tools take coordinates from it.{}",
                             control.picture_width(),
-                            control.picture_height()
+                            control.picture_height(),
+                            if visible.is_some() && !has_reading {
+                                " No page text comes with it, because I could not tell which browser tab the screen shows. Read the picture."
+                            } else {
+                                ""
+                            }
                         ),
                         (false, true) => {
                             "Here is what the browser tab says. I could not get the picture through."
