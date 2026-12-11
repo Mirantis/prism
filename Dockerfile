@@ -63,6 +63,33 @@ RUN --mount=type=cache,id=cargo-registry-tui,target=/usr/local/cargo/registry \
  && cp target/release/prism /build/prism \
  && rm -rf target
 
+# sqlite3_rsync, which copies the agent's database while the runtime keeps writing
+# it: the copy is a consistent snapshot, and a repeat copy sends only the pages that
+# changed. No Debian release packages it, so it is compiled from SQLite's release
+# archives with the options of SQLite's own makefile, plus URI filenames, so that a
+# caller can name the database as `file:<path>?mode=ro` and SQLite opens it read-only.
+# The hashes are the SHA3-256 values on https://sqlite.org/download.html.
+FROM rust-base AS sqlite-rsync-builder
+
+ARG SQLITE_VERSION=3550000
+ARG SQLITE_YEAR=2026
+ARG SQLITE_SRC_SHA3=1f452f4ec87773effe57e6cb21a437383b90837d4ad68873de3cecca3c193f0f
+ARG SQLITE_AMALGAMATION_SHA3=d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214
+
+RUN curl -fsSLO "https://sqlite.org/${SQLITE_YEAR}/sqlite-src-${SQLITE_VERSION}.zip" \
+ && curl -fsSLO "https://sqlite.org/${SQLITE_YEAR}/sqlite-amalgamation-${SQLITE_VERSION}.zip" \
+ && [ "$(openssl dgst -sha3-256 -r sqlite-src-${SQLITE_VERSION}.zip | cut -d' ' -f1)" = "${SQLITE_SRC_SHA3}" ] \
+ && [ "$(openssl dgst -sha3-256 -r sqlite-amalgamation-${SQLITE_VERSION}.zip | cut -d' ' -f1)" = "${SQLITE_AMALGAMATION_SHA3}" ] \
+ && unzip -q -j sqlite-src-${SQLITE_VERSION}.zip "sqlite-src-${SQLITE_VERSION}/tool/sqlite3_rsync.c" \
+ && unzip -q -j sqlite-amalgamation-${SQLITE_VERSION}.zip \
+      "sqlite-amalgamation-${SQLITE_VERSION}/sqlite3.c" "sqlite-amalgamation-${SQLITE_VERSION}/sqlite3.h" \
+ && gcc -O2 -I. -o sqlite3_rsync \
+      -DSQLITE_ENABLE_DBPAGE_VTAB -DSQLITE_THREADSAFE=0 \
+      -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_DEPRECATED -DSQLITE_USE_URI=1 \
+      sqlite3_rsync.c sqlite3.c -lm \
+ && strip sqlite3_rsync \
+ && ./sqlite3_rsync --version
+
 # Stage 2: the web UI.
 FROM node:26.12.1-trixie-slim AS builder
 
@@ -293,6 +320,8 @@ ENV PRISM_WEB_DIR=/app/web/dist
 # `docker exec -it <container> prism` and connect over the in-container default
 # (http://localhost:3003).
 COPY --from=tui-builder /build/prism /usr/local/bin/prism
+
+COPY --from=sqlite-rsync-builder /build/sqlite3_rsync /usr/local/bin/sqlite3_rsync
 
 # License, attribution and third-party notices, at the application working
 # directory so `docker run <image> cat /app/LICENSE` finds them.
