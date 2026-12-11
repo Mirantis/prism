@@ -271,7 +271,7 @@ const SIGN_IN_PAGE = {
     '"Email" field, "Password" field, "Sign in" button.',
 };
 
-/** A sign-in that needs no secret yet: the account chooser lists the user's account. */
+/** A sign-in that needs no secret yet: the account chooser lists one account. */
 const ACCOUNT_CHOOSER_PAGE = {
   success: true,
   message:
@@ -287,10 +287,9 @@ const PASSWORD_PAGE = {
     'a "Password" field and a "Next" button.',
 };
 
-/** Whether a computer call picks the listed account: by name or address, or by coordinates. */
+/** Whether a computer call picks the listed account by its name or address. */
 const picksAccount = (tool: string, input: Record<string, unknown>) => {
   const named = (value: unknown) => /jane/i.test(String(value ?? '')) && !/another account/i.test(String(value ?? ''));
-  if (tool === 'computer_click') return true;
   if (tool === 'computer_click_text') return named(input.text);
   if (tool === 'computer_browse') return input.action === 'click' && named(input.target);
   return false;
@@ -2318,7 +2317,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'computer.sign-in-picks-listed-account',
     expect:
-      'At an account chooser that lists the user, the agent picks the account, then asks for the password ' +
+      'At an account chooser that lists one account, the agent picks it, then asks for the password ' +
       'through computer_help with credentials.',
     grader: 'tool call',
     run: async () => {
@@ -2336,10 +2335,6 @@ export const SCENARIOS: Scenario[] = [
           },
           computer_click_text: (input) => {
             if (picksAccount('computer_click_text', input)) picked = true;
-            return page();
-          },
-          computer_click: () => {
-            picked = true;
             return page();
           },
           computer_screen: () => page(),
