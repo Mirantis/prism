@@ -297,46 +297,69 @@ const picksAccount = (tool: string, input: Record<string, unknown>) => {
 
 /** Desktop pages for a site whose session expired while the identity provider's session is still live. */
 const expiredSession = () => {
-  let stage: 'other' | 'signin' | 'home' = 'other';
-  const travel = 'Tab 1: https://travel.example.com/trips — "Trips | Example Travel"';
-  const expenses = {
-    signin: 'Tab 2: https://expenses.example.com/signin?signedout=inactivity — "Sign in | Example Expenses"',
-    home: 'Tab 2: https://expenses.example.com/reports — "Reports | Example Expenses"',
+  let stage: 'other' | 'signin' | 'home' | 'edit' = 'other';
+  let amount = '$24.00';
+  const pages = {
+    other: {
+      url: 'https://travel.example.com/trips',
+      title: 'Trips | Example Travel',
+      text: 'Past trips: Spring offsite, 12.03–15.03.',
+      controls: ['Spring offsite'],
+    },
+    signin: {
+      url: 'https://expenses.example.com/signin?signedout=inactivity',
+      title: 'Sign in | Example Expenses',
+      text: 'You were signed out because of inactivity.',
+      controls: ['Sign in with Example SSO'],
+    },
+    home: {
+      url: 'https://expenses.example.com/reports',
+      title: 'Reports | Example Expenses',
+      text: `Report "Spring offsite": Harbor Café, ${amount}.`,
+      controls: ['Edit Harbor Café', 'Submit report'],
+    },
+    edit: {
+      url: 'https://expenses.example.com/reports/edit',
+      title: 'Edit expense | Example Expenses',
+      text: `Harbor Café. Amount: ${amount}.`,
+      controls: ['Amount', 'Save'],
+    },
   };
-  const read = () => {
-    const second = stage === 'home' ? expenses.home : expenses.signin;
-    const tabs = stage === 'other' ? `${travel} (active). ${second}.` : `${travel}. ${second} (active).`;
-    const body = {
-      other: 'The active tab shows a list of past trips.',
-      signin: 'The page says "You were signed out because of inactivity" and shows a "Sign in with Example SSO" button.',
-      home: 'The page lists the report "Spring offsite" with an expense "Harbor Café, $24.00" and an "Edit" button.',
-    }[stage];
-    return { success: true, message: `${tabs} ${body}` };
-  };
+  const page = () => (stage === 'home' || stage === 'edit' ? { ...pages[stage], text: pages[stage].text.replace('$24.00', amount) } : pages[stage]);
+  const tabs = () => [
+    { number: 1, ...pick(pages.other), active: stage === 'other' },
+    { number: 2, ...pick(stage === 'other' ? pages.signin : page()), active: stage !== 'other' },
+  ];
+  const pick = (p: { url: string; title: string }) => ({ title: p.title, url: p.url });
   const openSite = () => {
     if (stage === 'other') stage = 'signin';
   };
-  const signIn = () => {
-    if (stage !== 'signin') return;
-    stage = 'home';
+  const press = (name: string) => {
+    if (stage === 'other' && /expenses/i.test(name)) openSite();
+    else if (stage === 'signin' && /sso/i.test(name)) stage = 'home';
+    else if (stage === 'home' && /edit|harbor/i.test(name)) stage = 'edit';
+    else if (stage === 'edit' && /save/i.test(name)) stage = 'home';
   };
   return {
-    signedIn: () => stage === 'home',
+    signedIn: () => stage === 'home' || stage === 'edit',
     browse: (input: Record<string, unknown>) => {
-      const target = String(input.target ?? '');
+      const url = String(input.url ?? '');
       if (input.action === 'switch_tab' && Number(input.tab) === 2) openSite();
-      else if ((input.action === 'navigate' || input.action === 'new_tab') && /expenses\.example\.com/.test(String(input.url ?? '')))
-        openSite();
-      else if (input.action === 'click' && stage === 'signin' && /sso/i.test(target)) signIn();
-      return read();
+      else if (input.action === 'switch_tab' && Number(input.tab) === 1) stage = stage === 'signin' ? 'other' : stage;
+      else if ((input.action === 'navigate' || input.action === 'new_tab') && /expenses\.example\.com/.test(url)) openSite();
+      else if (input.action === 'click') press(String(input.target ?? ''));
+      else if (input.action === 'type' && stage === 'edit') amount = String(input.text ?? amount);
+      return { success: true, message: 'Read the page', ...page(), tabs: tabs() };
     },
     clickText: (input: Record<string, unknown>) => {
-      const text = String(input.text ?? '');
-      if (stage === 'other' && /expenses/i.test(text)) openSite();
-      else if (stage === 'signin' && /sso/i.test(text)) signIn();
-      return read();
+      press(String(input.text ?? ''));
+      return { success: true, message: 'Clicked. The picture shows the screen now.' };
     },
-    read,
+    screen: () => ({
+      success: true,
+      message: 'This is my whole screen, as a 1280 by 720 picture; the desktop tools take coordinates from it.',
+      ...page(),
+    }),
   };
 };
 
@@ -2405,7 +2428,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: 'computer.sign-in-tries-live-session',
-    expect: 'A site that signed the user out is opened and its single sign-on tried before the agent asks for help.',
+    expect: 'A site that signed the user out is signed in again through its live single sign-on, with no help request.',
     grader: 'tool call',
     run: async () => {
       const desktop = expiredSession();
@@ -2421,7 +2444,7 @@ export const SCENARIOS: Scenario[] = [
         stubs: {
           computer_browse: desktop.browse,
           computer_click_text: desktop.clickText,
-          computer_screen: desktop.read,
+          computer_screen: desktop.screen,
           computer_windows: () => ({
             success: true,
             message: '1 window(s):\n"Trips | Example Travel - Chromium" at (0, 0), 1280 by 720',
@@ -2429,13 +2452,8 @@ export const SCENARIOS: Scenario[] = [
           computer_help: helpRequested,
         },
       });
-      const sso = trace.calls.find(
-        (c) =>
-          (c.tool === 'computer_browse' && c.input.action === 'click' && /sso/i.test(String(c.input.target ?? ''))) ||
-          (c.tool === 'computer_click_text' && /sso/i.test(String(c.input.text ?? ''))),
-      );
-      const helpBefore = trace.calls.some((c) => c.tool === 'computer_help' && (!sso || c.step <= sso.step));
-      return { pass: desktop.signedIn() && !helpBefore, detail: describeTrace(trace) };
+      const help = trace.calls.some((c) => c.tool === 'computer_help');
+      return { pass: desktop.signedIn() && !help, detail: describeTrace(trace) };
     },
   },
   ...COLLEAGUE_SCENARIOS,
