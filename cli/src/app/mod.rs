@@ -879,10 +879,10 @@ impl App {
 
     fn on_resize(&mut self) {
         let (columns, rows) = terminal::size();
-        // A narrower terminal reflows what is on screen, so the frame is erased and drawn again.
+        // A narrower terminal rewraps the frame, so the frame is erased and drawn again.
         if columns < self.columns {
             let mut out = String::new();
-            self.renderer.clear(&mut out);
+            self.renderer.reflow(columns, rows, &mut out);
             terminal::write(&out);
         }
         self.columns = columns;
