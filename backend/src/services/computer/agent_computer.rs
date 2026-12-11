@@ -951,18 +951,25 @@ impl ComputerBrowser for AgentComputer {
                 let window = self.focused_window().await;
                 let (visible, on_screen) = browser.observe_screen(window.as_deref()).await;
                 // Another browser on the desktop titles its windows the same way.
-                let (browser_pid, window_pid) = match browser.process_id() {
-                    Some(id) => (Some(id), focused_window_pid(&self.desktop_env()).await.ok()),
-                    None => (None, None),
+                let on_screen = match on_screen {
+                    Some(page) => {
+                        let browser_pid = browser.process_id();
+                        let window_pid = match browser_pid {
+                            Some(_) => focused_window_pid(&self.desktop_env()).await.ok(),
+                            None => None,
+                        };
+                        let ours = browser_pid.is_some() && browser_pid == window_pid;
+                        if !ours {
+                            log_debug!(
+                                json!({ "browserPid": browser_pid, "windowPid": window_pid }),
+                                "[VoiceChat:Desktop] focused window belongs to another process"
+                            );
+                        }
+                        ours.then_some(page)
+                    }
+                    None => None,
                 };
-                let ours = browser_pid.is_some() && browser_pid == window_pid;
-                if on_screen.is_some() && !ours {
-                    log_debug!(
-                        json!({ "browserPid": browser_pid, "windowPid": window_pid }),
-                        "[VoiceChat:Desktop] focused window belongs to another process"
-                    );
-                }
-                (visible, on_screen.filter(|_| ours))
+                (visible, on_screen)
             }
             None => (None, None),
         };
