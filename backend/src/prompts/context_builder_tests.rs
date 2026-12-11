@@ -445,6 +445,57 @@ fn replays_a_tool_load_in_the_form_the_request_gives_it_and_other_calls_as_store
 }
 
 #[test]
+fn replays_each_hidden_step_row_as_its_own_round_before_the_text_after_it() {
+    let call = |tool: &str| json!({ "tool": tool, "input": "{}", "output": "ok", "success": true });
+    let context = test_context(rows(json!([
+        { "id": "1", "role": "USER", "content": "read the receipt" },
+        { "id": "s1", "role": "AGENT", "content": "", "internalStep": true, "toolCalls": [call("view_attachment")] },
+        { "id": "s2", "role": "AGENT", "content": "", "internalStep": true, "toolCalls": [call("shell_exec"), call("memory_write")] },
+        { "id": "s3", "role": "AGENT", "content": "The receipt says EUR 38.00.", "internalStep": true, "toolCalls": [call("memory_search")] },
+        { "id": "r", "role": "AGENT", "content": "Saved." },
+    ])));
+
+    let messages = build_conversation_history(&context, &[], None, false).messages;
+
+    let parts = |index: usize| -> Vec<String> {
+        let content = content(&messages[index]);
+        match content.as_array() {
+            Some(parts) => parts
+                .iter()
+                .map(|part| match part["type"].as_str() {
+                    Some("text") => format!("text: {}", part["text"].as_str().unwrap_or_default()),
+                    Some(kind) => {
+                        format!("{kind}: {}", part["toolName"].as_str().unwrap_or_default())
+                    }
+                    None => String::new(),
+                })
+                .collect(),
+            None => vec![format!("text: {}", content.as_str().unwrap_or_default())],
+        }
+    };
+    assert_eq!(messages.len(), 8);
+    assert_eq!(parts(1), ["tool-call: view_attachment"]);
+    assert_eq!(parts(2), ["tool-result: view_attachment"]);
+    assert_eq!(
+        parts(3),
+        ["tool-call: shell_exec", "tool-call: memory_write"]
+    );
+    assert_eq!(
+        parts(4),
+        ["tool-result: shell_exec", "tool-result: memory_write"]
+    );
+    assert_eq!(
+        parts(5),
+        [
+            "text: The receipt says EUR 38.00.",
+            "tool-call: memory_search"
+        ]
+    );
+    assert_eq!(parts(6), ["tool-result: memory_search"]);
+    assert_eq!(parts(7), ["text: Saved."]);
+}
+
+#[test]
 fn replays_a_stored_over_long_tool_name_under_the_name_the_tools_block_carries() {
     // A name a 128-character provider accepted and stored is replayed on every later
     // turn, including on Bedrock, whose cap is 64. The same rule that names the tools

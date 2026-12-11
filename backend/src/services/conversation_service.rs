@@ -1307,10 +1307,10 @@ impl ConversationService {
     /// A hidden step is shown on the first message at or after it that answers a
     /// person, passing over one nobody asked for, such as a heartbeat's. When the
     /// person's own message comes first, the step is shown nowhere: that keeps a
-    /// cancelled turn's calls off the next answer. Another agent's message asks like
-    /// a person's, so it counts the same. A message sent to steer a running turn is
-    /// a person's message too, so the steps before it are not shown either: the
-    /// rarer case, traded for not telling the two apart.
+    /// cancelled turn's calls off the next answer. Another agent's message and a task
+    /// notification count the same. A person's message or a task notification handed to
+    /// a running turn is stored as the same row as one that starts a turn, so the steps
+    /// before it are not shown either.
     pub async fn with_hidden_step_tool_calls(
         &self,
         thread_id: &str,
@@ -1371,6 +1371,21 @@ impl ConversationService {
         })
         .await?;
 
+        let id = thread_id.to_string();
+        let turn_starts = crate::db::run(move |conn| {
+            let mut query = m::conversation_messages
+                .filter(m::thread_id.eq(id))
+                .filter(m::role.eq(MessageRole::User))
+                .filter(m::triggered_by.eq(MessageTrigger::TaskNotification))
+                .filter(m::created_at.le(DbDateTime(last_at)))
+                .into_boxed();
+            if let Some(before) = before {
+                query = query.filter(m::created_at.gt(DbDateTime(before)));
+            }
+            Ok(query.select(m::created_at).load::<DateTime<Utc>>(conn)?)
+        })
+        .await?;
+
         let mut hidden: HashMap<String, Vec<Value>> = HashMap::new();
         for (created_at, tool_calls) in steps {
             let Some(Value::Array(calls)) = tool_calls else {
@@ -1387,6 +1402,16 @@ impl ConversationService {
             else {
                 continue;
             };
+            let (step_at, shown_at) = (
+                created_at.timestamp_millis(),
+                shown_on.created_at.timestamp_millis(),
+            );
+            if turn_starts.iter().any(|start| {
+                let start = start.timestamp_millis();
+                step_at < start && start <= shown_at
+            }) {
+                continue;
+            }
             hidden.entry(shown_on.id.clone()).or_default().extend(calls);
         }
         if hidden.is_empty() {

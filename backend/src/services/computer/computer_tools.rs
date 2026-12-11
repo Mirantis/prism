@@ -46,6 +46,15 @@ pub trait ComputerBrowser: Send + Sync {
 pub struct DesktopActionResult {
     pub success: bool,
     pub message: String,
+    /// The browser tab in front after the action, where there is one. The text stays in
+    /// history after the picture of the action is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The page's rendered text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 impl DesktopActionResult {
@@ -53,6 +62,7 @@ impl DesktopActionResult {
         DesktopActionResult {
             success,
             message: message.into(),
+            ..Default::default()
         }
     }
 }
@@ -640,6 +650,31 @@ fn create_desktop_tools(desktop: Arc<dyn ComputerDesktop>, named: bool) -> ToolS
 mod tests {
     use super::*;
     use crate::tools::schema_fixture::{definitions, fixture_group};
+
+    #[test]
+    fn writes_an_action_result_with_the_tab_reading_only_when_it_has_one() {
+        let plain = DesktopActionResult::new(true, "Clicked.");
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            json!({ "success": true, "message": "Clicked." })
+        );
+        let read = DesktopActionResult {
+            url: Some("https://login.example.com/verify".into()),
+            title: Some("Sign In".into()),
+            text: Some("Tap 48".into()),
+            ..plain
+        };
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            json!({
+                "success": true,
+                "message": "Clicked.",
+                "url": "https://login.example.com/verify",
+                "title": "Sign In",
+                "text": "Tap 48",
+            })
+        );
+    }
 
     /// A computer that answers every call with an empty success, at the default picture.
     struct Quiet;

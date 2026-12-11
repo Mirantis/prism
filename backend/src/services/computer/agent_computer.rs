@@ -50,7 +50,7 @@ use crate::services::meeting::browser_control::{
 };
 use crate::services::meeting::browser_stack::{
     BROWSER_WINDOW_HEIGHT, BROWSER_WINDOW_WIDTH, BrowserStack, BrowserStackOptions, GotoOptions,
-    LoadState, PageHandle, WindowPosition,
+    LoadState, PageHandle, WindowPosition, is_browser_window,
 };
 use crate::support::js;
 use crate::support::js::round as js_round;
@@ -738,7 +738,14 @@ impl AgentComputer {
 
     /// Run one desktop action, wait for the screen to settle, and show the model the
     /// result. Queued with the browser commands, since both move what is on the screen.
-    async fn desktop_action<F, Fut>(&self, act: F, message: String) -> DesktopActionResult
+    /// `reads_tab` adds the reading of the browser tab in front, which stays in history
+    /// after the picture is gone.
+    async fn desktop_action<F, Fut>(
+        &self,
+        act: F,
+        message: String,
+        reads_tab: bool,
+    ) -> DesktopActionResult
     where
         F: FnOnce(Arc<DesktopControl>) -> Fut + Send,
         Fut: Future<Output = anyhow::Result<()>> + Send,
@@ -753,14 +760,25 @@ impl AgentComputer {
                 self.show_desktop(&control, DESKTOP_AFTER_NOTE).await
             };
             match done.await {
-                Ok(shown) => DesktopActionResult::new(
-                    true,
-                    if shown {
-                        format!("{message}. The picture shows the screen now.")
-                    } else {
-                        format!("{message}. I could not get a picture afterwards.")
-                    },
-                ),
+                Ok(shown) => {
+                    let mut result = DesktopActionResult::new(
+                        true,
+                        if shown {
+                            format!("{message}. The picture shows the screen now.")
+                        } else {
+                            format!("{message}. I could not get a picture afterwards.")
+                        },
+                    );
+                    if let Some(reading) = self.tab_reading(reads_tab).await {
+                        result.message.push_str(
+                            " The url, title and text are from the browser tab in front.",
+                        );
+                        result.url = Some(reading.url);
+                        result.title = Some(reading.title);
+                        result.text = Some(reading.text);
+                    }
+                    result
+                }
                 Err(err) => {
                     let detail = detail(&err);
                     log_info!("[VoiceChat:Desktop] {} failed: {}", message, detail);
@@ -769,6 +787,30 @@ impl AgentComputer {
             }
         })
         .await
+    }
+
+    /// The reading of the visible browser tab in front, where the browser has one. On
+    /// this runtime's display, only while a browser window has focus.
+    async fn read_front_tab(&self) -> Option<BrowserReading> {
+        let browser = self.browser()?;
+        let window = self.focused_window().await;
+        if self.control().is_some() && !window.as_deref().is_some_and(is_browser_window) {
+            return None;
+        }
+        let page = browser.observe_front(window.as_deref()).await?;
+        Some(read(&page).await)
+    }
+
+    /// The reading of the browser tab in front for an action's result, when the action
+    /// asks for one and the page has a title or text.
+    async fn tab_reading(&self, reads_tab: bool) -> Option<BrowserReading> {
+        if !reads_tab {
+            return None;
+        }
+        // Boxed: inline, the read's future overflows a test thread's stack.
+        Box::pin(self.read_front_tab())
+            .await
+            .filter(|reading| !reading.title.is_empty() || !reading.text.is_empty())
     }
 
     /// One picture of the desktop into the session. Answers whether the model got it.
@@ -1127,6 +1169,7 @@ impl ComputerDesktop for AgentComputer {
             .desktop_action(
                 |_| async move { act_on_window(&env, &window, action).await },
                 message,
+                false,
             )
             .await)
     }
@@ -1232,6 +1275,7 @@ impl ComputerDesktop for AgentComputer {
                         .await
                 },
                 message,
+                true,
             )
             .await)
     }
@@ -1246,6 +1290,7 @@ impl ComputerDesktop for AgentComputer {
             .desktop_action(
                 move |control| async move { control.move_to(input.x, input.y).await },
                 message,
+                false,
             )
             .await)
     }
@@ -1273,6 +1318,7 @@ impl ComputerDesktop for AgentComputer {
                     control.click(at, button, if double { 2 } else { 1 }).await
                 },
                 message,
+                true,
             )
             .await)
     }
@@ -1305,6 +1351,7 @@ impl ComputerDesktop for AgentComputer {
                         .await
                 },
                 message,
+                false,
             )
             .await)
     }
@@ -1319,6 +1366,7 @@ impl ComputerDesktop for AgentComputer {
             .desktop_action(
                 move |control| async move { control.type_text(&input.text).await },
                 message,
+                false,
             )
             .await)
     }
@@ -1329,6 +1377,7 @@ impl ComputerDesktop for AgentComputer {
             .desktop_action(
                 move |control| async move { control.key(&input.keys).await },
                 message,
+                false,
             )
             .await)
     }
@@ -1349,6 +1398,7 @@ impl ComputerDesktop for AgentComputer {
                         .await
                 },
                 message,
+                false,
             )
             .await)
     }
@@ -1785,6 +1835,29 @@ mod tests {
         assert_eq!(stack.list_tabs(), vec![live.page.clone()]);
         assert_eq!(stack.front(), Some(live.page.clone()));
         assert_eq!(live.page.title().await.unwrap(), "Start page");
+        live.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn answers_an_action_with_the_tab_in_front_when_it_has_words() {
+        assert_eq!(AgentComputer::new().tab_reading(true).await, None);
+        let Some(live) = Live::start().await else {
+            return;
+        };
+        live.show("<title>Sign In</title><p>On your phone, tap 48 to sign in.</p>")
+            .await;
+        let stack = live.stack();
+        stack.adopt_tab(live.page.clone());
+        let computer = computer_with(&stack);
+
+        let reading = computer.tab_reading(true).await.unwrap();
+
+        assert_eq!(reading.title, "Sign In");
+        assert_eq!(reading.text, "On your phone, tap 48 to sign in.");
+        assert!(reading.url.starts_with("data:text/html"));
+        assert_eq!(computer.tab_reading(false).await, None);
+        live.show("<title></title>").await;
+        assert_eq!(computer.tab_reading(true).await, None);
         live.stop().await;
     }
 
