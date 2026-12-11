@@ -347,7 +347,7 @@ const expiredSession = () => {
       if (input.action === 'switch_tab' && Number(input.tab) === 2) openSite();
       else if (input.action === 'switch_tab' && Number(input.tab) === 1) stage = stage === 'signin' ? 'other' : stage;
       else if ((input.action === 'navigate' || input.action === 'new_tab') && /expenses\.example\.com/.test(url)) openSite();
-      else if (input.action === 'click') press(String(input.target ?? ''));
+      else if (input.action === 'click' && stage !== 'other') press(String(input.target ?? ''));
       else if (input.action === 'type' && stage === 'edit') amount = String(input.text ?? amount);
       return { success: true, message: 'Read the page', ...page(), tabs: tabs() };
     },
