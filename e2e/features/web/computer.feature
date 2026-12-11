@@ -74,6 +74,20 @@ Feature: The agent's computer in the browser
     When I fill in the username and password and submit
     Then the website has both, one screen after the other, and Prism reports the files
 
+  Scenario: Prism signs in again through a live single sign-on without asking me
+    Given the runtime can give the agent a computer
+    And a website with a sign-in page and public notes
+    When I ask Prism to check my expenses using its computer
+    Then Prism signs in through single sign-on and reports the expenses, without asking me
+
+  Scenario: Prism picks my listed account, then asks me for the password alone
+    Given the runtime can give the agent a computer
+    And a website with a sign-in page and public notes
+    When I ask Prism to read my calendar using its computer
+    Then Prism picks my account and asks for the password alone, in a box in the chat
+    When I fill in the password and submit
+    Then the website has the password, and Prism reports the calendar
+
   Scenario: Human control pauses queued work and survives closing the viewer
     Given the runtime can give the agent a computer
     And a website with a sign-in page and public notes

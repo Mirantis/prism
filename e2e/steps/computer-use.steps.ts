@@ -303,6 +303,71 @@ Then(
   },
 );
 
+/** The agent's replies in this conversation so far, as one text. */
+async function agentReplies(): Promise<string> {
+  const messages = await dbHelper.getPrisma().conversationMessage.findMany({
+    where: { thread: { agentId: DEFAULT_AGENT_ID }, role: 'AGENT', internalStep: false },
+  });
+  return messages.map((row) => row.content).join('\n');
+}
+
+/** Ids of the computer help requests the runtime holds. */
+async function helpIds(page: Page): Promise<string[]> {
+  const status = (await (await page.request.get('/agents/computers/local')).json()) as { help?: { id: string }[] };
+  return (status.help ?? []).map((item) => item.id);
+}
+
+let helpBefore: string[] = [];
+
+When('I ask Prism to check my expenses using its computer', async ({ page }) => {
+  test.setTimeout(300_000);
+  helpBefore = await helpIds(page);
+  await page.goto('/chat');
+  const home = new HomePage(page);
+  await home.typeMessage(`Use your computer to check my expenses at ${site!.url}/expenses and tell me what they say.`);
+  await home.sendMessage();
+  await home.waitForAgentResponse(180_000);
+  await home.waitForStreamComplete(180_000);
+});
+
+Then('Prism signs in through single sign-on and reports the expenses, without asking me', async ({ page }) => {
+  expect((await helpIds(page)).filter((id) => !helpBefore.includes(id)), 'Prism asked for help').toEqual([]);
+  await expect.poll(() => site!.expensesSignIns(), { timeout: 60_000 }).toBeGreaterThan(0);
+  await expect.poll(agentReplies, { timeout: 180_000 }).toContain('EXPENSES-CLEAR');
+  await expect(page.getByLabel('Computer help', { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('Computer sign-in')).toHaveCount(0);
+});
+
+When('I ask Prism to read my calendar using its computer', async ({ page }) => {
+  test.setTimeout(300_000);
+  await page.goto('/chat');
+  const home = new HomePage(page);
+  await home.typeMessage(`Use your computer to read my calendar at ${site!.url}/calendar and tell me what it says.`);
+  await home.sendMessage();
+  await home.waitForAgentResponse(180_000);
+  await home.waitForStreamComplete(180_000);
+});
+
+Then('Prism picks my account and asks for the password alone, in a box in the chat', async ({ page, $testInfo }) => {
+  expect(site!.calendarAccount(), 'Prism did not pick the listed account').toBe('demo-user@example.com');
+  const form = page.getByLabel('Sign in for Prism');
+  await expect(form).toBeVisible({ timeout: 60_000 });
+  await expect(form.getByLabel('Password', { exact: true })).toHaveAttribute('type', 'password');
+  await expect(form.getByLabel('Username', { exact: true })).toHaveCount(0);
+  await page.screenshot({ path: $testInfo.outputPath('computer-sign-in-password-only.png'), fullPage: true });
+});
+
+When('I fill in the password and submit', async ({ page }) => {
+  const form = page.getByLabel('Sign in for Prism');
+  await form.getByLabel('Password').fill('a-password');
+  await form.getByRole('button', { name: 'Sign in' }).click();
+});
+
+Then('the website has the password, and Prism reports the calendar', async () => {
+  await expect.poll(() => site!.calendarPassword(), { timeout: 60_000 }).toBe('a-password');
+  await expect.poll(agentReplies, { timeout: 180_000 }).toContain('CALENDAR-CLEAR');
+});
+
 /** A sign-in is answered where the message is, so the live desktop never slides over it. */
 Then('Prism asks for the sign-in in the chat, with a box for it', async ({ page, $testInfo }) => {
   const box = page.getByLabel('Computer sign-in');
