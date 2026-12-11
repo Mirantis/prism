@@ -27,6 +27,8 @@ recording stops itself after five minutes.
 
 ## When Prism needs help
 
+At a sign-in, Prism first does the steps that need no password: it picks your account when the page lists it, follows single sign-on, and types a username it knows. It asks you when the page needs a password, a second factor, a CAPTCHA, a device approval or your consent.
+
 When a website asks only for a username and a password, the request comes with a box for them: in the chat, in the terminal UI, and on the Computer page for anyone following the link. Check the website shown above the fields, fill them in, and press **Sign in**.
 
 When Prism needs help, the live desktop opens in a resizable panel on the right side of chat. Close it with the X to hand back control, then reopen it from the request in chat; use fullscreen for more room. Click the desktop, finish the step, and press Esc or **I’m done** to resume the request. The chat shows a completed or dismissed status where the request appeared.
