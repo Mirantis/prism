@@ -809,10 +809,10 @@ or a BM25 query over the deferred set, `lib/tool_search/tool_index.rs`), whose r
 the vendor's load: `tool_reference` parts on Anthropic, a client
 `tool_search_output` on OpenAI. The provider then serves the full definition and
 the model calls the real tool by its real name, so the risk gate and every other
-wrapper run as for an eager tool. A load stays in history, and
-`build_conversation_history` replays it in the vendor's form (`replay_tool_call`),
-so a loaded tool stays loaded and the prefix stays the same; a load replayed
-after the tool left the set names only the tools still declared. The deferral
+wrapper run as for an eager tool. A load stays in history as the model received
+it, so a loaded tool stays loaded and the prefix stays the same. A load of a tool
+that left the set, and a load in a row without stored messages, replays in the
+vendor's form (`replay_tool_call`) and names only the tools still declared. The deferral
 flag is part of the ledger's signature, so a change in it is a changed
 definition. The Realtime API has no deferral: a voice session declares the
 deferred tools itself, with a `session.update`, once a load names them.
@@ -929,6 +929,8 @@ There are three entry points for chat, all handled locally by the agent-runtime:
 In every case, `conversation_engine_service.chat()` manages the thread, **iterates `invoke_stream()` directly** (no queue, no HTTP), and `message_delivery_service.publish()`'es each text-bearing step the moment its `on_step_finish` fires. Each delivery uses a `channelContext` that scopes the publish to the originating channel only (WebSocket or Slack), so users see intermediate text from multi-step responses in real time instead of one big block at the end.
 
 The engine keeps a **one-step buffer**: it can't know a step is the last text step until the next step (or stream end) arrives, so the last publish is the one that carries the `should_show_feedback` decision and the files the turn still owes. Earlier steps publish with `include_feedback: false` (in concise mode they are stored as hidden internal steps instead). A step that calls `show_ui` flushes the buffer early: its text is delivered in both modes, because it introduces the UI, and each UI then posts as a message of its own (`generated_ui_service.publish()`). When that step has no text, the buffer holds an earlier step's text, which a verbose turn delivers as a step. A verbose turn marks each step it delivers before its reply with `step: true`, so clients can fold it; the text that introduces a UI stays unmarked. When the turn ends on a UI, the files it still owes go out in a message of their own. Each step with tool calls and no text is stored as a hidden internal row with empty text when it ends, or right after the buffered text step once that step is stored, so history replays every step in the order it ran. A turn with no text step publishes an empty reply, and clients show the hidden steps' calls on it.
+
+Each step row also keeps what the step added to the model's conversation, as sent (`message_model_messages`): the turn's opening on its first step, the messages handed to the turn before the step's request, and the step's response. A heartbeat, scheduled-task or webhook run keeps all of its steps on its one row. History replays those messages, so each request starts with the one before it, byte for byte, until a compaction replaces them. A row without them replays from its text and calls: a row stored before the table existed, the steps a restart cut short, and a step that ended with a call that has no result.
 
 The management `POST /agents/chat` endpoint remains available for internal/debug use.
 
@@ -1048,7 +1050,9 @@ A hand-over whose row is in the history a turn read (`on_history_read`, called
 with the row ids after `get_agent_context`) is answered from history and never
 injected by steering, even when it is offered after the read. Slack-sourced
 threads read history from Slack, whose ids do not match the stored rows, so a
-message stored before the read still reaches the model twice there.
+message stored before the read still reaches the model twice there. A message
+steering injected replays inside the step that read it, from that step's stored
+messages, not at its own row.
 
 **Why a claim rather than "is it invoking right now".** The claim is what makes
 the decision atomic. A turn that owns a thread does real work before it reaches

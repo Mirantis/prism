@@ -22,7 +22,8 @@
 //! fragment (OpenAI caching is automatic) and the three classification
 //! declarations GPT-5.x needs — comes from `openai_compatible`, which is the SDK
 //! surface rather than this vendor. Everything decided here is what makes it
-//! *OpenAI*: the endpoint, the key and the bare model ids.
+//! *OpenAI*: the endpoint, the key and the bare model ids. Every request also
+//! sends `store: false` (`NoStore`), as the ChatGPT provider does.
 
 use std::sync::Arc;
 
@@ -36,7 +37,7 @@ use crate::lib::llm_providers::llm_provider::{
     CacheTtl, ImageLimit, LlmProvider, ProviderOptionsFragment, provider_options,
 };
 use crate::lib::llm_providers::openai_compatible::{
-    OpenAiCompatibleOptions, create_open_ai_compatible_provider,
+    NoStore, OpenAiCompatibleOptions, create_open_ai_compatible_provider,
 };
 use crate::log_info;
 
@@ -74,7 +75,7 @@ fn open_ai_options(config: &Config, base_url: Option<&str>) -> OpenAiCompatibleO
         base_url: base_url.map(str::to_string),
         fetch: None,
         headers: None,
-        middleware: Vec::new(),
+        middleware: vec![Arc::new(NoStore)],
     }
 }
 
@@ -127,7 +128,11 @@ fn missing_open_ai_settings_in(config: &Config) -> Vec<String> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use serde_json::Value;
+
     use super::*;
+    use crate::ai::providers::openai::api::FetchRequest;
+    use crate::ai::{GenerateTextOptions, Prompt, generate_text};
     use crate::config::Env;
     use crate::lib::llm_providers::llm_provider::{
         ClassificationSamplingParams, cache_request_options, cache_ttl_ms, provider_options_json,
@@ -210,6 +215,29 @@ pub(crate) mod tests {
         let sentinel = "__nexus_cred:00000000-0000-0000-0000-000000000000__";
         let options = open_ai_options(&config(&[("OPENAI_API_KEY", sentinel)]), None);
         assert_eq!(options.api_key.as_deref(), Some(sentinel));
+    }
+
+    #[tokio::test]
+    async fn keeps_no_response_on_the_server_and_asks_for_the_reasoning_back() {
+        let sent: Arc<parking_lot::Mutex<Option<Value>>> = Arc::default();
+        let sink = sent.clone();
+        let mut options = open_ai_options(&with_key(), None);
+        options.fetch = Some(Arc::new(move |request: FetchRequest| {
+            *sink.lock() = Some(serde_json::from_str(&request.body).unwrap());
+            Box::pin(async { anyhow::bail!("not sent") })
+        }));
+        let model = create_open_ai_compatible_provider(options)
+            .model("gpt-5.6-sol")
+            .unwrap();
+        let mut call = GenerateTextOptions::new(model);
+        call.prompt = Some(Prompt::from("hello"));
+        call.max_retries = Some(0);
+
+        assert!(generate_text(call).await.is_err());
+
+        let body = sent.lock().clone().unwrap();
+        assert_eq!(body["store"], false);
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
     }
 
     #[test]

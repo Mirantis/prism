@@ -19,10 +19,13 @@ use crate::ai::{
 use crate::constants::STEP_LIMIT;
 use crate::db::models::MessageRole;
 use crate::lib::execution_environments::get_execution_environment::get_execution_environment;
+use crate::lib::llm_providers::deferred_tools::LOAD_TOOLS_NAME;
 use crate::lib::prompt_fence::escape_angles;
 use crate::lib::tool_names::to_model_tool_name;
 use crate::lib::tool_output_limiter::{RenderToolResultOptions, render_legacy_stored_output};
-use crate::lib::tool_search::plan::{ReplayedToolCall, ToolSearchPrompt};
+use crate::lib::tool_search::plan::{
+    ReplayToolCall, ReplayedToolCall, ToolSearchPrompt, parse_stored_load,
+};
 use crate::prompts::agent_message_prompt::{
     AgentMessageColumns, agent_message_columns, agent_message_origin, render_agent_message,
 };
@@ -44,7 +47,9 @@ use crate::services::skill_catalog_service::{SKILL_CATALOG_SERVICE, SkillEntry, 
 use crate::services::tool_ledger_service::AnchoredToolChange;
 use crate::support::js::trim as js_trim;
 use crate::tools::conversation_search::{CONVERSATION_SEARCH_TOOL_NAME, CURRENT_CONVERSATION};
-use crate::types::{AgentMessageOrigin, HeartbeatTrigger, InvokeMode, TaskLastSend};
+use crate::types::{
+    AgentMessageOrigin, HeartbeatTrigger, InvokeMode, StoredMessages, TaskLastSend,
+};
 
 /// The context a prompt is built from (the same type the invocation reads).
 pub use crate::types::AgentContext;
@@ -818,8 +823,11 @@ pub struct ConversationHistory {
 
 /// Build conversation messages for an LLM call.
 ///
-/// Returns model messages so tool call history is preserved as structured
-/// assistant (tool-call) + tool (tool-result) message pairs.
+/// An AGENT row that holds its exact messages (`context.stored_messages`) replays
+/// them as the model read and wrote them, and a person's message a step read
+/// replays inside that step. Any other row is rebuilt from its text and calls as
+/// assistant (tool-call) + tool (tool-result) message pairs, as is a stored load of
+/// a tool this request does not declare, which the API would refuse.
 ///
 /// Each tool-change announcement goes where the API accepts a system message:
 /// after a user turn or a tool result, and before an assistant turn, at the
@@ -876,9 +884,31 @@ pub fn build_conversation_history(
         );
     }
 
-    // Add recent messages (only user and assistant, skip system and empty messages)
+    // A row that holds its exact messages replays them. A user row handed to a running
+    // turn replays inside the step that read it, where the model read it. A history
+    // read from a channel names the user rows by the channel's ids, so a step that read
+    // one replays from its text and calls, and the channel's copy stays in place.
+    let exact: HashMap<&str, &StoredMessages> = context
+        .recent_messages
+        .iter()
+        .filter(|msg| msg.role == MessageRole::Agent)
+        .filter_map(|msg| {
+            let stored = context.stored_messages.get(&msg.id)?;
+            let in_place = stored
+                .steered
+                .iter()
+                .all(|id| row_ids.contains(id.as_str()));
+            (in_place && replays_as_stored(msg, tool_search)).then_some((msg.id.as_str(), stored))
+        })
+        .collect();
+    let steered: HashSet<&str> = exact
+        .values()
+        .flat_map(|stored| stored.steered.iter().map(String::as_str))
+        .collect();
+
     for msg in &context.recent_messages {
         match msg.role {
+            MessageRole::User if steered.contains(msg.id.as_str()) => {}
             MessageRole::User => {
                 if let Some(message) = build_user_message(msg, sender_tags) {
                     push_history_message(&mut messages, &mut pending, message);
@@ -892,88 +922,13 @@ pub fn build_conversation_history(
                         ModelMessage::user(webhook_event_text(trigger_name)),
                     );
                 }
-                let tool_calls: Vec<HistoryToolCall> = parse_tool_calls(msg)
-                    .into_iter()
-                    .map(|tc| {
-                        let replayed = replay_tool_call.and_then(|replay| {
-                            replay(&ReplayedToolCall {
-                                id: tc.id.clone(),
-                                tool: tc.tool.clone(),
-                                input: tc.parsed_input.clone(),
-                                output: tc.output.clone(),
-                            })
-                        });
-                        match replayed {
-                            Some(replayed) => HistoryToolCall {
-                                id: replayed.id,
-                                tool: tc.tool,
-                                input: replayed.input,
-                                output: replayed.output,
-                            },
-                            None => HistoryToolCall {
-                                id: tc.id,
-                                tool: tc.tool,
-                                input: tc.parsed_input,
-                                output: ToolResultOutput::text(tc.output),
-                            },
+                match exact.get(msg.id.as_str()) {
+                    Some(stored) => {
+                        for message in &stored.messages {
+                            push_history_message(&mut messages, &mut pending, message.clone());
                         }
-                    })
-                    .collect();
-
-                if !tool_calls.is_empty() {
-                    // Build assistant message with tool-call content blocks (+ text if present)
-                    let mut assistant_parts: Vec<AssistantContentPart> = Vec::new();
-                    if !js_trim(&msg.content).is_empty() {
-                        assistant_parts.push(AssistantContentPart::Text(TextPart::new(
-                            msg.content.clone(),
-                        )));
                     }
-                    for tc in &tool_calls {
-                        assistant_parts.push(AssistantContentPart::ToolCall(ToolCallPart {
-                            tool_call_id: tc.id.clone(),
-                            tool_name: tc.tool.clone(),
-                            input: tc.input.clone(),
-                            provider_executed: None,
-                            provider_options: None,
-                        }));
-                    }
-                    push_history_message(
-                        &mut messages,
-                        &mut pending,
-                        ModelMessage::assistant_parts(assistant_parts),
-                    );
-
-                    // Build tool message with tool-result content blocks.
-                    //
-                    // A stored text output is replayed verbatim on purpose: it is the exact
-                    // text the model saw when the call ran, rendered and cut at execute time
-                    // by `lib/tool_output_limiter`. Do not render it again here: the bytes
-                    // would then depend on today's budget rather than the turn's, so a
-                    // constant change would silently rewrite history and break the
-                    // provider's prompt-cache prefix on every thread.
-                    let tool_result_parts: Vec<ToolContentPart> = tool_calls
-                        .into_iter()
-                        .map(|tc| {
-                            ToolContentPart::ToolResult(ToolResultPart {
-                                tool_call_id: tc.id,
-                                tool_name: tc.tool,
-                                output: tc.output,
-                                provider_options: None,
-                            })
-                        })
-                        .collect();
-                    push_history_message(
-                        &mut messages,
-                        &mut pending,
-                        ModelMessage::tool(tool_result_parts),
-                    );
-                } else if !js_trim(&msg.content).is_empty() {
-                    // Plain text assistant message (no tool calls)
-                    push_history_message(
-                        &mut messages,
-                        &mut pending,
-                        ModelMessage::assistant(msg.content.clone()),
-                    );
+                    None => push_agent_row(&mut messages, &mut pending, msg, replay_tool_call),
                 }
             }
             MessageRole::System => {}
@@ -987,6 +942,109 @@ pub fn build_conversation_history(
         messages,
         trailing_tool_changes: pending,
     }
+}
+
+/// Whether a row's stored messages are valid in this request. A tool load replays as
+/// the model received it only while the request defers tools and declares every tool
+/// the load named; otherwise the row replays from its text and calls.
+fn replays_as_stored(msg: &ConversationMessage, tool_search: Option<&ToolSearchPrompt>) -> bool {
+    let declared = tool_search.and_then(|prompt| prompt.declared.as_ref());
+    parse_tool_calls(msg)
+        .iter()
+        .filter(|call| call.tool == LOAD_TOOLS_NAME)
+        .filter_map(|call| parse_stored_load(&call.output))
+        .all(|load| {
+            declared.is_some_and(|declared| load.loaded.iter().all(|name| declared.contains(name)))
+        })
+}
+
+/// An AGENT row stored without its exact messages, rebuilt from its text and its calls:
+/// the text and every call in one assistant message, then their results. A call's id is
+/// made from the row's id.
+fn push_agent_row(
+    messages: &mut Vec<ModelMessage>,
+    pending: &mut Vec<ModelMessage>,
+    msg: &ConversationMessage,
+    replay_tool_call: Option<&ReplayToolCall>,
+) {
+    let tool_calls: Vec<HistoryToolCall> = parse_tool_calls(msg)
+        .into_iter()
+        .map(|tc| {
+            let replayed = replay_tool_call.and_then(|replay| {
+                replay(&ReplayedToolCall {
+                    id: tc.id.clone(),
+                    tool: tc.tool.clone(),
+                    input: tc.parsed_input.clone(),
+                    output: tc.output.clone(),
+                })
+            });
+            match replayed {
+                Some(replayed) => HistoryToolCall {
+                    id: replayed.id,
+                    tool: tc.tool,
+                    input: replayed.input,
+                    output: replayed.output,
+                },
+                None => HistoryToolCall {
+                    id: tc.id,
+                    tool: tc.tool,
+                    input: tc.parsed_input,
+                    output: ToolResultOutput::text(tc.output),
+                },
+            }
+        })
+        .collect();
+
+    if tool_calls.is_empty() {
+        if !js_trim(&msg.content).is_empty() {
+            push_history_message(
+                messages,
+                pending,
+                ModelMessage::assistant(msg.content.clone()),
+            );
+        }
+        return;
+    }
+
+    let mut assistant_parts: Vec<AssistantContentPart> = Vec::new();
+    if !js_trim(&msg.content).is_empty() {
+        assistant_parts.push(AssistantContentPart::Text(TextPart::new(
+            msg.content.clone(),
+        )));
+    }
+    for tc in &tool_calls {
+        assistant_parts.push(AssistantContentPart::ToolCall(ToolCallPart {
+            tool_call_id: tc.id.clone(),
+            tool_name: tc.tool.clone(),
+            input: tc.input.clone(),
+            provider_executed: None,
+            provider_options: None,
+        }));
+    }
+    push_history_message(
+        messages,
+        pending,
+        ModelMessage::assistant_parts(assistant_parts),
+    );
+
+    // A stored text output is replayed verbatim on purpose: it is the exact
+    // text the model saw when the call ran, rendered and cut at execute time
+    // by `lib/tool_output_limiter`. Do not render it again here: the bytes
+    // would then depend on today's budget rather than the turn's, so a
+    // constant change would silently rewrite history and break the
+    // provider's prompt-cache prefix on every thread.
+    let tool_result_parts: Vec<ToolContentPart> = tool_calls
+        .into_iter()
+        .map(|tc| {
+            ToolContentPart::ToolResult(ToolResultPart {
+                tool_call_id: tc.id,
+                tool_name: tc.tool,
+                output: tc.output,
+                provider_options: None,
+            })
+        })
+        .collect();
+    push_history_message(messages, pending, ModelMessage::tool(tool_result_parts));
 }
 
 /// One stored tool call in the form this request sends it.
@@ -1052,6 +1110,8 @@ fn webhook_event_text(subscription: &str) -> String {
 /// that turn at its next step boundary (see `threadTurnService`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SteeringMessage {
+    /// The stored row's id.
+    pub id: String,
     pub text: String,
     /// Files it carried.
     pub attachments: Option<Vec<AttachmentMeta>>,

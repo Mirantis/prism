@@ -174,6 +174,18 @@ diesel::table! {
     use diesel::sql_types::*;
     use crate::db::sql_types::*;
 
+    message_model_messages (message_id) {
+        #[sql_name = "messageId"]
+        message_id -> Text,
+        steered -> Nullable<PrismaJson>,
+        messages -> PrismaJson,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::db::sql_types::*;
+
     channel_messages (id) {
         id -> Text,
         #[sql_name = "threadId"]
@@ -777,6 +789,7 @@ diesel::joinable!(conversation_messages -> conversation_threads (thread_id));
 diesel::joinable!(message_attachments -> conversation_messages (message_id));
 diesel::joinable!(channel_messages -> conversation_threads (thread_id));
 diesel::joinable!(message_search_entries -> conversation_messages (message_id));
+diesel::joinable!(message_model_messages -> conversation_messages (message_id));
 diesel::joinable!(conversation_participants -> conversation_threads (thread_id));
 diesel::joinable!(cron_task_items -> cron_tasks (task_id));
 diesel::joinable!(cron_tasks -> agent_workspaces (agent_id));
@@ -806,6 +819,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     conversation_messages,
     channel_messages,
     message_search_entries,
+    message_model_messages,
     message_attachments,
     conversation_participants,
     cron_task_items,

@@ -25,7 +25,7 @@ use crate::services::channel_adapter_interface::{
     DeliverableMessage,
 };
 use crate::services::conversation_service::{AddedMessage, CONVERSATION_SERVICE, MessageInput};
-use crate::types::ToolCallRecord;
+use crate::types::{StoredMessages, ToolCallRecord};
 use crate::{log_error, log_info, log_warn};
 
 // ============================================================================
@@ -64,6 +64,8 @@ pub struct PublishOptions {
     pub attachment_ids: Option<Vec<String>>,
     /// A verbose turn's step, which the turn delivers before its reply.
     pub step: bool,
+    /// What the message adds to the model's conversation, as sent.
+    pub model_messages: Option<StoredMessages>,
     /// Per-message context: routing (channel/channelId/channelThreadId) + rendering
     /// hints (e.g. `include_feedback`). The caller (conversation engine for
     /// user turns; heartbeat/cron leave it unset) is the single owner of
@@ -198,6 +200,7 @@ impl MessageDeliveryService {
             .transpose()?;
         input.blocks = options.blocks.clone().map(Value::Array);
         input.step = Some(options.step);
+        input.model_messages = options.model_messages.clone();
         let AddedMessage { message, .. } =
             CONVERSATION_SERVICE.add_message(&thread_id, input).await?;
 

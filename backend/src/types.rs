@@ -2,6 +2,7 @@
 //!
 //! Request/response contracts for the agent runtime.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+use crate::ai::ModelMessage;
 use crate::lib::model_selection::ModelSelection;
 use crate::lib::tool_lifecycle::ToolLifecycleListener;
 use crate::prompts::context_builder::{ConversationMessage, SteeringMessage};
@@ -61,6 +63,8 @@ pub struct AgentContext {
     /// in the channel instead.
     pub compacted_history_readable: bool,
     pub recent_messages: Vec<ConversationMessage>,
+    /// The exact messages of the rows in `recent_messages` that hold them, by row id.
+    pub stored_messages: HashMap<String, StoredMessages>,
     /// Where a heartbeat, scheduled-task or webhook run may post (see InvokeRequest).
     pub posting_ceiling: Option<PostingCeiling>,
     /// What earlier runs of a recurring task, the heartbeat or a goal sent, for a run that reads no history.
@@ -435,6 +439,37 @@ pub struct InvokeStep {
     /// Set on the summary step `invoke_stream` asks for once the run reaches `STEP_LIMIT`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub step_limit: bool,
+    /// What the step added to the model's conversation, as sent. Absent on a step
+    /// the model did not write, and on one with a call that has no result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<StoredMessages>,
+}
+
+/// The messages one stored row adds to the model's conversation, exactly as the
+/// model read and wrote them. History replays them unchanged, so each request
+/// starts with the bytes of the one before it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredMessages {
+    pub messages: Vec<ModelMessage>,
+    /// User rows handed to the running turn whose messages `messages` holds. They
+    /// replay here, where the model read them, instead of where they were stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steered: Vec<String>,
+}
+
+impl StoredMessages {
+    /// The steps' messages in order, or `None` when one of them has none, since a
+    /// row replays all of its steps one way.
+    pub fn of_steps(steps: &[InvokeStep]) -> Option<Self> {
+        let mut joined = Self::default();
+        for step in steps {
+            let stored = step.stored.as_ref()?;
+            joined.messages.extend(stored.messages.iter().cloned());
+            joined.steered.extend(stored.steered.iter().cloned());
+        }
+        Some(joined)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

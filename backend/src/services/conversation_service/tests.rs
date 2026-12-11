@@ -639,6 +639,7 @@ async fn a_withheld_runs_record_names_no_thread() {
             triggered_by: MessageTrigger::Heartbeat,
             trigger_name: None,
             tool_calls: vec![sent],
+            model_messages: None,
         })
         .await
         .unwrap();
@@ -856,6 +857,82 @@ async fn keeps_a_stopped_turns_late_calls_off_a_task_notifications_answer() {
         .unwrap();
     assert_eq!(call_ids(find(&recent, "answer")), ["own"]);
     assert!(call_ids(find(&recent, "notice-answer")).is_empty());
+}
+
+/// The record of a step that read `handed` while its turn ran.
+async fn read_mid_turn(step_id: &str, handed: &[&str]) {
+    let row = NewMessageModelMessages {
+        message_id: step_id.into(),
+        steered: Some(json!(handed)),
+        messages: DbJson(json!([])),
+    };
+    crate::db::run(move |conn| {
+        diesel::insert_into(mm::message_model_messages)
+            .values(&row)
+            .execute(conn)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn shows_a_turns_calls_past_a_task_notification_it_read() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    thread("t1", 1, |_| {}).await;
+    user("t1", "question", 1).await;
+    step("t1", "delegate", 2, &["coding_agent"]).await;
+    message(
+        "t1",
+        "task-notification",
+        MessageRole::User,
+        3,
+        None,
+        true,
+        MessageTrigger::TaskNotification,
+    )
+    .await;
+    step("t1", "poll", 4, &["coding_agent_status"]).await;
+    read_mid_turn("poll", &["task-notification"]).await;
+    agent("t1", "answer", 5, &[]).await;
+
+    let recent = CONVERSATION_SERVICE
+        .get_recent_messages("t1", 10, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        call_ids(find(&recent, "answer")),
+        ["coding_agent", "coding_agent_status"]
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn shows_a_turns_calls_past_a_message_it_read() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    thread("t1", 1, |_| {}).await;
+    user("t1", "question", 1).await;
+    step("t1", "before", 2, &["a"]).await;
+    user("t1", "steer", 3).await;
+    step("t1", "after", 4, &["b"]).await;
+    read_mid_turn("after", &["steer"]).await;
+    agent("t1", "answer", 5, &[]).await;
+
+    let recent = CONVERSATION_SERVICE
+        .get_recent_messages("t1", 10, None)
+        .await
+        .unwrap();
+    assert_eq!(call_ids(find(&recent, "answer")), ["a", "b"]);
+    assert!(find(&recent, "steer").unwrap().tool_calls.is_none());
+    // A page that starts at the answer shows what the whole history shows.
+    let page = CONVERSATION_SERVICE
+        .get_recent_messages("t1", 1, None)
+        .await
+        .unwrap();
+    assert_eq!(call_ids(find(&page, "answer")), ["a", "b"]);
 }
 
 #[tokio::test]
@@ -1220,4 +1297,64 @@ async fn writes_to_the_named_thread_in_multi_thread_mode() {
             .unwrap(),
         "thread-older"
     );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn keeps_a_rows_model_messages_beside_it_and_drops_them_with_it() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    thread("t1", 1, |_| {}).await;
+    let stored: StoredMessages = serde_json::from_value(json!({
+        "messages": [
+            { "role": "user", "content": "Skip the test alert." },
+            { "role": "assistant", "content": [
+                { "type": "text", "text": "Opening it." },
+                { "type": "tool-call", "toolCallId": "toolu_01", "toolName": "screenshot", "input": {} },
+            ] },
+            { "role": "tool", "content": [
+                { "type": "tool-result", "toolCallId": "toolu_01", "toolName": "screenshot", "output": {
+                    "type": "content",
+                    "value": [{ "type": "image-data", "data": "iVBORw0KGgo=", "mediaType": "image/png" }],
+                } },
+            ] },
+        ],
+        "steered": ["steer-1"],
+    }))
+    .unwrap();
+    let with = |id: &str, model_messages| MessageInput {
+        id: Some(id.into()),
+        model_messages,
+        ..MessageInput::new("Opening it.", MessageRole::Agent, MessageTrigger::UserInput)
+    };
+    CONVERSATION_SERVICE
+        .add_message("t1", with("one", Some(stored.clone())))
+        .await
+        .unwrap();
+    CONVERSATION_SERVICE
+        .add_messages(
+            "t1",
+            vec![with("two", Some(stored.clone())), with("plain", None)],
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let ids = ["one", "two", "plain"].map(String::from).to_vec();
+    let read = CONVERSATION_SERVICE
+        .get_stored_messages(ids.clone())
+        .await
+        .unwrap();
+    assert_eq!(read.len(), 2);
+    assert_eq!(read["one"], stored);
+    assert_eq!(read["two"], stored);
+
+    crate::db::run(|conn| {
+        diesel::delete(m::conversation_messages.filter(m::id.eq("one"))).execute(conn)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let read = CONVERSATION_SERVICE.get_stored_messages(ids).await.unwrap();
+    assert_eq!(read.keys().collect::<Vec<_>>(), ["two"]);
 }

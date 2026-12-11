@@ -245,6 +245,7 @@ impl CronSchedulerService {
                     triggered_by: MessageTrigger::CronTask,
                     trigger_name: None,
                     tool_calls: Vec::new(),
+                    model_messages: None,
                 })
                 .await?;
         }

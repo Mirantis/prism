@@ -69,6 +69,7 @@ impl ContextService {
             conversation_summary: None,
             compacted_history_readable: false,
             recent_messages: Vec::new(),
+            stored_messages: Default::default(),
             posting_ceiling: None,
             last_send: None,
             runtime_notices: None,
@@ -95,6 +96,12 @@ impl ContextService {
                     thread_context.messages,
                 )
                 .await?;
+            let ids = context
+                .recent_messages
+                .iter()
+                .map(|row| row.id.clone())
+                .collect();
+            context.stored_messages = CONVERSATION_SERVICE.get_stored_messages(ids).await?;
         }
 
         Ok(context)
