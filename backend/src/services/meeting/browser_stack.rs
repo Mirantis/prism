@@ -166,24 +166,25 @@ fn front_tab(tabs: &[TabView], active: Option<&PageHandle>) -> Option<PageHandle
 /// How the browser ends its windows' titles, after the tab's title.
 const BROWSER_WINDOW_SUFFIXES: [&str; 2] = [" - Chromium", " - Google Chrome"];
 
-/// Whether a window titled `window` is one of the browser's.
-pub fn is_browser_window(window: &str) -> bool {
-    BROWSER_WINDOW_SUFFIXES
-        .iter()
-        .any(|suffix| window.ends_with(suffix))
-}
-
 /// The tab a focused browser window titled `window` shows, when the read is sure of it:
-/// every tab answered, and the title names exactly one visible tab, or the only visible
-/// tab has no title yet.
+/// every tab answered, and the title without the browser's suffix is the title of exactly
+/// one visible tab, or the only visible tab has no title yet.
 fn tab_on_screen(tabs: &[TabView], window: &str) -> Option<PageHandle> {
-    if !is_browser_window(window) || tabs.iter().any(|tab| tab.visible.is_none()) {
+    let title = BROWSER_WINDOW_SUFFIXES
+        .iter()
+        .find_map(|suffix| window.strip_suffix(suffix))?;
+    if tabs.iter().any(|tab| tab.visible.is_none()) {
         return None;
     }
-    let mut visible = tabs.iter().filter(|tab| tab.visible == Some(true));
-    match (visible.next(), visible.next()) {
-        (Some(tab), None) if tab.title.is_empty() => Some(tab.page.clone()),
-        _ => tab_in_window(tabs, window, None),
+    let visible: Vec<&TabView> = tabs
+        .iter()
+        .filter(|tab| tab.visible == Some(true))
+        .collect();
+    let named: Vec<&&TabView> = visible.iter().filter(|tab| tab.title == title).collect();
+    match (visible.as_slice(), named.as_slice()) {
+        ([only], _) if only.title.is_empty() => Some(only.page.clone()),
+        (_, [tab]) if !tab.title.is_empty() => Some(tab.page.clone()),
+        _ => None,
     }
 }
 
@@ -3479,7 +3480,11 @@ impl BrowserStack {
             self.tabs.observe_if(active.as_ref(), page);
         }
         let current = self.tabs.current();
-        if current != active || front.as_ref().is_some_and(|page| page.is_closed()) {
+        let closed = front.as_ref().is_some_and(|page| page.is_closed());
+        // A tab that opened or closed during the read can be the one on screen now.
+        let raced = closed || current.as_ref() != front.as_ref().or(active.as_ref());
+        let on_screen = on_screen.filter(|_| !raced);
+        if current != active || closed {
             return (current, on_screen);
         }
         (front, on_screen)
@@ -4401,6 +4406,7 @@ mod tests {
         // A window the tabs do not hold yet, such as a popup still attaching.
         let opener = [tab(&site, Some(true), "Acme")];
         assert_eq!(tab_on_screen(&opener, "Popup - Chromium"), None);
+        assert_eq!(tab_on_screen(&opener, "Acme - Report - Chromium"), None);
     }
 
     /// Against a real headless browser, when the host has one.
@@ -4523,6 +4529,14 @@ mod tests {
             );
             assert_eq!(on_screen(Some("Older - Mousepad")).await, None);
             assert_eq!(on_screen(None).await, None);
+
+            // The read that follows a raised window keeps the raised tab's text.
+            stack.select_tab(1).await.unwrap();
+            assert_eq!(
+                on_screen(Some("Older - Chromium")).await,
+                Some(live.page.clone())
+            );
+            assert_eq!(stack.front(), Some(live.page.clone()));
 
             // The agent switches tabs while focus stays on the older window.
             stack.select_tab(1).await.unwrap();
