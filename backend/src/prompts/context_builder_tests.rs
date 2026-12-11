@@ -17,7 +17,7 @@ use crate::lib::llm_providers::llm_provider::{
 use crate::lib::model_selection::{ModelSelection, ModelTiers};
 use crate::lib::tool_search::plan::{ReplayToolCall, parse_stored_load};
 use crate::services::delivery_target_service::PostingCeiling;
-use crate::types::TaskLastSend;
+use crate::types::{StoredMessages, TaskLastSend};
 
 /// What `buildConversationHistory`, `buildUserMessage` and `buildSteeringMessage`
 /// in the TypeScript runtime produced for the same rows. The fixture is the source of
@@ -49,6 +49,7 @@ fn test_context(rows: Vec<ConversationMessage>) -> AgentContext {
         conversation_summary: None,
         compacted_history_readable: false,
         recent_messages: rows,
+        stored_messages: Default::default(),
         posting_ceiling: None,
         last_send: None,
         runtime_notices: None,
@@ -182,6 +183,7 @@ fn history_matches_the_typescript_for_the_same_rows() {
                 protocol,
                 serde_json::from_value(case["sent"].clone()).unwrap(),
             )),
+            declared: None,
         });
         let sender_tags = case["senderTags"] == json!(true);
 
@@ -212,6 +214,7 @@ fn history_matches_the_typescript_for_the_same_rows() {
     for case in fixture["steering"].as_array().unwrap() {
         let input = &case["input"];
         let steering = SteeringMessage {
+            id: String::new(),
             text: input["text"].as_str().unwrap().to_string(),
             attachments: input
                 .get("attachments")
@@ -415,6 +418,7 @@ fn replays_a_tool_load_in_the_form_the_request_gives_it_and_other_calls_as_store
                 output: output.clone(),
             })
         })),
+        declared: None,
     };
 
     let messages = build_conversation_history(&context, &[], Some(&prompt), false).messages;
@@ -442,6 +446,124 @@ fn replays_a_tool_load_in_the_form_the_request_gives_it_and_other_calls_as_store
             { "type": "tool-result", "toolCallId": "msg-load-tc-1", "toolName": "list_pods", "output": { "type": "text", "value": "[]" } },
         ])
     );
+}
+
+fn stored(value: Value) -> StoredMessages {
+    serde_json::from_value(value).expect("stored messages")
+}
+
+#[test]
+fn replays_a_stored_row_as_stored_with_a_steered_message_where_the_model_read_it() {
+    let mut context = test_context(rows(json!([
+        { "id": "u1", "role": "USER", "content": "Open the dashboard." },
+        { "id": "s1", "role": "USER", "content": "Skip the test alert." },
+        {
+            "id": "a1",
+            "role": "AGENT",
+            "content": "It shows two alerts.",
+            "toolCalls": [{ "tool": "screenshot", "input": "{}", "output": "The dashboard.", "success": true }],
+        },
+        { "id": "u2", "role": "USER", "content": "Thanks." },
+    ])));
+    let messages = json!([
+        { "role": "assistant", "content": [
+            { "type": "text", "text": "Opening it." },
+            { "type": "tool-call", "toolCallId": "toolu_01", "toolName": "screenshot", "input": {} },
+        ] },
+        { "role": "tool", "content": [{ "type": "tool-result", "toolCallId": "toolu_01", "toolName": "screenshot", "output": {
+            "type": "content",
+            "value": [
+                { "type": "text", "text": "The dashboard." },
+                { "type": "image-data", "data": "iVBORw0KGgo=", "mediaType": "image/png" },
+            ],
+        } }] },
+        { "role": "user", "content": "[The user sent this while you were working]\nSkip the test alert." },
+        { "role": "assistant", "content": [{ "type": "text", "text": "It shows two alerts." }] },
+    ]);
+    context.stored_messages.insert(
+        "a1".into(),
+        stored(json!({ "messages": messages, "steered": ["s1"] })),
+    );
+
+    let history = build_conversation_history(&context, &[], None, false).messages;
+
+    let mut expected = vec![json!({ "role": "user", "content": "Open the dashboard." })];
+    expected.extend(messages.as_array().unwrap().iter().cloned());
+    expected.push(json!({ "role": "user", "content": "Thanks." }));
+    assert_eq!(as_json(&history), Value::Array(expected));
+}
+
+#[test]
+fn replays_a_step_from_its_record_when_the_history_names_its_steered_message_otherwise() {
+    let mut context = test_context(rows(json!([
+        { "id": "u1", "role": "USER", "content": "Open the dashboard." },
+        { "id": "1700000000.000200", "role": "USER", "content": "Skip the test alert." },
+        {
+            "id": "a1",
+            "role": "AGENT",
+            "content": "It shows two alerts.",
+            "toolCalls": [{ "tool": "screenshot", "input": "{}", "output": "The dashboard.", "success": true }],
+        },
+    ])));
+    context.stored_messages.insert(
+        "a1".into(),
+        stored(json!({
+            "messages": [
+                { "role": "user", "content": "[The user sent this while you were working]\nSkip the test alert." },
+                { "role": "assistant", "content": [{ "type": "text", "text": "It shows two alerts." }] },
+            ],
+            "steered": ["s1"],
+        })),
+    );
+
+    let history = build_conversation_history(&context, &[], None, false).messages;
+
+    assert_eq!(roles(&history), ["user", "user", "assistant", "tool"]);
+    assert_eq!(text_of(&history[1]), "Skip the test alert.");
+    assert_eq!(content(&history[2])[1]["toolCallId"], "a1-tc-0");
+}
+
+#[test]
+fn replays_a_stored_load_from_its_record_once_a_tool_it_loaded_is_no_longer_declared() {
+    let mut context = test_context(rows(json!([
+        { "id": "1", "role": "USER", "content": "open an issue" },
+        {
+            "id": "msg-load",
+            "role": "AGENT",
+            "content": "",
+            "toolCalls": [
+                { "tool": "load_tools", "input": "{\"query\":\"issue\"}", "output": "{\"loaded\":[\"gh__create_issue\"]}", "success": true },
+            ],
+        },
+    ])));
+    context.stored_messages.insert(
+        "msg-load".into(),
+        stored(json!({ "messages": [
+            { "role": "assistant", "content": [
+                { "type": "tool-call", "toolCallId": "toolu_09", "toolName": "load_tools", "input": { "query": "issue" } },
+            ] },
+            { "role": "tool", "content": [{ "type": "tool-result", "toolCallId": "toolu_09", "toolName": "load_tools", "output": {
+                "type": "content",
+                "value": [{ "type": "custom", "providerOptions": { "anthropic": { "type": "tool-reference", "toolName": "gh__create_issue" } } }],
+            } }] },
+        ] })),
+    );
+    let prompt = |declared: &[&str]| ToolSearchPrompt {
+        catalog: None,
+        replay_tool_call: Some(replay_for(
+            &ANTHROPIC_DEFERRED_TOOLS,
+            declared.iter().map(|name| name.to_string()).collect(),
+        )),
+        declared: Some(declared.iter().map(|name| name.to_string()).collect()),
+    };
+    let call_id = |declared: &[&str]| {
+        let history =
+            build_conversation_history(&context, &[], Some(&prompt(declared)), false).messages;
+        content(&history[1])[0]["toolCallId"].clone()
+    };
+
+    assert_eq!(call_id(&["gh__create_issue"]), "toolu_09");
+    assert_eq!(call_id(&[]), "msg-load-tc-0");
 }
 
 #[test]
@@ -1011,6 +1133,7 @@ fn a_steering_message_is_a_plain_string_user_turn_when_there_is_only_text() {
 #[test]
 fn a_steering_message_carries_an_image_as_a_metadata_stub() {
     let message = build_steering_message(&SteeringMessage {
+        id: String::new(),
         text: "look at this".into(),
         attachments: attachments(vec![attachment(
             json!({ "id": "a", "filename": "shot.png", "mediaType": "image/png", "category": "image" }),
@@ -1029,6 +1152,7 @@ fn a_steering_message_carries_an_image_as_a_metadata_stub() {
 #[test]
 fn a_steering_message_stubs_a_text_or_binary_file() {
     let message = build_steering_message(&SteeringMessage {
+        id: String::new(),
         text: "here is the failure".into(),
         attachments: attachments(vec![
             attachment(
@@ -1054,6 +1178,7 @@ fn a_steering_message_stubs_a_text_or_binary_file() {
 #[test]
 fn a_steering_message_without_text_is_a_file_only_turn() {
     let message = build_steering_message(&SteeringMessage {
+        id: String::new(),
         text: String::new(),
         attachments: attachments(vec![attachment(
             json!({ "id": "c", "filename": "doc.pdf", "mediaType": "application/pdf", "category": "pdf" }),
@@ -1153,6 +1278,7 @@ fn steers_a_running_turn_with_the_bytes_its_stored_row_replays() {
         json!({ "id": "b", "filename": "run.log", "category": "text" }),
     )];
     let steering = build_steering_message(&SteeringMessage {
+        id: String::new(),
         text: "Here is the log.".into(),
         attachments: attachments(files.clone()),
         agent_message: Some(

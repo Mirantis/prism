@@ -4,7 +4,7 @@
 //! Handles thread creation, message persistence, and retrieval.
 
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, LazyLock};
 
@@ -18,12 +18,14 @@ use serde_json::{Value, json};
 
 use crate::config::{CONFIG, ThreadMode};
 use crate::db::models::{
-    ConversationMessage, ConversationThread, ConversationThreadChangeset, MessageRole,
-    MessageTrigger, NewConversationMessage, NewConversationThread, ThreadSource,
+    ConversationMessage, ConversationThread, ConversationThreadChangeset, MessageModelMessages,
+    MessageRole, MessageTrigger, NewConversationMessage, NewConversationThread,
+    NewMessageModelMessages, ThreadSource,
 };
 use crate::db::schema::conversation_messages::dsl as m;
 use crate::db::schema::conversation_threads::{self, dsl as t};
-use crate::db::sql_types::DbDateTime;
+use crate::db::schema::message_model_messages::dsl as mm;
+use crate::db::sql_types::{DbDateTime, DbJson};
 use crate::lib::agent_message_kind::agent_message_kind;
 use crate::lib::context_window::{ContextUsageSnapshot, build_context_snapshot};
 use crate::lib::log_redaction::err_json;
@@ -40,6 +42,7 @@ use crate::services::thread_provider_interface::{
 use crate::services::thread_title_service::THREAD_TITLE_SERVICE;
 use crate::services::web_thread::web_thread;
 use crate::support::js;
+use crate::types::StoredMessages;
 use crate::utils::thread_title::derive_thread_title;
 use crate::{log_info, log_warn};
 
@@ -78,8 +81,7 @@ pub struct MessageInput {
     /// and it is reported separately in `message added` telemetry so it cannot be
     /// counted as something a user sent.
     ///
-    /// Two writers today: concise mode's intermediate steps, and a turn's recalled
-    /// memories. Omit (or false) for a normal, user-visible message.
+    /// Omit (or false) for a normal, user-visible message.
     pub internal_step: Option<bool>,
     /// A verbose turn's step, which the turn delivers before its reply. Clients fold
     /// steps above the reply.
@@ -87,6 +89,9 @@ pub struct MessageInput {
     /// The record of a run whose final message was not delivered. It is runtime
     /// text, not a post, so it never names a thread.
     pub withheld: bool,
+    /// What the row adds to the model's conversation, as sent. History replays it in
+    /// place of the text and the calls.
+    pub model_messages: Option<StoredMessages>,
 }
 
 impl MessageInput {
@@ -110,6 +115,7 @@ impl MessageInput {
             internal_step: None,
             step: None,
             withheld: false,
+            model_messages: None,
         }
     }
 }
@@ -329,6 +335,9 @@ impl ConversationEvents {
     }
 }
 
+/// The triggers of a message that a person sent or that answers one.
+const ASKING: [MessageTrigger; 2] = [MessageTrigger::UserInput, MessageTrigger::AgentMessage];
+
 // ============================================================================
 // Conversation Service
 // ============================================================================
@@ -369,8 +378,12 @@ fn props<const N: usize>(entries: [(&str, String); N]) -> IndexMap<String, Strin
         .collect()
 }
 
-/// The row of a message `input` adds to `thread_id`.
-fn message_row(thread_id: &str, input: &MessageInput) -> NewConversationMessage {
+/// The rows of a message `input` adds to `thread_id`: the message, and what it adds
+/// to the model's conversation when the input holds that.
+fn message_rows(
+    thread_id: &str,
+    input: &MessageInput,
+) -> (NewConversationMessage, Option<NewMessageModelMessages>) {
     let mut row = NewConversationMessage::new(
         thread_id,
         input.role,
@@ -388,7 +401,17 @@ fn message_row(thread_id: &str, input: &MessageInput) -> NewConversationMessage 
     row.external_message_id = input.external_message_id.clone();
     row.internal_step = input.internal_step.unwrap_or(false);
     row.step = input.step.unwrap_or(false);
-    row
+    let model_messages = input
+        .model_messages
+        .as_ref()
+        .map(|stored| NewMessageModelMessages {
+            message_id: row.id.clone(),
+            messages: DbJson(
+                serde_json::to_value(&stored.messages).expect("model messages serialize"),
+            ),
+            steered: (!stored.steered.is_empty()).then(|| json!(stored.steered)),
+        });
+    (row, model_messages)
 }
 
 /// Whether `input` may name a thread that has no title: a USER row, or a message
@@ -1046,13 +1069,18 @@ impl ConversationService {
         input: MessageInput,
         with_message: impl FnOnce(&mut SqliteConnection) -> anyhow::Result<T> + Send + 'static,
     ) -> anyhow::Result<(AddedMessage, T)> {
-        let row = message_row(thread_id, &input);
+        let (row, model_messages) = message_rows(thread_id, &input);
         let (message, written) = crate::db::run(move |conn| {
             conn.transaction(|conn| {
                 let created = diesel::insert_into(m::conversation_messages)
                     .values(&row)
                     .returning(ConversationMessage::as_returning())
                     .get_result(conn)?;
+                if let Some(model_messages) = &model_messages {
+                    diesel::insert_into(mm::message_model_messages)
+                        .values(model_messages)
+                        .execute(conn)?;
+                }
                 Ok((created, with_message(conn)?))
             })
         })
@@ -1115,14 +1143,14 @@ impl ConversationService {
         };
         let now = Utc::now();
         let count = inputs.len() as i64;
-        let rows: Vec<NewConversationMessage> = inputs
+        let rows: Vec<(NewConversationMessage, Option<NewMessageModelMessages>)> = inputs
             .iter()
             .enumerate()
             .map(|(index, input)| {
-                let mut row = message_row(thread_id, input);
+                let (mut row, model_messages) = message_rows(thread_id, input);
                 row.created_at =
                     (now - chrono::Duration::milliseconds(count - index as i64)).into();
-                row
+                (row, model_messages)
             })
             .collect();
         let id = thread_id.to_string();
@@ -1142,10 +1170,15 @@ impl ConversationService {
                     )
                     .execute(conn)?;
                 }
-                for row in &rows {
+                for (row, model_messages) in &rows {
                     diesel::insert_into(m::conversation_messages)
                         .values(row)
                         .execute(conn)?;
+                    if let Some(model_messages) = model_messages {
+                        diesel::insert_into(mm::message_model_messages)
+                            .values(model_messages)
+                            .execute(conn)?;
+                    }
                 }
                 Ok(owner)
             })
@@ -1308,16 +1341,14 @@ impl ConversationService {
     /// person, passing over one nobody asked for, such as a heartbeat's. When the
     /// person's own message comes first, the step is shown nowhere: that keeps a
     /// cancelled turn's calls off the next answer. Another agent's message and a task
-    /// notification count the same. A person's message or a task notification handed to
-    /// a running turn is stored as the same row as one that starts a turn, so the steps
-    /// before it are not shown either.
+    /// notification count the same. A message handed to a running turn is part of that
+    /// turn: the record of the step that read it names it, and the turn's steps on both
+    /// sides of it are shown on the turn's answer.
     pub async fn with_hidden_step_tool_calls(
         &self,
         thread_id: &str,
         messages: Vec<ConversationMessage>,
     ) -> anyhow::Result<Vec<ConversationMessage>> {
-        const ASKING: [MessageTrigger; 2] =
-            [MessageTrigger::UserInput, MessageTrigger::AgentMessage];
         let mut visible: Vec<&ConversationMessage> = messages.iter().collect();
         visible.sort_by(|a, b| {
             a.created_at
@@ -1337,22 +1368,13 @@ impl ConversationService {
         let (first_at, last_at) = (first.created_at, last.created_at);
 
         // The window starts at the last row before the first message that a person sent
-        // or that answers one. A step before that row is shown on it or nowhere. A step
-        // after it can belong to an answer here, even past a heartbeat's row, so a page
-        // shows what the whole history shows.
-        let id = thread_id.to_string();
-        let before = crate::db::run(move |conn| {
-            Ok(m::conversation_messages
-                .filter(m::thread_id.eq(id))
-                .filter(m::internal_step.eq(false))
-                .filter(m::triggered_by.eq_any(ASKING))
-                .filter(m::created_at.lt(DbDateTime(first_at)))
-                .order((m::created_at.desc(), m::id.desc()))
-                .select(m::created_at)
-                .first::<DateTime<Utc>>(conn)
-                .optional()?)
-        })
-        .await?;
+        // or that answers one, other than a message handed to a running turn. A step
+        // before that row is shown on it or nowhere. A step after it can belong to an
+        // answer here, even past a heartbeat's row, so a page shows what the whole
+        // history shows.
+        let (before, handed) = self
+            .hidden_step_window(thread_id, first_at, last_at)
+            .await?;
         let id = thread_id.to_string();
         let steps = crate::db::run(move |conn| {
             let mut query = m::conversation_messages
@@ -1382,9 +1404,16 @@ impl ConversationService {
             if let Some(before) = before {
                 query = query.filter(m::created_at.gt(DbDateTime(before)));
             }
-            Ok(query.select(m::created_at).load::<DateTime<Utc>>(conn)?)
+            Ok(query
+                .select((m::id, m::created_at))
+                .load::<(String, DateTime<Utc>)>(conn)?)
         })
         .await?;
+        let turn_starts: Vec<DateTime<Utc>> = turn_starts
+            .into_iter()
+            .filter(|(id, _)| !handed.contains(id))
+            .map(|(_, at)| at)
+            .collect();
 
         let mut hidden: HashMap<String, Vec<Value>> = HashMap::new();
         for (created_at, tool_calls) in steps {
@@ -1396,6 +1425,7 @@ impl ConversationService {
             }
             let shown_on = visible.iter().find(|message| {
                 ASKING.contains(&message.triggered_by)
+                    && !handed.contains(&message.id)
                     && message.created_at.timestamp_millis() >= created_at.timestamp_millis()
             });
             let Some(shown_on) = shown_on.filter(|message| message.role == MessageRole::Agent)
@@ -1430,6 +1460,57 @@ impl ConversationService {
                 message
             })
             .collect())
+    }
+
+    /// Where `with_hidden_step_tool_calls` reads steps from, and the messages handed
+    /// to a running turn that the steps up to `last_at` read.
+    async fn hidden_step_window(
+        &self,
+        thread_id: &str,
+        first_at: DateTime<Utc>,
+        last_at: DateTime<Utc>,
+    ) -> anyhow::Result<(Option<DateTime<Utc>>, HashSet<String>)> {
+        let mut below = first_at;
+        loop {
+            let id = thread_id.to_string();
+            let before = crate::db::run(move |conn| {
+                Ok(m::conversation_messages
+                    .filter(m::thread_id.eq(id))
+                    .filter(m::internal_step.eq(false))
+                    .filter(m::triggered_by.eq_any(ASKING))
+                    .filter(m::created_at.lt(DbDateTime(below)))
+                    .order((m::created_at.desc(), m::id.desc()))
+                    .select((m::id, m::created_at))
+                    .first::<(String, DateTime<Utc>)>(conn)
+                    .optional()?)
+            })
+            .await?;
+            let after = before.as_ref().map(|(_, at)| *at);
+            let id = thread_id.to_string();
+            let lists = crate::db::run(move |conn| {
+                let mut query = mm::message_model_messages
+                    .inner_join(m::conversation_messages)
+                    .filter(m::thread_id.eq(id))
+                    .filter(m::created_at.le(DbDateTime(last_at)))
+                    .filter(mm::steered.is_not_null())
+                    .into_boxed();
+                if let Some(after) = after {
+                    query = query.filter(m::created_at.gt(DbDateTime(after)));
+                }
+                Ok(query.select(mm::steered).load::<Option<Value>>(conn)?)
+            })
+            .await?;
+            let handed: HashSet<String> = lists
+                .into_iter()
+                .flatten()
+                .filter_map(|list| serde_json::from_value::<Vec<String>>(list).ok())
+                .flatten()
+                .collect();
+            match before {
+                Some((id, at)) if handed.contains(&id) => below = at,
+                _ => return Ok((after, handed)),
+            }
+        }
     }
 
     /// Record this thread's latest context-occupancy snapshot.
@@ -1543,6 +1624,42 @@ impl ConversationService {
             thread_source,
             messages,
         })
+    }
+
+    /// The exact model messages of the rows among `ids` that hold them, by row id.
+    pub async fn get_stored_messages(
+        &self,
+        ids: Vec<String>,
+    ) -> anyhow::Result<HashMap<String, StoredMessages>> {
+        let rows = crate::db::run(move |conn| {
+            Ok(mm::message_model_messages
+                .filter(mm::message_id.eq_any(ids))
+                .select(MessageModelMessages::as_select())
+                .load(conn)?)
+        })
+        .await?;
+        let mut stored = HashMap::new();
+        for row in rows {
+            let read = serde_json::from_value(row.messages).and_then(|messages| {
+                let steered = row.steered.map(serde_json::from_value).transpose()?;
+                Ok(StoredMessages {
+                    messages,
+                    steered: steered.unwrap_or_default(),
+                })
+            });
+            match read {
+                Ok(messages) => {
+                    stored.insert(row.message_id, messages);
+                }
+                // A row a newer build wrote, read after a rollback, replays from its text
+                // and calls.
+                Err(err) => log_warn!(
+                    json!({ "messageId": row.message_id, "err": err.to_string() }),
+                    "[ConversationService] could not read a row's model messages"
+                ),
+            }
+        }
+        Ok(stored)
     }
 
     /// The threads idle compaction may have to finish after a restart: large, and used since `since`.

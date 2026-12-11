@@ -20,9 +20,10 @@ use serde_json::{Value, json};
 
 use crate::ai::json::js_stringify;
 use crate::ai::{
-    ContentPart, FinishReason, GenerateTextOptions, GenerateTextResult, Instructions,
-    LanguageModel, ModelMessage, PrepareStepOptions, PrepareStepResult, StepResult, StopCondition,
-    SystemModelMessage, ToolChoice, ToolErrorValue, ToolSet, step_count_is,
+    AssistantContent, AssistantContentPart, AssistantModelMessage, ContentPart, FinishReason,
+    GenerateTextOptions, GenerateTextResult, Instructions, LanguageModel, ModelMessage,
+    PrepareStepOptions, PrepareStepResult, StepResult, StopCondition, SystemModelMessage,
+    ToolChoice, ToolContentPart, ToolErrorValue, ToolSet, step_count_is,
 };
 use crate::config::CONFIG;
 use crate::constants::{COMPACTION_FALLBACK_WINDOW_TOKENS, MAX_OUTPUT_TOKENS, STEP_LIMIT};
@@ -97,7 +98,7 @@ use crate::support::{now_iso, now_ms};
 use crate::tools::share_file::SHARE_FILE_TOOL_NAME;
 use crate::types::{
     AgentContext, InvokeError, InvokeErrorType, InvokeMode, InvokeRequest, InvokeResponse,
-    InvokeStep, PromptSource, ToolCallRecord,
+    InvokeStep, PromptSource, StoredMessages, ToolCallRecord,
 };
 use crate::utils::async_channel::AsyncChannel;
 use crate::{log_error, log_info, log_warn};
@@ -107,6 +108,8 @@ use crate::{log_error, log_info, log_warn};
 pub struct TurnRequest {
     pub system_parts: Vec<SystemPromptPart>,
     pub messages: Vec<ModelMessage>,
+    /// How many of `messages` replay the stored history. The rest are the turn's own.
+    pub history_len: usize,
     /// The tool-change announcements that go last on the turn's first step: the
     /// API takes one only after a user turn and before an assistant turn.
     pub tool_change_messages: Vec<ModelMessage>,
@@ -176,6 +179,7 @@ pub async fn build_turn_request(
         sender_tags,
     );
     let mut messages = history.messages;
+    let history_len = messages.len();
 
     // Chat: the prompt is already in history (the conversation engine stores it
     // before invoke). Heartbeat/cron: the prompt is NOT in history, so it is always
@@ -210,6 +214,7 @@ pub async fn build_turn_request(
     Ok(TurnRequest {
         system_parts,
         messages,
+        history_len,
         tool_change_messages: history.trailing_tool_changes,
     })
 }
@@ -644,6 +649,10 @@ struct ModelRequest {
     summary_declares_tools: bool,
     summary_tools: SummaryTools,
     messages: Vec<ModelMessage>,
+    /// What a chat turn's first request sends after the stored history: the prompt
+    /// where history does not end on it, the resume notice and the memory blocks.
+    /// The turn's first step stores them.
+    opening: Vec<ModelMessage>,
     tool_change_messages: Vec<ModelMessage>,
     cached_system: Vec<SystemModelMessage>,
 }
@@ -774,14 +783,29 @@ impl RequestInputs {
         .await?;
         let mut messages = turn_request.messages;
 
-        // Checked before the recall is appended, so it judges the history the thread
-        // actually has. The recall is an unconditional trailing user turn, which makes
-        // any assistant-terminated array provider-valid; checking after it would be
+        // Checked before the recall is added, so it judges the history the thread
+        // actually has. The recall is a user turn, which makes any
+        // assistant-terminated array provider-valid; checking after it would be
         // the silent fix-up this function exists to refuse.
         warn_on_trailing_assistant(&messages, &self.guard_context(InvokeStage::Initial));
-        for content in &self.memory_blocks {
-            messages.push(ModelMessage::user(content.clone()));
-        }
+        // A chat turn's memory blocks follow the stored history, where their rows sort,
+        // and its own messages follow them. An autonomous run stores neither.
+        let chat = request.mode == InvokeMode::Chat;
+        let at = if chat {
+            turn_request.history_len
+        } else {
+            messages.len()
+        };
+        let blocks = self
+            .memory_blocks
+            .iter()
+            .map(|content| ModelMessage::user(content.clone()));
+        messages.splice(at..at, blocks);
+        let opening = if chat {
+            messages[at + self.memory_blocks.len()..].to_vec()
+        } else {
+            Vec::new()
+        };
 
         // Prompt caching: system prompt parts marked cacheable get cache breakpoints.
         // [0] stable prefix — identity, soul, important memories, instructions. The
@@ -855,6 +879,7 @@ impl RequestInputs {
             summary_declares_tools,
             summary_tools,
             messages,
+            opening,
             tool_change_messages: turn_request.tool_change_messages,
             cached_system,
         })
@@ -876,6 +901,10 @@ struct Turn {
     /// so they are re-spliced each step to stay in the conversation at a stable
     /// position.
     injections: Mutex<Vec<(usize, ModelMessage)>>,
+    /// The injections made before the step that runs now, which that step stores, and
+    /// the ids of the steering rows among them.
+    handed: Mutex<Vec<ModelMessage>>,
+    steered: Mutex<Vec<String>>,
     /// Messages a tool asks to append to the running conversation, for content a
     /// tool result cannot hold and that must arrive as a user message of its own.
     pending_attachment_injections: Arc<Mutex<Vec<ModelMessage>>>,
@@ -1011,9 +1040,10 @@ impl Turn {
                 len16(&pending.text),
                 files
             );
-            self.injections
-                .lock()
-                .push((insert_at, build_steering_message(&pending)));
+            let message = build_steering_message(&pending);
+            self.handed.lock().push(message.clone());
+            self.steered.lock().push(pending.id);
+            self.injections.lock().push((insert_at, message));
         }
 
         // Documents view_file registered since the last step boundary, pinned
@@ -1027,6 +1057,7 @@ impl Turn {
         {
             let mut injections = self.injections.lock();
             for message in attached {
+                self.handed.lock().push(message.clone());
                 injections.push((insert_at, message));
             }
         }
@@ -1113,8 +1144,20 @@ impl Turn {
             tool_calls: step_tool_calls,
             usage,
             attachment_ids: (!attachment_ids.is_empty()).then_some(attachment_ids),
+            stored: self.stored_messages(step),
             ..Default::default()
         });
+    }
+
+    /// What `step` added to the conversation: the turn's opening on its first step,
+    /// and the messages handed to the turn before the step's request.
+    fn stored_messages(&self, step: &StepResult) -> Option<StoredMessages> {
+        let opening = std::mem::take(&mut self.model_request.lock().opening);
+        let mut handed = std::mem::take(&mut *self.handed.lock());
+        let steered = std::mem::take(&mut *self.steered.lock());
+        let mut before = opening;
+        before.append(&mut handed);
+        stored_step(before, steered, &step.response.messages)
     }
 
     /// The model call with its options, and what the turn does when it returns.
@@ -1656,6 +1699,8 @@ async fn run_invocation(
         computer_use: computer_use.clone(),
         model_request: Mutex::new(model_request),
         injections: Mutex::new(Vec::new()),
+        handed: Mutex::new(Vec::new()),
+        steered: Mutex::new(Vec::new()),
         pending_attachment_injections,
         pending_file_writes,
         last_snapshot: Mutex::new(None),
@@ -1722,6 +1767,58 @@ fn props(entries: &[(&str, String)]) -> IndexMap<String, String> {
         .iter()
         .map(|(key, value)| (key.to_string(), value.clone()))
         .collect()
+}
+
+/// What a step stores, in the order the model read it: the messages its request sent
+/// after the ones stored before, then its response. A call with no result ends the turn
+/// without a request that sent it, so such a step stores none and replays from its
+/// record.
+fn stored_step(
+    before: Vec<ModelMessage>,
+    steered: Vec<String>,
+    response: &[ModelMessage],
+) -> Option<StoredMessages> {
+    if !every_call_answered(response) {
+        return None;
+    }
+    let mut messages = before;
+    messages.extend(response.iter().cloned());
+    Some(StoredMessages { messages, steered })
+}
+
+/// Whether every call in `messages` has its result there, as a request has to send it.
+fn every_call_answered(messages: &[ModelMessage]) -> bool {
+    let mut calls: HashSet<&str> = HashSet::new();
+    let mut results: HashSet<&str> = HashSet::new();
+    for message in messages {
+        match message {
+            ModelMessage::Assistant(AssistantModelMessage {
+                content: AssistantContent::Parts(parts),
+                ..
+            }) => {
+                for part in parts {
+                    match part {
+                        AssistantContentPart::ToolCall(call) => {
+                            calls.insert(&call.tool_call_id);
+                        }
+                        AssistantContentPart::ToolResult(result) => {
+                            results.insert(&result.tool_call_id);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ModelMessage::Tool(tool) => {
+                for part in &tool.content {
+                    if let ToolContentPart::ToolResult(result) = part {
+                        results.insert(&result.tool_call_id);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    calls.is_subset(&results)
 }
 
 /// The tool calls of a step as the record stores them: the model-facing view of
@@ -2047,3 +2144,6 @@ pub fn extract_attachment_ids<'a>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod history_replay_tests;

@@ -1548,6 +1548,7 @@ impl ConversationEngineService {
                 )
             };
             Ok::<SteeringMessage, anyhow::Error>(SteeringMessage {
+                id: p.id,
                 text: p.text,
                 attachments,
                 agent_message: p.agent_message,
@@ -1578,9 +1579,9 @@ impl ConversationEngineService {
         } = &params;
 
         let mut agent_message: Option<ConversationMessage> = None;
-        // The calls of each tool-only step that ran after the buffered text step. They are
-        // stored once that step is, so history replays every step in the order it ran.
-        let mut held_steps: Vec<Vec<ToolCallRecord>> = Vec::new();
+        // Each tool-only step that ran after the buffered text step. They are stored once
+        // that step is, so history replays every step in the order it ran.
+        let mut held_steps: Vec<InvokeStep> = Vec::new();
         // The row this turn wrote last, which the next hidden step row goes after.
         let mut last_row: Option<ConversationMessage> = None;
         let mut buffered_step: Option<InvokeStep> = None;
@@ -1677,7 +1678,7 @@ impl ConversationEngineService {
                 };
                 buffered_tool_calls = step.tool_calls.clone();
             } else if !step.tool_calls.is_empty() {
-                held_steps.push(step.tool_calls.clone());
+                held_steps.push(step.clone());
             }
             let shown: Vec<ParsedSpec> = step
                 .tool_calls
@@ -1740,7 +1741,7 @@ impl ConversationEngineService {
             if !step.tool_calls.is_empty() || !step.text.is_empty() {
                 let unsaved: Vec<ToolCallRecord> = buffered_tool_calls
                     .iter()
-                    .chain(held_steps.iter().flatten())
+                    .chain(held_steps.iter().flat_map(|held| held.tool_calls.iter()))
                     .cloned()
                     .collect();
                 owes = !unsaved.is_empty() || !all_attachment_ids.is_empty();
@@ -1811,6 +1812,7 @@ impl ConversationEngineService {
                         PublishOptions {
                             tool_calls: non_empty(&buffered_tool_calls),
                             attachment_ids: non_empty(&attachment_ids),
+                            model_messages: buffered.stored.clone(),
                             channel_context: channel_context.clone().map(|context| {
                                 ChannelContext {
                                     include_feedback: Some(include_feedback),
@@ -1901,22 +1903,23 @@ impl ConversationEngineService {
     }
 }
 
-/// Stores each held step, the calls of one tool-only step, as a hidden row with no text
-/// after `last_row`. The last row stored becomes `last_row` and the turn's message. History
+/// Stores each held step, a tool-only step, as a hidden row with no text after
+/// `last_row`. The last row stored becomes `last_row` and the turn's message. History
 /// orders rows by their millisecond, so each write waits for the clock to pass the row
 /// before it, and the turn's next write lands after the last one.
 async fn store_held_steps(
     thread_id: &str,
-    held_steps: &mut Vec<Vec<ToolCallRecord>>,
+    held_steps: &mut Vec<InvokeStep>,
     last_row: &mut Option<ConversationMessage>,
     agent_message: &mut Option<ConversationMessage>,
 ) -> anyhow::Result<()> {
-    for calls in std::mem::take(held_steps) {
+    for held in std::mem::take(held_steps) {
         wait_past(last_row.as_ref()).await;
         let mut row =
             MessageInput::new(String::new(), MessageRole::Agent, MessageTrigger::UserInput);
-        row.tool_calls = Some(serde_json::to_value(&calls)?);
+        row.tool_calls = Some(serde_json::to_value(&held.tool_calls)?);
         row.internal_step = Some(true);
+        row.model_messages = held.stored;
         let stored = CONVERSATION_SERVICE
             .add_message(thread_id, row)
             .await?
@@ -1974,6 +1977,7 @@ async fn store_step(
         .map(serde_json::to_value)
         .transpose()?;
     row.internal_step = Some(true);
+    row.model_messages = step.stored.clone();
     Ok(CONVERSATION_SERVICE
         .add_message(&params.thread_id, row)
         .await?
@@ -2014,6 +2018,7 @@ async fn publish_step(
                 tool_calls: non_empty(tool_calls),
                 attachment_ids: non_empty(&placed.attachment_ids),
                 step: is_step,
+                model_messages: step.stored.clone(),
                 channel_context: params
                     .channel_context
                     .clone()

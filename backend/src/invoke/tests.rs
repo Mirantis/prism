@@ -7,7 +7,7 @@ fn row(id: &str, role: &str, content: &str) -> Value {
     json!({ "id": id, "role": role, "content": content, "externalMessageId": null, "internalStep": false })
 }
 
-fn context(rows: Vec<Value>) -> AgentContext {
+pub(super) fn context(rows: Vec<Value>) -> AgentContext {
     let recent_messages: Vec<ConversationMessage> =
         serde_json::from_value(Value::Array(rows)).expect("rows");
     AgentContext {
@@ -34,6 +34,7 @@ fn context(rows: Vec<Value>) -> AgentContext {
         conversation_summary: None,
         compacted_history_readable: false,
         recent_messages,
+        stored_messages: Default::default(),
         posting_ceiling: None,
         last_send: None,
         runtime_notices: None,

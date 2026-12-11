@@ -8,23 +8,19 @@
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use serde_json::json;
 
 use super::stream_only::StreamOnly;
 use crate::ai::providers::openai::api::{FetchFunction, FetchRequest, default_fetch};
-use crate::ai::{LanguageModelMiddleware, LanguageModelV4CallOptions};
 use crate::lib::llm_providers::deferred_tools::{
     OPENAI_DEFERRED_TOOLS, deferred_tools_when, supports_open_ai_deferred_tools,
 };
-use crate::lib::llm_providers::llm_provider::{
-    LlmProvider, merge_provider_options, provider_options,
-};
+use crate::lib::llm_providers::llm_provider::LlmProvider;
 use crate::lib::llm_providers::openai::openai_provider::{
     open_ai_cache_request, open_ai_cache_ttl_ms,
 };
 use crate::lib::llm_providers::openai_compatible::{
-    OpenAiCompatibleOptions, create_open_ai_compatible_provider,
+    NoStore, OpenAiCompatibleOptions, create_open_ai_compatible_provider,
 };
 use crate::log_info;
 use crate::services::chatgpt_auth_service::CHATGPT_AUTH_SERVICE;
@@ -55,25 +51,6 @@ fn chatgpt_fetch() -> FetchFunction {
             inner(with_bearer(request, &refreshed)).await
         })
     })
-}
-
-/// A ChatGPT subscription token is refused for stored responses, so every call
-/// sends `store: false`; the SDK then asks for the reasoning back encrypted.
-struct NoStore;
-
-#[async_trait]
-impl LanguageModelMiddleware for NoStore {
-    async fn transform_params(
-        &self,
-        mut params: LanguageModelV4CallOptions,
-    ) -> anyhow::Result<LanguageModelV4CallOptions> {
-        let no_store = provider_options(json!({ "openai": { "store": false } }));
-        params.provider_options = Some(merge_provider_options([
-            params.provider_options.as_ref(),
-            Some(&no_store),
-        ]));
-        Ok(params)
-    }
 }
 
 pub fn create_chatgpt_provider(base_url: &str) -> LlmProvider {

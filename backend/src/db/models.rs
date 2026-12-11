@@ -720,6 +720,28 @@ impl NewConversationMessage {
     }
 }
 
+// ---------------------------------------------------------------- MessageModelMessages
+
+/// What a message adds to the model's conversation, exactly as the model read and
+/// wrote it. History replays it in place of the message's text and tool calls.
+#[derive(Debug, Clone, PartialEq, Queryable, Selectable, Identifiable)]
+#[diesel(table_name = message_model_messages, primary_key(message_id), check_for_backend(Sqlite))]
+pub struct MessageModelMessages {
+    pub message_id: String,
+    /// The ids of the messages the model read inside this message.
+    pub steered: Option<Value>,
+    pub messages: Value,
+}
+
+/// One `MessageModelMessages` row to insert.
+#[derive(Debug, Clone, PartialEq, Insertable)]
+#[diesel(table_name = message_model_messages, check_for_backend(Sqlite), treat_none_as_default_value = false)]
+pub struct NewMessageModelMessages {
+    pub message_id: String,
+    pub steered: Option<Value>,
+    pub messages: DbJson,
+}
+
 /// A partial update of one `ConversationMessage` row: a `None` field is left as it is, and
 /// `Some(None)` writes NULL.
 #[derive(Debug, Clone, Default, PartialEq, AsChangeset)]

@@ -571,6 +571,7 @@ mod tests {
             conversation_summary: None,
             compacted_history_readable: false,
             recent_messages: Vec::new(),
+            stored_messages: Default::default(),
             posting_ceiling: None,
             last_send: None,
             runtime_notices: None,

@@ -40,9 +40,7 @@ use crate::lib::tool_collection::{
 };
 use crate::lib::tool_output_limiter::{ToolOutputCaptureOptions, with_tool_output_capture};
 use crate::lib::tool_risk_gate::{ToolRiskEvaluationInput, evaluate_tool_risk};
-use crate::lib::tool_search::plan::{
-    PlanToolSearchInput, ToolSearchPrompt, ToolSearchTelemetry, plan_tool_search,
-};
+use crate::lib::tool_search::plan::{PlanToolSearchInput, ToolSearchTelemetry, plan_tool_search};
 use crate::lib::workspace_docs::{DocumentWriteActor, DocumentWriteMethod, WorkspaceDocField};
 use crate::prompts::agent_message_prompt::render_agent_message;
 use crate::prompts::compaction_prompt::COMPACTION_PROMPT;
@@ -556,10 +554,7 @@ async fn turn(
         channel_label,
         ..Default::default()
     };
-    let tool_search = ToolSearchPrompt {
-        catalog: plan.catalog.clone(),
-        replay_tool_call: plan.replay_tool_call.clone(),
-    };
+    let tool_search = plan.prompt_for_sent(None).await;
     let turn =
         crate::invoke::build_turn_request(&context, &request, &subagents, None, Some(&tool_search))
             .await?;

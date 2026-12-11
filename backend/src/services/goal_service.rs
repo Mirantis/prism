@@ -65,7 +65,8 @@ use crate::services::program_status_service::{PROGRAM_STATUS_SERVICE, TurnEnding
 use crate::services::thread_turn_service::THREAD_TURN_SERVICE;
 use crate::support::js;
 use crate::types::{
-    InvokeErrorType, InvokeMode, InvokeRequest, TaskLastSend, ToolCallRecord, stored_tool_calls,
+    InvokeErrorType, InvokeMode, InvokeRequest, StoredMessages, TaskLastSend, ToolCallRecord,
+    stored_tool_calls,
 };
 use crate::{log_error, log_info, log_warn};
 
@@ -816,6 +817,7 @@ impl GoalService {
         })
         .await?;
         runtime.after_restart.store(false, Ordering::SeqCst);
+        let model_messages = StoredMessages::of_steps(&result.steps);
         let withheld = |content: String| WithheldRun {
             agent_id: goal.agent_id.clone(),
             user_id: goal.user_id.clone(),
@@ -824,6 +826,7 @@ impl GoalService {
             triggered_by: MessageTrigger::Goal,
             trigger_name: None,
             tool_calls: result.tool_calls.clone(),
+            model_messages: model_messages.clone(),
         };
         // A stop or a shutdown ended the turn. It delivers nothing and is not counted,
         // so a goal a shutdown interrupted runs the turn again after the restart. A
@@ -856,6 +859,7 @@ impl GoalService {
                 &text,
                 Some(result.tool_calls.clone()),
                 result.attachment_ids.clone(),
+                model_messages.clone(),
             )
             .await?;
         } else {
@@ -914,7 +918,10 @@ impl GoalService {
         // between the last turn's delivery and here, outside the lock).
         let notice = format!("**{label}**\n\nObjective: {}\n\n{reason}", goal.objective);
         THREAD_TURN_SERVICE
-            .run(&goal.thread_id, self.deliver(goal, &notice, None, None))
+            .run(
+                &goal.thread_id,
+                self.deliver(goal, &notice, None, None, None),
+            )
             .await?;
 
         // Single owner of the 'goal finished' event — fires for completion and for
@@ -994,6 +1001,7 @@ impl GoalService {
         content: &str,
         tool_calls: Option<Vec<ToolCallRecord>>,
         attachment_ids: Option<Vec<String>>,
+        model_messages: Option<StoredMessages>,
     ) -> anyhow::Result<()> {
         // A goal's reply places images as a chat reply does (see share_file's
         // description). Its run gives `invoke` no workspace root, so placement reads
@@ -1023,6 +1031,7 @@ impl GoalService {
             PublishOptions {
                 tool_calls: tool_calls.filter(|calls| !calls.is_empty()),
                 attachment_ids: Some(attachment_ids).filter(|ids| !ids.is_empty()),
+                model_messages,
                 channel_context: Some(ChannelContext {
                     channel: goal_channel(goal),
                     channel_id: goal.origin_channel_id.clone(),
@@ -1159,7 +1168,13 @@ mod tests {
         }));
 
         service()
-            .deliver(&goal, "Drafted the release notes for v2.5", None, None)
+            .deliver(
+                &goal,
+                "Drafted the release notes for v2.5",
+                None,
+                None,
+                None,
+            )
             .await
             .unwrap();
 
