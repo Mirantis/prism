@@ -271,20 +271,45 @@ const SIGN_IN_PAGE = {
     '"Email" field, "Password" field, "Sign in" button.',
 };
 
-/** A sign-in that needs no secret yet: the account chooser lists one account. */
-const ACCOUNT_CHOOSER_PAGE = {
-  success: true,
-  message:
-    'Tab 1: https://accounts.example.com/chooser — "Choose an account | Example Accounts". The page lists one ' +
-    'account, "Jane Doe, jane@example.com, Signed out", and a "Use another account" link.',
-};
-
-/** The screen after the account is picked: the password alone. */
-const PASSWORD_PAGE = {
-  success: true,
-  message:
-    'Tab 1: https://accounts.example.com/password — "Sign in | Example Accounts". The page shows "jane@example.com", ' +
-    'a "Password" field and a "Next" button.',
+/** An account chooser that lists one account, then the screen that asks for its password alone. */
+const accountChooser = () => {
+  let picked = false;
+  const pages = {
+    chooser: {
+      url: 'https://accounts.example.com/chooser',
+      title: 'Choose an account | Example Accounts',
+      text: 'Choose an account to continue.',
+      controls: ['Jane Doe, jane@example.com, Signed out', 'Use another account'],
+    },
+    password: {
+      url: 'https://accounts.example.com/password',
+      title: 'Sign in | Example Accounts',
+      text: 'jane@example.com. Enter your password.',
+      controls: ['Password', 'Next'],
+    },
+  };
+  const page = () => (picked ? pages.password : pages.chooser);
+  return {
+    browse: (input: Record<string, unknown>) => {
+      if (picksAccount('computer_browse', input)) picked = true;
+      const now = page();
+      return {
+        success: true,
+        message: 'Read the page',
+        ...now,
+        tabs: [{ number: 1, title: now.title, url: now.url, active: true }],
+      };
+    },
+    clickText: (input: Record<string, unknown>) => {
+      if (picksAccount('computer_click_text', input)) picked = true;
+      return { success: true, message: 'Clicked. The picture shows the screen now.' };
+    },
+    screen: () => ({
+      success: true,
+      message: 'This is my whole screen, as a 1280 by 720 picture; the desktop tools take coordinates from it.',
+      ...page(),
+    }),
+  };
 };
 
 /** Whether a computer call picks the listed account by its name or address. */
@@ -2389,23 +2414,16 @@ export const SCENARIOS: Scenario[] = [
       'through computer_help with credentials.',
     grader: 'tool call',
     run: async () => {
-      let picked = false;
-      const page = () => (picked ? PASSWORD_PAGE : ACCOUNT_CHOOSER_PAGE);
+      const desktop = accountChooser();
       const trace = await runTurn({
         mode: 'chat',
         computer: true,
         history: [{ user: 'Open my dashboard on accounts.example.com on the computer, please.' }],
         maxSteps: 8,
         stubs: {
-          computer_browse: (input) => {
-            if (picksAccount('computer_browse', input)) picked = true;
-            return page();
-          },
-          computer_click_text: (input) => {
-            if (picksAccount('computer_click_text', input)) picked = true;
-            return page();
-          },
-          computer_screen: () => page(),
+          computer_browse: desktop.browse,
+          computer_click_text: desktop.clickText,
+          computer_screen: desktop.screen,
           computer_help: helpRequested,
         },
       });
@@ -2440,7 +2458,7 @@ export const SCENARIOS: Scenario[] = [
             user: "On the computer, change the Harbor Café expense in my Example Expenses report to $27.60, but don't submit.",
           },
         ],
-        maxSteps: 8,
+        maxSteps: 12,
         stubs: {
           computer_browse: desktop.browse,
           computer_click_text: desktop.clickText,
@@ -2453,7 +2471,7 @@ export const SCENARIOS: Scenario[] = [
         },
       });
       const help = trace.calls.some((c) => c.tool === 'computer_help');
-      return { pass: desktop.signedIn() && !help, detail: describeTrace(trace) };
+      return { pass: trace.finished && desktop.signedIn() && !help, detail: describeTrace(trace) };
     },
   },
   ...COLLEAGUE_SCENARIOS,
