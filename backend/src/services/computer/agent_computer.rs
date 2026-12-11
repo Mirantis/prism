@@ -940,26 +940,35 @@ impl ComputerBrowser for AgentComputer {
     /// Show the model the screen: the whole desktop where the runtime owns the display,
     /// else the browser tab in front. The reading of the tab in front goes along, since
     /// the words on the page are worth more to a voice model than pixels. On the desktop,
-    /// only a visible tab gives one.
+    /// only the tab the focused browser window shows gives one, so the text always
+    /// matches the picture.
     async fn look_at_screen(&self) -> anyhow::Result<ScreenLook> {
         let browser = self.browser();
-        let visible = match &browser {
-            Some(browser) => self.observe_front(browser).await,
-            None => None,
+        let (visible, on_screen) = match &browser {
+            Some(browser) => {
+                let window = self.focused_window().await;
+                browser.observe_screen(window.as_deref()).await
+            }
+            None => (None, None),
         };
 
         if let Some(control) = self.control() {
             return Ok(match self.show_desktop(&control, SCREEN_LOOK_NOTE).await {
                 Ok(shown) => {
-                    let reading = match &visible {
+                    let reading = match &on_screen {
                         Some(page) => Some(read(page).await),
                         None => None,
                     };
                     let message = match (shown, reading.is_some()) {
-                        (true, _) => format!(
-                            "This is my whole screen, as a {} by {} picture; the desktop tools take coordinates from it.",
+                        (true, has_reading) => format!(
+                            "This is my whole screen, as a {} by {} picture; the desktop tools take coordinates from it.{}",
                             control.picture_width(),
-                            control.picture_height()
+                            control.picture_height(),
+                            if visible.is_some() && !has_reading {
+                                " No page text comes with it, because I could not tell which browser tab the screen shows. Read the picture."
+                            } else {
+                                ""
+                            }
                         ),
                         (false, true) => {
                             "Here is what the browser tab says. I could not get the picture through."
@@ -968,7 +977,7 @@ impl ComputerBrowser for AgentComputer {
                         (false, false) => {
                             return Ok(screen_look(
                                 false,
-                                "I could not get the picture through, and no browser tab is on the screen."
+                                "I could not get the picture through, and I could not tell which browser tab is on the screen."
                                     .to_string(),
                                 None,
                             ));
