@@ -92,7 +92,9 @@ work it was doing. A call in progress ends, and so does a command the agent left
 running in the background. Back up
 the agent by backing up that volume, or export a `.prism` snapshot from the
 **[Web UI](web-ui.md)** (the snapshot carries the database, not the media
-files).
+files). To keep a copy of the database current while the agent runs, use the
+image's `sqlite3_rsync` on `agent.db`: each run copies a consistent snapshot and
+sends only the pages that changed.
 
 A volume mounted at `/data` stays the agent's data directory, so an existing
 `-v prism-data:/data` keeps working. To move it to `/home/node`, mount the same
