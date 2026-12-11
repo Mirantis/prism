@@ -61,15 +61,18 @@ export function useConversationFeed(connection: ChatConnection) {
         computer: writeComputerStatus,
         page: ({ extensionId, page }) =>
           void queryClient.invalidateQueries({ queryKey: extensionPageQueryKey(extensionId, page) }),
-        // A resync can follow a restart, which can change the thread mode too.
-        resync: () =>
-          Promise.all([
+        // A resync can follow a restart, which can change the thread mode too. The chat's
+        // events wait until the returned reads settle, so the extension reads start outside
+        // them: listing the extensions can compile one, and a page render can take minutes.
+        resync: () => {
+          void queryClient.invalidateQueries({ queryKey: EXTENSIONS_QUERY_KEY });
+          void queryClient.invalidateQueries({ queryKey: EXTENSION_PAGES_QUERY_KEY });
+          return Promise.all([
             queryClient.invalidateQueries({ queryKey: ['thread', agentId] }),
             queryClient.invalidateQueries({ queryKey: recentThreadsQueryKey(agentId) }),
             queryClient.invalidateQueries({ queryKey: ['agent', 'me'] }),
-            queryClient.invalidateQueries({ queryKey: EXTENSIONS_QUERY_KEY }),
-            queryClient.invalidateQueries({ queryKey: EXTENSION_PAGES_QUERY_KEY }),
-          ]),
+          ]);
+        },
       }),
     [connection, queryClient, agentId, userId, writeComputerStatus],
   );
