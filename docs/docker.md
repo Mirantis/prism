@@ -92,9 +92,19 @@ work it was doing. A call in progress ends, and so does a command the agent left
 running in the background. Back up
 the agent by backing up that volume, or export a `.prism` snapshot from the
 **[Web UI](web-ui.md)** (the snapshot carries the database, not the media
-files). To keep a copy of the database current while the agent runs, use the
-image's `sqlite3_rsync` on `agent.db`: each run copies a consistent snapshot and
-sends only the pages that changed.
+files).
+
+To keep a copy of the database current while the agent runs, mount a second
+volume at `/backup` (`-v prism-backup:/backup`) and run the image's
+`sqlite3_rsync` with the agent's database first:
+
+```bash
+docker exec prism sqlite3_rsync /home/node/.prism/agent.db /backup/agent.db
+```
+
+Each run copies a consistent snapshot and sends only the pages that changed. A
+run with the two paths the other way round replaces the agent's database with
+the copy.
 
 A volume mounted at `/data` stays the agent's data directory, so an existing
 `-v prism-data:/data` keeps working. To move it to `/home/node`, mount the same

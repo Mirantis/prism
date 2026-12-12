@@ -65,9 +65,10 @@ RUN --mount=type=cache,id=cargo-registry-tui,target=/usr/local/cargo/registry \
 
 # sqlite3_rsync, which copies the agent's database while the runtime keeps writing
 # it: the copy is a consistent snapshot, and a repeat copy sends only the pages that
-# changed. No Debian release packages it, so it is compiled from SQLite's release
-# archives with the options of SQLite's own makefile, plus URI filenames, so that a
-# caller can name the database as `file:<path>?mode=ro` and SQLite opens it read-only.
+# changed. Debian trixie, the runner's base, does not package it, so it is compiled
+# from SQLite's release archives with the options of SQLite's own makefile, plus URI
+# filenames, so that the origin side of a remote copy can name the database as
+# `file:<path>?mode=ro` and SQLite opens it read-only.
 # The hashes are the SHA3-256 values on https://sqlite.org/download.html.
 FROM rust-base AS sqlite-rsync-builder
 
@@ -379,10 +380,11 @@ EXPOSE 3003 3004 3005 3979
 
 # The persistent volume goes at /home/node, and start.sh keeps the runtime's data dir
 # (database, media, skills, plugins, browser profiles) in $HOME/.prism. A volume an
-# existing install mounts at /data stays the data dir. /data is node-owned so that a
+# existing install mounts at /data stays the data dir. /backup is where an operator
+# mounts a second volume for copies of the database. Both are node-owned so that a
 # new Docker named volume mounted there is node-owned too: the engine copies the
 # mount point's owner into the volume.
-RUN mkdir -p /data && chown node:node /data
+RUN mkdir -p /data /backup && chown node:node /data /backup
 
 # Where Chromium reads managed policies. Debian's chromium package ships
 # /etc/chromium root-owned and the runtime user has no sudo, so only the build can
