@@ -40,7 +40,7 @@ OpenRouter.
 subscription with an OpenCode Console API key in `OPENCODE_API_KEY`. To use Console
 pay-as-you-go instead, set `OPENCODE_BASE_URL=https://opencode.ai/inference`.
 OpenCode Go accepts a client that identifies itself and sends one session per
-conversation, and Prism Agent sends both on every request. OpenCode serves its free
+conversation, and Prism Agent does both. OpenCode serves its free
 models to its own clients only, so choose a Go or paid model. A key without a Go
 subscription gets `OpenCode Go subscription required`; use pay-as-you-go with that
 key.
@@ -148,7 +148,7 @@ grouped per platform.
 | `OPENROUTER_API_KEY` | **(OpenRouter)** API key, sent as a bearer header. Required for direct mode only — through the Mirantis Agent Platform gateway it holds the key. May be a `__nexus_cred:<uuid>__` sentinel the proxy rewrites on the wire. |
 | `OPENROUTER_BASE_URL` | **(OpenRouter)** Override the chat/embeddings endpoint (must serve the Responses API). Defaults to `https://openrouter.ai/api/v1`. |
 | `OPENCODE_API_KEY` | **(OpenCode)** OpenCode Console API key (`oc_sk_...`), sent as a bearer header for chat and embeddings. Always required. May be a `__nexus_cred:<uuid>__` sentinel the proxy rewrites on the wire. |
-| `OPENCODE_BASE_URL` | **(OpenCode)** `https://opencode.ai/inference/go` for OpenCode Go, or `https://opencode.ai/inference` for Console pay-as-you-go. Defaults to OpenCode Go. |
+| `OPENCODE_BASE_URL` | **(OpenCode)** `https://opencode.ai/inference/go` for OpenCode Go, or `https://opencode.ai/inference` for Console pay-as-you-go, without `/openai/v1`. Defaults to OpenCode Go. |
 | `ANTHROPIC_API_KEY` | **(Anthropic)** API key, sent as the `x-api-key` header. Always required — this platform is direct-only, so there is no gateway mode to hold the key. May be a `__nexus_cred:<uuid>__` sentinel the proxy rewrites on the wire. |
 | `ANTHROPIC_BASE_URL` | **(Anthropic)** Override the chat endpoint (must end at `/v1`). |
 | `LITELLM_API_KEY` | **(LiteLLM)** LiteLLM key, sent as the `x-api-key` header. Required for direct mode only — through the Mirantis Agent Platform gateway it holds the key. May be a `__nexus_cred:<uuid>__` sentinel the proxy rewrites on the wire. |
@@ -564,8 +564,8 @@ model IDs are plain OpenAI API model names**; **OpenRouter model IDs are
 (`claude-opus-5`); **LiteLLM model IDs are the model names your proxy
 defines**; **`llama-cpp` model IDs are the model names `llama-server` serves**
 (a single-model server accepts any name); **OpenCode model IDs are the IDs
-OpenCode's model list serves**. For LiteLLM and OpenCode, the startup log lists the
-served IDs when a configured one is not among them.
+OpenCode's model list serves**, and the startup log lists those IDs when a
+configured one is not among them.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
