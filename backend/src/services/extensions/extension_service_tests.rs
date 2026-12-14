@@ -120,7 +120,7 @@ async fn installs_runs_disables_and_uninstalls_an_extension() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[serial_test::serial]
 async fn runs_a_development_extension_only_once_enabled_and_never_as_the_installed_one() {
     let _db = test_db();
@@ -129,6 +129,7 @@ async fn runs_a_development_extension_only_once_enabled_and_never_as_the_install
     service.install(example("hello_command")).await.unwrap();
     let dev_dir = get_execution_environment().paths().extensions_dev_dir;
     std::fs::create_dir_all(&dev_dir).unwrap();
+    service.refresh_throttled().await;
     std::fs::write(format!("{dev_dir}/hello.wasm"), example("hello_command")).unwrap();
 
     service.refresh().await;
@@ -161,13 +162,12 @@ async fn runs_a_development_extension_only_once_enabled_and_never_as_the_install
         .collect();
     assert_eq!(owners, ["hello-command", "hello-command"]);
 
-    tokio::time::sleep(DEV_DIR_STAT_INTERVAL).await;
     service.refresh().await;
     std::fs::remove_file(format!("{dev_dir}/hello.wasm")).unwrap();
-    service.refresh().await;
+    service.refresh_throttled().await;
     assert!(service.summary("dev:hello-command").is_some());
-    tokio::time::sleep(DEV_DIR_STAT_INTERVAL).await;
-    service.refresh().await;
+    tokio::time::advance(DEV_DIR_STAT_INTERVAL).await;
+    service.refresh_throttled().await;
     assert!(service.summary("dev:hello-command").is_none());
 }
 

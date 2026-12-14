@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
@@ -19,11 +19,13 @@ use parking_lot::RwLock;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
+use tokio::time::Instant;
 
 use super::details::{ExtensionDetails, PageDeclaration, access_fingerprint, read_details};
 use super::engine::{self, Instance};
 use super::host::{CallScope, commands, embeddings, llm, realtime};
 use super::http_host::HostAllowlist;
+use super::page_service::FailingPages;
 use super::{kv_store, state_store, trigger_service};
 use crate::config::{CONFIG, EMBEDDING_PROVIDERS, LLM_PROVIDERS, REALTIME_PROVIDERS};
 use crate::db::models::Extension;
@@ -45,9 +47,9 @@ pub const MAX_EXTENSION_BYTES: usize = 64 * 1024 * 1024;
 /// The key prefix of a development extension.
 pub const DEVELOPMENT_PREFIX: &str = "dev:";
 
-/// The least time between two stats of the development directory. Under the Docker
-/// environment a stat is one `docker exec`, and every visible page with a refresh
-/// interval reads the registry at that interval.
+/// The least time between two stats of the development directory for page reads.
+/// Under the Docker environment a stat is one `docker exec`, and every visible page
+/// with a refresh interval reads the registry at that interval.
 pub(super) const DEV_DIR_STAT_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Why an enabled extension does not run.
@@ -97,6 +99,8 @@ pub struct LoadedExtension {
     pub llm_providers: Vec<llm::Provider>,
     pub embedding_providers: Vec<embeddings::Provider>,
     pub realtime_providers: Vec<realtime::Provider>,
+    /// The pages whose last read failed. A new version or a new install starts with none.
+    pub failing_pages: FailingPages,
 }
 
 impl LoadedExtension {
@@ -569,7 +573,7 @@ pub struct ExtensionService {
     dev_files: parking_lot::Mutex<HashMap<String, (u64, f64)>>,
     /// The development directory's mtime at the last scan.
     dev_dir_mtime: parking_lot::Mutex<Option<f64>>,
-    /// When `refresh` last stated the development directory.
+    /// When the development directory was last stated.
     dev_dir_stated: parking_lot::Mutex<Option<Instant>>,
 }
 
@@ -621,10 +625,20 @@ impl ExtensionService {
     }
 
     /// Loads the changes in the development directory. A read of the registry
-    /// that has to see them calls it first, and a turn starts it without waiting. It stats the directory only, unless the
-    /// directory's mtime moved since the last scan, which adding, moving or removing
-    /// a file does. A call within `DEV_DIR_STAT_INTERVAL` of the last stat does nothing.
+    /// that has to see them calls it first, and a turn starts it without waiting. It
+    /// stats the directory only, unless the directory's mtime moved since the last
+    /// scan, which adding, moving or removing a file does.
     pub async fn refresh(&self) {
+        self.load_development_changes(false).await;
+    }
+
+    /// `refresh` for a page read: a call within `DEV_DIR_STAT_INTERVAL` of the last
+    /// stat does nothing.
+    pub async fn refresh_throttled(&self) {
+        self.load_development_changes(true).await;
+    }
+
+    async fn load_development_changes(&self, throttled: bool) {
         // A change in progress, such as an install that is compiling, is not waited
         // for: the next read scans.
         let Ok(_change) = self.changes.try_lock() else {
@@ -632,7 +646,7 @@ impl ExtensionService {
         };
         {
             let mut stated = self.dev_dir_stated.lock();
-            if stated.is_some_and(|at| at.elapsed() < DEV_DIR_STAT_INTERVAL) {
+            if throttled && stated.is_some_and(|at| at.elapsed() < DEV_DIR_STAT_INTERVAL) {
                 return;
             }
             *stated = Some(Instant::now());
@@ -1147,6 +1161,7 @@ async fn load(
         llm_providers: declared.llm,
         embedding_providers: declared.embeddings,
         realtime_providers: declared.realtime,
+        failing_pages: FailingPages::default(),
     }))
 }
 

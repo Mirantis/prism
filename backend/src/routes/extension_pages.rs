@@ -25,7 +25,7 @@ pub fn router() -> Router {
 }
 
 async fn render(Path((id, page)): Path<(String, String)>) -> Response {
-    EXTENSION_SERVICE.refresh().await;
+    EXTENSION_SERVICE.refresh_throttled().await;
     match PAGE_SERVICE.render(&id, &page).await {
         Ok(ui) => json(200, json!({ "ui": ui })),
         Err(err) => page_error(err),
@@ -36,7 +36,7 @@ async fn press(Path((id, page)): Path<(String, String)>, body: JsonBody) -> Resp
     let Some(element_id) = body.field("elementId").and_then(Value::as_str) else {
         return error_json(400, "Name the button you pressed in elementId.");
     };
-    EXTENSION_SERVICE.refresh().await;
+    EXTENSION_SERVICE.refresh_throttled().await;
     match PAGE_SERVICE.press(&id, &page, element_id).await {
         Ok(()) => empty(204),
         Err(err) => page_error(err),
