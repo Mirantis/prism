@@ -219,7 +219,7 @@ pub trait Extension {
     /// Draws one of the pages that [`export!`] declares: a UI spec as JSON,
     /// `{"root": "<id>", "elements": {"<id>": {...}}}`, in the catalog of the
     /// agent's `show_ui` tool. Prism calls it when the page opens and after
-    /// each [`pages::refresh`] of it.
+    /// each [`pages::refresh`] and at the interval in [`PageSpec::refresh_seconds`].
     fn render_page(page: String) -> Result<String, Error> {
         Err(Error::new(
             ErrorCode::InvalidInput,

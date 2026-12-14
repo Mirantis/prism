@@ -62,3 +62,10 @@ Feature: Extensions
     And the chat composer should be ready for input again
     When I press "Reset" on the extension page
     Then the extension page says "No tool calls yet. This page updates as the agent works."
+
+  Scenario: A visible extension page refreshes automatically
+    When I navigate to the extensions page
+    And I install the example extension "live_clock"
+    Then the extension "Live clock" is listed as "Loaded"
+    When I open the extension page "Live clock" from the sidebar in a second tab
+    Then the clock on the extension page advances automatically

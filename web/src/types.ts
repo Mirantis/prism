@@ -532,6 +532,7 @@ export interface ExtensionProvider {
 
 /** A page of the web UI that an extension draws. */
 export interface ExtensionPage {
+  refreshSeconds?: number;
   name: string;
   title: string;
 }

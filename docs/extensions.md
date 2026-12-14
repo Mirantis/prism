@@ -112,8 +112,8 @@ cargo build --release --target wasm32-wasip2
 The file is `target/wasm32-wasip2/release/<crate name>.wasm`, with each `-` in
 the crate name written as `_`. The `toolkit` example shows tools, a tool policy,
 a result filter, model access and a prompt section, `feed-trigger` shows
-both kinds of trigger, and `tool-activity` shows a page that follows the
-agent's tool calls. An extension that
+both kinds of trigger, `tool-activity` follows the agent's tool calls, and
+`live-clock` updates every second while its page is visible. An extension that
 calls a service lists its hosts and variables in the macro, for example
 `hosts = ["api.example.com"], env = ["EXAMPLE_API_KEY"]`. A host listed by
 name must resolve to public internet addresses. `$NAME` in `hosts` allows the

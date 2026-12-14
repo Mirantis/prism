@@ -364,8 +364,16 @@ press: func(page: string, element-id: string) -> result<_, error>;
 The web UI lists each page the details declare in its sidebar while the
 extension is loaded. `render` draws the page as a UI spec in the catalog of the
 agent's `show_ui` tool: a map of elements by id and the id of the root element.
-Prism calls it when the page opens and after each `refresh`, so read the
-page's data in `render` and keep it in `store`. A page has none of the
+Prism calls it when the page opens and after each `refresh`. For live data,
+set `"refreshSeconds": 2` on the page declaration (`refresh_seconds: Some(2)`
+in Rust) and fetch fresh data in `render`. Use a whole number from 1 to
+2,147,483 seconds or omit the field (`None` in Rust) for event updates only.
+
+Each visible tab reads the page at that interval. After a failed refresh,
+the last update stays visible with the error and the next read waits ten
+extra seconds.
+
+A page has none of the
 catalog's maximum sizes and counts; it keeps the minimums and the rules that
 drawing it needs, such as one cell per column. A `Table` may have no rows. An
 `Image` gives its `attachment` as a `data:` URI

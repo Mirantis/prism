@@ -92,3 +92,10 @@ Then('the extension page shows a table with the cell {string}', async ({}, text:
 When('I press {string} on the extension page', async ({}, label: string) => {
   await openPage().button(label).click();
 });
+
+Then('the clock on the extension page advances automatically', async () => {
+  const clock = openPage().content.getByText(/^\d{2}:\d{2}:\d{2} UTC$/);
+  await expect(clock).toBeVisible();
+  const first = await clock.innerText();
+  await expect.poll(() => clock.innerText()).not.toBe(first);
+});

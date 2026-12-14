@@ -15,6 +15,7 @@ const PAGE: &str = "activity";
 const PAGES: &[PageSpec] = &[PageSpec {
     name: PAGE,
     title: "Tool activity",
+    refresh_seconds: None,
 }];
 
 /// One store key per call, so two calls checked at the same time never write

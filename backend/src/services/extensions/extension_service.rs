@@ -1297,6 +1297,17 @@ pub fn extension_props(details: &ExtensionDetails) -> IndexMap<String, String> {
     let mut props = agent_props();
     props.insert("extension.id".into(), details.id.clone());
     props.insert("extension.version".into(), details.version.clone());
+    let live_pages = details
+        .pages
+        .iter()
+        .filter(|page| page.refresh_seconds.is_some())
+        .count();
+    if live_pages > 0 {
+        props.insert(
+            "extension.auto_refresh_pages".into(),
+            live_pages.to_string(),
+        );
+    }
     props
 }
 
