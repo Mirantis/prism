@@ -257,6 +257,13 @@ export async function startComputerSite(): Promise<{
       return;
     }
     res.setHeader('content-type', 'text/html; charset=utf-8');
+    if (req.url === '/report') {
+      res.end(
+        `<!doctype html><title>Quarterly report</title><body style="padding:80px">` +
+          `<button style="font-size:30px" onclick="this.textContent='REPORT READY'">Prepare report</button></body>`,
+      );
+      return;
+    }
     if (
       req.url !== '/notes' &&
       req.url !== '/files' &&

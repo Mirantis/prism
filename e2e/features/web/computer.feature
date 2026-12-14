@@ -106,3 +106,9 @@ Feature: The agent's computer in the browser
     Then Prism requests computer help and reports the public notes
     When I dismiss the sign-in request and ask about pending computer help
     Then Prism confirms the sign-in request is closed
+
+  Scenario: A desktop click saves the confirmation on the active tab
+    Given the runtime can give the agent a computer
+    And a website with a sign-in page and public notes
+    When I ask Prism to prepare a report on its desktop
+    Then the saved click includes the report confirmation

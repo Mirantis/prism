@@ -369,6 +369,23 @@ fn props<const N: usize>(entries: [(&str, String); N]) -> IndexMap<String, Strin
         .collect()
 }
 
+/// A thread sorts by millisecond. Reserve the next one under the writer lock.
+fn next_message_time(
+    conn: &mut SqliteConnection,
+    thread: &str,
+    requested: DateTime<Utc>,
+) -> anyhow::Result<DateTime<Utc>> {
+    let last = m::conversation_messages
+        .filter(m::thread_id.eq(thread))
+        .order(m::created_at.desc())
+        .select(m::created_at)
+        .first::<DateTime<Utc>>(conn)
+        .optional()?;
+    Ok(last.map_or(requested, |at| {
+        requested.max(at + chrono::Duration::milliseconds(1))
+    }))
+}
+
 /// The row of a message `input` adds to `thread_id`.
 fn message_row(thread_id: &str, input: &MessageInput) -> NewConversationMessage {
     let mut row = NewConversationMessage::new(
@@ -1046,9 +1063,10 @@ impl ConversationService {
         input: MessageInput,
         with_message: impl FnOnce(&mut SqliteConnection) -> anyhow::Result<T> + Send + 'static,
     ) -> anyhow::Result<(AddedMessage, T)> {
-        let row = message_row(thread_id, &input);
+        let mut row = message_row(thread_id, &input);
         let (message, written) = crate::db::run(move |conn| {
-            conn.transaction(|conn| {
+            conn.immediate_transaction(|conn| {
+                row.created_at = next_message_time(conn, &row.thread_id, row.created_at.0)?.into();
                 let created = diesel::insert_into(m::conversation_messages)
                     .values(&row)
                     .returning(ConversationMessage::as_returning())
@@ -1101,9 +1119,8 @@ impl ConversationService {
 
     /// Add several messages to a thread in one transaction, so either all of
     /// them are stored or none is. The rows keep the given order: each is dated a
-    /// millisecond after the one before it, and the last a millisecond before
-    /// now. `replacing` names rows of the thread the inputs write again, which the
-    /// same transaction deletes.
+    /// millisecond after the one before it. The same transaction deletes the
+    /// rows in `replacing` before inserting the inputs.
     pub async fn add_messages(
         &self,
         thread_id: &str,
@@ -1115,15 +1132,9 @@ impl ConversationService {
         };
         let now = Utc::now();
         let count = inputs.len() as i64;
-        let rows: Vec<NewConversationMessage> = inputs
+        let rows: Vec<_> = inputs
             .iter()
-            .enumerate()
-            .map(|(index, input)| {
-                let mut row = message_row(thread_id, input);
-                row.created_at =
-                    (now - chrono::Duration::milliseconds(count - index as i64)).into();
-                row
-            })
+            .map(|input| message_row(thread_id, input))
             .collect();
         let id = thread_id.to_string();
         let (agent_id, user_id) = crate::db::run(move |conn| {
@@ -1142,9 +1153,12 @@ impl ConversationService {
                     )
                     .execute(conn)?;
                 }
-                for row in &rows {
+                let start =
+                    next_message_time(conn, &id, now - chrono::Duration::milliseconds(count))?;
+                for (i, mut row) in rows.into_iter().enumerate() {
+                    row.created_at = (start + chrono::Duration::milliseconds(i as i64)).into();
                     diesel::insert_into(m::conversation_messages)
-                        .values(row)
+                        .values(&row)
                         .execute(conn)?;
                 }
                 Ok(owner)
@@ -1297,6 +1311,25 @@ impl ConversationService {
         .await
     }
 
+    /// On user rows, a step is an input taken by a running turn. It keeps the
+    /// preceding tool calls on the reply even when the client loads just that reply.
+    pub async fn mark_steered(&self, ids: Vec<String>) -> anyhow::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        crate::db::run(move |conn| {
+            diesel::update(
+                m::conversation_messages
+                    .filter(m::role.eq(MessageRole::User))
+                    .filter(m::id.eq_any(ids)),
+            )
+            .set(m::step.eq(true))
+            .execute(conn)?;
+            Ok(())
+        })
+        .await
+    }
+
     /// The messages a client is shown, each agent message with the tool calls of
     /// the concise-mode steps its turn hid, ahead of its own. A client acts on some
     /// results, such as an MCP tool that asks the person for something, and a
@@ -1308,9 +1341,7 @@ impl ConversationService {
     /// person, passing over one nobody asked for, such as a heartbeat's. When the
     /// person's own message comes first, the step is shown nowhere: that keeps a
     /// cancelled turn's calls off the next answer. Another agent's message and a task
-    /// notification count the same. A person's message or a task notification handed to
-    /// a running turn is stored as the same row as one that starts a turn, so the steps
-    /// before it are not shown either.
+    /// notification count the same unless the turn took them as input while running.
     pub async fn with_hidden_step_tool_calls(
         &self,
         thread_id: &str,
@@ -1346,6 +1377,7 @@ impl ConversationService {
                 .filter(m::thread_id.eq(id))
                 .filter(m::internal_step.eq(false))
                 .filter(m::triggered_by.eq_any(ASKING))
+                .filter(m::role.eq(MessageRole::Agent).or(m::step.eq(false)))
                 .filter(m::created_at.lt(DbDateTime(first_at)))
                 .order((m::created_at.desc(), m::id.desc()))
                 .select(m::created_at)
@@ -1377,6 +1409,7 @@ impl ConversationService {
                 .filter(m::thread_id.eq(id))
                 .filter(m::role.eq(MessageRole::User))
                 .filter(m::triggered_by.eq(MessageTrigger::TaskNotification))
+                .filter(m::step.eq(false))
                 .filter(m::created_at.le(DbDateTime(last_at)))
                 .into_boxed();
             if let Some(before) = before {
@@ -1396,6 +1429,7 @@ impl ConversationService {
             }
             let shown_on = visible.iter().find(|message| {
                 ASKING.contains(&message.triggered_by)
+                    && (message.role == MessageRole::Agent || !message.step)
                     && message.created_at.timestamp_millis() >= created_at.timestamp_millis()
             });
             let Some(shown_on) = shown_on.filter(|message| message.role == MessageRole::Agent)

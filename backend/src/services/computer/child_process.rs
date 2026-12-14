@@ -64,7 +64,8 @@ async fn read_capped<R: AsyncRead + Unpin>(pipe: Option<R>, limit: usize) -> Res
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
-    // Every command reads two pipes, and window checks run several commands together.
+    // A stack array lives in the future across await. Two pipes per command
+    // would add 128 KiB to the future for each concurrent window check.
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         match pipe.read(&mut chunk).await {

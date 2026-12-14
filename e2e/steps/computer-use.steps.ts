@@ -832,3 +832,30 @@ async function waitForQuiet(page: Page): Promise<void> {
     )
     .toBe(true);
 }
+
+When('I ask Prism to prepare a report on its desktop', async ({ page }) => {
+  test.setTimeout(300_000);
+  await page.goto('/chat');
+  const home = new HomePage(page);
+  await home.typeMessage(
+    `Open ${site!.url}/report with computer_browse. Use computer_click_text to click "Prepare report" ` +
+      'on the desktop and tell me what the button says afterwards.',
+  );
+  await home.sendMessage();
+  await home.waitForAgentResponse(180_000);
+  await home.waitForStreamComplete(180_000);
+});
+
+Then('the saved click includes the report confirmation', async () => {
+  const rows = await dbHelper.getPrisma().conversationMessage.findMany({
+    where: { thread: { agentId: DEFAULT_AGENT_ID }, role: 'AGENT' },
+    select: { toolCalls: true },
+  });
+  const calls = rows.flatMap(({ toolCalls }) =>
+    Array.isArray(toolCalls) ? (toolCalls as Array<{ tool?: string; output?: string }>) : [],
+  );
+  expect(calls.some(({ tool, output }) =>
+    tool === 'computer_click_text' && output?.includes('Quarterly report') &&
+      output.includes('/report') && output.includes('REPORT READY'),
+  )).toBe(true);
+});
