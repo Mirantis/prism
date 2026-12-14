@@ -14,7 +14,7 @@
 
 import { config } from 'dotenv';
 import path from 'path';
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import { resetAll, seed, disconnect } from './support/db-helper';
 import { resetScheduledWork } from './support/runtime-helper';
 import { resetLlmCacheStats } from './support/llm-cache-files';
@@ -49,24 +49,34 @@ async function globalSetup() {
   config({ path: path.resolve(__dirname, '.env.e2e.local'), override: true });
 
   // 2. Start OTEL Collector + MinIO (fake S3) for telemetry e2e tests
+  // A cold runner downloads three images. Give that its own deadline so a
+  // registry delay cannot consume the time needed to initialise the bucket.
+  const compose = ['compose', '-f', 'docker-compose.otelcol.yml'];
+  console.log('[e2e] Pulling missing telemetry images...');
+  for (let attempt = 1; ; attempt++) {
+    try {
+      execFileSync('docker', [...compose, 'pull', '--policy', 'missing', '--quiet'], {
+        cwd: __dirname,
+        timeout: 120_000,
+      });
+      break;
+    } catch (error) {
+      const transient = error instanceof Error && (
+        ('code' in error && error.code === 'ETIMEDOUT') ||
+        /connection reset by peer/i.test(error.message)
+      );
+      if (!transient || attempt >= 3) throw error;
+      console.warn(`[e2e] Image download interrupted on attempt ${attempt}. Retrying.`);
+      await new Promise((resolve) => setTimeout(resolve, attempt * 2_000));
+    }
+  }
   console.log('[e2e] Starting OTEL Collector + MinIO...');
   try {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        execSync('docker compose -f docker-compose.otelcol.yml up -d', {
-          cwd: __dirname,
-          stdio: 'pipe',
-          timeout: 120_000,
-        });
-        break;
-      } catch (error) {
-        const reset = error instanceof Error &&
-          /failed to resolve reference.*connection reset by peer/i.test(error.message);
-        if (!reset || attempt >= 3) throw error;
-        console.warn('[e2e] Registry connection reset while pulling an image. Retrying.');
-        await new Promise((resolve) => setTimeout(resolve, attempt * 2_000));
-      }
-    }
+    execFileSync('docker', [...compose, 'up', '--pull', 'never', '-d'], {
+      cwd: __dirname,
+      stdio: 'pipe',
+      timeout: 120_000,
+    });
   } catch (error) {
     // `stdio: 'pipe'` means the compose output is on the error object, not the
     // console — without this it is lost, and the run fails with a bare non-zero
