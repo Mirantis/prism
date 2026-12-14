@@ -556,6 +556,7 @@ async fn a_page_follows_the_tool_calls_and_its_button_resets_it() {
         vec![PageDeclaration {
             name: "activity".into(),
             title: "Tool activity".into(),
+            refresh_seconds: None,
         }]
     );
     let drawn = || async {

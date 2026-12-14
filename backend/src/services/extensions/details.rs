@@ -105,6 +105,8 @@ pub struct PageDeclaration {
     pub name: String,
     /// What the sidebar shows.
     pub title: String,
+    #[serde(rename = "refreshSeconds", skip_serializing_if = "Option::is_none")]
+    pub refresh_seconds: Option<u32>,
 }
 
 /// The details of a component, checked. Fails for a core module, for a component
@@ -324,6 +326,15 @@ fn validate_features(details: &ExtensionDetails) -> anyhow::Result<()> {
         if !seen.insert(page.name.as_str()) {
             bail!("the page `{}` is declared twice", page.name);
         }
+        // Browser timers accept a signed 32-bit delay in milliseconds.
+        if let Some(seconds) = page.refresh_seconds
+            && !(1..=2_147_483).contains(&seconds)
+        {
+            bail!(
+                "the page `{}` needs refreshSeconds between 1 and 2147483",
+                page.name
+            );
+        }
         if page.title.trim().is_empty() {
             bail!("the page `{}` has no title", page.name);
         }
@@ -493,6 +504,14 @@ mod tests {
             validate(&details(json))
         };
         with_pages(serde_json::json!([page("activity", "Tool activity")])).unwrap();
+        let mut live = page("clock", "Clock");
+        live["refreshSeconds"] = 1.into();
+        with_pages(serde_json::json!([live])).unwrap();
+        for seconds in [0, 2_147_484] {
+            live["refreshSeconds"] = seconds.into();
+            let err = with_pages(serde_json::json!([live])).unwrap_err();
+            assert!(err.to_string().contains("refreshSeconds"));
+        }
         for (pages, expected) in [
             (serde_json::json!([page("Activity", "A")]), "is not valid"),
             (
@@ -513,6 +532,7 @@ mod tests {
         with_page.pages.push(PageDeclaration {
             name: "activity".into(),
             title: "Tool activity".into(),
+            refresh_seconds: None,
         });
         assert_eq!(access_fingerprint(&base), access_fingerprint(&with_page));
     }

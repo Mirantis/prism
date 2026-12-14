@@ -2,13 +2,12 @@ import { useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import { runtimeApi } from '@/api/runtime-client';
 import { EXTENSIONS_QUERY_KEY } from '@/lib/extensions';
+import type { ExtensionPage } from '@/types';
 
 /** A page a loaded extension draws, with the extension it belongs to. */
-export interface ExtensionPageEntry {
+export interface ExtensionPageEntry extends ExtensionPage {
   extensionId: string;
   extensionName: string;
-  name: string;
-  title: string;
 }
 
 /**
@@ -28,8 +27,7 @@ export function useExtensionPages(): ExtensionPageEntry[] {
       extension.pages.map((page) => ({
         extensionId: extension.id,
         extensionName: extension.name,
-        name: page.name,
-        title: page.title,
+        ...page,
       })),
     );
 }

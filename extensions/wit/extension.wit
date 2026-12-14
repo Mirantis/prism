@@ -638,7 +638,7 @@ interface pages {
 
     /// Draws `page`: a UI spec as JSON, in the catalog of the agent's own
     /// `show_ui` tool. Prism calls it when the page opens and after each
-    /// `refresh` of it, so it reads the page's data each time.
+    /// `refresh`, and at the declared interval while the page is visible.
     render: func(page: string) -> result<string, error>;
 
     /// Runs when the person presses the button `element-id` on `page`. Every

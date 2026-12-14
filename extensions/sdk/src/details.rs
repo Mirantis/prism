@@ -72,6 +72,8 @@ pub struct PageSpec {
     pub name: &'static str,
     /// What the sidebar shows.
     pub title: &'static str,
+    /// Seconds between reads while the page is visible. Use `None` for event updates only.
+    pub refresh_seconds: Option<u32>,
 }
 
 /// When Prism asks a trigger for events.
@@ -150,6 +152,12 @@ impl Details<'_> {
                 is_feature_name(page.name.as_bytes()),
                 "a page name is 1 to 64 of a-z, 0-9, `_` and `-`, starting with a letter"
             );
+            if let Some(seconds) = page.refresh_seconds {
+                assert!(
+                    seconds > 0 && seconds <= 2_147_483,
+                    "invalid page refresh interval"
+                );
+            }
             assert!(!page.title.is_empty(), "a page has a title");
             index += 1;
         }
@@ -252,6 +260,10 @@ impl Details<'_> {
                 json.string(page.name, false);
                 json.raw(b",\"title\":");
                 json.string(page.title, false);
+                if let Some(seconds) = page.refresh_seconds {
+                    json.raw(b",\"refreshSeconds\":");
+                    json.number(seconds);
+                }
                 json.byte(b'}');
                 index += 1;
             }
@@ -475,6 +487,7 @@ mod tests {
             pages: &[PageSpec {
                 name: "activity",
                 title: "Tool activity",
+                refresh_seconds: Some(2),
             }],
             ..details()
         };
@@ -490,7 +503,7 @@ mod tests {
                 r#""parameters":{"type":"object","properties":{"text":{"type":"string"}}}}],"#,
                 r#""triggers":[{"name":"feed","description":"Polls a feed.","intervalSeconds":300},"#,
                 r#"{"name":"push","description":"Receives pushes.","webhook":true}],"#,
-                r#""pages":[{"name":"activity","title":"Tool activity"}]}"#
+                r#""pages":[{"name":"activity","title":"Tool activity","refreshSeconds":2}]}"#
             )
         );
     }

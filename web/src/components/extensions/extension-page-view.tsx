@@ -24,10 +24,16 @@ function issuesOf(error: unknown): string[] {
  */
 export function ExtensionPageView({ extensionId, page }: { extensionId: string; page: string }) {
   const declared = useExtensionPages().find((entry) => entry.extensionId === extensionId && entry.name === page);
+  const interval = declared?.refreshSeconds && declared.refreshSeconds * 1000;
   const { data, error, isLoading } = useQuery({
     queryKey: extensionPageQueryKey(extensionId, page),
     queryFn: () => runtimeApi.getExtensionPage(extensionId, page),
     retry: false,
+    refetchInterval: ({ state }) => {
+      if (!interval || state.fetchStatus !== 'idle') return false;
+      if (state.error instanceof ApiError && state.error.status === 404) return false;
+      return state.error ? Math.min(interval + 10_000, 2_147_483_647) : interval;
+    },
   });
   const [sending, setSending] = useState<string | null>(null);
   const [pressError, setPressError] = useState<string | null>(null);
@@ -61,8 +67,8 @@ export function ExtensionPageView({ extensionId, page }: { extensionId: string; 
     );
   }
 
-  // A failed read after a good one keeps the old `data`, so the error comes first.
-  if (error || !data) {
+  const missing = error instanceof ApiError && error.status === 404;
+  if (!data || (error && (!interval || missing))) {
     const issues = issuesOf(error);
     return (
       <Page>
@@ -95,6 +101,11 @@ export function ExtensionPageView({ extensionId, page }: { extensionId: string; 
     <Page>
       {header}
       <Card className="@container gap-3 px-4 sm:px-5" aria-busy={sending !== null} data-testid="extension-page">
+        {error && (
+          <p role="alert" className="break-words text-destructive">
+            Showing the last update. {error.message}
+          </p>
+        )}
         <UiElement id={data.ui.root} scope={scope} />
         {pressError && (
           <p role="alert" className="break-words text-destructive">
