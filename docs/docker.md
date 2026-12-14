@@ -99,8 +99,13 @@ volume at `/backup` (`-v prism-backup:/backup`) and run the image's
 `sqlite3_rsync` with the agent's database first:
 
 ```bash
-docker exec prism sqlite3_rsync /home/node/.prism/agent.db /backup/agent.db
+docker exec prism sh -c 'mountpoint /backup && sqlite3_rsync /home/node/.prism/agent.db /backup/agent.db'
 ```
+
+An install with its volume at `/data`, or with `PRISM_DATA_DIR` set, keeps the
+database as `agent.db` in that directory: put that path first instead. The
+`mountpoint` check stops the run when no volume is mounted at `/backup`, so the
+copy always goes to the backup volume.
 
 Each run copies a consistent snapshot and sends only the pages that changed. A
 run with the two paths the other way round replaces the agent's database with
