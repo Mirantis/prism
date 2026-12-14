@@ -48,6 +48,7 @@ pub struct ExtensionSummary {
     pub tool_policy: bool,
     /// Sees every tool result and may replace its text.
     pub result_filter: bool,
+    pub worker: bool,
     /// The section the extension adds to the agent's system prompt.
     pub prompt: Option<String>,
 }
@@ -132,6 +133,7 @@ impl ExtensionSummary {
             model: boolean(v, "model"),
             tool_policy: boolean(v, "toolPolicy"),
             result_filter: boolean(v, "resultFilter"),
+            worker: boolean(v, "worker"),
             prompt: opt_s(v, "prompt"),
         }
     }
@@ -190,6 +192,9 @@ impl ExtensionSummary {
         }
         if self.tool_policy {
             lines.push("tool policy: sees every tool call".into());
+        }
+        if self.worker {
+            lines.push("worker: runs in the background".into());
         }
         if self.result_filter {
             lines.push("result filter: sees every tool result".into());
@@ -429,7 +434,7 @@ mod tests {
                 { "name": "push", "description": "Pushes", "intervalSeconds": null,
                   "webhookPath": "/extensions/toolkit/push" },
             ],
-            "model": true, "toolPolicy": true, "resultFilter": true, "prompt": prompt,
+            "model": true, "toolPolicy": true, "resultFilter": true, "worker": true, "prompt": prompt,
         }));
         assert_eq!(summary.tools, vec!["lookup", "convert"]);
         assert_eq!(
@@ -450,6 +455,7 @@ mod tests {
                     .into(),
                 "model: yes".into(),
                 "tool policy: sees every tool call".into(),
+                "worker: runs in the background".into(),
                 "result filter: sees every tool result".into(),
                 format!("prompt: {preview}"),
             ]

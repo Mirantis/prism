@@ -130,6 +130,7 @@ export function ExtensionDetails({ extension }: { extension: ExtensionSummary })
       )}
       {extension.model && <Detail label="Model">Uses the agent's model</Detail>}
       {extension.toolPolicy && <Detail label="Tool calls">Sees every tool call and can refuse it</Detail>}
+      {extension.worker && <Detail label="Worker">Runs in the background while enabled</Detail>}
       {extension.resultFilter && <Detail label="Tool results">Sees every tool result and can change it</Detail>}
       {extension.prompt && (
         <Detail label="System prompt">

@@ -1,8 +1,8 @@
 # Extension API
 
 The interface between Prism and a [Prism Extension](extensions.md), version
-**1.2.0**. It is a WebAssembly component interface: the WIT package
-`prism:extension@1.2.0` in
+**1.3.0**. It is a WebAssembly component interface: the WIT package
+`prism:extension@1.3.0` in
 [`extensions/wit/extension.wit`](../extensions/wit/extension.wit) is its exact
 definition, and this page describes what each call means. Extensions are
 written in Rust with the `prism-extension` crate, which wraps this interface;
@@ -31,13 +31,14 @@ world extension {
     export tool-policy;    // since 1.1.0
     export triggers;       // since 1.1.0
     export pages;          // since 1.2.0
+    export worker;         // since 1.3.0
 }
 ```
 
 An extension exports every interface. One that provides no commands returns an
 empty list from `commands.list`, and the same for the `providers` function of
 `llm`, `embeddings` and `realtime`. Prism calls `tools`, `tool-policy`,
-`triggers` and `pages` only when the details declare the feature, and a
+`triggers`, `pages` and `worker` only when the details declare the feature, and a
 component built for 1.0.0, which has none of them, loads unchanged. The crate's `Extension` trait
 gives a default for every method an extension does not implement.
 
@@ -91,29 +92,29 @@ writes it from `Cargo.toml` and the macro's arguments.
 | `prompt` | Optional. At most 4,000 characters, added to the agent's system prompt while the extension is enabled. |
 | `tools` | Optional. Each tool's `name` (`[a-z][a-z0-9_-]{0,63}`, unique), `description` and `parameters`, a JSON Schema object. |
 | `triggers` | Optional. Each trigger's `name` (the same rule), `description`, and either `intervalSeconds` (60 to 604800, one week) or `webhook: true`. |
+| `worker` | Optional. Set to `true` to run a [background worker](#worker) while enabled. |
 | `pages` | Optional. Each page's `name` (the same rule) and `title`, which the web UI's sidebar shows. |
 
-The owner allows `hosts`, `env`, `model`, `toolPolicy`, `resultFilter` and
+The owner allows `hosts`, `env`, `model`, `toolPolicy`, `resultFilter`, `worker` and
 `prompt` by enabling the extension. When a new file of an enabled extension
 declares others, it stays disabled until the owner enables it again.
 
 The crate's `export!` macro takes these as optional arguments, in this order
 after `name`, `hosts` and `env`: `model`, `tool_policy`, `result_filter`,
-`prompt`, `tools` (a `&[ToolSpec]`), `triggers` (a `&[TriggerSpec]`) and
-`pages` (a `&[PageSpec]`).
+`prompt`, `tools` (a `&[ToolSpec]`), `triggers` (a `&[TriggerSpec]`),
+`pages` (a `&[PageSpec]`) and `worker`.
 
 ## Calls and limits
 
-Each call into an extension runs in a fresh instance, so calls do not share
-memory and never wait for each other. A streamed model call keeps its instance
-until the stream ends. Keep state across calls in `store`.
+Each call runs in a fresh instance. A stream, realtime session or background
+worker keeps its instance between steps. Share data across instances in `store`.
 
 - One instance may use at most **64 MiB** of memory, all its memories together.
 - One call may run at most 5 billion WebAssembly instructions, about **five
   seconds of CPU**. Time spent waiting in an import, such as `http`, does not
   count. Each `chat-stream.next` call gets its own budget.
 - A call that loads the extension, runs a command or embeds may take at most
-  **2 minutes**, and one call of a model stream or a realtime session at most
+  **2 minutes**, and one step of a model stream, realtime session or worker at most
   **10 minutes**, waiting included.
 - A trap, a panic or a call over its limit fails that call only. Prism shows the
   reason and keeps the extension loaded.
@@ -249,7 +250,7 @@ refresh: func(page: string) -> result<_, error>;
 ```
 
 Every open copy of `page` reads it again with `pages.render`. Call it from a
-tool call, a tool policy check, a trigger poll or a command after the page's
+tool call, a tool policy check, a trigger poll, a worker step or a command after the page's
 data has changed. Never call it from `render`. A `press` does not need it:
 Prism draws the page again after every press. Prism sends the refreshes of a
 page within a tenth of a second as one. A page the details do not list fails
@@ -353,6 +354,22 @@ it dropped as `dropped`. The new events of a poll or a request become
 one message in the owner's latest web conversation, the runtime's report of
 each event's `request` (at most 2,000 characters each), and the agent answers
 it.
+
+### `worker`
+
+```wit
+step: func() -> result<u32, error>;
+```
+
+Set `worker = true` in `export!` and implement `Extension::worker_step` to
+keep a feed open even when everyone closes the page. Return the delay before
+the next step in milliseconds (minimum 100). For a WebSocket feed, keep the
+connection between steps, receive a message with a timeout, save the latest
+data in `store` and call `pages::refresh` when the data changes.
+
+One worker runs per enabled extension. After an error or timeout, Prism logs
+the failure and retries with a fresh instance after an increasing delay of
+up to a minute. Save any cursor you need after a restart in `store`.
 
 ### `pages`
 
@@ -530,7 +547,8 @@ The interface follows semantic versioning. A Prism release that changes it in a
 minor version only adds to it, so an extension built for 1.0.0 loads on every
 1.x Prism. 1.1.0 added the `model` and `conversation` imports, the `tools`,
 `tool-policy` and `triggers` exports, and their fields in the details. 1.2.0
-added the `page-refresh` import, the `pages` export and the `pages` field. An
+added the `page-refresh` import, the `pages` export and the `pages` field. 1.3.0
+added the `worker` export and field and the page option `refreshSeconds`. An
 extension built for a later 1.x loads on an earlier Prism when it
 uses nothing that Prism lacks; otherwise it is not loaded, and the extension
 list says why. An extension built for another major version is refused.

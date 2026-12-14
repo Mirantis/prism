@@ -7,7 +7,7 @@
 /// A minor version only adds to the package. Prism calls an export that a
 /// minor version added only when the extension's details declare the feature,
 /// so an extension built for an earlier 1.x version loads unchanged.
-package prism:extension@1.2.0;
+package prism:extension@1.3.0;
 
 /// Types that more than one interface uses.
 interface types {
@@ -630,6 +630,14 @@ interface triggers {
     verify: func(trigger: string, request: webhook-request) -> result<list<event>, error>;
 }
 
+/// A background worker. Prism keeps the instance between steps. Since 1.3.0.
+interface worker {
+    use types.{error};
+
+    /// Returns the delay in milliseconds before the next step.
+    step: func() -> result<u32, error>;
+}
+
 /// Pages of the web UI that an extension draws. The details list each page
 /// with its name and title, and the web UI lists the titles in its sidebar.
 /// Since 1.2.0.
@@ -651,7 +659,7 @@ interface page-refresh {
     use types.{error};
 
     /// Every open copy of `page` draws again. Call it from a tool, tool policy,
-    /// trigger or command call after the page's data has changed, never from
+    /// trigger, worker or command call after the page's data has changed, never from
     /// `render`, and not from `press`, after which Prism draws the page again.
     /// `page` is a page the details list.
     refresh: func(page: string) -> result<_, error>;
@@ -660,8 +668,8 @@ interface page-refresh {
 /// What an extension imports and exports. An extension that provides no
 /// commands, LLM, embedding or realtime providers returns an empty list from
 /// that interface's `list` or `providers`. An extension that declares no tools,
-/// tool policy, result filter, triggers or pages may leave out `tools`,
-/// `tool-policy`, `triggers` and `pages`.
+/// tool policy, result filter, triggers, pages or worker may leave out `tools`,
+/// `tool-policy`, `triggers`, `pages` and `worker`.
 world extension {
     import log;
     import store;
@@ -679,4 +687,5 @@ world extension {
     export tool-policy;
     export triggers;
     export pages;
+    export worker;
 }

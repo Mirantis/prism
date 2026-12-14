@@ -20,3 +20,4 @@ pub mod state_store;
 pub mod tool_hooks;
 pub mod trigger_service;
 pub mod websocket_host;
+mod worker;

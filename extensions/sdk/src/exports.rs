@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::marker::PhantomData;
 
 use crate::bindings::exports::prism::extension::{
-    commands, embeddings, llm, pages, realtime, tool_policy, tools, triggers,
+    commands, embeddings, llm, pages, realtime, tool_policy, tools, triggers, worker,
 };
 use crate::sessions::{DictationSession, VoiceSession};
 use crate::{Error, Extension};
@@ -112,6 +112,12 @@ impl<E: Extension> triggers::Guest for Exports<E> {
     }
 }
 
+impl<E: Extension> worker::Guest for Exports<E> {
+    fn step() -> Result<u32, Error> {
+        E::worker_step()
+    }
+}
+
 impl<E: Extension> pages::Guest for Exports<E> {
     fn render(page: String) -> Result<String, Error> {
         E::render_page(page)
@@ -159,6 +165,7 @@ impl<E: Extension> pages::Guest for Exports<E> {
 ///   [`Extension::call_tool`] runs.
 /// - `triggers`: a `&[TriggerSpec]` of the triggers that
 ///   [`Extension::poll_trigger`] and [`Extension::verify_trigger`] serve.
+/// - `worker`: set to true to run [`Extension::worker_step`] in the background.
 /// - `pages`: a `&[PageSpec]` of the web UI pages that
 ///   [`Extension::render_page`] draws.
 ///
@@ -182,6 +189,7 @@ macro_rules! export {
         $(, tools = $tools:expr)?
         $(, triggers = $triggers:expr)?
         $(, pages = $pages:expr)?
+        $(, worker = $worker:expr)?
         $(,)?
     ) => {
         const _: () = {
@@ -228,6 +236,11 @@ macro_rules! export {
                     let triggers: &[$crate::TriggerSpec] = &[];
                     $(let triggers: &[$crate::TriggerSpec] = $triggers;)?
                     triggers
+                },
+                worker: {
+                    let worker = false;
+                    $(let worker: bool = $worker;)?
+                    worker
                 },
                 pages: {
                     let pages: &[$crate::PageSpec] = &[];

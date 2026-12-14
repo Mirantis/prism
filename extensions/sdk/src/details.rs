@@ -2,7 +2,7 @@
 //! JSON built at compile time.
 
 /// The version of the `prism:extension` interface that this SDK builds.
-pub const INTERFACE: &str = "1.2.0";
+pub const INTERFACE: &str = "1.3.0";
 
 /// The longest prompt section, in characters.
 const MAX_PROMPT_CHARS: usize = 4000;
@@ -32,6 +32,7 @@ pub struct Details<'a> {
     pub tool_policy: bool,
     /// Sees the text of every tool result.
     pub result_filter: bool,
+    pub worker: bool,
     /// A section of the system prompt. Empty when the extension adds none.
     pub prompt: &'a str,
     pub tools: &'a [ToolSpec],
@@ -197,6 +198,9 @@ impl Details<'_> {
         }
         if self.tool_policy {
             json.raw(b",\"toolPolicy\":true");
+        }
+        if self.worker {
+            json.raw(b",\"worker\":true");
         }
         if self.result_filter {
             json.raw(b",\"resultFilter\":true");
@@ -424,6 +428,7 @@ mod tests {
             model: false,
             tool_policy: false,
             result_filter: false,
+            worker: false,
             prompt: "",
             tools: &[],
             triggers: &[],
@@ -441,7 +446,7 @@ mod tests {
     fn writes_every_field() {
         assert_eq!(
             json(&details()),
-            r#"{"interface":"1.2.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","source":"https://github.com/example/hello-command","description":"Says hello.","hosts":["api.example.com","$EXAMPLE_URL"],"env":["EXAMPLE_URL"]}"#
+            r#"{"interface":"1.3.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","source":"https://github.com/example/hello-command","description":"Says hello.","hosts":["api.example.com","$EXAMPLE_URL"],"env":["EXAMPLE_URL"]}"#
         );
     }
 
@@ -456,7 +461,7 @@ mod tests {
         };
         assert_eq!(
             json(&details),
-            r#"{"interface":"1.2.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","hosts":[],"env":[]}"#
+            r#"{"interface":"1.3.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","hosts":[],"env":[]}"#
         );
     }
 
@@ -470,6 +475,7 @@ mod tests {
             model: true,
             tool_policy: true,
             result_filter: true,
+            worker: true,
             prompt: "Use \"word_count\".",
             tools: &[TOOL],
             triggers: &[
@@ -495,9 +501,9 @@ mod tests {
         assert_eq!(
             json(&details),
             concat!(
-                r#"{"interface":"1.2.0","id":"hello-command","name":"Hello command","version":"0.1.0","#,
+                r#"{"interface":"1.3.0","id":"hello-command","name":"Hello command","version":"0.1.0","#,
                 r#""author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","#,
-                r#""hosts":[],"env":[],"model":true,"toolPolicy":true,"resultFilter":true,"#,
+                r#""hosts":[],"env":[],"model":true,"toolPolicy":true,"worker":true,"resultFilter":true,"#,
                 r#""prompt":"Use \"word_count\".","#,
                 r#""tools":[{"name":"word_count","description":"Counts words.","#,
                 r#""parameters":{"type":"object","properties":{"text":{"type":"string"}}}}],"#,
@@ -565,6 +571,7 @@ mod tests {
             model: true,
             tool_policy: false,
             result_filter: false,
+            worker: false,
             prompt: "",
             tools: &[],
             triggers: &[TriggerSpec {
@@ -585,7 +592,7 @@ mod tests {
         };
         assert_eq!(
             std::str::from_utf8(&JSON).unwrap(),
-            r#"{"interface":"1.2.0","id":"a","name":"A","version":"1.0.0","author":"A","license":"MIT","hosts":[],"env":[],"model":true,"triggers":[{"name":"feed","description":"","intervalSeconds":60}]}"#
+            r#"{"interface":"1.3.0","id":"a","name":"A","version":"1.0.0","author":"A","license":"MIT","hosts":[],"env":[],"model":true,"triggers":[{"name":"feed","description":"","intervalSeconds":60}]}"#
         );
     }
 

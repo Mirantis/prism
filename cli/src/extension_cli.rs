@@ -259,6 +259,7 @@ mod tests {
             model: false,
             tool_policy: false,
             result_filter: false,
+            worker: false,
             prompt: None,
         }
     }

@@ -70,7 +70,7 @@ fn reads_the_details_the_sdk_writes() {
     assert_eq!(details.name, "Hello command");
     assert_eq!(details.author, "Prism Authors");
     assert_eq!(details.license, "Apache-2.0");
-    assert_eq!(details.interface, "1.2.0");
+    assert_eq!(details.interface, "1.3.0");
 }
 
 #[tokio::test]
@@ -317,3 +317,48 @@ async fn an_extension_embedding_provider_returns_one_vector_per_input() {
 mod extension_api_tests;
 #[path = "realtime_tests.rs"]
 mod realtime_tests;
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_worker_keeps_its_instance_and_runs_only_while_enabled() {
+    use tokio::time::{Duration, sleep, timeout};
+
+    const ID: &str = "worker-counter";
+    async fn ticks() -> Option<u64> {
+        kv_store::get(ID, "ticks")
+            .await
+            .unwrap()
+            .map(|bytes| String::from_utf8(bytes).unwrap().parse().unwrap())
+    }
+    async fn wait_for_ticks() {
+        timeout(Duration::from_secs(10), async {
+            while ticks().await.unwrap_or_default() < 2 {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    let _db = test_db();
+    let _data = DataDir::new();
+    let service = ExtensionService::new();
+    let installed = service.install(example("worker_counter")).await.unwrap();
+    assert!(installed.worker);
+    wait_for_ticks().await;
+    service.disable(ID).await.unwrap();
+    kv_store::delete(ID, "ticks").await.unwrap();
+    sleep(Duration::from_millis(1200)).await;
+    assert_eq!(ticks().await, None);
+
+    service.enable(ID, &installed.access).await.unwrap();
+    wait_for_ticks().await;
+    service.shutdown().await;
+    kv_store::delete(ID, "ticks").await.unwrap();
+    let restarted = ExtensionService::new();
+    restarted.start().await.unwrap();
+    wait_for_ticks().await;
+    restarted.uninstall(ID).await.unwrap();
+    sleep(Duration::from_millis(1200)).await;
+    assert_eq!(ticks().await, None);
+}

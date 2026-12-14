@@ -99,3 +99,11 @@ Then('the clock on the extension page advances automatically', async () => {
   const first = await clock.innerText();
   await expect.poll(() => clock.innerText()).not.toBe(first);
 });
+
+Then('the worker counter advances on the extension page', async () => {
+  const counter = openPage().content.getByText(/^Worker ticks: \d+$/);
+  await expect(counter).toBeVisible();
+  const ticks = async () => Number((await counter.innerText()).split(': ')[1]);
+  const first = await ticks();
+  await expect.poll(ticks).toBeGreaterThan(first);
+});
