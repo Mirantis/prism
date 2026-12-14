@@ -260,7 +260,7 @@ export async function startComputerSite(): Promise<{
     if (req.url === '/report') {
       res.end(
         `<!doctype html><title>Quarterly report</title><body style="padding:80px">` +
-          `<button style="font-size:48px;position:fixed;inset:0;width:100%;height:100%;border:none;background:white;color:black" onclick="this.textContent='REPORT READY'">Prepare report</button></body>`,
+          `<button style="font-size:30px" onclick="this.textContent='REPORT READY'">Prepare report</button></body>`,
       );
       return;
     }
