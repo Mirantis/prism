@@ -67,6 +67,8 @@ pub enum LlmProviderName {
     Litellm,
     #[serde(rename = "llama-cpp")]
     LlamaCpp,
+    #[serde(rename = "opencode")]
+    Opencode,
 }
 
 /// `LLM_PROVIDER`, `EMBEDDING_PROVIDER` and `REALTIME_PROVIDER` name an extension's
@@ -91,7 +93,7 @@ fn unrecognized_provider(raw: &str, built_in: bool) -> Option<String> {
 /// Sign in with ChatGPT always calls api.openai.com directly (tokens stay local).
 pub const CHATGPT_CHAT_ENDPOINT: &str = "https://api.openai.com/v1";
 
-pub const LLM_PROVIDERS: [LlmProviderName; 9] = [
+pub const LLM_PROVIDERS: [LlmProviderName; 10] = [
     LlmProviderName::Bedrock,
     LlmProviderName::Azure,
     LlmProviderName::BedrockMantle,
@@ -101,6 +103,7 @@ pub const LLM_PROVIDERS: [LlmProviderName; 9] = [
     LlmProviderName::Anthropic,
     LlmProviderName::Litellm,
     LlmProviderName::LlamaCpp,
+    LlmProviderName::Opencode,
 ];
 
 impl LlmProviderName {
@@ -115,6 +118,7 @@ impl LlmProviderName {
             Self::Anthropic => "anthropic",
             Self::Litellm => "litellm",
             Self::LlamaCpp => "llama-cpp",
+            Self::Opencode => "opencode",
         }
     }
 
@@ -137,15 +141,18 @@ pub enum EmbeddingProviderName {
     Openai,
     #[serde(rename = "openrouter")]
     Openrouter,
+    #[serde(rename = "opencode")]
+    Opencode,
     #[serde(rename = "none")]
     None,
 }
 
-pub const EMBEDDING_PROVIDERS: [EmbeddingProviderName; 5] = [
+pub const EMBEDDING_PROVIDERS: [EmbeddingProviderName; 6] = [
     EmbeddingProviderName::Bedrock,
     EmbeddingProviderName::AzureOpenai,
     EmbeddingProviderName::Openai,
     EmbeddingProviderName::Openrouter,
+    EmbeddingProviderName::Opencode,
     EmbeddingProviderName::None,
 ];
 
@@ -156,6 +163,7 @@ impl EmbeddingProviderName {
             Self::AzureOpenai => "azure-openai",
             Self::Openai => "openai",
             Self::Openrouter => "openrouter",
+            Self::Opencode => "opencode",
             Self::None => "none",
         }
     }
@@ -604,6 +612,16 @@ pub struct Config {
     /// app's id, its title the name in OpenRouter's rankings.
     pub openrouter_app_url: String,
     pub openrouter_app_title: Option<String>,
+
+    /// OpenCode Go or Console pay-as-you-go (used when LLM_PROVIDER=opencode).
+    /// Direct only. `opencode_endpoint` is the OpenAI surface for chat and
+    /// embeddings, and `opencode_models_url` serves the model list.
+    pub opencode_model_id: String,
+    pub opencode_classification_model_id: String,
+    pub opencode_embedding_model_id: String,
+    pub opencode_endpoint: String,
+    pub opencode_models_url: String,
+    pub opencode_api_key: Option<String>,
 
     /// Anthropic (used when LLM_PROVIDER=anthropic): direct to api.anthropic.com
     /// (or `anthropic_base_url`), the one vendor with no gateway mount, so
@@ -1180,6 +1198,7 @@ impl Config {
             LlmProviderName::Anthropic => None,
             LlmProviderName::Litellm => nexus_litellm_base_url.clone(),
             LlmProviderName::LlamaCpp => None,
+            LlmProviderName::Opencode => None,
         };
 
         // The gateway's own origin. The credential decision turns on one
@@ -1309,6 +1328,24 @@ impl Config {
         let llama_cpp_api_key = e.get("LLAMA_CPP_API_KEY").map(str::to_string);
         let llama_cpp_override = with_v1(e.get("LLAMA_CPP_BASE_URL"));
 
+        // OpenCode model ids are the ids its model list serves. OPENCODE_BASE_URL is
+        // the root OpenCode documents: Go by default, `…/inference` for
+        // pay-as-you-go. OPENCODE_EMBEDDING_MODEL_ID='' disables embeddings.
+        let opencode_model_id = e.or_default("OPENCODE_MODEL_ID", "kimi-k3");
+        let opencode_classification_model_id =
+            e.or_default("OPENCODE_CLASSIFICATION_MODEL_ID", "gpt-6-luna");
+        let opencode_embedding_model_id =
+            e.get_or("OPENCODE_EMBEDDING_MODEL_ID", "text-embedding-3-small");
+        let opencode_api_key = e.get("OPENCODE_API_KEY").map(str::to_string);
+        let opencode_override = e
+            .or("OPENCODE_BASE_URL")
+            .map(|url| trim_trailing_slashes(url).to_string());
+        let opencode_root = opencode_override
+            .clone()
+            .unwrap_or_else(|| OPENCODE_GO_BASE_URL.to_string());
+        let opencode_endpoint = format!("{opencode_root}/openai/v1");
+        let opencode_models_url = format!("{opencode_root}/v1/models");
+
         // The endpoint each vendor's client uses, in precedence order: the
         // explicit `*_BASE_URL` override, else the gateway mount, else the
         // vendor's own host.
@@ -1355,6 +1392,9 @@ impl Config {
             LlmProviderName::LlamaCpp => {
                 (Some(llama_cpp_endpoint.clone()), llama_cpp_override.clone())
             }
+            LlmProviderName::Opencode => {
+                (Some(opencode_endpoint.clone()), opencode_override.clone())
+            }
         };
         // `Override` next to `ChatRouting::Nexus` is an override that replaced a
         // derived mount.
@@ -1398,6 +1438,10 @@ impl Config {
             LlmProviderName::LlamaCpp => (
                 llama_cpp_model_id.clone(),
                 llama_cpp_classification_model_id.clone(),
+            ),
+            LlmProviderName::Opencode => (
+                opencode_model_id.clone(),
+                opencode_classification_model_id.clone(),
             ),
         };
         // An extension provider's models are known once it loads
@@ -1453,6 +1497,7 @@ impl Config {
             LlmProviderName::Azure => EmbeddingProviderName::AzureOpenai,
             LlmProviderName::Openai => EmbeddingProviderName::Openai,
             LlmProviderName::Openrouter => EmbeddingProviderName::Openrouter,
+            LlmProviderName::Opencode => EmbeddingProviderName::Opencode,
             LlmProviderName::Anthropic | LlmProviderName::Chatgpt => {
                 if openai_api_key.as_deref().is_some_and(|k| !k.is_empty())
                     || nexus_openai_base_url.is_some()
@@ -1489,6 +1534,7 @@ impl Config {
             EmbeddingProviderName::AzureOpenai => azure_embedding_model_id.clone(),
             EmbeddingProviderName::Openai => openai_embedding_model_id.clone(),
             EmbeddingProviderName::Openrouter => openrouter_embedding_model_id.clone(),
+            EmbeddingProviderName::Opencode => opencode_embedding_model_id.clone(),
             EmbeddingProviderName::None => String::new(),
         };
         let embedding_model_id = if embedding_provider_extension.is_some() {
@@ -1920,6 +1966,12 @@ impl Config {
             nexus_openrouter_base_url,
             openrouter_app_url,
             openrouter_app_title,
+            opencode_model_id,
+            opencode_classification_model_id,
+            opencode_embedding_model_id,
+            opencode_endpoint,
+            opencode_models_url,
+            opencode_api_key,
             anthropic_api_key,
             anthropic_model_id,
             anthropic_classification_model_id,
@@ -2049,6 +2101,9 @@ impl Config {
 /// OpenRouter's own endpoint, spelled out because the SDK's default is
 /// api.openai.com, which is not where a `vendor/model` id resolves.
 pub const OPENROUTER_DIRECT_BASE_URL: &str = "https://openrouter.ai/api/v1";
+
+/// OpenCode Go's root. Console pay-as-you-go is `https://opencode.ai/inference`.
+pub const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/inference/go";
 
 /// Default local `llama-server` endpoint (its default listen port is 8080).
 pub const LLAMA_CPP_DIRECT_BASE_URL: &str = "http://127.0.0.1:8080/v1";

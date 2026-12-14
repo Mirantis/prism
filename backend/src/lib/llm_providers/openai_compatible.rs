@@ -1,7 +1,9 @@
-//! The OpenAI-shaped provider `openai`, `chatgpt` and `openrouter` are built from.
+//! The OpenAI-shaped provider `openai`, `chatgpt`, `openrouter` and `opencode` are
+//! built from.
 //!
-//! Two vendors reach the OpenAI SDK: the official API, which `chatgpt` reaches on a
-//! subscription token, and OpenRouter, whose own API is OpenAI-compatible. What differs between them — the endpoint, the
+//! Three vendors reach the OpenAI SDK: the official API, which `chatgpt` reaches on a
+//! subscription token, and OpenRouter and OpenCode, whose own APIs are
+//! OpenAI-compatible. What differs between them — the endpoint, the
 //! credential, the model-id convention, the startup log line — stays in their own
 //! factories; everything here is a property of the *SDK surface*:
 //! `create_openai()(modelId)` dispatches to the Responses API, prompt caching is
@@ -11,7 +13,7 @@
 //! Shared rather than duplicated because those last three are a matched set: a copy
 //! that drifts on one of them fails at the gate, not at startup — every
 //! classification call 400s and the gate is silently disabled. One definition keeps
-//! the two vendors from diverging by accident, and each keeps its own factory so it
+//! the vendors from diverging by accident, and each keeps its own factory so it
 //! can diverge on purpose.
 //!
 //! Classification caveat (why the three gate declarations exist): elsewhere the
