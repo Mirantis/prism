@@ -1,4 +1,5 @@
-//! Startup model-list probes shared by self-hosted providers (`GET {base_url}/models`).
+//! Startup model-list probes shared by the providers whose model ids the operator
+//! chooses (`GET {base_url}/models`).
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -33,7 +34,12 @@ pub async fn read_served_models(
     if let Some(key) = api_key {
         req = req.header("x-api-key", key);
     }
-    let response = req.send().await?;
+    served_model_ids(req).await
+}
+
+/// Sends `request`, a `GET …/models`, and reads the ids of the models it lists.
+pub async fn served_model_ids(request: reqwest::RequestBuilder) -> anyhow::Result<Vec<String>> {
+    let response = request.send().await?;
     if !response.status().is_success() {
         anyhow::bail!("GET /models answered {}", response.status().as_u16());
     }
