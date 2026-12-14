@@ -2509,7 +2509,7 @@ mod step_row_tests {
 
     #[tokio::test]
     #[serial_test::serial]
-    async fn a_resumed_turn_stores_the_steps_a_restart_cut_short_as_the_model_read_them() {
+    async fn resuming_the_same_pending_steps_twice_keeps_one_copy_of_the_provider_ids() {
         let _db = agent().await;
         let asked = CONVERSATION_SERVICE
             .add_message(
@@ -2523,38 +2523,47 @@ mod step_row_tests {
             .await
             .unwrap()
             .message;
-        let steps = Arc::new(parking_lot::Mutex::new(Some(vec![step("Saved.", &[])])));
         *testing::INVOKE.write() = Some(Arc::new(move |_: InvokeRequest| {
-            futures::stream::iter(steps.lock().take().unwrap_or_default()).boxed()
+            futures::stream::iter(vec![step("Saved.", &[])]).boxed()
         }));
         let cut_short = record("Checking the receipt.", "shell_exec", "toolu_01");
 
-        let chatted = Box::pin(CONVERSATION_ENGINE_SERVICE.chat(ChatInput {
-            agent_id: agent_id(),
-            user_id: USER.into(),
-            message: asked.content.clone(),
-            thread_id: Some(THREAD.into()),
-            stored: Some(StoredMessage {
-                id: asked.id.clone(),
-                title_set: None,
-            }),
-            resumed: Some(ResumedReply {
-                message_ids: vec![asked.id.clone()],
-                unsaved: step("", &["shell_exec"]).unwrap().tool_calls,
-                unsaved_messages: Some(cut_short.clone()),
-                unsent_attachment_ids: Vec::new(),
-            }),
-            ..ChatInput::default()
-        }))
-        .await;
+        // Repeat the same pending payload as on a restart between insert and flush.
+        for _ in 0..2 {
+            CONVERSATION_ENGINE_SERVICE
+                .chat(ChatInput {
+                    agent_id: agent_id(),
+                    user_id: USER.into(),
+                    message: asked.content.clone(),
+                    thread_id: Some(THREAD.into()),
+                    stored: Some(StoredMessage {
+                        id: asked.id.clone(),
+                        title_set: None,
+                    }),
+                    resumed: Some(ResumedReply {
+                        message_ids: vec![asked.id.clone()],
+                        unsaved: step("", &["shell_exec"]).unwrap().tool_calls,
+                        unsaved_messages: Some(cut_short.clone()),
+                        unsent_attachment_ids: Vec::new(),
+                    }),
+                    ..ChatInput::default()
+                })
+                .await
+                .unwrap();
+        }
         *testing::INVOKE.write() = None;
-        chatted.unwrap();
 
-        let resumed_row = rows(THREAD)
-            .await
-            .into_iter()
-            .find(|row| row.role == MessageRole::Agent && row.tool_calls.is_some())
-            .unwrap();
+        let saved = rows(THREAD).await;
+        let mut resumed = saved.iter().filter(|row| {
+            row.role == MessageRole::Agent
+                && row
+                    .tool_calls
+                    .as_ref()
+                    .and_then(Value::as_array)
+                    .is_some_and(|calls| !calls.is_empty())
+        });
+        let resumed_row = resumed.next().unwrap();
+        assert!(resumed.next().is_none());
         let stored = CONVERSATION_SERVICE
             .get_stored_messages(vec![resumed_row.id.clone()])
             .await
