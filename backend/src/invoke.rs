@@ -1835,16 +1835,14 @@ fn stored_step(
                 for part in &mut tool.content {
                     if let ToolContentPart::ToolResult(result) = part
                         && uploads.contains(&result.tool_call_id)
-                        && let crate::ai::ToolResultOutput::Content { value } = &mut result.output
+                        && let crate::ai::ToolResultOutput::Content { value } = &result.output
+                        && value.iter().any(|part| {
+                            matches!(part, crate::ai::ToolResultContentPart::ImageData { .. })
+                        })
                     {
-                        value.retain(|part| {
-                            !matches!(part, crate::ai::ToolResultContentPart::ImageData { .. })
-                        });
-                        if value.is_empty() {
-                            result.output = crate::ai::ToolResultOutput::text(
-                                "Viewed the uploaded image. Use view_file with the same attachmentId to reopen it.",
-                            );
-                        }
+                        result.output = crate::ai::ToolResultOutput::text(
+                            "Viewed the uploaded image. Use view_file with the same attachmentId to reopen it.",
+                        );
                     }
                 }
             }
