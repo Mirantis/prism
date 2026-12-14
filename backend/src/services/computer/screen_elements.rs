@@ -95,6 +95,10 @@ def walk(acc, depth, app):
             if not (st.contains(pyatspi.STATE_VISIBLE) and st.contains(pyatspi.STATE_SHOWING)):
                 continue
             role = child.getRoleName()
+            # A covered window still reports VISIBLE and SHOWING. Keep its controls
+            # out of the results so a text lookup can use the pixels on screen.
+            if depth == 0 and role in ("frame", "dialog") and not st.contains(pyatspi.STATE_ACTIVE):
+                continue
             name = child.name or ""
             if role in ROLES and name:
                 x, y, w, h = child.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
