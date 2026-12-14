@@ -49,6 +49,9 @@ before it enables; with no terminal to ask on, it enables only with `--yes`.
   URL the extension list shows, on the webhook port (turn on **Webhook
   receiver** on the [Webhooks](webhooks.md) page). The agent gets the new events
   as a message in your latest conversation.
+- **Background workers** keep running when you close the page. Disable the
+  extension to stop its worker. See `worker-counter` for a page that updates
+  whenever its worker writes a new value.
 - **Model access** lets an extension use the agent's model, which is billed as
   the agent's use.
 - **A prompt section** is text the extension adds to the agent's instructions.

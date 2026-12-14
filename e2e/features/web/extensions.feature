@@ -69,3 +69,10 @@ Feature: Extensions
     Then the extension "Live clock" is listed as "Loaded"
     When I open the extension page "Live clock" from the sidebar in a second tab
     Then the clock on the extension page advances automatically
+
+  Scenario: A background worker updates a page with polling off
+    When I navigate to the extensions page
+    And I install the example extension "worker_counter"
+    Then the extension "Worker counter" is listed as "Loaded"
+    When I open the extension page "Worker counter" from the sidebar in a second tab
+    Then the worker counter advances on the extension page

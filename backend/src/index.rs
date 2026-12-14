@@ -894,6 +894,7 @@ async fn shutdown(signal: &'static str, servers: Arc<Mutex<Option<Servers>>>) {
     GOAL_SERVICE.stop_all();
     SESSION_MANAGER_SERVICE.stop_all();
     UPDATE_SERVICE.stop();
+    EXTENSION_SERVICE.shutdown().await;
     // A delivery starts an agent run, so deliveries stop with the timers. A failure
     // here ends the process, as an unhandled rejection does.
     if let Err(err) = WEBHOOK_RECEIVER_SERVICE.shutdown().await {

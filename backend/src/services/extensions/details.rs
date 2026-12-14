@@ -17,7 +17,7 @@ pub const DETAILS_SECTION: &str = "prism-extension";
 /// The interface version this runtime implements. An extension built for another
 /// major version is refused; a later minor version loads when it imports nothing
 /// this runtime lacks.
-pub const INTERFACE_VERSION: semver::Version = semver::Version::new(1, 2, 0);
+pub const INTERFACE_VERSION: semver::Version = semver::Version::new(1, 3, 0);
 
 static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_-]{0,63}$").unwrap());
 static HOST: LazyLock<Regex> = LazyLock::new(|| {
@@ -67,6 +67,8 @@ pub struct ExtensionDetails {
     /// Sees, and may replace, the text of every tool result.
     #[serde(default)]
     pub result_filter: bool,
+    #[serde(default)]
+    pub worker: bool,
     /// A fixed section of the system prompt.
     #[serde(default)]
     pub prompt: Option<String>,
@@ -167,6 +169,9 @@ pub fn access_fingerprint(details: &ExtensionDetails) -> String {
     }
     if details.tool_policy {
         add("toolPolicy", true.into());
+    }
+    if details.worker {
+        add("worker", true.into());
     }
     if details.result_filter {
         add("resultFilter", true.into());
@@ -523,6 +528,14 @@ mod tests {
             let err = with_pages(pages).unwrap_err().to_string();
             assert!(err.contains(expected), "{err}");
         }
+    }
+
+    #[test]
+    fn a_worker_requires_approval() {
+        let mut extension = details(valid());
+        let before = access_fingerprint(&extension);
+        extension.worker = true;
+        assert_ne!(before, access_fingerprint(&extension));
     }
 
     #[test]

@@ -576,6 +576,7 @@ export interface ExtensionSummary {
   toolPolicy: boolean;
   /** Sees every tool result and may replace its text. */
   resultFilter: boolean;
+  worker: boolean;
   /** A section it adds to the agent's system prompt. */
   prompt: string | null;
   /** Null for a development extension. */

@@ -457,6 +457,7 @@ pub struct ExtensionSummary {
     pub tool_policy: bool,
     /// Sees every tool result and may replace its text.
     pub result_filter: bool,
+    pub worker: bool,
     /// The section the extension adds to the system prompt.
     pub prompt: Option<String>,
     #[serde(with = "crate::support::serde_iso::option")]
@@ -555,6 +556,7 @@ pub enum CommandError {
 
 pub struct ExtensionService {
     registry: RwLock<Registry>,
+    workers: tokio::sync::Mutex<super::worker::Workers>,
     /// Serializes changes, so two of them never build on the same old state.
     changes: tokio::sync::Mutex<()>,
     /// The size and mtime each development file had when it was last loaded.
@@ -567,6 +569,7 @@ impl ExtensionService {
     fn new() -> Self {
         Self {
             registry: RwLock::new(Registry::default()),
+            workers: Default::default(),
             changes: tokio::sync::Mutex::new(()),
             dev_files: parking_lot::Mutex::new(HashMap::new()),
             dev_dir_mtime: parking_lot::Mutex::new(None),
@@ -602,6 +605,7 @@ impl ExtensionService {
             self.registry.write().installed.insert(stem, slot);
         }
         self.refresh().await;
+        self.sync_workers().await;
         let loaded = self.registry.read().loaded().len();
         log_info!("[Extensions] {loaded} extension(s) loaded");
         Ok(())
@@ -635,6 +639,19 @@ impl ExtensionService {
             *seen = mtime;
         }
         self.scan_development(&dir, files.as_ref()).await;
+        self.sync_workers().await;
+    }
+
+    async fn sync_workers(&self) {
+        self.workers
+            .lock()
+            .await
+            .sync(self.enabled_extensions())
+            .await;
+    }
+
+    pub async fn shutdown(&self) {
+        self.workers.lock().await.shutdown().await;
     }
 
     pub fn summaries(&self) -> Vec<ExtensionSummary> {
@@ -697,6 +714,7 @@ impl ExtensionService {
             registry.rows.insert(row.id.clone(), row);
             registry.installed.insert(details.id.clone(), slot);
         }
+        self.sync_workers().await;
         let mut props = extension_props(&details);
         props.insert("extension.development".into(), "false".into());
         track_event(
@@ -769,13 +787,15 @@ impl ExtensionService {
             refuse_if_selection_moves(&before, &after)?;
         }
         let row = state_store::set_enabled(id, access).await?;
-        let mut registry = self.registry.write();
-        registry.rows.insert(row.id.clone(), row);
-        match reloaded.origin {
-            Origin::Installed => registry.installed.insert(id.to_string(), reloaded),
-            Origin::Development { .. } => registry.development.insert(id.to_string(), reloaded),
-        };
-        drop(registry);
+        {
+            let mut registry = self.registry.write();
+            registry.rows.insert(row.id.clone(), row);
+            match reloaded.origin {
+                Origin::Installed => registry.installed.insert(id.to_string(), reloaded),
+                Origin::Development { .. } => registry.development.insert(id.to_string(), reloaded),
+            };
+        }
+        self.sync_workers().await;
         Ok(self.summary(id).expect("the extension is listed"))
     }
 
@@ -806,13 +826,14 @@ impl ExtensionService {
             _ => {}
         }
         state_store::remove(id).await?;
-        kv_store::clear(id).await?;
-        trigger_service::forget(id).await?;
         {
             let mut registry = self.registry.write();
             registry.rows.remove(id);
             registry.installed.remove(id);
         }
+        self.sync_workers().await;
+        kv_store::clear(id).await?;
+        trigger_service::forget(id).await?;
         let props = slot
             .details
             .as_deref()
@@ -1255,6 +1276,7 @@ fn summarize(slot: &Slot, registry: &Registry, offers: &Offers) -> ExtensionSumm
         model: details.is_some_and(|d| d.model),
         tool_policy: details.is_some_and(|d| d.tool_policy),
         result_filter: details.is_some_and(|d| d.result_filter),
+        worker: details.is_some_and(|d| d.worker),
         prompt: details.and_then(|d| d.prompt.clone()),
         installed_at: match slot.origin {
             Origin::Installed => registry.rows.get(&slot.id).and_then(|row| row.installed_at),

@@ -216,6 +216,12 @@ pub trait Extension {
         ))
     }
 
+    /// Runs on the same instance while enabled. Return the delay in milliseconds
+    /// until the next step. An error restarts the worker on a fresh instance.
+    fn worker_step() -> Result<u32, Error> {
+        Err(Error::new(ErrorCode::Internal, "Implement worker_step"))
+    }
+
     /// Draws one of the pages that [`export!`] declares: a UI spec as JSON,
     /// `{"root": "<id>", "elements": {"<id>": {...}}}`, in the catalog of the
     /// agent's `show_ui` tool. Prism calls it when the page opens and after

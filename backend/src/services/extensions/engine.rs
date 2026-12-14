@@ -1,6 +1,6 @@
 //! Compiles extensions and runs each call in a fresh instance, with a memory limit
-//! and an execution budget. An instance lives for one call, or for one streamed
-//! model call, so calls never wait for each other.
+//! and an execution budget. Streams, sessions and background workers keep their
+//! instance between steps.
 
 use std::future::Future;
 use std::sync::LazyLock;
@@ -13,7 +13,7 @@ use super::details::ExtensionDetails;
 
 use super::host::{
     CallScope, Extension, HostState, commands, embeddings, llm, pages, realtime, tool_policy,
-    tools, triggers,
+    tools, triggers, worker,
 };
 
 /// The WebAssembly instructions one call may run: about five seconds of CPU.
@@ -100,6 +100,7 @@ impl Prepared {
                 !details.triggers.is_empty(),
                 exports.triggers.is_some(),
             ),
+            ("worker", details.worker, exports.worker.is_some()),
             ("pages", !details.pages.is_empty(), exports.pages.is_some()),
         ];
         for (interface, declared, exported) in features {
@@ -124,6 +125,7 @@ struct ExportIndices {
     tools: Option<tools::GuestIndices>,
     tool_policy: Option<tool_policy::GuestIndices>,
     triggers: Option<triggers::GuestIndices>,
+    worker: Option<worker::GuestIndices>,
     pages: Option<pages::GuestIndices>,
 }
 
@@ -137,6 +139,7 @@ impl ExportIndices {
             tools: tools::GuestIndices::new(pre).ok(),
             tool_policy: tool_policy::GuestIndices::new(pre).ok(),
             triggers: triggers::GuestIndices::new(pre).ok(),
+            worker: worker::GuestIndices::new(pre).ok(),
             pages: pages::GuestIndices::new(pre).ok(),
         })
     }
@@ -166,6 +169,11 @@ impl ExportIndices {
                 .as_ref()
                 .map(|index| index.load(&mut *store, instance))
                 .transpose()?,
+            worker: self
+                .worker
+                .as_ref()
+                .map(|index| index.load(&mut *store, instance))
+                .transpose()?,
             pages: self
                 .pages
                 .as_ref()
@@ -184,6 +192,7 @@ pub struct Bindings {
     tools: Option<tools::Guest>,
     tool_policy: Option<tool_policy::Guest>,
     triggers: Option<triggers::Guest>,
+    worker: Option<worker::Guest>,
     pages: Option<pages::Guest>,
 }
 
@@ -214,6 +223,10 @@ impl Bindings {
 
     pub fn prism_extension_triggers(&self) -> anyhow::Result<&triggers::Guest> {
         self.triggers.as_ref().ok_or_else(missing_export)
+    }
+
+    pub fn prism_extension_worker(&self) -> anyhow::Result<&worker::Guest> {
+        self.worker.as_ref().ok_or_else(missing_export)
     }
 
     pub fn prism_extension_pages(&self) -> anyhow::Result<&pages::Guest> {

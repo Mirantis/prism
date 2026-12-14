@@ -52,7 +52,8 @@ to clear.
   MCP tools, its tool policies and result filters wrap every tool in `invoke.rs`
   (`services/extensions/tool_hooks.rs`), and its trigger events reach the agent as a
   task notification. An extension runs only in `prism-server`, one sandboxed
-  instance per call.
+  instance per call. Streams, realtime sessions and background workers keep
+  their instance between steps. A worker runs while its extension is enabled.
 - **Channels stay generic.** A delivery surface is a `ChannelAdapter`
   (`services/channel_adapter_interface.rs`) registered with
   `message_delivery_service`. Behavior that every channel needs belongs in a

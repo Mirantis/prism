@@ -394,6 +394,7 @@ mod tests {
             model: true,
             tool_policy: false,
             result_filter: false,
+            worker: false,
             prompt: None,
         };
         let panel = ExtensionsPanel {
