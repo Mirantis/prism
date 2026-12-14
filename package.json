@@ -113,6 +113,7 @@
     "@ts-morph/common": {
       "minimatch": "^11.0.1"
     },
-    "markdown-it": "^15.0.3"
+    "markdown-it": "^15.0.3",
+    "css-what": "^8.1.0"
   }
 }
