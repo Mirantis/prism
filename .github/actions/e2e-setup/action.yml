@@ -78,6 +78,12 @@ runs:
       run: |
         mkdir -p ~/.cache/apt-archives/partial
         echo "Dir::Cache::Archives \"$HOME/.cache/apt-archives\";" | sudo tee /etc/apt/apt.conf.d/90-e2e-archives > /dev/null
+        # Playwright and the desktop use Ubuntu packages. A third-party feed on
+        # the hosted runner can fail apt-get update before the install starts.
+        if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+          printf '%s\n' 'Dir::Etc::sourcelist "sources.list.d/ubuntu.sources";' 'Dir::Etc::sourceparts "-";' \
+            | sudo tee /etc/apt/apt.conf.d/91-e2e-sources > /dev/null
+        fi
 
     - if: inputs.web == 'true'
       id: playwright
