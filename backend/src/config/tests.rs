@@ -841,6 +841,55 @@ fn exposes_the_openrouter_key_and_endpoint_override_for_direct_mode() {
 }
 
 #[test]
+fn selects_opencode_go_direct_with_its_model_and_embedding_defaults() {
+    let cfg = load(&[
+        ("LLM_PROVIDER", "opencode"),
+        ("NEXUS_API_URL", "https://gateway.example.com"),
+        ("OPENCODE_API_KEY", "oc_sk_test"),
+    ]);
+    assert_eq!(cfg.llm_provider, LlmProviderName::Opencode);
+    assert_eq!(cfg.nexus_chat_base_url, None);
+    assert_eq!(
+        cfg.opencode_endpoint,
+        "https://opencode.ai/inference/go/openai/v1"
+    );
+    assert_eq!(
+        cfg.opencode_models_url,
+        "https://opencode.ai/inference/go/v1/models"
+    );
+    assert_eq!(cfg.opencode_api_key.as_deref(), Some("oc_sk_test"));
+    assert_eq!(cfg.chat_model_id, "kimi-k3");
+    assert_eq!(cfg.classification_model_id, "gpt-6-luna");
+    assert_eq!(cfg.embedding_provider, EmbeddingProviderName::Opencode);
+    assert_eq!(cfg.embedding_model_id, "text-embedding-3-small");
+}
+
+#[test]
+fn opencode_base_url_selects_pay_as_you_go() {
+    let cfg = load(&[
+        ("LLM_PROVIDER", "opencode"),
+        ("OPENCODE_BASE_URL", "https://opencode.ai/inference/"),
+    ]);
+    assert_eq!(
+        cfg.opencode_endpoint,
+        "https://opencode.ai/inference/openai/v1"
+    );
+    assert_eq!(
+        cfg.opencode_models_url,
+        "https://opencode.ai/inference/v1/models"
+    );
+}
+
+#[test]
+fn an_empty_opencode_embedding_model_disables_embeddings() {
+    let cfg = load(&[
+        ("LLM_PROVIDER", "opencode"),
+        ("OPENCODE_EMBEDDING_MODEL_ID", ""),
+    ]);
+    assert_eq!(cfg.embedding_model_id, "");
+}
+
+#[test]
 fn disables_embeddings_on_openrouter_by_default() {
     assert_eq!(
         load(&[("LLM_PROVIDER", "openrouter")]).embedding_model_id,

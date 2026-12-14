@@ -3,7 +3,8 @@
 //! A `LLM_PROVIDER` that names no vendor below selects an extension's provider
 //! (`services/extensions/llm_adapter.rs`). Otherwise there are two orthogonal choices:
 //!  - Vendor: `CONFIG.llm_provider` (`bedrock` default, `azure`, `bedrock-mantle`,
-//!    `openai`, `chatgpt`, `openrouter`, `anthropic`, `litellm`, or `llama-cpp`).
+//!    `openai`, `chatgpt`, `openrouter`, `anthropic`, `litellm`, `llama-cpp`, or
+//!    `opencode`).
 //!  - Endpoint: each vendor's factory takes the endpoint config resolved for it —
 //!    the explicit `*_BASE_URL` override, else the Mirantis Agent Platform gateway mount, else
 //!    the vendor's own host. The factory receives one endpoint and chooses nothing,
@@ -42,6 +43,9 @@
 //! **llama-cpp** is a local or self-hosted `llama-server` speaking the Anthropic
 //! Messages format at `LLAMA_CPP_BASE_URL` (default `http://127.0.0.1:8080/v1`).
 //! Direct-only, with an optional API key.
+//!
+//! **opencode** is OpenCode Go or Console pay-as-you-go on the OpenAI-compatible
+//! surface at `OPENCODE_BASE_URL`. Direct-only; see `opencode/opencode_provider.rs`.
 
 use crate::config::{CHATGPT_CHAT_ENDPOINT, CONFIG, Config, LlmProviderName};
 use crate::lib::llm_providers::anthropic::anthropic_provider::{
@@ -69,6 +73,9 @@ use crate::lib::llm_providers::llm_provider::LlmProvider;
 use crate::lib::llm_providers::openai::openai_provider::{
     create_open_ai_provider, missing_open_ai_settings,
 };
+use crate::lib::llm_providers::opencode::opencode_provider::{
+    create_opencode_provider, missing_opencode_settings,
+};
 use crate::lib::llm_providers::openrouter::openrouter_provider::{
     create_open_router_provider, missing_open_router_settings,
 };
@@ -88,6 +95,7 @@ enum ProviderRoute<'a> {
     Anthropic,
     Litellm(Option<&'a str>),
     LlamaCpp(&'a str),
+    Opencode(&'a str),
 }
 
 fn route(config: &Config) -> ProviderRoute<'_> {
@@ -102,6 +110,7 @@ fn route(config: &Config) -> ProviderRoute<'_> {
         LlmProviderName::Anthropic => ProviderRoute::Anthropic,
         LlmProviderName::Litellm => ProviderRoute::Litellm(config.litellm_endpoint.as_deref()),
         LlmProviderName::LlamaCpp => ProviderRoute::LlamaCpp(&config.llama_cpp_endpoint),
+        LlmProviderName::Opencode => ProviderRoute::Opencode(&config.opencode_endpoint),
         LlmProviderName::Bedrock => ProviderRoute::Bedrock(config.nexus_llm_base_url.as_deref()),
     }
 }
@@ -119,6 +128,7 @@ pub fn create_provider() -> LlmProvider {
         ProviderRoute::Anthropic => create_anthropic_provider(),
         ProviderRoute::Litellm(endpoint) => create_lite_llm_provider(endpoint),
         ProviderRoute::LlamaCpp(endpoint) => create_llama_cpp_provider(endpoint),
+        ProviderRoute::Opencode(endpoint) => create_opencode_provider(endpoint),
         ProviderRoute::Bedrock(endpoint) => create_bedrock_provider(endpoint),
     }
 }
@@ -140,6 +150,7 @@ pub async fn missing_provider_settings() -> Vec<String> {
         LlmProviderName::Anthropic => missing_anthropic_settings(),
         LlmProviderName::Litellm => missing_lite_llm_settings(),
         LlmProviderName::LlamaCpp => missing_llama_cpp_settings(),
+        LlmProviderName::Opencode => missing_opencode_settings(),
         LlmProviderName::Bedrock => missing_bedrock_settings().await,
     }
 }
@@ -304,6 +315,23 @@ mod tests {
         assert_eq!(
             route(&custom_cfg),
             ProviderRoute::LlamaCpp("http://127.0.0.1:9000/v1")
+        );
+    }
+
+    #[test]
+    fn opencode_takes_its_own_endpoint_and_ignores_gateway_mounts() {
+        let go = test_config(&[("LLM_PROVIDER", "opencode"), GATEWAY]);
+        assert_eq!(
+            route(&go),
+            ProviderRoute::Opencode("https://opencode.ai/inference/go/openai/v1")
+        );
+        let pay_as_you_go = test_config(&[
+            ("LLM_PROVIDER", "opencode"),
+            ("OPENCODE_BASE_URL", "https://opencode.ai/inference/"),
+        ]);
+        assert_eq!(
+            route(&pay_as_you_go),
+            ProviderRoute::Opencode("https://opencode.ai/inference/openai/v1")
         );
     }
 }

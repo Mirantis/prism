@@ -7,9 +7,9 @@
 //! embedding routing survives independently of chat routing — bedrock-mantle chats
 //! on its own mount while Titan embeds over `nexus_llm_base_url`, and a chat vendor
 //! with no gateway mount at all can still embed through the gateway.
-//! `OPENAI_BASE_URL` and `OPENROUTER_BASE_URL` are each one endpoint for a whole
-//! vendor surface, so the openai and openrouter legs follow the override their chat
-//! leg follows.
+//! `OPENAI_BASE_URL`, `OPENROUTER_BASE_URL` and `OPENCODE_BASE_URL` are each one
+//! endpoint for a whole vendor surface, so the openai, openrouter and opencode legs
+//! follow the override their chat leg follows.
 //!
 //! Returns `None` for `none` — the explicit "no embeddings". Config resolves the
 //! embedding model id to '' in that case, so the embedding service's skip guard
@@ -20,6 +20,7 @@ use crate::lib::embedding_providers::azure_openai_embedding_provider::create_azu
 use crate::lib::embedding_providers::bedrock_embedding_provider::create_bedrock_embedding_provider;
 use crate::lib::embedding_providers::embedding_provider::EmbeddingProvider;
 use crate::lib::embedding_providers::openai_embedding_provider::create_open_ai_embedding_provider;
+use crate::lib::embedding_providers::opencode_embedding_provider::create_opencode_embedding_provider;
 use crate::lib::embedding_providers::openrouter_embedding_provider::create_open_router_embedding_provider;
 use crate::services::extensions::embedding_adapter::create_extension_embedding_provider;
 
@@ -36,6 +37,9 @@ pub fn create_embedding_provider() -> Option<EmbeddingProvider> {
         EmbeddingProviderName::Openrouter => {
             create_open_router_embedding_provider(base_url.as_deref().unwrap_or_default())
         }
+        EmbeddingProviderName::Opencode => {
+            create_opencode_embedding_provider(base_url.as_deref().unwrap_or_default())
+        }
         EmbeddingProviderName::Bedrock | EmbeddingProviderName::None => {
             create_bedrock_embedding_provider(base_url.as_deref())
         }
@@ -49,6 +53,7 @@ fn route(config: &Config) -> Option<(EmbeddingProviderName, Option<String>)> {
         EmbeddingProviderName::AzureOpenai => config.nexus_azure_open_ai_base_url.clone(),
         EmbeddingProviderName::Openai => config.openai_endpoint.clone(),
         EmbeddingProviderName::Openrouter => Some(config.openrouter_endpoint.clone()),
+        EmbeddingProviderName::Opencode => Some(config.opencode_endpoint.clone()),
         EmbeddingProviderName::Bedrock => config.nexus_llm_base_url.clone(),
     };
     Some((config.embedding_provider, base_url))
@@ -153,6 +158,28 @@ mod tests {
             some(
                 EmbeddingProviderName::Openrouter,
                 Some("https://proxy.example/openrouter/v1")
+            )
+        );
+    }
+
+    #[test]
+    fn opencode_follows_the_endpoint_its_chat_leg_follows() {
+        let opencode = ("EMBEDDING_PROVIDER", "opencode");
+        assert_eq!(
+            route_for(&[opencode, NEXUS]),
+            some(
+                EmbeddingProviderName::Opencode,
+                Some("https://opencode.ai/inference/go/openai/v1")
+            )
+        );
+        assert_eq!(
+            route_for(&[
+                opencode,
+                ("OPENCODE_BASE_URL", "https://opencode.ai/inference")
+            ]),
+            some(
+                EmbeddingProviderName::Opencode,
+                Some("https://opencode.ai/inference/openai/v1")
             )
         );
     }
