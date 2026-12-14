@@ -1537,7 +1537,8 @@ impl ConversationEngineService {
         &self,
         pending: Vec<PendingMessage>,
     ) -> anyhow::Result<Vec<SteeringMessage>> {
-        try_join_all(pending.into_iter().map(|p| async move {
+        let ids = pending.iter().map(|p| p.id.clone()).collect();
+        let messages = try_join_all(pending.into_iter().map(|p| async move {
             let attachments = if p.attachment_ids.is_empty() {
                 None
             } else {
@@ -1553,7 +1554,14 @@ impl ConversationEngineService {
                 agent_message: p.agent_message,
             })
         }))
-        .await
+        .await?;
+        if let Err(error) = CONVERSATION_SERVICE.mark_steered(ids).await {
+            log_error!(
+                json!({ "err": err_json(&error) }),
+                "Could not mark the inputs taken by the running turn"
+            );
+        }
+        Ok(messages)
     }
 
     /// Drive one model invocation to completion, publishing each text-bearing step
@@ -1581,8 +1589,6 @@ impl ConversationEngineService {
         // The calls of each tool-only step that ran after the buffered text step. They are
         // stored once that step is, so history replays every step in the order it ran.
         let mut held_steps: Vec<Vec<ToolCallRecord>> = Vec::new();
-        // The row this turn wrote last, which the next hidden step row goes after.
-        let mut last_row: Option<ConversationMessage> = None;
         let mut buffered_step: Option<InvokeStep> = None;
         let mut buffered_tool_calls: Vec<ToolCallRecord> = Vec::new();
         let mut response_texts: Vec<String> = Vec::new();
@@ -1650,15 +1656,8 @@ impl ConversationEngineService {
                         &mut images,
                     )
                     .await?;
-                    last_row = Some(stored.clone());
                     agent_message = Some(stored);
-                    store_held_steps(
-                        thread_id,
-                        &mut held_steps,
-                        &mut last_row,
-                        &mut agent_message,
-                    )
-                    .await?;
+                    store_held_steps(thread_id, &mut held_steps, &mut agent_message).await?;
                 }
 
                 buffered_step = Some(step.clone());
@@ -1702,40 +1701,25 @@ impl ConversationEngineService {
                     )
                     .await?;
                     buffered_tool_calls.clear();
-                    last_row = Some(published.clone());
                     agent_message = Some(published);
                     // The steps that ran before this one go before its UI.
                     let current = step.text.is_empty().then(|| held_steps.pop()).flatten();
-                    store_held_steps(
-                        thread_id,
-                        &mut held_steps,
-                        &mut last_row,
-                        &mut agent_message,
-                    )
-                    .await?;
+                    store_held_steps(thread_id, &mut held_steps, &mut agent_message).await?;
                     held_steps.extend(current);
                 }
                 for spec in shown {
                     let images_of = image_attachment_ids(&spec.elements);
                     all_attachment_ids.retain(|id| !images_of.contains(id));
-                    last_row = Some(
-                        GENERATED_UI_SERVICE
-                            .publish(agent_id, user_id, thread_id, channel_context.clone(), spec)
-                            .await?,
-                    );
+                    GENERATED_UI_SERVICE
+                        .publish(agent_id, user_id, thread_id, channel_context.clone(), spec)
+                        .await?;
                 }
                 ui_shown = true;
             }
             // With no text step buffered, a tool-only step's row goes in now, after what
             // this step published.
             if buffered_step.is_none() {
-                store_held_steps(
-                    thread_id,
-                    &mut held_steps,
-                    &mut last_row,
-                    &mut agent_message,
-                )
-                .await?;
+                store_held_steps(thread_id, &mut held_steps, &mut agent_message).await?;
             }
             if !step.tool_calls.is_empty() || !step.text.is_empty() {
                 let unsaved: Vec<ToolCallRecord> = buffered_tool_calls
@@ -1824,14 +1808,7 @@ impl ConversationEngineService {
             );
             // Steps after the reply stay in history for the next turn.
             let reply = agent_message.clone();
-            last_row = reply.clone();
-            store_held_steps(
-                thread_id,
-                &mut held_steps,
-                &mut last_row,
-                &mut agent_message,
-            )
-            .await?;
+            store_held_steps(thread_id, &mut held_steps, &mut agent_message).await?;
             agent_message = reply;
         }
 
@@ -1901,18 +1878,13 @@ impl ConversationEngineService {
     }
 }
 
-/// Stores each held step, the calls of one tool-only step, as a hidden row with no text
-/// after `last_row`. The last row stored becomes `last_row` and the turn's message. History
-/// orders rows by their millisecond, so each write waits for the clock to pass the row
-/// before it, and the turn's next write lands after the last one.
+/// Store each tool-only step in order and keep the last as the turn's message.
 async fn store_held_steps(
     thread_id: &str,
     held_steps: &mut Vec<Vec<ToolCallRecord>>,
-    last_row: &mut Option<ConversationMessage>,
     agent_message: &mut Option<ConversationMessage>,
 ) -> anyhow::Result<()> {
     for calls in std::mem::take(held_steps) {
-        wait_past(last_row.as_ref()).await;
         let mut row =
             MessageInput::new(String::new(), MessageRole::Agent, MessageTrigger::UserInput);
         row.tool_calls = Some(serde_json::to_value(&calls)?);
@@ -1921,24 +1893,9 @@ async fn store_held_steps(
             .add_message(thread_id, row)
             .await?
             .message;
-        *last_row = Some(stored.clone());
         *agent_message = Some(stored);
-        wait_past(last_row.as_ref()).await;
     }
     Ok(())
-}
-
-/// Waits until the clock is past the millisecond `row` was stored in, for 50 ms at most.
-async fn wait_past(row: Option<&ConversationMessage>) {
-    let Some(row) = row else {
-        return;
-    };
-    for _ in 0..50 {
-        if chrono::Utc::now().timestamp_millis() > row.created_at.timestamp_millis() {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-    }
 }
 
 /// Stores a text step that is not the turn's last: delivered in verbose mode, and

@@ -1221,3 +1221,36 @@ async fn writes_to_the_named_thread_in_multi_thread_mode() {
         "thread-older"
     );
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn shows_calls_across_inputs_taken_by_the_running_turn() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    thread("t1", 1, |_| {}).await;
+    user("t1", "question", 1).await;
+    step("t1", "tool", 2, &["started"]).await;
+    user("t1", "more", 3).await;
+    message(
+        "t1",
+        "report",
+        MessageRole::User,
+        4,
+        None,
+        true,
+        MessageTrigger::TaskNotification,
+    )
+    .await;
+    CONVERSATION_SERVICE
+        .mark_steered(vec!["more".into(), "report".into()])
+        .await
+        .unwrap();
+    agent("t1", "answer", 5, &["own"]).await;
+    for limit in [1, 10] {
+        let recent = CONVERSATION_SERVICE
+            .get_recent_messages("t1", limit, None)
+            .await
+            .unwrap();
+        assert_eq!(call_ids(find(&recent, "answer")), ["started", "own"]);
+    }
+}
