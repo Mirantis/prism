@@ -854,8 +854,9 @@ Then('the saved click includes the report confirmation', async () => {
   const calls = rows.flatMap(({ toolCalls }) =>
     Array.isArray(toolCalls) ? (toolCalls as Array<{ tool?: string; output?: string }>) : [],
   );
-  expect(calls.some(({ tool, output }) =>
-    tool === 'computer_click_text' && output?.includes('Quarterly report') &&
-      output.includes('/report') && output.includes('REPORT READY'),
-  )).toBe(true);
+  const clicks = calls.filter(({ tool }) => tool === 'computer_click_text').map(({ output }) => output);
+  expect(clicks).toContainEqual(expect.stringContaining('REPORT READY'));
+  const confirmation = clicks.find((output) => output?.includes('REPORT READY'));
+  expect(confirmation).toContain('Quarterly report');
+  expect(confirmation).toContain('/report');
 });
