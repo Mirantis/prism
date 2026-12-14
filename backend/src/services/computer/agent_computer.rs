@@ -2023,11 +2023,9 @@ mod tests {
         assert!(slow.success && slow.message.contains("picture shows"));
         assert_eq!(slow.text, None);
 
-        let other = live.browser.contexts()[0].new_page().await.unwrap();
-        other
-            .set_content("<title>Report</title>Different report", 5000)
-            .await
-            .unwrap();
+        // The other visible page now has the same title, without a change of active tab.
+        live.show("<title>Report</title>Different report").await;
+        assert_eq!(stack.front(), Some(report.clone()));
         assert!(!stack.still_on_screen(&report, "Report - Chromium").await);
 
         let failed = computer
