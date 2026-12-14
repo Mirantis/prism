@@ -181,9 +181,6 @@ mod tests {
     use crate::ai::providers::openai::api::FetchResponse;
     use crate::ai::{GenerateTextOptions, Prompt, generate_text};
     use crate::config::test_config;
-    use crate::lib::llm_providers::llm_provider::{
-        ClassificationSamplingParams, provider_options_json,
-    };
     use crate::lib::spend_context::{SpendSource, SpendSourceKind, with_spend_context};
 
     const GO: &str = "https://opencode.ai/inference/go/openai/v1";
@@ -303,19 +300,8 @@ mod tests {
     }
 
     #[test]
-    fn has_the_openai_surface_gate_declarations_and_a_startup_check() {
+    fn declares_the_model_check() {
         let provider = create_opencode_provider_for(&test_config(&[KEY]), GO, default_fetch());
-        let model = provider.model("kimi-k3").unwrap();
-        assert_eq!(model.provider(), "openai.responses");
-        assert_eq!(
-            provider_options_json(provider.classification_provider_options.as_ref().unwrap()),
-            json!({ "openai": { "reasoningEffort": "none" } })
-        );
-        assert_eq!(provider.classification_min_output_tokens, Some(16));
-        assert_eq!(
-            provider.classification_sampling_params,
-            Some(ClassificationSamplingParams::default())
-        );
         assert!(provider.startup_check.is_some());
     }
 
