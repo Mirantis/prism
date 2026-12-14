@@ -2,8 +2,8 @@
 //! borders and fixed widths. It covers the box shapes the screens use, with the
 //! rules Ink's Yoga layout applies to them: text wraps at its box's width, a row
 //! child shrinks in proportion to its basis, edges round to whole columns as
-//! Yoga rounds them, and every line is trimmed. Unlike Yoga, the layout never
-//! draws a text past the frame's right edge.
+//! Yoga rounds them, and every line is trimmed. Unlike Yoga, the layout wraps
+//! each text at the frame's right edge.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -245,6 +245,13 @@ fn fits(lines: &[Line], columns: usize) -> bool {
         .all(|l| l.width() <= columns && !l.spans.iter().any(|s| s.text.contains('\t')))
 }
 
+/// The line holds only spaces that `Line::trim_end` removes.
+fn blank_when_trimmed(line: &Line) -> bool {
+    let mut line = line.clone();
+    line.trim_end();
+    line.is_empty()
+}
+
 /// Lay out `el` in `avail` columns. Lines may be narrower than `avail`.
 pub fn render(el: &El, avail: usize) -> Vec<Line> {
     layout(el, 0.0, avail as f32, avail)
@@ -253,13 +260,14 @@ pub fn render(el: &El, avail: usize) -> Vec<Line> {
 /// Lay out `el` with its left edge at column `x` of the frame and `width` columns,
 /// both unrounded as Yoga computes them. Each node rounds its own width from these,
 /// so a text inside a box at a fractional column can be a column wider than the box.
-/// `max` is the columns from where the node is drawn to the frame's right edge, and
-/// no text is drawn wider: a line past that edge wraps in the terminal.
+/// `max` is the columns from where the node is drawn to the frame's right edge. A
+/// text wider than that wraps at it, because the terminal wraps a line past that edge.
 /// The lines start at the node's own left edge.
 fn layout(el: &El, x: f32, width: f32, max: usize) -> Vec<Line> {
     match el {
         El::Text(lines) => {
-            let columns = rounded_width(x, width, true).min(max);
+            let rounded = rounded_width(x, width, true);
+            let columns = rounded.min(max);
             if let Some(name) = RECORDING.get() {
                 DRAWN_TEXT_WIDTHS.with_borrow_mut(|widths| {
                     widths.entry(name).or_insert(columns);
@@ -270,6 +278,13 @@ fn layout(el: &El, x: f32, width: f32, max: usize) -> Vec<Line> {
             } else {
                 wrap_lines(lines, columns)
             };
+            if columns < rounded {
+                // A trailing space the edge pushes onto its own row is trimmed from the
+                // frame, so that row goes, and the text keeps the rows it measures.
+                while out.last().is_some_and(blank_when_trimmed) {
+                    out.pop();
+                }
+            }
             // The rows a text takes are what it measures at its unrounded width.
             out.resize(out.len().max(measured_height(el, width)), Line::new());
             out
@@ -621,20 +636,35 @@ mod tests {
             ]);
             row(vec![plain(" › "), row(vec![field]).el()]).el()
         };
+        // The same field in a bordered box with no right padding: its right border is
+        // drawn after the text, so the text leaves it a column.
+        let bordered = |len: usize| {
+            let field = text(vec![Span::plain("a".repeat(len))]);
+            row(vec![
+                plain(" › "),
+                col(vec![field]).border(BorderKind::Round, Color::Cyan).el(),
+            ])
+            .el()
+        };
         for len in 90..=110 {
-            let widths: Vec<usize> = render(&composer(len), 100)
-                .iter()
-                .map(Line::width)
-                .collect();
-            assert!(
-                widths.iter().all(|&w| w <= 100),
-                "{len} characters: {widths:?}"
-            );
+            for (shape, el) in [("composer", composer(len)), ("bordered", bordered(len))] {
+                let widths: Vec<usize> = render(&el, 100).iter().map(Line::width).collect();
+                assert!(
+                    widths.iter().all(|&w| w <= 100),
+                    "{shape}, {len} characters: {widths:?}"
+                );
+            }
         }
         // The row shrinks the field to 97.03 columns from column 2.97. Its text rounds
         // out to 98 columns but is drawn from column 3, so the cursor cell takes a row.
         let widths: Vec<usize> = render(&composer(97), 100).iter().map(Line::width).collect();
         assert_eq!(widths, vec![100, 4]);
+        // A trailing space with the cursor earlier in the line is trimmed at the edge,
+        // so the text keeps its one row.
+        let draft = format!("{} ", "a".repeat(97));
+        let spaced = row(vec![plain(" › "), row(vec![plain(draft)]).el()]).el();
+        let widths: Vec<usize> = frame(&spaced, 100).iter().map(Line::width).collect();
+        assert_eq!(widths, vec![100]);
     }
 
     #[test]

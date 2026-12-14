@@ -29,3 +29,8 @@ Feature: CLI composer editing keys
     When I clear the composer, type "kept draft", press Up and press Down
     And I press Enter
     Then the runtime stores "kept draft"
+
+  Scenario: A draft that fills the prompt row wraps inside the terminal
+    Given the terminal is 100 columns wide
+    When I type 97 characters and then one more
+    Then the screen shows the draft once, on two prompt rows
