@@ -4,8 +4,8 @@
  * the popup's claim on Up and Down. Each editing scenario submits the edited
  * draft and reads the USER row the runtime stored, because the PTY buffer keeps
  * every frame and so shows text that was later edited away. The prompt-width
- * scenario reads the screen, which holds the rows a terminal shows after its
- * own line wrapping.
+ * scenarios also read the screen, which holds the rows a terminal shows after
+ * its own line wrapping.
  */
 
 import { readFileSync } from 'node:fs';
@@ -202,4 +202,37 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       expect(rows[rows.indexOf(` › ${row}`) + 1]).toBe('   a');
     });
   });
+
+  Scenario(
+    "A space that the prompt's edge wraps takes no row in a draft of two lines",
+    ({ Given, When, Then, And }) => {
+      const row = 'a'.repeat(97);
+      Given('the terminal is 100 columns wide', async () => {
+        await session.stop();
+        session = startPrism({ env: env.prismEnv, runtime: env.runtime, cols: 100, rows: 30 });
+        await session.waitForFrame(/Prism/, BOOT_FRAME_TIMEOUT_MS);
+      });
+      When('I type 97 characters and a space, then "b" on a second line', async () => {
+        await press(row);
+        await session.waitForFrame(row, 5_000);
+        await press(' ', SEQ.CTRL_J, 'b');
+      });
+      Then('the screen shows "b" on the prompt row after the first line', async () => {
+        await session.waitForFrame(new RegExp(`${row}\\n +b$`, 'm'), 5_000);
+        const rows = session.screen().split('\n');
+        expect(rows[rows.indexOf(` › ${row}`) + 1]).toBe('   b');
+      });
+      When('I press Up and type "U"', async () => {
+        // Up keeps the cursor's column, 1, on the first line's row.
+        await press(KEYS.UP, 'U');
+      });
+      And('I press Enter', async () => {
+        await press(KEYS.ENTER);
+      });
+      Then('the runtime stores "U" after the first character', async () => {
+        await waitForStoredMessage(env.dbPath, 'USER', 'a'.repeat(96), 30_000);
+        expect(storedUserTexts()).toEqual([`aU${'a'.repeat(96)} \nb`]);
+      });
+    },
+  );
 });

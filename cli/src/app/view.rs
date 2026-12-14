@@ -13,7 +13,7 @@ use crate::ui::command_popup::{PopupItem, command_popup};
 use crate::ui::diff_panel::SIDE_BY_SIDE_COLUMNS;
 use crate::ui::generated_ui;
 use crate::ui::header::{HeaderProps, header};
-use crate::ui::layout::{El, col, drawn_text_width, frame, row, styled};
+use crate::ui::layout::{El, col, drawn_text, frame, row, styled};
 use crate::ui::llm_warning::llm_provider_warning;
 use crate::ui::logo::logo_lines;
 use crate::ui::message_list::{MessageListProps, SHOWN_ENTRIES, Screen, message_list};
@@ -70,7 +70,7 @@ impl App {
         let el = self.view();
         let lines = frame(&el, self.columns);
         // Without a composer on screen there is no row to move between.
-        self.composer_width = drawn_text_width(COMPOSER).unwrap_or(0);
+        self.composer_text = drawn_text(COMPOSER).unwrap_or_default();
         lines
     }
 

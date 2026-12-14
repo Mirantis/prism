@@ -34,3 +34,11 @@ Feature: CLI composer editing keys
     Given the terminal is 100 columns wide
     When I type 97 characters and then one more
     Then the screen shows the draft once, on two prompt rows
+
+  Scenario: A space that the prompt's edge wraps takes no row in a draft of two lines
+    Given the terminal is 100 columns wide
+    When I type 97 characters and a space, then "b" on a second line
+    Then the screen shows "b" on the prompt row after the first line
+    When I press Up and type "U"
+    And I press Enter
+    Then the runtime stores "U" after the first character
