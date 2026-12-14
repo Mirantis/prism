@@ -13,7 +13,9 @@ use crate::ai::{
 use serde_json::Value;
 
 use crate::lib::inference_gate::INFERENCE_GATE;
-use crate::lib::spend_context::SpendSource;
+use crate::lib::spend_context::{
+    SpendContext, SpendSource, current_spend_context, with_spend_context,
+};
 use crate::lib::telemetry::LangfuseTelemetry;
 use crate::services::llm_call_service::{LLM_CALL_SERVICE, LlmCallPurpose, RecordInput};
 
@@ -88,6 +90,7 @@ pub async fn call_model(
 ) -> anyhow::Result<GenerateTextResult> {
     INFERENCE_GATE.wait(params.abort_signal.as_ref()).await?;
     let model = params.model.model_id().to_string();
+    let scope = meta_spend_context(&meta);
     let caller_on_step_finish = params.on_step_finish.take();
     let caller_prepare_step = params.prepare_step.take();
     let abort_signal = params.abort_signal.clone();
@@ -129,7 +132,7 @@ pub async fn call_model(
         })
     }));
 
-    generate_text(params).await
+    in_spend_context(scope, generate_text(params)).await
 }
 
 /// `generate_object`, with one `llm_calls` row for the call.
@@ -156,7 +159,7 @@ pub async fn call_model_for_object(
         });
     };
 
-    match generate_object(params).await {
+    match in_spend_context(meta_spend_context(&meta), generate_object(params)).await {
         Ok(result) => {
             record(Some(result.usage.clone()));
             Ok(result)
@@ -167,6 +170,31 @@ pub async fn call_model_for_object(
             }
             Err(error)
         }
+    }
+}
+
+/// The spend context a call made outside any context runs in, built from the
+/// thread and request its meta names. A provider reads the context to tell which
+/// conversation a request belongs to, and a compaction or a title runs on its own
+/// task, outside the turn.
+fn meta_spend_context(meta: &ModelCallMeta) -> Option<SpendContext> {
+    if current_spend_context().is_some() {
+        return None;
+    }
+    Some(SpendContext {
+        request_id: meta.request_id.clone()?,
+        thread_id: Some(meta.thread_id.clone()?),
+        source: meta.source.clone(),
+    })
+}
+
+async fn in_spend_context<F: std::future::Future>(
+    context: Option<SpendContext>,
+    work: F,
+) -> F::Output {
+    match context {
+        Some(context) => with_spend_context(context, work).await,
+        None => work.await,
     }
 }
 
@@ -181,9 +209,12 @@ mod tests {
     use async_trait::async_trait;
     use parking_lot::Mutex;
 
-    /// A model that answers every call with one text and records what it was sent.
+    /// A model that answers every call with one text and records what it was sent,
+    /// and the spend context it was sent in.
+    #[derive(Default)]
     struct Scripted {
         calls: Mutex<Vec<LanguageModelV4CallOptions>>,
+        contexts: Mutex<Vec<Option<SpendContext>>>,
     }
 
     #[async_trait]
@@ -201,6 +232,7 @@ mod tests {
             options: LanguageModelV4CallOptions,
         ) -> anyhow::Result<LanguageModelV4GenerateResult> {
             self.calls.lock().push(options);
+            self.contexts.lock().push(current_spend_context());
             Ok(LanguageModelV4GenerateResult {
                 content: vec![LanguageModelV4Content::Text {
                     text: "done".into(),
@@ -233,9 +265,7 @@ mod tests {
 
     #[tokio::test]
     async fn runs_the_callers_own_hooks_around_the_recording() {
-        let model = Arc::new(Scripted {
-            calls: Mutex::new(Vec::new()),
-        });
+        let model = Arc::new(Scripted::default());
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
 
         let mut params = GenerateTextOptions::new(model.clone());
@@ -276,11 +306,51 @@ mod tests {
         assert_eq!(model.calls.lock().len(), 1);
     }
 
+    fn compaction_of(thread_id: &str) -> ModelCallMeta {
+        ModelCallMeta {
+            thread_id: Some(thread_id.into()),
+            request_id: Some("request-1".into()),
+            ..ModelCallMeta::new(LlmCallPurpose::Compaction)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_outside_any_spend_context_runs_in_the_thread_its_meta_names() {
+        let model = Arc::new(Scripted::default());
+        let mut params = GenerateTextOptions::new(model.clone());
+        params.prompt = Some("hi".into());
+        call_model(compaction_of("thread-1"), params).await.unwrap();
+
+        let contexts = model.contexts.lock();
+        assert_eq!(
+            contexts[0],
+            Some(SpendContext {
+                request_id: "request-1".into(),
+                thread_id: Some("thread-1".into()),
+                source: None,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_inside_a_spend_context_keeps_that_context() {
+        let model = Arc::new(Scripted::default());
+        let turn = SpendContext {
+            request_id: "message-1".into(),
+            thread_id: Some("thread-2".into()),
+            source: None,
+        };
+        let mut params = GenerateTextOptions::new(model.clone());
+        params.prompt = Some("hi".into());
+        with_spend_context(turn.clone(), call_model(compaction_of("thread-1"), params))
+            .await
+            .unwrap();
+        assert_eq!(model.contexts.lock()[0], Some(turn));
+    }
+
     #[test]
     fn sets_the_tracing_options_of_a_call() {
-        let model = Arc::new(Scripted {
-            calls: Mutex::new(Vec::new()),
-        });
+        let model = Arc::new(Scripted::default());
         let mut params = GenerateTextOptions::new(model);
         let mut identifiers = indexmap::IndexMap::new();
         identifiers.insert("userId".to_string(), "user-1".to_string());
