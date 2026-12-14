@@ -118,7 +118,7 @@ pub async fn post_json(
     let request = FetchRequest {
         url: url.to_string(),
         headers: request_headers,
-        body: js_stringify(body),
+        body: crate::ai::image_budget::checked_body(js_stringify(body))?,
     };
     match fetch(request, abort_signal.cloned()).await {
         Ok(response) => Ok(response),

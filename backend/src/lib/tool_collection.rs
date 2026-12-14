@@ -319,6 +319,7 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
             workspace_root: workspace_root.map(str::to_string),
             scope: search_scope,
         },
+        input.image_limit,
     ));
     // Progressive disclosure: the `skill` tool loads a skill's full SKILL.md body on
     // demand. The workspace root merges the repo's skills with the global ones.

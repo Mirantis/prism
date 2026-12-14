@@ -46,6 +46,8 @@ use crate::types::StoredMessages;
 use crate::utils::thread_title::derive_thread_title;
 use crate::{log_info, log_warn};
 
+pub(crate) mod pictures;
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -411,10 +413,10 @@ fn next_message_time(
 
 /// The rows of a message `input` adds to `thread_id`: the message, and what it adds
 /// to the model's conversation when the input holds that.
-fn message_rows(
+async fn message_rows(
     thread_id: &str,
-    input: &MessageInput,
-) -> (NewConversationMessage, Option<NewMessageModelMessages>) {
+    input: &mut MessageInput,
+) -> anyhow::Result<(NewConversationMessage, Option<NewMessageModelMessages>)> {
     let mut row = NewConversationMessage::new(
         thread_id,
         input.role,
@@ -432,17 +434,18 @@ fn message_rows(
     row.external_message_id = input.external_message_id.clone();
     row.internal_step = input.internal_step.unwrap_or(false);
     row.step = input.step.unwrap_or(false);
-    let model_messages = input
-        .model_messages
-        .as_ref()
-        .map(|stored| NewMessageModelMessages {
-            message_id: row.id.clone(),
-            messages: DbJson(
-                serde_json::to_value(&stored.messages).expect("model messages serialize"),
-            ),
-            steered: (!stored.steered.is_empty()).then(|| json!(stored.steered)),
-        });
-    (row, model_messages)
+    let Some(stored) = input.model_messages.take() else {
+        return Ok((row, None));
+    };
+    let steered = (!stored.steered.is_empty()).then(|| json!(stored.steered));
+    let messages =
+        tokio::task::spawn_blocking(move || pictures::for_storage(stored.messages)).await?;
+    let model_messages = NewMessageModelMessages {
+        message_id: row.id.clone(),
+        messages,
+        steered,
+    };
+    Ok((row, Some(model_messages)))
 }
 
 /// Whether `input` may name a thread that has no title: a USER row, or a message
@@ -1097,10 +1100,10 @@ impl ConversationService {
     pub async fn add_message_with<T: Send + 'static>(
         &self,
         thread_id: &str,
-        input: MessageInput,
+        mut input: MessageInput,
         with_message: impl FnOnce(&mut SqliteConnection) -> anyhow::Result<T> + Send + 'static,
     ) -> anyhow::Result<(AddedMessage, T)> {
-        let (mut row, model_messages) = message_rows(thread_id, &input);
+        let (mut row, model_messages) = message_rows(thread_id, &mut input).await?;
         let (message, written) = crate::db::run(move |conn| {
             conn.immediate_transaction(|conn| {
                 row.created_at = next_message_time(conn, &row.thread_id, row.created_at.0)?.into();
@@ -1112,6 +1115,7 @@ impl ConversationService {
                     diesel::insert_into(mm::message_model_messages)
                         .values(model_messages)
                         .execute(conn)?;
+                    pictures::expire(conn, &row.thread_id, 1)?;
                 }
                 Ok((created, with_message(conn)?))
             })
@@ -1166,18 +1170,18 @@ impl ConversationService {
     pub async fn add_messages(
         &self,
         thread_id: &str,
-        inputs: Vec<MessageInput>,
+        mut inputs: Vec<MessageInput>,
         replacing: Vec<String>,
     ) -> anyhow::Result<()> {
-        let Some(last) = inputs.last() else {
+        let Some(triggered_by) = inputs.last().map(|last| last.triggered_by) else {
             return Ok(());
         };
         let now = Utc::now();
         let count = inputs.len() as i64;
-        let rows: Vec<_> = inputs
-            .iter()
-            .map(|input| message_rows(thread_id, input))
-            .collect();
+        let mut rows = Vec::with_capacity(inputs.len());
+        for input in &mut inputs {
+            rows.push(message_rows(thread_id, input).await?);
+        }
         let id = thread_id.to_string();
         let (agent_id, user_id) = crate::db::run(move |conn| {
             conn.transaction(|conn| {
@@ -1197,6 +1201,7 @@ impl ConversationService {
                 }
                 let start =
                     next_message_time(conn, &id, now - chrono::Duration::milliseconds(count))?;
+                let inserted = rows.iter().filter(|(_, stored)| stored.is_some()).count();
                 for (i, (mut row, model_messages)) in rows.into_iter().enumerate() {
                     row.created_at = (start + chrono::Duration::milliseconds(i as i64)).into();
                     diesel::insert_into(m::conversation_messages)
@@ -1208,6 +1213,7 @@ impl ConversationService {
                             .execute(conn)?;
                     }
                 }
+                pictures::expire(conn, &id, inserted as i64)?;
                 Ok(owner)
             })
         })
@@ -1220,7 +1226,7 @@ impl ConversationService {
             user_id,
             agent_id,
             thread_id: thread_id.to_string(),
-            triggered_by: last.triggered_by,
+            triggered_by,
         });
         let titled = inputs
             .iter()
@@ -1645,40 +1651,45 @@ impl ConversationService {
         })
     }
 
-    /// The exact model messages of the rows among `ids` that hold them, by row id.
+    /// Model messages by row id, with recent pictures inline.
     pub async fn get_stored_messages(
         &self,
         ids: Vec<String>,
     ) -> anyhow::Result<HashMap<String, StoredMessages>> {
-        let rows = crate::db::run(move |conn| {
-            Ok(mm::message_model_messages
+        crate::db::run(move |conn| {
+            let rows = mm::message_model_messages
+                .inner_join(m::conversation_messages)
                 .filter(mm::message_id.eq_any(ids))
+                .order((m::created_at.desc(), m::id.desc()))
                 .select(MessageModelMessages::as_select())
-                .load(conn)?)
-        })
-        .await?;
-        let mut stored = HashMap::new();
-        for row in rows {
-            let read = serde_json::from_value(row.messages).and_then(|messages| {
-                let steered = row.steered.map(serde_json::from_value).transpose()?;
-                Ok(StoredMessages {
-                    messages,
-                    steered: steered.unwrap_or_default(),
-                })
-            });
-            match read {
-                Ok(messages) => {
-                    stored.insert(row.message_id, messages);
+                .load_iter::<MessageModelMessages, diesel::connection::DefaultLoadingMode>(conn)?;
+            let mut remaining = crate::ai::image_budget::IMAGE_COUNT;
+            let mut stored = HashMap::new();
+            for row in rows {
+                let row = row?;
+                let read = serde_json::from_value(row.messages).and_then(|messages| {
+                    let steered = row.steered.map(serde_json::from_value).transpose()?;
+                    Ok(StoredMessages {
+                        messages,
+                        steered: steered.unwrap_or_default(),
+                    })
+                });
+                match read {
+                    Ok(mut messages) => {
+                        pictures::replay(&mut messages.messages, &mut remaining);
+                        stored.insert(row.message_id, messages);
+                    }
+                    // A row a newer build wrote, read after a rollback, replays from its text
+                    // and calls.
+                    Err(err) => log_warn!(
+                        json!({ "messageId": row.message_id, "err": err.to_string() }),
+                        "[ConversationService] could not read a row's model messages"
+                    ),
                 }
-                // A row a newer build wrote, read after a rollback, replays from its text
-                // and calls.
-                Err(err) => log_warn!(
-                    json!({ "messageId": row.message_id, "err": err.to_string() }),
-                    "[ConversationService] could not read a row's model messages"
-                ),
             }
-        }
-        Ok(stored)
+            Ok(stored)
+        })
+        .await
     }
 
     /// The threads idle compaction may have to finish after a restart: large, and used since `since`.

@@ -158,6 +158,41 @@ const DEPLOY_LOG = Array.from({ length: 400 }, (_, i) =>
   i === 287 ? `step ${i}: artifact uploaded, build id ${BUILD_ID}` : `step ${i}: ok (checkout-api rollout, replica ${i % 3})`,
 ).join('\n');
 
+Given('a compacted chat with a screenshot of a colored tile', async ({ page }) => {
+  const threadId = await dbHelper.createThread(DEFAULT_AGENT_ID, {
+    title: 'Color sample',
+    messages: [
+      { role: 'USER', content: 'Keep a picture of this tile.' },
+      {
+        role: 'AGENT',
+        content: 'I took a screenshot.',
+        toolCalls: [{ tool: 'computer_screen', input: '{}', output: 'Tile', rendered: true }],
+      },
+    ],
+  });
+  const prisma = dbHelper.getPrisma();
+  const message = await prisma.conversationMessage.findFirstOrThrow({ where: { threadId, role: 'AGENT' } });
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAH0lEQVR4nGNQTX5NFcQwatCoQaMGjRo0atCoQQNvEABZoULu4chlggAAAABJRU5ErkJggg==';
+  await prisma.messageModelMessages.create({
+    data: {
+      messageId: message.id,
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool-call', toolName: 'computer_screen', toolCallId: 'tile', input: {} }] },
+        { role: 'tool', content: [{
+          type: 'tool-result', toolName: 'computer_screen', toolCallId: 'tile',
+          output: { type: 'content', value: [{ type: 'image-data', mediaType: 'image/png', data }] },
+        }] },
+      ],
+    },
+  });
+  await prisma.conversationMessage.updateMany({ where: { threadId }, data: { isCompacted: true } });
+  await prisma.conversationThread.update({
+    where: { id: threadId },
+    data: { compactionSummary: 'A screenshot of the tile is saved in this chat.', compactedAt: new Date() },
+  });
+  await new HomePage(page).navigate();
+});
+
 Given('a compacted conversation whose summary leaves out the build id from a deploy log', async ({ page }) => {
   const threadId = await dbHelper.createThread(DEFAULT_AGENT_ID, {
     title: 'Deploy log',

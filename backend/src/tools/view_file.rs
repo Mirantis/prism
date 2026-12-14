@@ -423,7 +423,7 @@ pub async fn run_view_file(
         Source::Attachment(id) => find_attachment(id, thread_id).await?,
         Source::Path(full_path) => find_file(full_path, &ctx).await,
     };
-    let found = match found {
+    let mut found = match found {
         Ok(found) => found,
         Err(error) => return Ok(view_failed(user_id, agent_id, &source, &error)),
     };
@@ -443,6 +443,22 @@ pub async fn run_view_file(
     } else {
         image_ceiling(ctx.image_limit)
     };
+    if !is_pdf
+        && ceiling > 0
+        && found.size_bytes > ceiling
+        && found.size_bytes <= MAX_FILE_SIZE_BYTES
+    {
+        let bytes = std::mem::take(&mut found.bytes);
+        let preview = tokio::task::spawn_blocking(move || {
+            crate::ai::image_budget::preview(&bytes.into(), (ceiling as usize / 3) * 4)
+        })
+        .await?;
+        if let Some(data) = preview {
+            found.bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
+            found.media_type = "image/jpeg".into();
+            found.size_bytes = found.bytes.len() as i64;
+        }
+    }
     if found.size_bytes > ceiling {
         let error = if is_pdf {
             format!(

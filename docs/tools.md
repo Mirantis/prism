@@ -84,6 +84,8 @@ channel messages triggered searches only its own conversation. A scheduled task
 or a goal searches no further than the run that scheduled or started it, and a
 run that edits a task narrows the task to what that run may search.
 
+Prism can use smaller previews for large photos or batches. Ask it to reopen the original attachment if you need a closer look.
+
 ## Self-management
 
 The agent can edit its own identity from inside a conversation — this is how

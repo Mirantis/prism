@@ -181,7 +181,7 @@ pub(super) async fn post_json_to_api(
     let request = FetchRequest {
         url: url.to_string(),
         headers,
-        body: js_stringify(body),
+        body: crate::ai::image_budget::checked_body(js_stringify(body))?,
     };
     let sent = match fetch {
         Some(fetch) => fetch(request, abort_signal).await,

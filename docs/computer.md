@@ -4,6 +4,8 @@ Prism has its own desktop and browser. Ask it to use websites or desktop apps in
 
 When Prism can identify the active browser tab on its own desktop after a click, you can ask what the page said later in the same chat.
 
+In the same chat, ask Prism to check a recent screenshot again, even after it summarizes the conversation.
+
 ## What you need
 
 Run the published container image, which includes the desktop packages. Signed-in browser sessions are saved in the persistent data volume.

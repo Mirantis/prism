@@ -178,7 +178,7 @@ pub async fn post_json(
     let request = FetchRequest {
         url: url.to_string(),
         headers: request_headers,
-        body: js_stringify(body),
+        body: crate::ai::image_budget::checked_body(js_stringify(body))?,
     };
     if abort_signal.is_some_and(|s| s.is_cancelled()) {
         return Err(AbortError::operation().into());
