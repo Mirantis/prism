@@ -369,6 +369,22 @@ fn props<const N: usize>(entries: [(&str, String); N]) -> IndexMap<String, Strin
         .collect()
 }
 
+/// Internal rows have opaque ids. Reserving the reply UUID before the first
+/// step lets each step name its reply without updating the row after delivery.
+pub(super) fn hidden_step_id(reply: uuid::Uuid) -> String {
+    // Fallback tool call ids append "-tc-N" and need to fit in 64 characters.
+    format!(
+        "step-{reply}-{:.12}",
+        uuid::Uuid::new_v4().simple().to_string()
+    )
+}
+
+fn step_reply(id: &str) -> Option<&str> {
+    id.strip_prefix("step-")?
+        .rsplit_once('-')
+        .map(|(reply, _)| reply)
+}
+
 /// A thread sorts by millisecond. Reserve the next one under the writer lock.
 fn next_message_time(
     conn: &mut SqliteConnection,
@@ -377,6 +393,7 @@ fn next_message_time(
 ) -> anyhow::Result<DateTime<Utc>> {
     let last = m::conversation_messages
         .filter(m::thread_id.eq(thread))
+        .filter(crate::db::sql_types::stored_type(m::created_at).eq("integer"))
         .order(m::created_at.desc())
         .select(m::created_at)
         .first::<DateTime<Utc>>(conn)
@@ -1311,21 +1328,33 @@ impl ConversationService {
         .await
     }
 
-    /// On user rows, a step is an input taken by a running turn. It keeps the
-    /// preceding tool calls on the reply even when the client loads just that reply.
-    pub async fn mark_steered(&self, ids: Vec<String>) -> anyhow::Result<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
+    /// Reuse a pending reply id after a restart. A published reply closes the
+    /// group, even if the process stopped before clearing its pending work.
+    pub async fn pending_reply_id(
+        &self,
+        thread: &str,
+        first_input: &str,
+    ) -> anyhow::Result<Option<uuid::Uuid>> {
+        let thread = thread.to_string();
+        let first = first_input.to_string();
         crate::db::run(move |conn| {
-            diesel::update(
-                m::conversation_messages
-                    .filter(m::role.eq(MessageRole::User))
-                    .filter(m::id.eq_any(ids)),
-            )
-            .set(m::step.eq(true))
-            .execute(conn)?;
-            Ok(())
+            let since = m::conversation_messages
+                .find(first)
+                .select(m::created_at)
+                .first::<DateTime<Utc>>(conn)?;
+            let last = m::conversation_messages
+                .filter(m::thread_id.eq(thread))
+                .filter(m::role.eq(MessageRole::Agent))
+                .filter(m::triggered_by.eq(MessageTrigger::UserInput))
+                .filter(m::created_at.gt(DbDateTime(since)))
+                .order(m::created_at.desc())
+                .select(m::id)
+                .first::<String>(conn)
+                .optional()?;
+            Ok(last
+                .as_deref()
+                .and_then(step_reply)
+                .and_then(|id| id.parse().ok()))
         })
         .await
     }
@@ -1337,16 +1366,16 @@ impl ConversationService {
     /// replays each call once, from its own step. Live delivery and history read
     /// the same rows, so a reload shows what the live reply showed.
     ///
-    /// A hidden step is shown on the first message at or after it that answers a
-    /// person, passing over one nobody asked for, such as a heartbeat's. When the
-    /// person's own message comes first, the step is shown nowhere: that keeps a
-    /// cancelled turn's calls off the next answer. Another agent's message and a task
-    /// notification count the same unless the turn took them as input while running.
+    /// New hidden steps name the reply that shows them. Earlier installs stored
+    /// only the order, so a user input still ends the search for those steps.
     pub async fn with_hidden_step_tool_calls(
         &self,
         thread_id: &str,
-        messages: Vec<ConversationMessage>,
+        mut messages: Vec<ConversationMessage>,
     ) -> anyhow::Result<Vec<ConversationMessage>> {
+        for row in &mut messages {
+            row.step &= row.role == MessageRole::Agent;
+        }
         const ASKING: [MessageTrigger; 2] =
             [MessageTrigger::UserInput, MessageTrigger::AgentMessage];
         let mut visible: Vec<&ConversationMessage> = messages.iter().collect();
@@ -1367,17 +1396,15 @@ impl ConversationService {
         }
         let (first_at, last_at) = (first.created_at, last.created_at);
 
-        // The window starts at the last row before the first message that a person sent
-        // or that answers one. A step before that row is shown on it or nowhere. A step
-        // after it can belong to an answer here, even past a heartbeat's row, so a page
-        // shows what the whole history shows.
+        // A follow-up can be stored between a step and the reply, including
+        // while the reply is being written. Only an earlier reply closes the window.
         let id = thread_id.to_string();
         let before = crate::db::run(move |conn| {
             Ok(m::conversation_messages
                 .filter(m::thread_id.eq(id))
                 .filter(m::internal_step.eq(false))
                 .filter(m::triggered_by.eq_any(ASKING))
-                .filter(m::role.eq(MessageRole::Agent).or(m::step.eq(false)))
+                .filter(m::role.eq(MessageRole::Agent))
                 .filter(m::created_at.lt(DbDateTime(first_at)))
                 .order((m::created_at.desc(), m::id.desc()))
                 .select(m::created_at)
@@ -1398,8 +1425,8 @@ impl ConversationService {
             }
             Ok(query
                 .order((m::created_at.asc(), m::id.asc()))
-                .select((m::created_at, m::tool_calls))
-                .load::<(DateTime<Utc>, Option<Value>)>(conn)?)
+                .select((m::id, m::created_at, m::tool_calls))
+                .load::<(String, DateTime<Utc>, Option<Value>)>(conn)?)
         })
         .await?;
 
@@ -1408,7 +1435,13 @@ impl ConversationService {
             let mut query = m::conversation_messages
                 .filter(m::thread_id.eq(id))
                 .filter(m::role.eq(MessageRole::User))
-                .filter(m::triggered_by.eq(MessageTrigger::TaskNotification))
+                .filter(
+                    m::triggered_by
+                        .eq(MessageTrigger::TaskNotification)
+                        .or(m::internal_step
+                            .eq(false)
+                            .and(m::triggered_by.eq_any(ASKING))),
+                )
                 .filter(m::step.eq(false))
                 .filter(m::created_at.le(DbDateTime(last_at)))
                 .into_boxed();
@@ -1420,20 +1453,23 @@ impl ConversationService {
         .await?;
 
         let mut hidden: HashMap<String, Vec<Value>> = HashMap::new();
-        for (created_at, tool_calls) in steps {
+        for (step_id, created_at, tool_calls) in steps {
             let Some(Value::Array(calls)) = tool_calls else {
                 continue;
             };
             if calls.is_empty() {
                 continue;
             }
+            if let Some(reply) = step_reply(&step_id) {
+                hidden.entry(reply.to_string()).or_default().extend(calls);
+                continue;
+            }
             let shown_on = visible.iter().find(|message| {
                 ASKING.contains(&message.triggered_by)
-                    && (message.role == MessageRole::Agent || !message.step)
+                    && message.role == MessageRole::Agent
                     && message.created_at.timestamp_millis() >= created_at.timestamp_millis()
             });
-            let Some(shown_on) = shown_on.filter(|message| message.role == MessageRole::Agent)
-            else {
+            let Some(shown_on) = shown_on else {
                 continue;
             };
             let (step_at, shown_at) = (

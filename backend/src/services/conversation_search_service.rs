@@ -23,7 +23,7 @@ use crate::db::models::{ChannelMessage, ConversationMessage, MessageRole, NewCha
 use crate::db::schema::channel_messages::dsl as c;
 use crate::db::schema::conversation_messages::dsl as m;
 use crate::db::schema::conversation_threads::dsl as t;
-use crate::db::sql_types::{DbDateTime, PrismaDateTime};
+use crate::db::sql_types::{DbDateTime, stored_type};
 use crate::lib::message_search_index::{self, IndexHit, IndexQuery, fts_query, query_words};
 use crate::lib::telemetry::track_event;
 use crate::services::generated_ui::generated_ui_service::PRESS_TRIGGER_NAME;
@@ -835,12 +835,6 @@ async fn add_output_hits(
             return Ok(());
         }
     }
-}
-
-diesel::define_sql_function! {
-    /// SQLite's `typeof`: how a value is stored (`'integer'`, `'text'`, ...).
-    #[sql_name = "typeof"]
-    fn stored_type(value: PrismaDateTime) -> Text;
 }
 
 /// An agent message whose stored tool calls may hold the words.

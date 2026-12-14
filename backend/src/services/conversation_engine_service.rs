@@ -39,7 +39,9 @@ use crate::protocol::chat_protocol::TurnStep;
 use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::attachment_service::ATTACHMENT_SERVICE;
 use crate::services::channel_adapter_interface::{ChannelContext, ChannelName};
-use crate::services::conversation_service::{AddedMessage, CONVERSATION_SERVICE, MessageInput};
+use crate::services::conversation_service::{
+    AddedMessage, CONVERSATION_SERVICE, MessageInput, hidden_step_id,
+};
 use crate::services::conversation_thread_activity_service::CONVERSATION_THREAD_ACTIVITY_SERVICE;
 use crate::services::generated_ui::generated_ui_schema::{
     ParsedSpec, SHOW_UI_TOOL_NAME, image_attachment_ids, parse_spec,
@@ -401,6 +403,7 @@ type OnUnsaved = Arc<dyn Fn(Vec<ToolCallRecord>, Vec<String>) + Send + Sync>;
 
 /// One model invocation of an exchange.
 struct StreamTurnParams {
+    reply_id: Uuid,
     user_id: String,
     agent_id: String,
     thread_id: String,
@@ -1066,7 +1069,15 @@ impl ConversationEngineService {
                         }
                     };
 
+                    let mut reply_id = Uuid::new_v4();
                     if let Some(resumed) = &input.resumed {
+                        if let Some(first) = resumed.message_ids.first()
+                            && let Some(id) = CONVERSATION_SERVICE
+                                .pending_reply_id(&thread_id, first)
+                                .await?
+                        {
+                            reply_id = id;
+                        }
                         // The tool calls the interrupted turn made after its last stored
                         // step become history, then leave the rows. A restart between the
                         // two stores them twice, and the model reads each call twice. The
@@ -1077,6 +1088,7 @@ impl ConversationEngineService {
                                 MessageRole::Agent,
                                 MessageTrigger::UserInput,
                             );
+                            row.id = Some(hidden_step_id(reply_id));
                             row.tool_calls = Some(serde_json::to_value(&resumed.unsaved)?);
                             row.internal_step = Some(true);
                             CONVERSATION_SERVICE.add_message(&thread_id, row).await?;
@@ -1193,6 +1205,7 @@ impl ConversationEngineService {
                         let streamed = with_spend_context(
                             spend,
                             self.stream_turn(StreamTurnParams {
+                                reply_id,
                                 user_id: user_id.clone(),
                                 agent_id: agent_id.clone(),
                                 thread_id: thread_id.clone(),
@@ -1277,6 +1290,7 @@ impl ConversationEngineService {
                         append_prompt = true;
                         prompt_source = prompt_source_of(&leftover);
                         appended_message_ids = leftover.iter().map(|p| p.id.clone()).collect();
+                        reply_id = Uuid::new_v4();
                         request_id = leftover[0].id.clone();
                         claim.record_request(&request_id);
                         prompt_message_id = None;
@@ -1537,8 +1551,7 @@ impl ConversationEngineService {
         &self,
         pending: Vec<PendingMessage>,
     ) -> anyhow::Result<Vec<SteeringMessage>> {
-        let ids = pending.iter().map(|p| p.id.clone()).collect();
-        let messages = try_join_all(pending.into_iter().map(|p| async move {
+        try_join_all(pending.into_iter().map(|p| async move {
             let attachments = if p.attachment_ids.is_empty() {
                 None
             } else {
@@ -1554,14 +1567,7 @@ impl ConversationEngineService {
                 agent_message: p.agent_message,
             })
         }))
-        .await?;
-        if let Err(error) = CONVERSATION_SERVICE.mark_steered(ids).await {
-            log_error!(
-                json!({ "err": err_json(&error) }),
-                "Could not mark the inputs taken by the running turn"
-            );
-        }
-        Ok(messages)
+        .await
     }
 
     /// Drive one model invocation to completion, publishing each text-bearing step
@@ -1574,16 +1580,13 @@ impl ConversationEngineService {
     ///
     /// A one-step buffer lets us tag the LAST text step with the feedback decision —
     /// we can't know a step was last until the next step (or the stream end) arrives.
-    async fn stream_turn(&self, params: StreamTurnParams) -> anyhow::Result<StreamedTurn> {
-        let StreamTurnParams {
-            user_id,
-            agent_id,
-            thread_id,
-            prompt,
-            channel_context,
-            metadata,
-            ..
-        } = &params;
+    async fn stream_turn(&self, mut params: StreamTurnParams) -> anyhow::Result<StreamedTurn> {
+        let user_id = &params.user_id;
+        let agent_id = &params.agent_id;
+        let thread_id = &params.thread_id;
+        let prompt = &params.prompt;
+        let channel_context = &params.channel_context;
+        let metadata = &params.metadata;
 
         let mut agent_message: Option<ConversationMessage> = None;
         // The calls of each tool-only step that ran after the buffered text step. They are
@@ -1657,7 +1660,16 @@ impl ConversationEngineService {
                     )
                     .await?;
                     agent_message = Some(stored);
-                    store_held_steps(thread_id, &mut held_steps, &mut agent_message).await?;
+                    if params.verbose {
+                        params.reply_id = Uuid::new_v4();
+                    }
+                    store_held_steps(
+                        thread_id,
+                        params.reply_id,
+                        &mut held_steps,
+                        &mut agent_message,
+                    )
+                    .await?;
                 }
 
                 buffered_step = Some(step.clone());
@@ -1702,9 +1714,16 @@ impl ConversationEngineService {
                     .await?;
                     buffered_tool_calls.clear();
                     agent_message = Some(published);
+                    params.reply_id = Uuid::new_v4();
                     // The steps that ran before this one go before its UI.
                     let current = step.text.is_empty().then(|| held_steps.pop()).flatten();
-                    store_held_steps(thread_id, &mut held_steps, &mut agent_message).await?;
+                    store_held_steps(
+                        thread_id,
+                        params.reply_id,
+                        &mut held_steps,
+                        &mut agent_message,
+                    )
+                    .await?;
                     held_steps.extend(current);
                 }
                 for spec in shown {
@@ -1719,7 +1738,13 @@ impl ConversationEngineService {
             // With no text step buffered, a tool-only step's row goes in now, after what
             // this step published.
             if buffered_step.is_none() {
-                store_held_steps(thread_id, &mut held_steps, &mut agent_message).await?;
+                store_held_steps(
+                    thread_id,
+                    params.reply_id,
+                    &mut held_steps,
+                    &mut agent_message,
+                )
+                .await?;
             }
             if !step.tool_calls.is_empty() || !step.text.is_empty() {
                 let unsaved: Vec<ToolCallRecord> = buffered_tool_calls
@@ -1793,6 +1818,7 @@ impl ConversationEngineService {
                         &placed.content,
                         MessageTrigger::UserInput,
                         PublishOptions {
+                            reply_id: Some(params.reply_id),
                             tool_calls: non_empty(&buffered_tool_calls),
                             attachment_ids: non_empty(&attachment_ids),
                             channel_context: channel_context.clone().map(|context| {
@@ -1806,9 +1832,16 @@ impl ConversationEngineService {
                     )
                     .await?,
             );
-            // Steps after the reply stay in history for the next turn.
+            // Calls made after the last text have no later reply in this turn.
+            params.reply_id = Uuid::new_v4();
             let reply = agent_message.clone();
-            store_held_steps(thread_id, &mut held_steps, &mut agent_message).await?;
+            store_held_steps(
+                thread_id,
+                params.reply_id,
+                &mut held_steps,
+                &mut agent_message,
+            )
+            .await?;
             agent_message = reply;
         }
 
@@ -1824,6 +1857,7 @@ impl ConversationEngineService {
                         "",
                         MessageTrigger::UserInput,
                         PublishOptions {
+                            reply_id: Some(params.reply_id),
                             attachment_ids: non_empty(&all_attachment_ids),
                             channel_context: channel_context.clone(),
                             ..PublishOptions::default()
@@ -1854,6 +1888,7 @@ impl ConversationEngineService {
                         &response,
                         MessageTrigger::UserInput,
                         PublishOptions {
+                            reply_id: Some(params.reply_id),
                             attachment_ids: non_empty(&all_attachment_ids),
                             channel_context: channel_context.clone(),
                             ..PublishOptions::default()
@@ -1881,12 +1916,14 @@ impl ConversationEngineService {
 /// Store each tool-only step in order and keep the last as the turn's message.
 async fn store_held_steps(
     thread_id: &str,
+    reply_id: Uuid,
     held_steps: &mut Vec<Vec<ToolCallRecord>>,
     agent_message: &mut Option<ConversationMessage>,
 ) -> anyhow::Result<()> {
     for calls in std::mem::take(held_steps) {
         let mut row =
             MessageInput::new(String::new(), MessageRole::Agent, MessageTrigger::UserInput);
+        row.id = Some(hidden_step_id(reply_id));
         row.tool_calls = Some(serde_json::to_value(&calls)?);
         row.internal_step = Some(true);
         let stored = CONVERSATION_SERVICE
@@ -1927,6 +1964,7 @@ async fn store_step(
         MessageRole::Agent,
         MessageTrigger::UserInput,
     );
+    row.id = Some(hidden_step_id(params.reply_id));
     row.tool_calls = non_empty(tool_calls)
         .map(serde_json::to_value)
         .transpose()?;
@@ -1968,6 +2006,7 @@ async fn publish_step(
             &placed.content,
             MessageTrigger::UserInput,
             PublishOptions {
+                reply_id: Some(params.reply_id),
                 tool_calls: non_empty(tool_calls),
                 attachment_ids: non_empty(&placed.attachment_ids),
                 step: is_step,
@@ -2175,6 +2214,98 @@ mod step_row_tests {
                 .collect(),
             ..InvokeStep::default()
         })
+    }
+
+    #[derive(Clone, Copy)]
+    enum Arrival {
+        DelayedInsert,
+        ReadFromHistory,
+        DuringFinalAnswer,
+    }
+
+    /// The input arrives between a tool-only step and its reply. A live delivery
+    /// reads the reply alone, and a reload reads the whole conversation.
+    async fn check_mid_turn_input(arrival: Arrival) {
+        let _db = agent().await;
+        *testing::INVOKE.write() = Some(Arc::new(move |request: InvokeRequest| {
+            if request.append_prompt {
+                return futures::stream::iter([step("Welcome.", &[])]).boxed();
+            }
+            futures::stream::iter([step("", &["shell_exec"])])
+                .chain(futures::stream::once(async move {
+                    let input = PendingMessage {
+                        id: "more".into(),
+                        text: "thanks".into(),
+                        attachment_ids: vec![],
+                        agent_message: None,
+                        task_notification: None,
+                    };
+                    assert!(THREAD_TURN_SERVICE.offer(THREAD, input.clone()));
+                    let steering = request.steering.unwrap();
+                    if matches!(arrival, Arrival::DelayedInsert) {
+                        assert_eq!(steering().await.len(), 1);
+                    }
+                    let mut row =
+                        MessageInput::new(input.text, MessageRole::User, MessageTrigger::UserInput);
+                    row.id = Some(input.id);
+                    let stored = CONVERSATION_SERVICE.add_message(THREAD, row).await?.message;
+                    if matches!(arrival, Arrival::ReadFromHistory) {
+                        request.on_history_read.unwrap()(&[HistoryRow::from_row(stored)]);
+                        assert!(steering().await.is_empty());
+                    }
+                    step("Done.", &[])
+                }))
+                .boxed()
+        }));
+        let response = CONVERSATION_ENGINE_SERVICE
+            .chat(ChatInput {
+                agent_id: agent_id(),
+                user_id: USER.into(),
+                message: "Run it.".into(),
+                thread_id: Some(THREAD.into()),
+                ..ChatInput::default()
+            })
+            .await;
+        *testing::INVOKE.write() = None;
+        response.unwrap();
+        let saved = rows(THREAD).await;
+        let reply = saved.iter().find(|r| r.content == "Done.").unwrap().clone();
+        let live = CONVERSATION_SERVICE
+            .with_hidden_step_tool_calls(THREAD, vec![reply])
+            .await
+            .unwrap();
+        let recent = CONVERSATION_SERVICE
+            .get_recent_messages(THREAD, 10, None)
+            .await
+            .unwrap();
+        let answer = recent.iter().find(|r| r.content == "Done.").unwrap();
+        assert_eq!(answer.tool_calls, live[0].tool_calls);
+        assert_eq!(answer.tool_calls.as_ref().unwrap()[0]["tool"], "shell_exec");
+        assert!(!recent.iter().find(|r| r.id == "more").unwrap().step);
+        let follow_up = recent.iter().find(|r| r.content == "Welcome.");
+        assert_eq!(
+            follow_up.is_some(),
+            matches!(arrival, Arrival::DuringFinalAnswer)
+        );
+        assert!(follow_up.is_none_or(|r| r.tool_calls.is_none()));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn steering_before_the_input_insert_keeps_the_earlier_calls() {
+        check_mid_turn_input(Arrival::DelayedInsert).await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_input_consumed_from_history_keeps_the_earlier_calls() {
+        check_mid_turn_input(Arrival::ReadFromHistory).await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_input_during_the_final_answer_leaves_the_calls_on_that_answer() {
+        check_mid_turn_input(Arrival::DuringFinalAnswer).await;
     }
 
     /// The agent rows one chat turn over `steps` stores: text, tools and hidden flag,

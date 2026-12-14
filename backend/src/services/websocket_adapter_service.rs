@@ -41,7 +41,7 @@ pub fn message_event_payload(message: &DeliverableMessage) -> MessageEventPayloa
         tool_calls: as_list(&message.tool_calls),
         blocks: as_list(&message.blocks),
         is_compacted: message.is_compacted,
-        step: message.step,
+        step: message.step && message.role == crate::db::models::MessageRole::Agent,
         created_at: crate::support::iso(&message.created_at),
         attachments: message.attachments.as_ref().map(|attachments| {
             attachments
