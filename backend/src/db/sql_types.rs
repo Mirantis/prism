@@ -30,6 +30,12 @@ use serde_json::Value;
 #[diesel(sqlite_type(name = "Long"))]
 pub struct PrismaDateTime;
 
+diesel::define_sql_function! {
+    /// SQLite's `typeof`: how a value is stored (`'integer'`, `'text'`, ...).
+    #[sql_name = "typeof"]
+    fn stored_type(value: PrismaDateTime) -> diesel::sql_types::Text;
+}
+
 /// A Prisma `Json` column: the value's JSON text.
 #[derive(Debug, Clone, Copy, Default, SqlType, diesel::query_builder::QueryId)]
 #[diesel(sqlite_type(name = "Text"))]

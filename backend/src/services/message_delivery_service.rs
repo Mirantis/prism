@@ -51,6 +51,8 @@ pub const MESSAGE_TRIGGERS: [MessageTrigger; 6] = [
 /// Options for publishing a message
 #[derive(Debug, Clone, Default)]
 pub struct PublishOptions {
+    /// The reply id reserved when its first hidden step was stored.
+    pub reply_id: Option<uuid::Uuid>,
     /// The webhook subscription that produced a WEBHOOK message, for the model's history.
     pub trigger_name: Option<String>,
     /// Tool calls made during message generation
@@ -190,6 +192,7 @@ impl MessageDeliveryService {
         // 1. Store in the database, in the thread clients show.
         let thread_id = CONVERSATION_SERVICE.writable_thread_id(thread_id).await?;
         let mut input = MessageInput::new(content, MessageRole::Agent, triggered_by);
+        input.id = options.reply_id.map(|id| id.to_string());
         input.trigger_name = options.trigger_name.clone();
         input.tool_calls = options
             .tool_calls

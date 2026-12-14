@@ -1224,13 +1224,15 @@ async fn writes_to_the_named_thread_in_multi_thread_mode() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn shows_calls_across_inputs_taken_by_the_running_turn() {
+async fn the_reply_shows_its_steps_across_a_follow_up_and_a_task_report() {
     let _db = crate::db::testing::test_db();
     seed_agent().await;
     thread("t1", 1, |_| {}).await;
+    let id = uuid::Uuid::new_v4();
+    let reply = id.to_string();
     user("t1", "question", 1).await;
-    step("t1", "tool", 2, &["started"]).await;
-    user("t1", "more", 3).await;
+    step("t1", &hidden_step_id(id), 2, &["started"]).await;
+    user("t1", "thanks", 3).await;
     message(
         "t1",
         "report",
@@ -1241,16 +1243,94 @@ async fn shows_calls_across_inputs_taken_by_the_running_turn() {
         MessageTrigger::TaskNotification,
     )
     .await;
-    CONVERSATION_SERVICE
-        .mark_steered(vec!["more".into(), "report".into()])
-        .await
-        .unwrap();
-    agent("t1", "answer", 5, &["own"]).await;
+    agent("t1", &reply, 5, &["own"]).await;
     for limit in [1, 10] {
         let recent = CONVERSATION_SERVICE
             .get_recent_messages("t1", limit, None)
             .await
             .unwrap();
-        assert_eq!(call_ids(find(&recent, "answer")), ["started", "own"]);
+        assert_eq!(call_ids(find(&recent, &reply)), ["started", "own"]);
+        assert!(recent.iter().all(|row| !row.step));
     }
+    agent("t1", "follow-up", 6, &[]).await;
+    let recent = CONVERSATION_SERVICE
+        .get_recent_messages("t1", 10, None)
+        .await
+        .unwrap();
+    assert!(call_ids(find(&recent, "follow-up")).is_empty());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_new_input_before_the_stopped_reply_cannot_inherit_its_later_steps() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    thread("t1", 1, |_| {}).await;
+    user("t1", "question", 1).await;
+    user("t1", "next", 2).await;
+    agent("t1", "stopped", 3, &["own"]).await;
+    step("t1", &hidden_step_id(uuid::Uuid::new_v4()), 4, &["late"]).await;
+    agent("t1", "next-answer", 5, &["fresh"]).await;
+    for limit in [1, 10] {
+        let recent = CONVERSATION_SERVICE
+            .get_recent_messages("t1", limit, None)
+            .await
+            .unwrap();
+        assert_eq!(call_ids(find(&recent, "next-answer")), ["fresh"]);
+    }
+    let history = CONVERSATION_SERVICE.get_thread_context("t1").await.unwrap();
+    assert_eq!(
+        history
+            .messages
+            .iter()
+            .flat_map(|m| call_ids(Some(m)))
+            .collect::<Vec<_>>(),
+        ["own", "late", "fresh"]
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_resumed_reply_keeps_its_steps_across_an_input_read_from_history() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    thread("t1", 1, |_| {}).await;
+    user("t1", "question", 1).await;
+    let reply = uuid::Uuid::new_v4();
+    step("t1", &hidden_step_id(reply), 2, &["first"]).await;
+    user("t1", "more", 3).await;
+    let pending = CONVERSATION_SERVICE
+        .pending_reply_id("t1", "question")
+        .await
+        .unwrap();
+    assert_eq!(pending, Some(reply));
+    agent("t1", &reply.to_string(), 4, &[]).await;
+    assert_eq!(
+        CONVERSATION_SERVICE
+            .pending_reply_id("t1", "question")
+            .await
+            .unwrap(),
+        None
+    );
+    let recent = CONVERSATION_SERVICE
+        .get_recent_messages("t1", 1, None)
+        .await
+        .unwrap();
+    assert_eq!(call_ids(find(&recent, &reply.to_string())), ["first"]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_text_timestamp_does_not_hide_the_latest_millisecond() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    thread("t1", 1, |_| {}).await;
+    user("t1", "recent", 2).await;
+    crate::db::run(|conn| {
+        use diesel::connection::SimpleConnection;
+        conn.batch_execute(r#"INSERT INTO conversation_messages (id, threadId, role, content, triggeredBy, createdAt)
+          VALUES ('legacy','t1','USER','earlier','USER_INPUT','2026-10-08 07:00:00');"#)?;
+        assert_eq!(next_message_time(conn, "t1", at(2))?, at(2)+chrono::Duration::milliseconds(1));
+        Ok(())
+    }).await.unwrap();
 }

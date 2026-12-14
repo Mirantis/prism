@@ -109,6 +109,7 @@ fn with_file_note(
 /// What started a reply we stored, and whether it is a verbose turn's step.
 #[derive(Debug, Clone)]
 struct StoredReply {
+    id: String,
     triggered_by: MessageTrigger,
     trigger_name: Option<String>,
     step: bool,
@@ -804,7 +805,9 @@ impl SlackThreadProvider {
                     .flatten();
 
                 ConversationMessage {
-                    id: self.deterministic_id(thread_id, &msg.ts),
+                    id: stored
+                        .map(|row| row.id.clone())
+                        .unwrap_or_else(|| self.deterministic_id(thread_id, &msg.ts)),
                     thread_id: thread_id.to_string(),
                     role: if is_our_agent {
                         MessageRole::Agent
@@ -878,6 +881,7 @@ impl SlackThreadProvider {
             maps.stored_by_ts.insert(
                 ts.clone(),
                 StoredReply {
+                    id: row.id,
                     triggered_by: row.triggered_by,
                     trigger_name: row.trigger_name,
                     step: row.step,
@@ -1371,6 +1375,7 @@ mod tests {
             stored("Searching.", "100.2", 100_200, true),
             stored("Found it.", "100.3", 100_300, false),
         ];
+        let reply_id = rows[1].id.clone();
         crate::db::run_sync(move |conn| {
             diesel::insert_into(cm::conversation_messages)
                 .values(&rows)
@@ -1403,6 +1408,7 @@ mod tests {
             )
             .await;
         __reset_slack_config_for_tests();
+        assert_eq!(messages.as_ref().unwrap()[2].id, reply_id);
         assert_eq!(
             messages.unwrap().iter().map(|m| m.step).collect::<Vec<_>>(),
             vec![false, true, false]
