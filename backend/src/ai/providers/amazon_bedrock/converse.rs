@@ -1030,6 +1030,13 @@ fn reasoning_metadata(payload: Value) -> Map<String, Value> {
 
 #[async_trait]
 impl LanguageModel for AmazonBedrockChatLanguageModel {
+    fn image_request_limits(&self) -> crate::ai::model::ImageRequestLimits {
+        crate::ai::model::ImageRequestLimits {
+            body_bytes: None,
+            images: Some(20),
+        }
+    }
+
     fn provider(&self) -> &str {
         "amazon-bedrock"
     }

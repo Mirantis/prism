@@ -120,6 +120,8 @@ async fn sends_and_reads_converse_as_the_sdk_does() {
             case["provider"].as_str().unwrap(),
             "{name}"
         );
+        assert_eq!(model.image_request_limits().body_bytes, None);
+        assert_eq!(model.image_request_limits().images, Some(20));
         let options: LanguageModelV4CallOptions =
             serde_json::from_value(case["options"].clone()).unwrap();
         let result = model.do_generate(options).await;

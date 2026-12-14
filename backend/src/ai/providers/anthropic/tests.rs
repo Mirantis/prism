@@ -532,3 +532,18 @@ fn model_families_resolve_to_their_capabilities() {
     assert_eq!(newer.max_output_tokens, 128000);
     assert_eq!(get_model_capabilities("gpt-5").max_output_tokens, 4096);
 }
+
+#[test]
+fn only_the_direct_messages_endpoint_has_the_first_party_body_limit() {
+    for (url, limit) in [
+        ("https://api.anthropic.com/v1", Some(128_000_000)),
+        ("https://api.example.com/v1", None),
+    ] {
+        let model = create_anthropic(AnthropicProviderSettings {
+            base_url: Some(url.to_string()),
+            ..Default::default()
+        })
+        .language_model("example");
+        assert_eq!(model.image_request_limits().body_bytes, limit);
+    }
+}

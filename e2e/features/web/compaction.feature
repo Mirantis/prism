@@ -26,7 +26,7 @@ Feature: Manual conversation compaction
 
   Scenario: The agent reopens a screenshot after compaction
     Given a compacted chat with a screenshot of a colored tile
-    When I type "Reopen the screenshot in this chat using search_conversations at position 1. What color was the tile? Reply with the color in lowercase." in the chat input
+    When I type "Please check the screenshot you took earlier in this chat. What color was the tile? Reply with the color in lowercase." in the chat input
     And I send the message
     Then the agent reply contains "blue"
     And the agent read a compacted message in full

@@ -4,6 +4,7 @@ use image::ImageDecoder;
 use std::io::Cursor;
 
 use super::json::bytes_to_base64;
+use super::model::ImageRequestLimits;
 use super::{
     ApiCallError, DataContent, FileData, LanguageModelV4CallOptions as Options,
     LanguageModelV4Part as Part, ToolResultContentPart as Item, ToolResultOutput,
@@ -12,22 +13,28 @@ use super::{
 #[cfg(test)]
 mod tests;
 
-// Leave space for provider framing. The transport checks the serialized request too.
-const MAX_BODY: usize = 10_000_000;
-const TARGET: usize = 9_000_000;
-pub(crate) const IMAGE_COUNT: usize = 20;
-pub(crate) const OMITTED: &str = "[Picture omitted for size. Reopen the original file or read the earlier tool result with search_conversations by position.]";
+// Bound the working history even on hosts that accept far larger requests.
+// The saved pictures remain available through conversation search.
+pub(crate) const HISTORY_IMAGES: usize = 60;
+pub(crate) const OMITTED: &str = "[Picture omitted. Check the earlier tool result with search_conversations or reopen the file with view_file if available.]";
 
-tokio::task_local! { static IMAGE_REQUEST: (); }
+tokio::task_local! { static BODY_LIMIT: Option<usize>; }
 
 #[derive(Debug, thiserror::Error)]
 #[error("The pictures exceed the request size limit.")]
-struct TooLarge;
+struct TooLarge {
+    excess: usize,
+}
 
 /// Check the final JSON after tools, provider fields and base64 encoding.
 pub(crate) fn checked_body(body: String) -> anyhow::Result<String> {
-    if body.len() > MAX_BODY && IMAGE_REQUEST.try_with(|_| ()).is_ok() {
-        return Err(TooLarge.into());
+    if let Ok(Some(limit)) = BODY_LIMIT.try_with(|limit| *limit)
+        && body.len() > limit
+    {
+        return Err(TooLarge {
+            excess: body.len() - limit,
+        }
+        .into());
     }
     Ok(body)
 }
@@ -94,7 +101,11 @@ pub(crate) fn preview(data: &DataContent, limit: usize) -> Option<String> {
 }
 
 // Walk normalized files in reverse so the latest screen stays available.
-fn visit(options: &mut Options, mut keep: impl FnMut(&mut DataContent, &mut String) -> bool) {
+fn visit(
+    options: &mut Options,
+    mut keep: impl FnMut(&mut DataContent, &mut String) -> bool,
+) -> usize {
+    let mut omitted = 0;
     for msg in options.prompt.iter_mut().rev() {
         let Some(parts) = msg.parts_mut() else {
             continue;
@@ -118,6 +129,9 @@ fn visit(options: &mut Options, mut keep: impl FnMut(&mut DataContent, &mut Stri
                     ..
                 } => {
                     for item in value.iter_mut().rev() {
+                        if matches!(item, Item::Text {text, ..} if text == OMITTED) {
+                            omitted += 1;
+                        }
                         if let Item::File {
                             data: FileData::Data { data },
                             media_type,
@@ -137,17 +151,19 @@ fn visit(options: &mut Options, mut keep: impl FnMut(&mut DataContent, &mut Stri
             }
         }
     }
+    omitted
 }
 
 #[derive(Default)]
 struct Images {
+    omitted: usize,
     count: usize,
     bytes: usize,
 }
 
 fn images(options: &mut Options) -> Images {
     let mut tally = Images::default();
-    visit(options, |data, _| {
+    tally.omitted = visit(options, |data, _| {
         tally.count += 1;
         tally.bytes += encoded_len(data);
         true
@@ -157,7 +173,7 @@ fn images(options: &mut Options) -> Images {
 
 fn fit(options: &mut Options, limit: usize, count: usize) {
     let mut remaining = limit;
-    let mut slots = count.min(IMAGE_COUNT);
+    let mut slots = count;
     visit(options, |data, media| {
         if slots == 0 {
             return false;
@@ -184,27 +200,58 @@ async fn smaller(mut options: Options, limit: usize, count: usize) -> anyhow::Re
     .await?)
 }
 
+/// Retire the oldest pictures in groups. A new picture within the same
+/// group leaves every earlier message byte-identical.
+fn retained(total: usize, cap: usize) -> usize {
+    let batch = (cap / 2).clamp(1, 10);
+    total.saturating_sub(total.saturating_sub(cap).div_ceil(batch) * batch)
+}
+
+fn trim(options: &mut Options, limit: usize) -> Images {
+    let original = images(options);
+    // A streaming history read can already have replaced old pictures with
+    // the same marker. Count their positions to keep the live batch boundary.
+    let keep = retained(original.count + original.omitted, limit);
+    if original.count <= keep {
+        return original;
+    }
+    let mut seen = 0;
+    visit(options, |_, _| {
+        seen += 1;
+        seen <= keep
+    });
+    images(options)
+}
+
 /// Only the transport call is repeated. Tool execution occurs after this returns.
-pub(super) async fn send<T, F, Fut>(mut options: Options, send: F) -> anyhow::Result<T>
+pub(super) async fn send<T, F, Fut>(
+    mut options: Options,
+    limits: ImageRequestLimits,
+    send: F,
+) -> anyhow::Result<T>
 where
     F: Fn(Options) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<T>>,
 {
-    let original = images(&mut options);
+    let cap = limits.images.unwrap_or(HISTORY_IMAGES).min(HISTORY_IMAGES);
+    let original = trim(&mut options, cap);
     if original.count == 0 {
         return send(options).await;
     }
-    let mut len = ByteCount::default();
-    serde_json::to_writer(&mut len, &options)?;
-    let overhead = len.0.saturating_sub(original.bytes);
-    let limit = TARGET.saturating_sub(overhead);
-    let mut budget = limit;
-    if original.bytes <= limit && original.count <= IMAGE_COUNT {
-        match IMAGE_REQUEST.scope((), send(options.clone())).await {
-            Err(err) if size_rejection(&err) => budget = original.bytes / 2,
-            result => return result,
-        }
-    }
+    // Measure the provider's final JSON. An unknown endpoint gets the full
+    // request first and can report a smaller limit with HTTP 413.
+    let rejected = match BODY_LIMIT
+        .scope(limits.body_bytes, send(options.clone()))
+        .await
+    {
+        Err(err) if size_rejection(&err) => err,
+        result => return result,
+    };
+    let mut budget = rejected
+        .downcast_ref::<TooLarge>()
+        .map_or(original.bytes / 2, |error| {
+            original.bytes.saturating_sub(error.excess + 1024)
+        });
     track_event(
         "image request reduction started",
         None,
@@ -217,7 +264,7 @@ where
         for _ in 0..2 {
             options = smaller(options, budget, count).await?;
             let current = images(&mut options);
-            match IMAGE_REQUEST.scope((), send(options.clone())).await {
+            match BODY_LIMIT.scope(limits.body_bytes, send(options.clone())).await {
                 Err(err) if size_rejection(&err) => {}
                 result => return result,
             }
@@ -235,16 +282,4 @@ where
         }),
     );
     result
-}
-
-#[derive(Default)]
-struct ByteCount(usize);
-impl std::io::Write for ByteCount {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        self.0 += data.len();
-        Ok(data.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }

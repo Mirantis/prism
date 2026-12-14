@@ -243,7 +243,21 @@ pub(crate) async fn run_conversation_search(
         let page = CONVERSATION_SEARCH_SERVICE
             .list_history(&thread_id, offset, PAGE_SIZE)
             .await?;
-        return Ok(page_result(&page, offset, root));
+        let mut result = page_result(&page, offset, root);
+        if current == Some(thread_id.as_str())
+            && page.messages.iter().any(|message| {
+                tool_calls(message).iter().any(|call| {
+                    field(call, "tool")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| name.starts_with("computer_"))
+                })
+            })
+        {
+            result["pictures"] = json!(
+                "Read a computer action by position in this conversation to see its screenshot if still available."
+            );
+        }
+        return Ok(result);
     };
 
     let after_ms = match input.after.as_deref().map(|text| parse_time(text, now)) {

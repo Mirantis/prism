@@ -10,6 +10,13 @@ use super::provider::{
     LanguageModelV4GenerateResult, LanguageModelV4StreamResult, SupportedUrls,
 };
 
+/// Limits on a request containing inline pictures, after provider encoding.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ImageRequestLimits {
+    pub body_bytes: Option<usize>,
+    pub images: Option<usize>,
+}
+
 /// A language model (`LanguageModelV4`), held as `Arc<dyn LanguageModel>`.
 #[async_trait]
 pub trait LanguageModel: Send + Sync {
@@ -18,6 +25,10 @@ pub trait LanguageModel: Send + Sync {
 
     /// The model's id as the provider names it.
     fn model_id(&self) -> &str;
+
+    fn image_request_limits(&self) -> ImageRequestLimits {
+        ImageRequestLimits::default()
+    }
 
     /// The URLs the model reads itself, by media type. A file at any other URL is
     /// downloaded and sent inline.
@@ -110,6 +121,10 @@ impl LanguageModel for WrappedLanguageModel {
 
     fn model_id(&self) -> &str {
         &self.model_id
+    }
+
+    fn image_request_limits(&self) -> ImageRequestLimits {
+        self.model.image_request_limits()
     }
 
     fn supported_urls(&self) -> SupportedUrls {
