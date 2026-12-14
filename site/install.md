@@ -35,6 +35,7 @@ If no key is set, ask the person which provider they use and for its key. Do not
 | OpenRouter | `LLM_PROVIDER=openrouter`, `OPENROUTER_API_KEY` |
 | Azure AI Foundry (Claude) | `LLM_PROVIDER=azure`, `AZURE_API_KEY`, `AZURE_RESOURCE_NAME` |
 | LiteLLM proxy | `LLM_PROVIDER=litellm`, `LITELLM_API_KEY`, `LITELLM_BASE_URL` |
+| OpenCode Go | `LLM_PROVIDER=opencode`, `OPENCODE_API_KEY` |
 | llama.cpp server | `LLM_PROVIDER=llama-cpp`, optional `LLAMA_CPP_BASE_URL` (default `http://127.0.0.1:8080/v1`) |
 | ChatGPT subscription | `LLM_PROVIDER=chatgpt`, then sign in from **Profile → ChatGPT subscription** in the web UI |
 

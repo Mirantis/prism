@@ -11,7 +11,7 @@ The runtime talks to one LLM provider per container, chosen by `LLM_PROVIDER`:
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `LLM_PROVIDER` | LLM platform: `bedrock` (AWS), `azure` (Claude via Microsoft Foundry), `bedrock-mantle` (AWS's second Bedrock inference endpoint), `openai` (the official OpenAI API), `chatgpt` (your ChatGPT subscription via Sign in with ChatGPT), `openrouter`, `anthropic` (the first-party Anthropic API), `litellm` (your own LiteLLM proxy), or `llama-cpp` (a local or self-hosted `llama-server`). `extension:<name>` names an [extension](extensions.md)'s LLM provider. | `bedrock` |
+| `LLM_PROVIDER` | LLM platform: `bedrock` (AWS), `azure` (Claude via Microsoft Foundry), `bedrock-mantle` (AWS's second Bedrock inference endpoint), `openai` (the official OpenAI API), `chatgpt` (your ChatGPT subscription via Sign in with ChatGPT), `openrouter`, `anthropic` (the first-party Anthropic API), `litellm` (your own LiteLLM proxy), `llama-cpp` (a local or self-hosted `llama-server`), or `opencode` (OpenCode Go or OpenCode Console pay-as-you-go). `extension:<name>` names an [extension](extensions.md)'s LLM provider. | `bedrock` |
 
 The four Claude platforms serve **Claude** through the Anthropic Messages API
 — `azure` mode runs the agent on Claude deployed in [Microsoft Foundry](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-claude)
@@ -35,6 +35,15 @@ Two things to know when pointing it at a non-OpenAI vendor. The gates send
 GPT-5.x defaults; and prompt caching is left to the model, so a vendor whose
 caching needs explicit markers (Anthropic, Gemini) runs uncached through
 OpenRouter.
+
+`opencode` runs the agent on an [OpenCode Go](https://opencode.ai/docs/console/go)
+subscription with an OpenCode Console API key in `OPENCODE_API_KEY`. To use Console
+pay-as-you-go instead, set `OPENCODE_BASE_URL=https://opencode.ai/inference`.
+OpenCode Go accepts a client that identifies itself and sends one session per
+conversation, and Prism Agent sends both on every request. OpenCode serves its free
+models to its own clients only, so choose a Go or paid model. A key without a Go
+subscription gets `OpenCode Go subscription required`; use pay-as-you-go with that
+key.
 
 `bedrock-mantle` targets [Amazon Bedrock's mantle endpoint](https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html)
 (`https://bedrock-mantle.{region}.api.aws/anthropic/v1/messages`), which AWS
@@ -109,7 +118,7 @@ server listens elsewhere, and set `LLAMA_CPP_API_KEY` when the server uses
 `--api-key`. Memory embeddings are off until you turn them on in
 [Memory embeddings](#memory-embeddings).
 
-Each platform except `anthropic`, `chatgpt`, and `llama-cpp` can run **direct** or **through the Mirantis
+Each platform except `anthropic`, `chatgpt`, `llama-cpp`, and `opencode` can run **direct** or **through the Mirantis
 Agent Platform LLM gateway**. Routing is automatic: set `NEXUS_API_URL` and chat and
 classification route through the gateway (`…/llm/bedrock/{region}` for
 Bedrock, `…/llm/azure/anthropic/v1` for Azure,
@@ -140,6 +149,8 @@ grouped per platform.
 | `OPENAI_BASE_URL` | **(OpenAI)** Override the chat/embeddings endpoint (must serve the Responses API). Does not move the voice-meeting Realtime WebSocket. |
 | `OPENROUTER_API_KEY` | **(OpenRouter)** API key, sent as a bearer header. Required for direct mode only — through the Mirantis Agent Platform gateway it holds the key. May be a `__nexus_cred:<uuid>__` sentinel the proxy rewrites on the wire. |
 | `OPENROUTER_BASE_URL` | **(OpenRouter)** Override the chat/embeddings endpoint (must serve the Responses API). Defaults to `https://openrouter.ai/api/v1`. |
+| `OPENCODE_API_KEY` | **(OpenCode)** OpenCode Console API key (`oc_sk_...`), sent as a bearer header for chat and embeddings. Always required. May be a `__nexus_cred:<uuid>__` sentinel the proxy rewrites on the wire. |
+| `OPENCODE_BASE_URL` | **(OpenCode)** `https://opencode.ai/inference/go` for OpenCode Go, or `https://opencode.ai/inference` for Console pay-as-you-go. Defaults to OpenCode Go. |
 | `ANTHROPIC_API_KEY` | **(Anthropic)** API key, sent as the `x-api-key` header. Always required — this platform is direct-only, so there is no gateway mode to hold the key. May be a `__nexus_cred:<uuid>__` sentinel the proxy rewrites on the wire. |
 | `ANTHROPIC_BASE_URL` | **(Anthropic)** Override the chat endpoint (must end at `/v1`). |
 | `LITELLM_API_KEY` | **(LiteLLM)** LiteLLM key, sent as the `x-api-key` header. Required for direct mode only — through the Mirantis Agent Platform gateway it holds the key. May be a `__nexus_cred:<uuid>__` sentinel the proxy rewrites on the wire. |
@@ -554,7 +565,9 @@ model IDs are plain OpenAI API model names**; **OpenRouter model IDs are
 `vendor/model`**; **Anthropic model IDs are bare first-party names**
 (`claude-opus-5`); **LiteLLM model IDs are the model names your proxy
 defines**; **`llama-cpp` model IDs are the model names `llama-server` serves**
-(a single-model server accepts any name).
+(a single-model server accepts any name); **OpenCode model IDs are the IDs
+OpenCode's model list serves**. For LiteLLM and OpenCode, the startup log lists the
+served IDs when a configured one is not among them.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
@@ -584,6 +597,9 @@ defines**; **`llama-cpp` model IDs are the model names `llama-server` serves**
 | `LITELLM_CLASSIFICATION_MODEL_ID` | **(LiteLLM)** Fast model for classification gates, as your proxy names it. Name a Claude or other non-reasoning model: the gates allow a few output tokens, and a reasoning model can use them up before it answers. | `claude-haiku-5-5` |
 | `LLAMA_CPP_MODEL_ID` | **(llama.cpp)** Main model name. Ignored by a single-model `llama-server`; required to match a served model id in router mode. | `default` |
 | `LLAMA_CPP_CLASSIFICATION_MODEL_ID` | **(llama.cpp)** Fast model for classification gates. Set to a non-reasoning model when running multiple models in router mode. | `LLAMA_CPP_MODEL_ID` |
+| `OPENCODE_MODEL_ID` | **(OpenCode)** Main model | `kimi-k3` |
+| `OPENCODE_CLASSIFICATION_MODEL_ID` | **(OpenCode)** Fast model for classification gates | `gpt-6-luna` |
+| `OPENCODE_EMBEDDING_MODEL_ID` | **(OpenCode)** Embedding model, truncated to 1024 dims to match the memory index. Set to `''` to skip embeddings entirely. | `text-embedding-3-small` |
 | `CONTEXT_WINDOW_TOKENS` | Input-context window (tokens) to assume for the agent's model. Only needed when the catalog doesn't recognize it. Ignored unless a positive integer. | derived from the model ID |
 | `MODELS_DEV_URL` | Refresh the model catalog (windows and prices) from a registry at startup and once a day. Unset means no outbound call, bundled catalog only. | — (disabled) |
 | `COMPACTION_THRESHOLD_PERCENT` | Auto-[compact](compaction.md) a conversation when its context occupancy reaches this percent of the model's window. `0` disables auto-compaction; out-of-range values fall back to the default. | `90` |
@@ -646,7 +662,7 @@ separate from `LLM_PROVIDER`:
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `EMBEDDING_PROVIDER` | Embedding platform: `bedrock` (Titan on `bedrock-runtime`), `azure-openai` (a `text-embedding-3` deployment on the Foundry resource), `openai` (the OpenAI API), `openrouter` (openrouter.ai's OpenAI-compatible `/embeddings`), or `none` (embeddings off — memory still works, vector search returns nothing). Unset derives the default from `LLM_PROVIDER`: `bedrock` and `bedrock-mantle` → `bedrock`, `azure` → `azure-openai`, `openai` → `openai`, `openrouter` → `openrouter` (whose embedding model defaults to off), `anthropic` and `chatgpt` → `openai` when `OPENAI_API_KEY` or `NEXUS_API_URL` is set (the gateway holds the key) and `none` otherwise, `litellm` and an extension's LLM provider → `none`. `extension:<name>` names an [extension](extensions.md)'s embedding provider. | derived |
+| `EMBEDDING_PROVIDER` | Embedding platform: `bedrock` (Titan on `bedrock-runtime`), `azure-openai` (a `text-embedding-3` deployment on the Foundry resource), `openai` (the OpenAI API), `openrouter` (openrouter.ai's OpenAI-compatible `/embeddings`), `opencode` (OpenCode's `/embeddings` on the same key as chat), or `none` (embeddings off — memory still works, vector search returns nothing). Unset derives the default from `LLM_PROVIDER`: `bedrock` and `bedrock-mantle` → `bedrock`, `azure` → `azure-openai`, `openai` → `openai`, `openrouter` → `openrouter` (whose embedding model defaults to off), `opencode` → `opencode`, `anthropic` and `chatgpt` → `openai` when `OPENAI_API_KEY` or `NEXUS_API_URL` is set (the gateway holds the key) and `none` otherwise, `litellm` and an extension's LLM provider → `none`. `extension:<name>` names an [extension](extensions.md)'s embedding provider. | derived |
 
 The embedding model itself still comes from the selected platform's
 `*_EMBEDDING_MODEL_ID` variable above, with the same credentials. With
@@ -658,7 +674,8 @@ routes. So a Bedrock deployment can embed on OpenAI with
 `EMBEDDING_PROVIDER=openai` plus an `OPENAI_API_KEY`, and any deployment can
 turn embeddings off with `EMBEDDING_PROVIDER=none`. Setting
 `AZURE_EMBEDDING_MODEL_ID` / `BEDROCK_MANTLE_EMBEDDING_MODEL_ID` /
-`OPENAI_EMBEDDING_MODEL_ID` / `OPENROUTER_EMBEDDING_MODEL_ID` to `''` also
+`OPENAI_EMBEDDING_MODEL_ID` / `OPENROUTER_EMBEDDING_MODEL_ID` /
+`OPENCODE_EMBEDDING_MODEL_ID` to `''` also
 still disables embeddings;
 `BEDROCK_EMBEDDING_MODEL_ID` has no `''` skip (empty falls back to Titan) —
 use `EMBEDDING_PROVIDER=none` there.
