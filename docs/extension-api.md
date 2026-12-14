@@ -73,7 +73,7 @@ writes it from `Cargo.toml` and the macro's arguments.
               "parameters": { "type": "object", "properties": { "text": { "type": "string" } } } }],
   "triggers": [{ "name": "feed", "description": "New feed items.", "intervalSeconds": 300 },
                { "name": "push", "description": "Pushed feed items.", "webhook": true }],
-  "pages": [{ "name": "activity", "title": "Tool activity" }]
+  "pages": [{ "name": "activity", "title": "Tool activity", "refreshSeconds": 30 }]
 }
 ```
 
@@ -93,7 +93,7 @@ writes it from `Cargo.toml` and the macro's arguments.
 | `tools` | Optional. Each tool's `name` (`[a-z][a-z0-9_-]{0,63}`, unique), `description` and `parameters`, a JSON Schema object. |
 | `triggers` | Optional. Each trigger's `name` (the same rule), `description`, and either `intervalSeconds` (60 to 604800, one week) or `webhook: true`. |
 | `worker` | Optional. Set to `true` to run a [background worker](#worker) while enabled. |
-| `pages` | Optional. Each page's `name` (the same rule) and `title`, which the web UI's sidebar shows. |
+| `pages` | Optional. Each page's `name` (the same rule) and `title`, which the web UI's sidebar shows, and an optional `refreshSeconds` (1 to 86400, one day). |
 
 The owner allows `hosts`, `env`, `model`, `toolPolicy`, `resultFilter`, `worker` and
 `prompt` by enabling the extension. When a new file of an enabled extension
@@ -381,14 +381,10 @@ press: func(page: string, element-id: string) -> result<_, error>;
 The web UI lists each page the details declare in its sidebar while the
 extension is loaded. `render` draws the page as a UI spec in the catalog of the
 agent's `show_ui` tool: a map of elements by id and the id of the root element.
-Prism calls it when the page opens and after each `refresh`. For live data,
-set `"refreshSeconds": 2` on the page declaration (`refresh_seconds: Some(2)`
-in Rust) and fetch fresh data in `render`. Use a whole number from 1 to
-2,147,483 seconds or omit the field (`None` in Rust) for event updates only.
-
-Each visible tab reads the page at that interval. After a failed refresh,
-the last update stays visible with the error and the next read waits ten
-extra seconds.
+Prism calls it when the page opens and after each `refresh`. A page with
+`refreshSeconds` (`refresh_seconds: Some(2)` in Rust) is also read at that
+interval while a tab shows it, so fetch fresh data in `render`. After a failed
+refresh, the last update stays visible with the error.
 
 A page has none of the
 catalog's maximum sizes and counts; it keeps the minimums and the rules that

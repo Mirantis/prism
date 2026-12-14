@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
@@ -43,6 +44,11 @@ pub const MAX_EXTENSION_BYTES: usize = 64 * 1024 * 1024;
 
 /// The key prefix of a development extension.
 pub const DEVELOPMENT_PREFIX: &str = "dev:";
+
+/// The least time between two stats of the development directory. Under the Docker
+/// environment a stat is one `docker exec`, and every visible page with a refresh
+/// interval reads the registry at that interval.
+pub(super) const DEV_DIR_STAT_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Why an enabled extension does not run.
 const ACCESS_CHANGED: &str =
@@ -563,6 +569,8 @@ pub struct ExtensionService {
     dev_files: parking_lot::Mutex<HashMap<String, (u64, f64)>>,
     /// The development directory's mtime at the last scan.
     dev_dir_mtime: parking_lot::Mutex<Option<f64>>,
+    /// When `refresh` last stated the development directory.
+    dev_dir_stated: parking_lot::Mutex<Option<Instant>>,
 }
 
 impl ExtensionService {
@@ -573,6 +581,7 @@ impl ExtensionService {
             changes: tokio::sync::Mutex::new(()),
             dev_files: parking_lot::Mutex::new(HashMap::new()),
             dev_dir_mtime: parking_lot::Mutex::new(None),
+            dev_dir_stated: parking_lot::Mutex::new(None),
         }
     }
 
@@ -614,13 +623,20 @@ impl ExtensionService {
     /// Loads the changes in the development directory. A read of the registry
     /// that has to see them calls it first, and a turn starts it without waiting. It stats the directory only, unless the
     /// directory's mtime moved since the last scan, which adding, moving or removing
-    /// a file does.
+    /// a file does. A call within `DEV_DIR_STAT_INTERVAL` of the last stat does nothing.
     pub async fn refresh(&self) {
         // A change in progress, such as an install that is compiling, is not waited
         // for: the next read scans.
         let Ok(_change) = self.changes.try_lock() else {
             return;
         };
+        {
+            let mut stated = self.dev_dir_stated.lock();
+            if stated.is_some_and(|at| at.elapsed() < DEV_DIR_STAT_INTERVAL) {
+                return;
+            }
+            *stated = Some(Instant::now());
+        }
         let environment = get_execution_environment();
         let dir = environment.paths().extensions_dev_dir;
         let files = environment.files();

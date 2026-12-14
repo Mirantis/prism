@@ -38,6 +38,9 @@ pub const MIN_TRIGGER_INTERVAL_SECONDS: u64 = 60;
 /// The longest interval a polled trigger may declare: one week.
 pub const MAX_TRIGGER_INTERVAL_SECONDS: u64 = 7 * 24 * 60 * 60;
 
+/// The longest page refresh interval, in seconds: one day.
+pub const MAX_PAGE_REFRESH_SECONDS: u32 = 24 * 60 * 60;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionDetails {
@@ -103,11 +106,12 @@ pub struct TriggerDeclaration {
 
 /// A page of the web UI that the extension draws.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PageDeclaration {
     pub name: String,
     /// What the sidebar shows.
     pub title: String,
-    #[serde(rename = "refreshSeconds", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_seconds: Option<u32>,
 }
 
@@ -331,12 +335,11 @@ fn validate_features(details: &ExtensionDetails) -> anyhow::Result<()> {
         if !seen.insert(page.name.as_str()) {
             bail!("the page `{}` is declared twice", page.name);
         }
-        // Browser timers accept a signed 32-bit delay in milliseconds.
         if let Some(seconds) = page.refresh_seconds
-            && !(1..=2_147_483).contains(&seconds)
+            && !(1..=MAX_PAGE_REFRESH_SECONDS).contains(&seconds)
         {
             bail!(
-                "the page `{}` needs refreshSeconds between 1 and 2147483",
+                "the page `{}` needs refreshSeconds between 1 and {MAX_PAGE_REFRESH_SECONDS}",
                 page.name
             );
         }
@@ -512,7 +515,7 @@ mod tests {
         let mut live = page("clock", "Clock");
         live["refreshSeconds"] = 1.into();
         with_pages(serde_json::json!([live])).unwrap();
-        for seconds in [0, 2_147_484] {
+        for seconds in [0, MAX_PAGE_REFRESH_SECONDS + 1] {
             live["refreshSeconds"] = seconds.into();
             let err = with_pages(serde_json::json!([live])).unwrap_err();
             assert!(err.to_string().contains("refreshSeconds"));

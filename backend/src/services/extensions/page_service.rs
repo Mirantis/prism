@@ -60,6 +60,8 @@ pub struct PageService {
     pub events: PageEvents,
     /// The refreshes that wait for `REFRESH_DELAY`.
     pending: Mutex<HashSet<PageEventPayload>>,
+    /// The pages whose last read failed, by extension key and page name.
+    failing: Mutex<HashSet<(String, String)>>,
 }
 
 impl PageService {
@@ -84,13 +86,17 @@ impl PageService {
             Ok(Err(err)) => Err(PageError::Failed(err.message)),
             Ok(Ok(spec)) => checked(&spec, &format!("{extension_key}:{page}")),
         };
-        // Each open copy draws again on every refresh, so only a failure is an event.
+        // Each open copy draws again on every refresh and at its refresh interval, so
+        // only the first failed read after a drawn page is an event.
         let failure = match &outcome {
             Ok(_) => None,
             Err(PageError::Invalid(_)) => Some("invalid"),
             Err(_) => Some("error"),
         };
-        if let Some(status) = failure {
+        let first = self.first_failure(extension_key, page, failure.is_some());
+        if let Some(status) = failure
+            && first
+        {
             track_page_event(
                 "extension page failed",
                 &extension,
@@ -137,6 +143,18 @@ impl PageService {
             started.elapsed(),
         );
         outcome
+    }
+
+    /// Records whether a read of `page` failed. True for a failed read after a drawn
+    /// page, or after no read at all.
+    fn first_failure(&self, extension_key: &str, page: &str, failed: bool) -> bool {
+        let key = (extension_key.to_string(), page.to_string());
+        let mut failing = self.failing.lock();
+        if failed {
+            return failing.insert(key);
+        }
+        failing.remove(&key);
+        false
     }
 
     /// Tells every client that `page` has new data, once `REFRESH_DELAY` has passed.

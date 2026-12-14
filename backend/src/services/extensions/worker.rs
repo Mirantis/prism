@@ -12,7 +12,11 @@ use super::engine;
 use super::extension_service::{LoadedExtension, extension_props};
 use crate::config::CONFIG;
 use crate::lib::telemetry::track_event;
-use crate::log_warn;
+use crate::{log_debug, log_warn};
+
+/// A run this long counts as a worker that ran: its failure is reported again and the
+/// restart delay starts over.
+const RAN: Duration = Duration::from_secs(60);
 
 struct Running {
     extension: Arc<LoadedExtension>,
@@ -53,6 +57,7 @@ impl Workers {
             self.stop(&id).await;
         }
         for (id, extension) in wanted {
+            event(&extension, "extension worker started");
             let task = AbortOnDropHandle::new(tokio::spawn(supervise(extension.clone())));
             self.running.insert(id, Running { extension, task });
         }
@@ -80,22 +85,39 @@ fn event(extension: &LoadedExtension, name: &str) {
     );
 }
 
+/// Runs the worker again after each failure. A worker that keeps failing restarts once a
+/// minute, so only a failure after a start or after a run of `RAN` is an event.
 async fn supervise(extension: Arc<LoadedExtension>) {
     let mut delay = Duration::from_secs(1);
+    let mut failing = false;
     loop {
-        event(&extension, "extension worker started");
         let started = Instant::now();
         let Err(err) = run(&extension).await else {
             return;
         };
-        event(&extension, "extension worker failed");
-        log_warn!("[Extensions] worker {} failed: {err:#}", extension.key());
-        if started.elapsed() >= Duration::from_secs(60) {
+        let ran = started.elapsed() >= RAN;
+        if reports_failure(&mut failing, ran) {
+            event(&extension, "extension worker failed");
+            log_warn!("[Extensions] worker {} failed: {err:#}", extension.key());
+        } else {
+            log_debug!(
+                "[Extensions] worker {} failed again: {err:#}",
+                extension.key()
+            );
+        }
+        if ran {
             delay = Duration::from_secs(1);
         }
         sleep(delay).await;
         delay = (delay * 2).min(Duration::from_secs(60));
     }
+}
+
+/// Records a failed run. True when the worker was not failing yet, or `ran` before it failed.
+fn reports_failure(failing: &mut bool, ran: bool) -> bool {
+    let report = ran || !*failing;
+    *failing = true;
+    report
 }
 
 async fn run(extension: &LoadedExtension) -> anyhow::Result<()> {
@@ -115,5 +137,26 @@ async fn run(extension: &LoadedExtension) -> anyhow::Result<()> {
         .map_err(|err| anyhow::anyhow!("{}", err.message))?;
         // Bound the rate even when a step returns immediately.
         sleep(Duration::from_millis(u64::from(delay.max(100)))).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reports_failure;
+
+    #[test]
+    fn only_a_failure_after_a_start_or_a_long_run_is_reported() {
+        let mut failing = false;
+        assert!(reports_failure(&mut failing, false), "the first failure");
+        assert!(
+            !reports_failure(&mut failing, false),
+            "a quick restart failing again"
+        );
+        assert!(!reports_failure(&mut failing, false));
+        assert!(
+            reports_failure(&mut failing, true),
+            "a failure after a long run"
+        );
+        assert!(!reports_failure(&mut failing, false));
     }
 }

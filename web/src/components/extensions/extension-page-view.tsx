@@ -17,6 +17,30 @@ function issuesOf(error: unknown): string[] {
   return Array.isArray(issues) ? issues.map(String) : [];
 }
 
+/** No enabled extension declares the page. */
+function isMissing(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
+
+/** A failed read: `message`, then the catalog rules the drawn page broke. */
+function ReadError({ message, error }: { message: string; error: unknown }) {
+  const issues = issuesOf(error);
+  return (
+    <>
+      <p role="alert" className="break-words text-destructive">
+        {message}
+      </p>
+      {issues.length > 0 && (
+        <ul className="list-disc space-y-1 pl-5 font-mono text-xs break-words text-muted-foreground">
+          {issues.map((issue) => (
+            <li key={issue}>{issue}</li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
 /**
  * A page an extension draws with the generated-UI components. It reads the page when it
  * opens and again whenever the extension says the page has new data. A button press goes
@@ -30,10 +54,12 @@ export function ExtensionPageView({ extensionId, page }: { extensionId: string; 
     queryFn: () => runtimeApi.getExtensionPage(extensionId, page),
     retry: false,
     refetchInterval: ({ state }) => {
-      if (!interval || state.fetchStatus !== 'idle') return false;
-      if (state.error instanceof ApiError && state.error.status === 404) return false;
-      return state.error ? Math.min(interval + 10_000, 2_147_483_647) : interval;
+      if (!interval || state.fetchStatus !== 'idle' || isMissing(state.error)) return false;
+      return state.error ? interval + 10_000 : interval;
     },
+    // A page whose extension was disabled reads again when the tab is shown, so it
+    // comes back once the extension is enabled in another tab.
+    refetchOnWindowFocus: ({ state }) => isMissing(state.error),
   });
   const [sending, setSending] = useState<string | null>(null);
   const [pressError, setPressError] = useState<string | null>(null);
@@ -67,23 +93,12 @@ export function ExtensionPageView({ extensionId, page }: { extensionId: string; 
     );
   }
 
-  const missing = error instanceof ApiError && error.status === 404;
-  if (!data || (error && (!interval || missing))) {
-    const issues = issuesOf(error);
+  if (!data || (error && (!interval || isMissing(error)))) {
     return (
       <Page>
         {header}
         <Card className="px-4" data-testid="extension-page-error">
-          <p role="alert" className="break-words text-destructive">
-            {error?.message ?? 'The page could not be drawn.'}
-          </p>
-          {issues.length > 0 && (
-            <ul className="list-disc space-y-1 pl-5 font-mono text-xs break-words text-muted-foreground">
-              {issues.map((issue) => (
-                <li key={issue}>{issue}</li>
-              ))}
-            </ul>
-          )}
+          <ReadError message={error?.message ?? 'The page could not be drawn.'} error={error} />
         </Card>
       </Page>
     );
@@ -101,11 +116,7 @@ export function ExtensionPageView({ extensionId, page }: { extensionId: string; 
     <Page>
       {header}
       <Card className="@container gap-3 px-4 sm:px-5" aria-busy={sending !== null} data-testid="extension-page">
-        {error && (
-          <p role="alert" className="break-words text-destructive">
-            Showing the last update. {error.message}
-          </p>
-        )}
+        {error && <ReadError message={`Showing the last update. ${error.message}`} error={error} />}
         <UiElement id={data.ui.root} scope={scope} />
         {pressError && (
           <p role="alert" className="break-words text-destructive">
