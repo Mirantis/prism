@@ -47,9 +47,6 @@ pub struct ToolSearchPrompt {
     /// A stored `load_tools` call as this request sends it, or `None` for any
     /// other call.
     pub replay_tool_call: Option<ReplayToolCall>,
-    /// The tools this request declares, when it defers some: a stored load replays
-    /// as the model received it only while every tool it loaded is among them.
-    pub declared: Option<HashSet<String>>,
 }
 
 /// The prompt for a conversation's declared list (`tool_ledger_service.rs`), which
@@ -93,10 +90,6 @@ impl ToolSearchPlan {
             None => ToolSearchPrompt {
                 catalog: self.catalog.clone(),
                 replay_tool_call: self.replay_tool_call.clone(),
-                declared: self
-                    .replay_tool_call
-                    .is_some()
-                    .then(|| self.tools.keys().cloned().collect()),
             },
         }
     }
@@ -319,7 +312,6 @@ pub async fn plan_tool_search(input: PlanToolSearchInput) -> ToolSearchPlan {
                 ToolSearchPrompt {
                     catalog: Some(build_tool_catalog(&listed, None)),
                     replay_tool_call: Some(replay_for(&sent, protocol, loader)),
-                    declared: Some(sent.keys().cloned().collect()),
                 }
             })
         }),

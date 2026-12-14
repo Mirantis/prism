@@ -261,7 +261,9 @@ impl OutboundMessageService {
         input.trigger_name = run.trigger_name.clone();
         input.tool_calls = Some(serde_json::to_value(&run.tool_calls)?);
         input.withheld = true;
-        input.model_messages = run.model_messages;
+        // An unbound run may land in a conversation it never read. Keep its
+        // report and tool records there, leaving its private inputs out.
+        input.model_messages = run.thread_id.and(run.model_messages);
         if read_live || posted_to_web_chat {
             input.internal_step = Some(true);
         }

@@ -48,7 +48,7 @@ use crate::lib::llm_providers::llm_provider::{
 /// A stored history replays those items for as long as the conversation lasts, and
 /// a reference to a stored response fails once the API deletes it. A ChatGPT
 /// subscription token is also refused for stored responses.
-pub struct NoStore;
+struct NoStore;
 
 #[async_trait]
 impl LanguageModelMiddleware for NoStore {
@@ -88,7 +88,8 @@ pub fn create_open_ai_compatible_provider(options: OpenAiCompatibleOptions) -> L
         headers: options.headers,
         ..Default::default()
     }));
-    let middleware = options.middleware;
+    let mut middleware = options.middleware;
+    middleware.insert(0, Arc::new(NoStore));
 
     let mut provider = LlmProvider::new(
         Arc::new(

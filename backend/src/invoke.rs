@@ -886,6 +886,35 @@ impl RequestInputs {
     }
 }
 
+/// Inputs a running turn received since its last model call.
+#[derive(Default)]
+struct StepInputs {
+    messages: Vec<ModelMessage>,
+    ids: Vec<String>,
+}
+
+impl StepInputs {
+    fn steer(&mut self, pending: crate::prompts::context_builder::SteeringMessage) -> ModelMessage {
+        let message = build_steering_message(&pending);
+        self.messages.push(message.clone());
+        self.ids.push(pending.id);
+        message
+    }
+
+    fn finish(
+        &mut self,
+        mut opening: Vec<ModelMessage>,
+        step: &StepResult,
+    ) -> Option<StoredMessages> {
+        opening.append(&mut self.messages);
+        stored_step(
+            opening,
+            std::mem::take(&mut self.ids),
+            &step.response.messages,
+        )
+    }
+}
+
 /// One turn's model calls and what they share.
 struct Turn {
     inputs: RequestInputs,
@@ -903,8 +932,7 @@ struct Turn {
     injections: Mutex<Vec<(usize, ModelMessage)>>,
     /// The injections made before the step that runs now, which that step stores, and
     /// the ids of the steering rows among them.
-    handed: Mutex<Vec<ModelMessage>>,
-    steered: Mutex<Vec<String>>,
+    handed: Mutex<StepInputs>,
     /// Messages a tool asks to append to the running conversation, for content a
     /// tool result cannot hold and that must arrive as a user message of its own.
     pending_attachment_injections: Arc<Mutex<Vec<ModelMessage>>>,
@@ -971,7 +999,10 @@ impl Turn {
                 .iter()
                 .map(|(_, message)| message.clone())
                 .collect(),
-            context_rows: to_fork_rows(&self.inputs.context.recent_messages),
+            context_rows: to_fork_rows(
+                &self.inputs.context.recent_messages,
+                &self.inputs.context.stored_messages,
+            ),
         }
     }
 
@@ -1040,9 +1071,7 @@ impl Turn {
                 len16(&pending.text),
                 files
             );
-            let message = build_steering_message(&pending);
-            self.handed.lock().push(message.clone());
-            self.steered.lock().push(pending.id);
+            let message = self.handed.lock().steer(pending);
             self.injections.lock().push((insert_at, message));
         }
 
@@ -1057,7 +1086,6 @@ impl Turn {
         {
             let mut injections = self.injections.lock();
             for message in attached {
-                self.handed.lock().push(message.clone());
                 injections.push((insert_at, message));
             }
         }
@@ -1153,11 +1181,7 @@ impl Turn {
     /// and the messages handed to the turn before the step's request.
     fn stored_messages(&self, step: &StepResult) -> Option<StoredMessages> {
         let opening = std::mem::take(&mut self.model_request.lock().opening);
-        let mut handed = std::mem::take(&mut *self.handed.lock());
-        let steered = std::mem::take(&mut *self.steered.lock());
-        let mut before = opening;
-        before.append(&mut handed);
-        stored_step(before, steered, &step.response.messages)
+        self.handed.lock().finish(opening, step)
     }
 
     /// The model call with its options, and what the turn does when it returns.
@@ -1300,6 +1324,10 @@ impl Turn {
             let summary_usage = to_step_usage(model_id, Some(summary_result.usage()));
             early_stopping_text = Some(summary_text.clone());
             self.channel.push(InvokeStep {
+                stored: Some(StoredMessages {
+                    messages: vec![ModelMessage::assistant(summary_text.clone())],
+                    steered: Vec::new(),
+                }),
                 text: summary_text,
                 tool_calls: Vec::new(),
                 usage: summary_usage,
@@ -1699,8 +1727,7 @@ async fn run_invocation(
         computer_use: computer_use.clone(),
         model_request: Mutex::new(model_request),
         injections: Mutex::new(Vec::new()),
-        handed: Mutex::new(Vec::new()),
-        steered: Mutex::new(Vec::new()),
+        handed: Mutex::default(),
         pending_attachment_injections,
         pending_file_writes,
         last_snapshot: Mutex::new(None),
@@ -1783,6 +1810,47 @@ fn stored_step(
     }
     let mut messages = before;
     messages.extend(response.iter().cloned());
+    // An uploaded image has one expiry date. Keep the call and its attachment
+    // id so the model can reopen it while the original is available.
+    let mut uploads = HashSet::new();
+    for message in &mut messages {
+        match message {
+            ModelMessage::Assistant(AssistantModelMessage {
+                content: AssistantContent::Parts(parts),
+                ..
+            }) => {
+                for part in parts {
+                    if let AssistantContentPart::ToolCall(call) = part
+                        && call.tool_name == "view_file"
+                        && call
+                            .input
+                            .get("attachmentId")
+                            .is_some_and(serde_json::Value::is_string)
+                    {
+                        uploads.insert(call.tool_call_id.clone());
+                    }
+                }
+            }
+            ModelMessage::Tool(tool) => {
+                for part in &mut tool.content {
+                    if let ToolContentPart::ToolResult(result) = part
+                        && uploads.contains(&result.tool_call_id)
+                        && let crate::ai::ToolResultOutput::Content { value } = &mut result.output
+                    {
+                        value.retain(|part| {
+                            !matches!(part, crate::ai::ToolResultContentPart::ImageData { .. })
+                        });
+                        if value.is_empty() {
+                            result.output = crate::ai::ToolResultOutput::text(
+                                "Viewed the uploaded image. Use view_file with the same attachmentId to reopen it.",
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     Some(StoredMessages { messages, steered })
 }
 

@@ -20,7 +20,7 @@ use crate::lib::llm_providers::openai::openai_provider::{
     open_ai_cache_request, open_ai_cache_ttl_ms,
 };
 use crate::lib::llm_providers::openai_compatible::{
-    NoStore, OpenAiCompatibleOptions, create_open_ai_compatible_provider,
+    OpenAiCompatibleOptions, create_open_ai_compatible_provider,
 };
 use crate::log_info;
 use crate::services::chatgpt_auth_service::CHATGPT_AUTH_SERVICE;
@@ -69,12 +69,9 @@ fn chatgpt_provider(base_url: &str, fetch: FetchFunction) -> LlmProvider {
         fetch: Some(fetch),
         headers: None,
         // The endpoint also answers only streamed requests.
-        middleware: vec![
-            Arc::new(NoStore),
-            Arc::new(StreamOnly {
-                url: format!("{base_url}/responses"),
-            }),
-        ],
+        middleware: vec![Arc::new(StreamOnly {
+            url: format!("{base_url}/responses"),
+        })],
     });
     provider.deferred_tools = Some(deferred_tools_when(
         supports_open_ai_deferred_tools,

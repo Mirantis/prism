@@ -50,8 +50,8 @@ use crate::services::pending_work_service::{
 use crate::support::{js, now_ms};
 use crate::types::{
     ChannelTriggerMessage, HeartbeatTrigger, InvokeErrorType, InvokeMode, InvokeRequest,
-    InvokeResponse, InvokeStep, StoredMessages, TaskLastSend, TaskReport, ToolCallRecord,
-    TriggerPlace, stored_tool_calls,
+    InvokeResponse, InvokeStep, TaskLastSend, TaskReport, ToolCallRecord, TriggerPlace,
+    stored_tool_calls,
 };
 use crate::{log_error, log_info, log_warn};
 
@@ -1324,7 +1324,7 @@ impl HeartbeatService {
                 triggered_by: MessageTrigger::Heartbeat,
                 trigger_name: None,
                 tool_calls: invoke_result.tool_calls.clone(),
-                model_messages: StoredMessages::of_steps(&invoke_result.steps),
+                model_messages: None,
             })
             .await?;
         Ok(if sent.is_empty() {
@@ -1436,7 +1436,7 @@ impl HeartbeatService {
                 triggered_by: MessageTrigger::Heartbeat,
                 trigger_name: None,
                 tool_calls: invoke_result.tool_calls.clone(),
-                model_messages: StoredMessages::of_steps(&invoke_result.steps),
+                model_messages: None,
             })
             .await?;
         Ok(!sent_message_list(&invoke_result.tool_calls).is_empty())

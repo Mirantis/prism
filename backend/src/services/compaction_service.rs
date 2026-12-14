@@ -67,6 +67,7 @@ use crate::constants::{
 use crate::db::models::{ConversationThreadChangeset, MessageTrigger, ThreadSource};
 use crate::db::schema::conversation_messages::dsl as m;
 use crate::db::schema::conversation_threads::dsl as t;
+use crate::db::schema::message_model_messages::dsl as mm;
 use crate::db::sql_types::DbDateTime;
 use crate::lib::context_window::context_window_for;
 use crate::lib::llm_errors::is_context_overflow_error;
@@ -108,6 +109,7 @@ use crate::services::tool_ledger_service::{
     DeclareInput, TOOL_LEDGER_SERVICE, summary_tool_options,
 };
 use crate::support::{iso, js, now_ms};
+use crate::types::StoredMessages;
 use crate::{log_error, log_info, log_warn};
 
 /// One row of the summarized context, as it stood when the request was built.
@@ -378,13 +380,38 @@ struct StoredThread {
     compacted_at: Option<DateTime<Utc>>,
 }
 
-/// A stored row's text, tool calls and blocks, for `stored_chars`.
+/// Count the serialized text and reasoning. An inline image costs roughly 1,600
+/// tokens at desktop resolution. Base64 length measures bytes, not visual tokens.
+fn replay_chars(value: &serde_json::Value) -> i64 {
+    match value {
+        serde_json::Value::Object(part)
+            if matches!(
+                part.get("type").and_then(|v| v.as_str()),
+                Some("image-data" | "image" | "file-data" | "file" | "reasoning-file")
+            ) =>
+        {
+            1600 * STORED_CHARS_PER_TOKEN
+        }
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .map(|(key, item)| key.len() as i64 + 4 + replay_chars(item))
+            .sum(),
+        serde_json::Value::Array(items) => items.iter().map(|item| 1 + replay_chars(item)).sum(),
+        serde_json::Value::String(text) => js::len16(text) as i64 + 2,
+        _ => value.to_string().len() as i64,
+    }
+}
+
+type StoredRow = (StoredRowChars, Option<serde_json::Value>);
 type StoredRowChars = (String, Option<serde_json::Value>, Option<serde_json::Value>);
 
 /// The characters stored rows add to a request: text, tool calls and blocks.
-fn stored_chars(rows: &[StoredRowChars]) -> i64 {
+fn stored_chars(rows: &[StoredRow]) -> i64 {
     rows.iter()
-        .map(|(content, tool_calls, blocks)| {
+        .map(|((content, tool_calls, blocks), exact)| {
+            if let Some(messages) = exact {
+                return replay_chars(messages);
+            }
             let json = |value: &Option<serde_json::Value>| {
                 value
                     .as_ref()
@@ -458,12 +485,16 @@ async fn stored_growth(
         let mut query = m::conversation_messages
             .filter(m::thread_id.eq(id))
             .filter(m::is_compacted.eq(false))
-            .select((m::content, m::tool_calls, m::blocks))
+            .left_join(mm::message_model_messages)
+            .select((
+                (m::content, m::tool_calls, m::blocks),
+                mm::messages.nullable(),
+            ))
             .into_boxed();
         if let Some(measured_at) = measured_at {
             query = query.filter(m::created_at.gt(DbDateTime(measured_at)));
         }
-        Ok(query.load::<StoredRowChars>(conn)?)
+        Ok(query.load::<StoredRow>(conn)?)
     })
     .await?;
     let chars = stored_chars(&rows);
@@ -1054,7 +1085,7 @@ impl CompactionService {
                 },
             )
             .await?;
-        let rows = to_fork_rows(&context.recent_messages);
+        let rows = to_fork_rows(&context.recent_messages, &context.stored_messages);
         if split_tail(&rows).compactable.is_empty() {
             // A no-op, not a failure: the REST precheck cannot size the tail, so a
             // short thread lands here.
@@ -1694,13 +1725,17 @@ impl CompactionService {
                     .filter(m::is_compacted.eq(false))
                     .filter(m::created_at.le(DbDateTime(compacted_at)))
                     .filter(m::id.ne_all(read_ids))
-                    .select((m::content, m::tool_calls, m::blocks))
-                    .load::<StoredRowChars>(conn)?)
+                    .left_join(mm::message_model_messages)
+                    .select((
+                        (m::content, m::tool_calls, m::blocks),
+                        mm::messages.nullable(),
+                    ))
+                    .load::<StoredRow>(conn)?)
             })
             .await?;
-            let later: Vec<StoredRowChars> = later
+            let later: Vec<StoredRow> = later
                 .into_iter()
-                .filter(|(_, _, blocks)| !is_generated_ui(blocks.as_ref()))
+                .filter(|((_, _, blocks), _)| !is_generated_ui(blocks.as_ref()))
                 .collect();
             later_chars = stored_chars(&later);
         }
@@ -1890,7 +1925,10 @@ fn idle_delay_ms(provider: &LlmProvider, model_id: &str) -> Option<i64> {
 }
 
 /// A context's rows as the commit marks them.
-pub fn to_fork_rows(messages: &[HistoryRow]) -> Vec<ForkRow> {
+pub fn to_fork_rows(
+    messages: &[HistoryRow],
+    stored: &HashMap<String, StoredMessages>,
+) -> Vec<ForkRow> {
     messages
         .iter()
         .map(|message| ForkRow {
@@ -1899,13 +1937,20 @@ pub fn to_fork_rows(messages: &[HistoryRow]) -> Vec<ForkRow> {
             internal_step: message.internal_step,
             from_user: message.role == crate::db::models::MessageRole::User
                 && !message.internal_step,
-            content_chars: js::len16(&message.content) as i64
-                + message
-                    .tool_calls
-                    .as_ref()
-                    .filter(|tool_calls| js::truthy(tool_calls))
-                    .map(|tool_calls| js::len16(&crate::ai::json::js_stringify(tool_calls)) as i64)
-                    .unwrap_or(0),
+            content_chars: stored.get(&message.id).map_or_else(
+                || {
+                    js::len16(&message.content) as i64
+                        + message
+                            .tool_calls
+                            .as_ref()
+                            .filter(|tool_calls| js::truthy(tool_calls))
+                            .map(|tool_calls| {
+                                js::len16(&crate::ai::json::js_stringify(tool_calls)) as i64
+                            })
+                            .unwrap_or(0)
+                },
+                |exact| replay_chars(&json!(&exact.messages)),
+            ),
         })
         .collect()
 }

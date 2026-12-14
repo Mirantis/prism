@@ -37,7 +37,7 @@ use crate::lib::llm_providers::llm_provider::{
     CacheTtl, ImageLimit, LlmProvider, ProviderOptionsFragment, provider_options,
 };
 use crate::lib::llm_providers::openai_compatible::{
-    NoStore, OpenAiCompatibleOptions, create_open_ai_compatible_provider,
+    OpenAiCompatibleOptions, create_open_ai_compatible_provider,
 };
 use crate::log_info;
 
@@ -75,7 +75,7 @@ fn open_ai_options(config: &Config, base_url: Option<&str>) -> OpenAiCompatibleO
         base_url: base_url.map(str::to_string),
         fetch: None,
         headers: None,
-        middleware: vec![Arc::new(NoStore)],
+        middleware: Vec::new(),
     }
 }
 

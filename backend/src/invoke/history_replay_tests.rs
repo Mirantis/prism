@@ -157,7 +157,7 @@ async fn run_turn(
     // What `Turn::prepare_step` keeps: each injection pinned where it went in, and the
     // ones the next step stores.
     let injections: Arc<Mutex<Vec<(usize, ModelMessage)>>> = Arc::default();
-    let handed: Arc<Mutex<(Vec<ModelMessage>, Vec<String>)>> = Arc::default();
+    let handed: Arc<Mutex<StepInputs>> = Arc::default();
     let pending = Arc::new(Mutex::new(steering.clone()));
     let (injected, to_store) = (injections.clone(), handed.clone());
     options.prepare_step = Some(Arc::new(move |options: PrepareStepOptions| {
@@ -166,10 +166,7 @@ async fn run_turn(
         if options.step_number == 1
             && let Some(steering) = pending.lock().take()
         {
-            let message = build_steering_message(&steering);
-            let mut to_store = to_store.lock();
-            to_store.0.push(message.clone());
-            to_store.1.push(steering.id);
+            let message = to_store.lock().steer(steering);
             injected.lock().push((merged.len(), message));
         }
         for (at, message) in injected.lock().iter().rev() {
@@ -185,8 +182,7 @@ async fn run_turn(
     let steps: Arc<Mutex<Vec<(String, Option<StoredMessages>)>>> = Arc::default();
     let finished = steps.clone();
     options.on_step_finish = Some(Arc::new(move |step: Arc<StepResult>| {
-        let (before, steered) = std::mem::take(&mut *handed.lock());
-        let stored = stored_step(before, steered, &step.response.messages);
+        let stored = handed.lock().finish(Vec::new(), &step);
         finished.lock().push((step.text(), stored));
         Box::pin(async {})
     }));
@@ -268,4 +264,24 @@ fn a_step_with_a_call_and_no_result_stores_nothing() {
     ])];
     assert_eq!(stored_step(Vec::new(), Vec::new(), &response), None);
     assert!(stored_step(Vec::new(), Vec::new(), &[ModelMessage::assistant("Done.")]).is_some());
+}
+
+#[test]
+fn keeps_the_upload_reference_without_copying_the_attachment_into_history() {
+    let response: Vec<ModelMessage> = serde_json::from_value(json!([
+        {"role":"assistant","content":[{"type":"tool-call","toolCallId":"c","toolName":"view_file","input":{"attachmentId":"upload-1"}}]},
+        {"role":"tool","content":[{"type":"tool-result","toolCallId":"c","toolName":"view_file","output":{"type":"content","value":[
+            {"type":"text","text":"[Viewing receipt.png]"},
+            {"type":"image-data","mediaType":"image/png","data":"cGljdHVyZQ=="}
+        ]}}]}
+    ])).unwrap();
+    let stored = stored_step(vec![], vec![], &response).unwrap();
+    let replay = serde_json::to_string(&stored).unwrap();
+    assert!(replay.contains("upload-1") && replay.contains("receipt.png"));
+    assert!(!replay.contains("cGljdHVyZQ=="));
+    assert!(
+        serde_json::to_string(&response)
+            .unwrap()
+            .contains("cGljdHVyZQ==")
+    );
 }
