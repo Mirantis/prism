@@ -1,9 +1,11 @@
 /**
  * Composer editing keys through a real PTY: the escape sequences a terminal
  * sends for row, line and word moves, history recall with the draft kept, and
- * the popup's claim on Up and Down. Each scenario submits the edited draft and
- * reads the USER row the runtime stored, because the PTY buffer keeps every
- * frame and so shows text that was later edited away.
+ * the popup's claim on Up and Down. Each editing scenario submits the edited
+ * draft and reads the USER row the runtime stored, because the PTY buffer keeps
+ * every frame and so shows text that was later edited away. The prompt-width
+ * scenario reads the screen, which holds the rows a terminal shows after its
+ * own line wrapping.
  */
 
 import { readFileSync } from 'node:fs';
@@ -176,6 +178,28 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     Then('the runtime stores "kept draft"', async () => {
       await waitForStoredMessage(env.dbPath, 'USER', 'kept draft', 30_000);
       expect(storedUserTexts()).toEqual(['kept draft']);
+    });
+  });
+
+  Scenario('A draft that fills the prompt row wraps inside the terminal', ({ Given, When, Then }) => {
+    const row = 'a'.repeat(97);
+    Given('the terminal is 100 columns wide', async () => {
+      await session.stop();
+      session = startPrism({ env: env.prismEnv, runtime: env.runtime, cols: 100, rows: 30 });
+      await session.waitForFrame(/Prism/, BOOT_FRAME_TIMEOUT_MS);
+    });
+    When('I type 97 characters and then one more', async () => {
+      // " › " and 97 characters fill the row, and the cursor cell takes the next one.
+      await press(row);
+      await session.waitForFrame(row, 5_000);
+      await press('a');
+    });
+    Then('the screen shows the draft once, on two prompt rows', async () => {
+      await session.waitForFrame(new RegExp(`${row}\\n +a$`, 'm'), 5_000);
+      // Every frame fits the 100 columns, so the two-row frame redraws the prompt in place.
+      const rows = session.screen().split('\n');
+      expect(rows.filter((line) => line.includes(row))).toEqual([` › ${row}`]);
+      expect(rows[rows.indexOf(` › ${row}`) + 1]).toBe('   a');
     });
   });
 });
