@@ -51,11 +51,22 @@ async function globalSetup() {
   // 2. Start OTEL Collector + MinIO (fake S3) for telemetry e2e tests
   console.log('[e2e] Starting OTEL Collector + MinIO...');
   try {
-    execSync('docker compose -f docker-compose.otelcol.yml up -d', {
-      cwd: __dirname,
-      stdio: 'pipe',
-      timeout: 120_000,
-    });
+    for (let attempt = 1; ; attempt++) {
+      try {
+        execSync('docker compose -f docker-compose.otelcol.yml up -d', {
+          cwd: __dirname,
+          stdio: 'pipe',
+          timeout: 120_000,
+        });
+        break;
+      } catch (error) {
+        const reset = error instanceof Error &&
+          /failed to resolve reference.*connection reset by peer/i.test(error.message);
+        if (!reset || attempt >= 3) throw error;
+        console.warn('[e2e] Registry connection reset while pulling an image. Retrying.');
+        await new Promise((resolve) => setTimeout(resolve, attempt * 2_000));
+      }
+    }
   } catch (error) {
     // `stdio: 'pipe'` means the compose output is on the error object, not the
     // console — without this it is lost, and the run fails with a bare non-zero
