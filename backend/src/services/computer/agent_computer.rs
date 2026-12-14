@@ -15,6 +15,7 @@ use futures::future::BoxFuture;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
+use tokio::time::{Instant, timeout_at};
 
 use super::computer::{Computer, CredentialFields, SignInFormInfo};
 use super::computer_session::SignInOutcome;
@@ -28,7 +29,7 @@ use super::desktop_control::{DesktopControl, MouseButton, Point};
 use super::desktop_input::DesktopInput;
 use super::desktop_session::DesktopSession;
 use super::desktop_windows::{
-    WindowAction, act_on_window, find_windows, focused_window_pid, focused_window_title,
+    FocusedWindow, WindowAction, act_on_window, find_windows, focused_window, focused_window_title,
     list_windows,
 };
 use super::picture_stream::{FrameSink, PictureStream};
@@ -51,7 +52,7 @@ use crate::services::meeting::browser_control::{
 };
 use crate::services::meeting::browser_stack::{
     BROWSER_WINDOW_HEIGHT, BROWSER_WINDOW_WIDTH, BrowserStack, BrowserStackOptions, GotoOptions,
-    LoadState, PageHandle, WindowPosition, is_browser_window,
+    LoadState, PageHandle, WindowPosition, browser_window_title,
 };
 use crate::support::js;
 use crate::support::js::round as js_round;
@@ -196,6 +197,9 @@ const SCREEN_LOOK_NOTE: &str = "This is a picture of your own screen as it looks
 const DESKTOP_AFTER_NOTE: &str = "This is a picture of your own screen right after the desktop action you just took. Your user did not say this.";
 /// How long the desktop gets to redraw after an action before the picture is taken.
 pub const ACTION_SETTLE_MS: u64 = 400;
+
+/// A slow tab can delay a picture only this long across all page checks.
+const SCREEN_TEXT_BUDGET: Duration = Duration::from_secs(2);
 const USER_SCREEN_NOTE: &str = "This is a picture of your user's own screen, which they are sharing with you, in answer to your computer_user_screen call. Your user did not say this.";
 
 /// A shared-screen picture larger than this is refused; a 1280-wide JPEG is far smaller.
@@ -334,6 +338,43 @@ fn screen_look(success: bool, message: String, reading: Option<BrowserReading>) 
         look.controls = Some(reading.controls);
     }
     look
+}
+
+/// A page matched to the desktop before taking a picture. Its window, tab and
+/// address must still match when both the picture and page text have arrived.
+struct ScreenTab {
+    window: FocusedWindow,
+    page: PageHandle,
+    url: String,
+}
+
+impl ScreenTab {
+    fn new(window: Option<FocusedWindow>, page: Option<PageHandle>) -> Option<Self> {
+        let window = window?;
+        let page = page?;
+        Some(Self {
+            window,
+            url: page.url(),
+            page,
+        })
+    }
+
+    async fn accepts(
+        &self,
+        env: &IndexMap<String, String>,
+        browser: &BrowserStack,
+        reading: &BrowserReading,
+    ) -> bool {
+        let (after, visible) = tokio::join!(
+            focused_window(env),
+            browser.still_on_screen(&self.page, &self.window.title)
+        );
+        visible
+            && after.ok().as_ref() == Some(&self.window)
+            && self.page.url() == self.url
+            && reading.url == self.url
+            && browser_window_title(&self.window.title) == Some(reading.title.as_str())
+    }
 }
 
 /// Everything the runtime's computer owns, released together when it ends.
@@ -739,8 +780,7 @@ impl AgentComputer {
 
     /// Run one desktop action, wait for the screen to settle, and show the model the
     /// result. Queued with the browser commands, since both move what is on the screen.
-    /// `reads_tab` adds the reading of the browser tab in front, which stays in history
-    /// after the picture is gone.
+    /// Clicks also record the page text when the desktop and browser agree.
     async fn desktop_action<F, Fut>(
         &self,
         act: F,
@@ -755,63 +795,96 @@ impl AgentComputer {
             return DesktopActionResult::new(false, NO_DESKTOP);
         };
         self.on_front_queue(async {
-            let done = async {
-                act(control.clone()).await?;
-                tokio::time::sleep(Duration::from_millis(ACTION_SETTLE_MS)).await;
-                self.show_desktop(&control, DESKTOP_AFTER_NOTE).await
-            };
-            match done.await {
-                Ok(shown) => {
-                    let mut result = DesktopActionResult::new(
-                        true,
-                        if shown {
-                            format!("{message}. The picture shows the screen now.")
-                        } else {
-                            format!("{message}. I could not get a picture afterwards.")
-                        },
-                    );
-                    if let Some(reading) = self.tab_reading(reads_tab).await {
-                        result.message.push_str(
-                            " The url, title and text are from the browser tab in front.",
-                        );
-                        result.url = Some(reading.url);
-                        result.title = Some(reading.title);
-                        result.text = Some(reading.text);
-                    }
-                    result
-                }
-                Err(err) => {
-                    let detail = detail(&err);
-                    log_info!("[VoiceChat:Desktop] {} failed: {}", message, detail);
-                    DesktopActionResult::new(false, format!("That did not work: {detail}"))
-                }
+            if let Err(err) = act(control.clone()).await {
+                let detail = detail(&err);
+                log_info!("[VoiceChat:Desktop] {} failed: {}", message, detail);
+                return DesktopActionResult::new(false, format!("That did not work: {detail}"));
             }
-        })
-        .await
+            tokio::time::sleep(Duration::from_millis(ACTION_SETTLE_MS)).await;
+            let observation = if reads_tab {
+                Box::pin(self.observe_desktop(&control, DESKTOP_AFTER_NOTE, false)).await
+            } else {
+                self.show_desktop(&control, DESKTOP_AFTER_NOTE).await.map(|shown| (shown, None))
+            };
+            let (shown, reading) = observation.unwrap_or_else(|err| {
+                log_warn!(json!({ "err": err_json(&err) }), "[VoiceChat] Desktop capture failed after action");
+                (false, None)
+            });
+            let mut result = DesktopActionResult::new(
+                true,
+                if shown {
+                    format!("{message}. The picture shows the screen now.")
+                } else {
+                    format!("{message}. I could not get a picture afterwards. Check the screen before repeating the action.")
+                },
+            );
+            if let Some(reading) = reading {
+                result.message.push_str(" The url, title and text are from the browser tab in front.");
+                result.url = Some(reading.url);
+                result.title = Some(reading.title);
+                result.text = Some(reading.text);
+            }
+            result
+        }).await
     }
 
-    /// The reading of the visible browser tab in front, where the browser has one. On
-    /// this runtime's display, only while a browser window has focus.
-    async fn read_front_tab(&self) -> Option<BrowserReading> {
-        let browser = self.browser()?;
-        let window = self.focused_window().await;
-        if self.control().is_some() && !window.as_deref().is_some_and(is_browser_window) {
-            return None;
+    /// Take the picture and read the matching page together. Only an explicit screen
+    /// request may fall back to the active tab for a session that takes text alone.
+    async fn observe_desktop(
+        &self,
+        control: &DesktopControl,
+        note: &str,
+        allow_text_only: bool,
+    ) -> anyhow::Result<(bool, Option<BrowserReading>)> {
+        let Some(browser) = self.browser() else {
+            return Ok((self.show_desktop(control, note).await?, None));
+        };
+        let env = self.desktop_env();
+        let deadline = Instant::now() + SCREEN_TEXT_BUDGET;
+        let match_tab = async {
+            let window = focused_window(&env)
+                .await
+                .ok()
+                .filter(|window| Some(window.pid) == browser.process_id());
+            if window.is_none() && !allow_text_only {
+                return (None, None);
+            }
+            let title = window.as_ref().map(|w| w.title.as_str());
+            let (visible, on_screen) = browser.observe_screen(title).await;
+            (visible, ScreenTab::new(window, on_screen))
+        };
+        let Ok((visible, tab)) = timeout_at(deadline, match_tab).await else {
+            return Ok((self.show_desktop(control, note).await?, None));
+        };
+        let (shown, reading) = tokio::join!(self.show_desktop(control, note), async {
+            let tab = tab.as_ref()?;
+            timeout_at(deadline, read(&tab.page)).await.ok()
+        });
+        let shown = match shown {
+            Ok(shown) => shown,
+            Err(err) if tab.is_some() => {
+                log_warn!(
+                    json!({ "err": err_json(&err) }),
+                    "[VoiceChat] Desktop capture failed while reading the tab"
+                );
+                false
+            }
+            Err(err) => return Err(err),
+        };
+        if !shown
+            && allow_text_only
+            && tab.is_none()
+            && let Some(page) = visible
+        {
+            return Ok((false, timeout_at(deadline, read(&page)).await.ok()));
         }
-        let page = browser.observe_front(window.as_deref()).await?;
-        Some(read(&page).await)
-    }
-
-    /// The reading of the browser tab in front for an action's result, when the action
-    /// asks for one and the page has a title or text.
-    async fn tab_reading(&self, reads_tab: bool) -> Option<BrowserReading> {
-        if !reads_tab {
-            return None;
-        }
-        // Boxed: inline, the read's future overflows a test thread's stack.
-        Box::pin(self.read_front_tab())
+        let (Some(tab), Some(reading)) = (tab, reading) else {
+            return Ok((shown, None));
+        };
+        let valid = timeout_at(deadline, tab.accepts(&env, &browser, &reading))
             .await
-            .filter(|reading| !reading.title.is_empty() || !reading.text.is_empty())
+            .unwrap_or(false);
+        Ok((shown, valid.then_some(reading)))
     }
 
     /// One picture of the desktop into the session. Answers whether the model got it.
@@ -987,48 +1060,22 @@ impl ComputerBrowser for AgentComputer {
     /// when that tab is also the one browser commands act on; without a picture, the
     /// visible tab gives the text.
     async fn look_at_screen(&self) -> anyhow::Result<ScreenLook> {
-        let browser = self.browser();
-        let (visible, on_screen) = match &browser {
-            Some(browser) => {
-                let window = self.focused_window().await;
-                let (visible, on_screen) = browser.observe_screen(window.as_deref()).await;
-                // Another browser on the desktop titles its windows the same way.
-                let on_screen = match on_screen {
-                    Some(page) => {
-                        let browser_pid = browser.process_id();
-                        let window_pid = match browser_pid {
-                            Some(_) => focused_window_pid(&self.desktop_env()).await.ok(),
-                            None => None,
-                        };
-                        let ours = browser_pid.is_some() && browser_pid == window_pid;
-                        if !ours {
-                            log_debug!(
-                                json!({ "browserPid": browser_pid, "windowPid": window_pid }),
-                                "[VoiceChat:Desktop] focused window belongs to another process"
-                            );
-                        }
-                        ours.then_some(page)
-                    }
-                    None => None,
-                };
-                (visible, on_screen)
-            }
-            None => (None, None),
-        };
-
         if let Some(control) = self.control() {
-            return Ok(match self.show_desktop(&control, SCREEN_LOOK_NOTE).await {
-                Ok(shown) => {
-                    let reading = match if shown { &on_screen } else { &visible } {
-                        Some(page) => Some(read(page).await),
-                        None => None,
-                    };
+            let observation = self
+                .on_front_queue(Box::pin(self.observe_desktop(
+                    &control,
+                    SCREEN_LOOK_NOTE,
+                    true,
+                )))
+                .await;
+            return Ok(match observation {
+                Ok((shown, reading)) => {
                     let message = match (shown, reading.is_some()) {
                         (true, has_reading) => format!(
                             "This is my whole screen, as a {} by {} picture; the desktop tools take coordinates from it.{}",
                             control.picture_width(),
                             control.picture_height(),
-                            if visible.is_some() && !has_reading {
+                            if self.browser().is_some() && !has_reading {
                                 " No page text comes with it, because I could not tell which browser tab the screen shows. Read the picture."
                             } else {
                                 ""
@@ -1063,7 +1110,15 @@ impl ComputerBrowser for AgentComputer {
             });
         }
 
-        let Some(page) = browser.as_ref().and_then(|browser| browser.front()) else {
+        let Some(browser) = self.browser() else {
+            return Ok(screen_look(
+                false,
+                "There is no browser window open.".to_string(),
+                None,
+            ));
+        };
+        self.observe_front(&browser).await;
+        let Some(page) = browser.front() else {
             return Ok(screen_look(
                 false,
                 "There is no browser window open.".to_string(),
@@ -1869,26 +1924,121 @@ mod tests {
         live.stop().await;
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
-    async fn answers_an_action_with_the_tab_in_front_when_it_has_words() {
-        assert_eq!(AgentComputer::new().tab_reading(true).await, None);
-        let Some(live) = Live::start().await else {
+    async fn keeps_the_click_confirmation_only_while_the_same_window_is_in_front() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(mut live) = Live::start().await else {
             return;
         };
-        live.show("<title>Sign In</title><p>On your phone, tap 48 to sign in.</p>")
-            .await;
-        let stack = live.stack();
+        live.show("<title>Directory</title>Other page").await;
+        let stack = live.managed_stack();
         stack.adopt_tab(live.page.clone());
+        let report = live.browser.contexts()[0].new_page().await.unwrap();
+        report.set_content(r#"<title>Report</title><button onclick="this.textContent='Upload complete'">Upload</button>"#, 5000).await.unwrap();
+        stack.adopt_tab(report.clone());
         let computer = computer_with(&stack);
+        // Chrome renders the pages. Stand in for X11 and move focus during capture.
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script(
+            "xdotool",
+            r#"case "$1" in
+            getactivewindow) if [ -f "$PATH/switched" ]; then echo 2; else echo 1; fi ;;
+            getwindowname) echo 'Report - Chromium' ;;
+            getwindowpid) echo "$BROWSER_PID" ;;
+        esac"#,
+        );
+        script("ffmpeg", "echo frame");
+        let env = IndexMap::from([
+            ("PATH".into(), dir.path().display().to_string()),
+            (
+                "BROWSER_PID".into(),
+                stack.process_id().unwrap().to_string(),
+            ),
+        ]);
+        {
+            let mut state = computer.state.lock();
+            state.desktop_env = env.clone();
+            state.desktop_control = Some(Arc::new(DesktopControl::new(env, DEFAULT_SCREEN)));
+        }
+        struct Viewer;
+        impl ModelChannel for Viewer {
+            fn show_image(&self, _: &str, _: &str) -> bool {
+                true
+            }
+            fn notify(&self, _: &str) {}
+        }
+        let click = || {
+            computer.channels.run(
+                Arc::new(Viewer),
+                computer.desktop_action(
+                    |_| async { report.locator("button").click(3_000).await },
+                    "Clicked".to_string(),
+                    true,
+                ),
+            )
+        };
+        let look = || {
+            computer
+                .channels
+                .run(Arc::new(Viewer), computer.look_at_screen())
+        };
+        let result = click().await;
+        assert!(result.success);
+        assert!(result.message.contains("picture shows"));
+        assert_eq!(result.title.as_deref(), Some("Report"));
+        assert_eq!(result.text.as_deref(), Some("Upload complete"));
+        assert_eq!(result.text, look().await.unwrap().text);
 
-        let reading = computer.tab_reading(true).await.unwrap();
+        computer
+            .state
+            .lock()
+            .desktop_env
+            .insert("BROWSER_PID".into(), "0".into());
+        assert_eq!(click().await.text, None);
+        assert_eq!(look().await.unwrap().text, None);
+        computer.state.lock().desktop_env.insert(
+            "BROWSER_PID".into(),
+            stack.process_id().unwrap().to_string(),
+        );
+        script("ffmpeg", r#": > "$PATH/switched"; echo frame"#);
+        assert_eq!(click().await.text, None);
 
-        assert_eq!(reading.title, "Sign In");
-        assert_eq!(reading.text, "On your phone, tap 48 to sign in.");
-        assert!(reading.url.starts_with("data:text/html"));
-        assert_eq!(computer.tab_reading(false).await, None);
-        live.show("<title></title>").await;
-        assert_eq!(computer.tab_reading(true).await, None);
+        script("ffmpeg", "exit 1");
+        let result = click().await;
+        assert!(result.success);
+        assert_eq!(result.text.as_deref(), Some("Upload complete"));
+        assert!(result.message.contains("before repeating"));
+
+        script("ffmpeg", "echo frame");
+        script("xdotool", "exec /bin/sleep 10");
+        let slow = tokio::time::timeout(Duration::from_secs(6), click())
+            .await
+            .unwrap();
+        assert!(slow.success && slow.message.contains("picture shows"));
+        assert_eq!(slow.text, None);
+
+        let other = live.browser.contexts()[0].new_page().await.unwrap();
+        other
+            .set_content("<title>Report</title>Different report", 5000)
+            .await
+            .unwrap();
+        assert!(!stack.still_on_screen(&report, "Report - Chromium").await);
+
+        let failed = computer
+            .desktop_action(
+                |_| async { anyhow::bail!("no click") },
+                "Clicked".into(),
+                true,
+            )
+            .await;
+        assert!(!failed.success);
+        stack.stop().await;
         live.stop().await;
     }
 

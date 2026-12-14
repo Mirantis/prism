@@ -64,7 +64,8 @@ async fn read_capped<R: AsyncRead + Unpin>(pipe: Option<R>, limit: usize) -> Res
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
-    let mut chunk = [0u8; 64 * 1024];
+    // Every command reads two pipes, and window checks run several commands together.
+    let mut chunk = vec![0u8; 64 * 1024];
     loop {
         match pipe.read(&mut chunk).await {
             Ok(0) | Err(_) => return Ok(out),

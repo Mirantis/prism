@@ -2,6 +2,8 @@
 
 Prism has its own desktop and browser. Ask it to use websites or desktop apps in chat, goals, or scheduled tasks. Open **Computer** in the [Web UI](web-ui.md) at any time to watch it work. Prism [reads a public page](tools.md#reading-web-pages) without the browser, so ask it to use its computer when you want to watch it read.
 
+In the same chat, you can ask what a page said after Prism clicked a button, even after it moves to another page.
+
 ## What you need
 
 Run the published container image, which includes the desktop packages. Signed-in browser sessions are saved in the persistent data volume.

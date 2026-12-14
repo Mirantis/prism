@@ -170,9 +170,7 @@ const BROWSER_WINDOW_SUFFIXES: [&str; 2] = [" - Chromium", " - Google Chrome"];
 /// every tab answered, and the title without the browser's suffix is the title of exactly
 /// one visible tab.
 fn tab_on_screen(tabs: &[TabView], window: &str) -> Option<PageHandle> {
-    let title = BROWSER_WINDOW_SUFFIXES
-        .iter()
-        .find_map(|suffix| window.strip_suffix(suffix))?;
+    let title = browser_window_title(window)?;
     if tabs.iter().any(|tab| tab.visible.is_none()) {
         return None;
     }
@@ -185,11 +183,11 @@ fn tab_on_screen(tabs: &[TabView], window: &str) -> Option<PageHandle> {
     }
 }
 
-/// Whether a window titled `window` is one of the browser's.
-pub fn is_browser_window(window: &str) -> bool {
+/// The title of the page, without the browser's suffix.
+pub(crate) fn browser_window_title(window: &str) -> Option<&str> {
     BROWSER_WINDOW_SUFFIXES
         .iter()
-        .any(|suffix| window.ends_with(suffix))
+        .find_map(|suffix| window.strip_suffix(suffix))
 }
 
 /// The visible tab a browser window titled `window` shows: the tab with the longest title
@@ -201,9 +199,7 @@ fn tab_in_window(
     window: &str,
     active: Option<&PageHandle>,
 ) -> Option<PageHandle> {
-    let window = BROWSER_WINDOW_SUFFIXES
-        .iter()
-        .find_map(|suffix| window.strip_suffix(suffix))?;
+    let window = browser_window_title(window)?;
     let shown: Vec<&TabView> = tabs
         .iter()
         .filter(|tab| tab.visible == Some(true) && !tab.title.is_empty())
@@ -3496,6 +3492,15 @@ impl BrowserStack {
         (returned, on_screen)
     }
 
+    /// Two tabs of one window can have the same title. A switch between them leaves
+    /// the desktop window unchanged but hides the page we read.
+    pub(crate) async fn still_on_screen(&self, page: &PageHandle, window: &str) -> bool {
+        let tabs = self.read_tabs().await;
+        tab_on_screen(&tabs, window).as_ref() == Some(page)
+            && !page.is_closed()
+            && self.tabs.current().as_ref() == Some(page)
+    }
+
     /// The id of the browser process this stack started, while it runs.
     pub fn process_id(&self) -> Option<u32> {
         self.state.lock().process.as_ref().and_then(Child::id)
@@ -3923,7 +3928,7 @@ pub(crate) mod testing {
     pub(crate) struct Live {
         pub browser: BrowserHandle,
         pub page: PageHandle,
-        process: Child,
+        process: Option<Child>,
         _profile: tempfile::TempDir,
         // Last, so it is released after the browser is gone.
         _one_at_a_time: tokio::sync::OwnedMutexGuard<()>,
@@ -3968,7 +3973,7 @@ pub(crate) mod testing {
             Some(Live {
                 browser,
                 page,
-                process,
+                process: Some(process),
                 _profile: profile,
                 _one_at_a_time: one_at_a_time,
             })
@@ -3977,6 +3982,12 @@ pub(crate) mod testing {
         /// A stack attached to this browser, as `start()` leaves one, with no process.
         pub fn stack(&self) -> Arc<BrowserStack> {
             stack_on(&self.browser)
+        }
+
+        pub fn managed_stack(&mut self) -> Arc<BrowserStack> {
+            let stack = self.stack();
+            stack.state.lock().process = self.process.take();
+            stack
         }
 
         /// Load this markup into the tab.
@@ -3996,7 +4007,9 @@ pub(crate) mod testing {
 
         pub async fn stop(mut self) {
             let _ = self.browser.close().await;
-            let _ = self.process.kill().await;
+            if let Some(process) = &mut self.process {
+                let _ = process.kill().await;
+            }
         }
     }
 }
