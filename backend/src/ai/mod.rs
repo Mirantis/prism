@@ -10,6 +10,7 @@ pub mod errors;
 pub mod fetch_timeouts;
 pub mod generate_object;
 pub mod generate_text;
+pub(crate) mod image_budget;
 pub mod json;
 pub mod mcp;
 pub mod messages;

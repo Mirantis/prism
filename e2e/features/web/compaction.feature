@@ -24,6 +24,13 @@ Feature: Manual conversation compaction
     Then the agent reply contains "bld-7f3a9c2e"
     And the agent read the compacted history
 
+  Scenario: The agent reopens a screenshot after compaction
+    Given a compacted chat with a screenshot of a colored tile
+    When I type "Reopen the screenshot in this chat using search_conversations at position 1. What color was the tile? Reply with the color in lowercase." in the chat input
+    And I send the message
+    Then the agent reply contains "blue"
+    And the agent read a compacted message in full
+
   Scenario: The agent reads a long compacted message in full
     Given a compacted conversation whose summary leaves out three warnings spread through a deploy log
     When I type "List the step numbers of every warning in the deploy log you read earlier." in the chat input

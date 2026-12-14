@@ -1338,6 +1338,97 @@ async fn a_text_timestamp_does_not_hide_the_latest_millisecond() {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn reopens_a_compacted_picture_only_in_its_thread_until_it_ages_out() {
+    use crate::ai::{ToModelOutputOptions, ToolExecutionOptions};
+    use crate::lib::llm_providers::llm_provider::ImageLimit;
+    use crate::tools::conversation_search::{
+        ConversationSearchToolsInput, get_conversation_search_tools,
+    };
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    thread("t1", 1, |_| {}).await;
+    thread("t2", 2, |_| {}).await;
+    let mut row = MessageInput::new("", MessageRole::Agent, MessageTrigger::UserInput);
+    row.internal_step = Some(true);
+    row.tool_calls = Some(json!([{"tool":"computer_screen","input":"{}","output":"Report saved"}]));
+    row.id = Some("screen".into());
+    row.model_messages = Some(serde_json::from_value(json!({"messages":[
+        {"role":"tool","content":[{"type":"tool-result","toolCallId":"c","toolName":"computer_screen",
+            "output":{"type":"content","value":[{"type":"text","text":"Report saved"},
+                {"type":"image-data","data":"iVBORw0KGgo=","mediaType":"image/png"}]}}]}
+    ]})).unwrap());
+    CONVERSATION_SERVICE.add_message("t1", row).await.unwrap();
+    crate::db::run(|conn| {
+        // A batch ends just before now and dates each earlier row a millisecond back.
+        diesel::update(m::conversation_messages.find("screen"))
+            .set((
+                m::created_at.eq(DbDateTime(Utc::now() - chrono::Duration::days(1))),
+                m::is_compacted.eq(true),
+            ))
+            .execute(conn)?;
+        diesel::update(t::conversation_threads.find("t1"))
+            .set((
+                t::compacted_at.eq(DbDateTime::now()),
+                t::compaction_summary.eq("Earlier work."),
+            ))
+            .execute(conn)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let tools = get_conversation_search_tools(
+        ConversationSearchToolsInput {
+            agent_id: AGENT.into(),
+            user_id: USER.into(),
+            thread_id: Some("t1".into()),
+            ..Default::default()
+        },
+        ImageLimit::UploadCap,
+    );
+    let tool = &tools["search_conversations"];
+    let input = json!({"conversation_id":"current","position":0});
+    let output = tool.execute.as_ref().unwrap()(input.clone(), ToolExecutionOptions::default())
+        .await
+        .unwrap();
+    assert!(!output.to_string().contains("iVBOR"));
+    let read = || {
+        tool.to_model_output.as_ref().unwrap()(ToModelOutputOptions {
+            tool_call_id: "search".into(),
+            input: input.clone(),
+            output: output.clone(),
+        })
+    };
+    let result = serde_json::to_value(read().await.unwrap()).unwrap();
+    assert_eq!(result["value"][1]["data"], "iVBORw0KGgo=");
+    assert!(
+        pictures::saved("t2".into(), "screen".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let mut later = MessageInput::new("Later.", MessageRole::Agent, MessageTrigger::UserInput);
+    later.model_messages = Some(StoredMessages::default());
+    CONVERSATION_SERVICE
+        .add_messages("t1", vec![later; 512], vec![])
+        .await
+        .unwrap();
+    let history = CONVERSATION_SERVICE
+        .get_stored_messages(vec!["screen".into()])
+        .await
+        .unwrap();
+    let older = serde_json::to_string(&history["screen"]).unwrap();
+    assert!(older.contains("Report saved"));
+    assert!(!older.contains("iVBOR"));
+    assert!(
+        !serde_json::to_string(&read().await.unwrap())
+            .unwrap()
+            .contains("iVBOR")
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn keeps_a_rows_model_messages_beside_it_and_drops_them_with_it() {
     let _db = crate::db::testing::test_db();
     seed_agent().await;

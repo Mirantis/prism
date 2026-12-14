@@ -1608,14 +1608,16 @@ pub async fn generate_text(options: GenerateTextOptions) -> anyhow::Result<Gener
             step_settings.apply_to(&mut call_options);
 
             let step_started = Instant::now();
-            let response = retry
-                .run(|| {
+            let response = super::image_budget::send(call_options, |options| {
+                let step_model = &step_model;
+                let abort_signal = &abort_signal;
+                retry.run(move || {
                     let model = step_model.clone();
-                    let options = call_options.clone();
+                    let options = options.clone();
                     let abort = abort_signal.clone();
                     async move { race_abort(model.do_generate(options), abort.as_ref()).await }
                 })
-                .await?;
+            }).await?;
             let response_time_ms = step_started.elapsed().as_secs_f64() * 1000.0;
             let provider_response = response.response.clone().unwrap_or_default();
             let response_id = provider_response.id.clone().unwrap_or_else(|| create_id("aitxt", 24));

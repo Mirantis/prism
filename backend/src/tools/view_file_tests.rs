@@ -414,6 +414,31 @@ async fn model_output(tools: &ToolSet, tool_call_id: &str, output: Value) -> Val
 }
 
 #[tokio::test]
+async fn views_a_preview_of_an_oversized_photo_and_keeps_the_file_intact() {
+    let image = image::RgbImage::from_fn(160, 160, |x, y| image::Rgb([x as u8, y as u8, 4]));
+    let mut buf = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+    let mut png = buf.into_inner();
+    png.resize(64_000, 0);
+    let (dir, _) = workspace(&[("receipt.png", &png)]);
+    let tools = get_view_file_tools(
+        USER_ID,
+        AGENT_ID,
+        Some(THREAD_ID),
+        dir.path().to_str(),
+        None,
+        ImageLimit::Base64Bytes(32_000),
+        None,
+    );
+    let result = execute(&tools, "preview", json!({"path":"receipt.png"})).await;
+    let output = model_output(&tools, "preview", result).await;
+    assert_eq!(output["value"][1]["mediaType"], "image/jpeg");
+    let bytes = output["value"][1]["data"].as_str().unwrap();
+    assert!(bytes.len() <= 32_000);
+    assert_eq!(std::fs::read(dir.path().join("receipt.png")).unwrap(), png);
+}
+
+#[tokio::test]
 #[serial_test::serial]
 async fn the_model_output_shows_the_bytes_the_call_checked() {
     let _db = crate::db::testing::test_db();

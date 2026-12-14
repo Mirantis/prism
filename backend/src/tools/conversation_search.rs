@@ -11,13 +11,19 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::ai::{Tool, ToolSet, execute_fn, tool, zod_schema};
+use crate::ai::{
+    Tool, ToolResultContentPart, ToolResultOutput, ToolSet, execute_fn, to_model_output_fn, tool,
+    zod_schema,
+};
 use crate::db::models::MessageRole;
+use crate::lib::llm_providers::llm_provider::ImageLimit;
+use crate::lib::tool_output_limiter::{RenderToolResultOptions, render_tool_result};
 use crate::lib::tool_output_store::tool_output_path;
 use crate::services::conversation_search_service::{
     CONVERSATION_SEARCH_SERVICE, HistoryMessage, HistoryPage, SearchOptions, SearchOutcome,
     SearchScope,
 };
+use crate::services::conversation_service::pictures;
 use crate::support::iso;
 use crate::support::js::{len16, slice16, stringify, stringify_pretty, truthy};
 
@@ -125,8 +131,12 @@ pub struct ConversationSearchToolsInput {
     pub scope: SearchScope,
 }
 
-pub fn get_conversation_search_tools(input: ConversationSearchToolsInput) -> ToolSet {
+pub fn get_conversation_search_tools(
+    input: ConversationSearchToolsInput,
+    limit: ImageLimit,
+) -> ToolSet {
     let mut tools = ToolSet::new();
+    let current = input.thread_id.clone();
     tools.insert(
         CONVERSATION_SEARCH_TOOL_NAME.to_string(),
         tool(Tool {
@@ -137,6 +147,29 @@ pub fn get_conversation_search_tools(input: ConversationSearchToolsInput) -> Too
                 async move {
                     let args: ConversationSearchInput = serde_json::from_value(args)?;
                     run_conversation_search(args, &bound, Utc::now()).await
+                }
+            })),
+            to_model_output: Some(to_model_output_fn(move |opts| {
+                let current = current.clone();
+                async move {
+                    let mut output = opts.output;
+                    let id = output
+                        .as_object_mut()
+                        .and_then(|obj| obj.remove("pictureMessageId"));
+                    let text = render_tool_result(&output, &RenderToolResultOptions::default());
+                    let (Some(thread), Some(Value::String(id))) = (current, id) else {
+                        return Ok(ToolResultOutput::text(text));
+                    };
+                    if limit == ImageLimit::NoImages {
+                        return Ok(ToolResultOutput::text(text));
+                    }
+                    let mut value = pictures::saved(thread, id).await?;
+                    if let ImageLimit::Base64Bytes(max) = limit {
+                        value.retain(|part| matches!(part, ToolResultContentPart::ImageData { data, .. } if data.len() as i64 <= max));
+                    }
+                    if value.is_empty() {return Ok(ToolResultOutput::text(text));}
+                    value.insert(0,ToolResultContentPart::Text {text,provider_options:None});
+                    Ok(ToolResultOutput::Content { value })
                 }
             })),
             ..Default::default()
@@ -195,12 +228,16 @@ pub(crate) async fn run_conversation_search(
             let message = CONVERSATION_SEARCH_SERVICE
                 .get_history_message(&thread_id, position)
                 .await?;
-            return Ok(message_part(
-                message.as_ref(),
-                position,
-                input.start.unwrap_or(0),
-                root,
-            ));
+            let mut result =
+                message_part(message.as_ref(), position, input.start.unwrap_or(0), root);
+            if current == Some(thread_id.as_str())
+                && input.start.unwrap_or(0) == 0
+                && let Some(message) =
+                    message.filter(|msg| msg.role == MessageRole::Agent && msg.tool_calls.is_some())
+            {
+                result["pictureMessageId"] = json!(message.id);
+            }
+            return Ok(result);
         }
         let offset = input.offset.unwrap_or(0);
         let page = CONVERSATION_SEARCH_SERVICE

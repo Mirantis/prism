@@ -33,7 +33,10 @@ fn page(messages: Vec<HistoryMessage>, more: bool) -> HistoryPage {
 
 #[test]
 fn the_definition_matches_the_fixture() {
-    let tools = get_conversation_search_tools(ConversationSearchToolsInput::default());
+    let tools = get_conversation_search_tools(
+        ConversationSearchToolsInput::default(),
+        ImageLimit::UploadCap,
+    );
     crate::tools::schema_fixture::assert_matches_fixture("conversation-search", &tools);
 }
 
