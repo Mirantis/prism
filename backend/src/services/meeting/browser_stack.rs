@@ -164,7 +164,11 @@ fn front_tab(tabs: &[TabView], active: Option<&PageHandle>) -> Option<PageHandle
 }
 
 /// How the browser ends its windows' titles, after the tab's title.
-const BROWSER_WINDOW_SUFFIXES: [&str; 2] = [" - Chromium", " - Google Chrome"];
+const BROWSER_WINDOW_SUFFIXES: [&str; 3] = [
+    " - Chromium",
+    " - Google Chrome",
+    " - Google Chrome for Testing",
+];
 
 /// The tab a focused browser window titled `window` shows, when the read is sure of it:
 /// every tab answered, and the title without the browser's suffix is the title of exactly
@@ -4409,6 +4413,10 @@ mod tests {
         ];
         assert_eq!(
             tab_on_screen(&two, "Acme - Report - Chromium"),
+            Some(report.clone())
+        );
+        assert_eq!(
+            tab_on_screen(&two, "Acme - Report - Google Chrome for Testing"),
             Some(report.clone())
         );
         assert_eq!(tab_on_screen(&two, "Acme - Report - Mousepad"), None);
