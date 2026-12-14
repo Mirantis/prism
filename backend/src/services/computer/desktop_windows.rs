@@ -123,10 +123,27 @@ pub async fn focused_window_title(env: &IndexMap<String, String>) -> anyhow::Res
     Ok(crate::support::js::trim(&stdout).to_string())
 }
 
-/// The process id of the window that has the keyboard focus.
-pub async fn focused_window_pid(env: &IndexMap<String, String>) -> anyhow::Result<u32> {
-    let stdout = run("xdotool", &["getactivewindow", "getwindowpid"], env).await?;
-    Ok(crate::support::js::trim(&stdout).parse()?)
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct FocusedWindow {
+    pub id: u64,
+    pub pid: u32,
+    pub title: String,
+}
+
+/// Read both properties from the same window, even if focus moves between commands.
+pub(super) async fn focused_window(
+    env: &IndexMap<String, String>,
+) -> anyhow::Result<FocusedWindow> {
+    let active = run("xdotool", &["getactivewindow"], env).await?;
+    let id = active.trim();
+    let name = ["getwindowname", id];
+    let process = ["getwindowpid", id];
+    let (title, pid) = tokio::try_join!(run("xdotool", &name, env), run("xdotool", &process, env))?;
+    Ok(FocusedWindow {
+        id: id.parse()?,
+        pid: pid.trim().parse()?,
+        title: crate::support::js::trim(&title).to_string(),
+    })
 }
 
 /// The windows whose title is or contains `query`, the way `find_elements` matches names.

@@ -445,6 +445,26 @@ fn replays_a_tool_load_in_the_form_the_request_gives_it_and_other_calls_as_store
 }
 
 #[test]
+fn replays_the_click_confirmation_before_the_reply_on_the_next_turn() {
+    let output = json!({
+        "success": true, "message": "Clicked.", "title": "Report",
+        "url": "https://example.org/report", "text": "Upload complete"
+    })
+    .to_string();
+    let context = test_context(rows(json!([
+        { "id": "1", "role": "USER", "content": "Upload the report" },
+        { "id": "2", "role": "AGENT", "content": "", "internalStep": true, "toolCalls": [
+            { "tool": "computer_click", "input": "{}", "output": output, "success": true }
+        ] },
+        { "id": "3", "role": "AGENT", "content": "Done." },
+        { "id": "4", "role": "USER", "content": "What did the page say?" }
+    ])));
+    let messages = build_conversation_history(&context, &[], None, false).messages;
+    assert_eq!(content(&messages[2])[0]["output"]["value"], output);
+    assert_eq!(content(&messages[3]), json!("Done."));
+}
+
+#[test]
 fn replays_each_hidden_step_row_as_its_own_round_before_the_text_after_it() {
     let call = |tool: &str| json!({ "tool": tool, "input": "{}", "output": "ok", "success": true });
     let context = test_context(rows(json!([
