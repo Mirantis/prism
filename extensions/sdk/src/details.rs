@@ -13,6 +13,9 @@ const MIN_INTERVAL_SECONDS: u32 = 60;
 /// The longest poll interval, in seconds: one week.
 const MAX_INTERVAL_SECONDS: u32 = 7 * 24 * 60 * 60;
 
+/// The longest page refresh interval, in seconds: one day.
+const MAX_REFRESH_SECONDS: u32 = 24 * 60 * 60;
+
 pub struct Details<'a> {
     pub id: &'a str,
     pub name: &'a str,
@@ -155,8 +158,8 @@ impl Details<'_> {
             );
             if let Some(seconds) = page.refresh_seconds {
                 assert!(
-                    seconds > 0 && seconds <= 2_147_483,
-                    "invalid page refresh interval"
+                    seconds > 0 && seconds <= MAX_REFRESH_SECONDS,
+                    "a page refreshes every 1 to 86400 seconds"
                 );
             }
             assert!(!page.title.is_empty(), "a page has a title");
@@ -713,6 +716,21 @@ mod tests {
         }];
         Details {
             triggers: &triggers,
+            ..details()
+        }
+        .check();
+    }
+
+    #[test]
+    #[should_panic(expected = "a page refreshes every 1 to 86400 seconds")]
+    fn refuses_a_page_refresh_longer_than_a_day() {
+        let pages = [PageSpec {
+            name: "clock",
+            title: "Clock",
+            refresh_seconds: Some(86_401),
+        }];
+        Details {
+            pages: &pages,
             ..details()
         }
         .check();

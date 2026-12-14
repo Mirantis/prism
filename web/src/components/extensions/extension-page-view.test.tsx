@@ -75,6 +75,51 @@ describe('ExtensionPageView', () => {
     expect(api.getExtensionPage).toHaveBeenCalledTimes(3);
   });
 
+  it('lists the broken catalog rules under the banner of a page with an interval', async () => {
+    pages.mockReturnValue([{ extensionId: 'tool-activity', name: 'activity', refreshSeconds: 60 }]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    api.getExtensionPage.mockResolvedValueOnce({ ui });
+    render(
+      <QueryClientProvider client={client}>
+        <ExtensionPageView extensionId="tool-activity" page="activity" />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText('Three tool calls')).toBeInTheDocument();
+
+    api.getExtensionPage.mockRejectedValueOnce(
+      new ApiError('The extension drew a page that breaks the UI catalog’s rules.', {}, 422, {
+        issues: ['elements.text.props.text: must be at least 1 character, not 0'],
+      }),
+    );
+    await client.invalidateQueries({ queryKey: extensionPageQueryKey('tool-activity', 'activity') });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Showing the last update. The extension drew a page');
+    expect(screen.getByText('elements.text.props.text: must be at least 1 character, not 0')).toBeInTheDocument();
+    expect(screen.getByText('Three tool calls')).toBeInTheDocument();
+  });
+
+  it('reads a page no enabled extension declares again when the tab is shown', async () => {
+    pages.mockReturnValue([{ extensionId: 'tool-activity', name: 'activity', refreshSeconds: 1 }]);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+    });
+    api.getExtensionPage
+      .mockRejectedValueOnce(new ApiError('No enabled extension has this page.', {}, 404))
+      .mockResolvedValueOnce({ ui });
+    render(
+      <QueryClientProvider client={client}>
+        <ExtensionPageView extensionId="tool-activity" page="activity" />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('No enabled extension has this page.');
+
+    act(() => focusManager.setFocused(false));
+    act(() => focusManager.setFocused(true));
+
+    expect(await screen.findByText('Three tool calls')).toBeInTheDocument();
+    expect(api.getExtensionPage).toHaveBeenCalledTimes(2);
+  });
+
   it('shows a failed read in place of the page it read before', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     api.getExtensionPage.mockResolvedValueOnce({ ui });

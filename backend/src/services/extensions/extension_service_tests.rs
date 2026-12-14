@@ -161,7 +161,12 @@ async fn runs_a_development_extension_only_once_enabled_and_never_as_the_install
         .collect();
     assert_eq!(owners, ["hello-command", "hello-command"]);
 
+    tokio::time::sleep(DEV_DIR_STAT_INTERVAL).await;
+    service.refresh().await;
     std::fs::remove_file(format!("{dev_dir}/hello.wasm")).unwrap();
+    service.refresh().await;
+    assert!(service.summary("dev:hello-command").is_some());
+    tokio::time::sleep(DEV_DIR_STAT_INTERVAL).await;
     service.refresh().await;
     assert!(service.summary("dev:hello-command").is_none());
 }

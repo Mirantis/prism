@@ -33,3 +33,13 @@ async fn a_burst_of_refreshes_reaches_the_clients_once_per_page() {
     tokio::time::sleep(REFRESH_DELAY * 2).await;
     assert_eq!(heard.lock().len(), 3, "a later refresh is heard again");
 }
+
+#[test]
+fn only_the_first_failed_read_after_a_drawn_page_is_reported() {
+    let service = PageService::default();
+    assert!(service.first_failure("streak", "activity", true));
+    assert!(!service.first_failure("streak", "activity", true));
+    assert!(service.first_failure("streak", "other", true));
+    assert!(!service.first_failure("streak", "activity", false));
+    assert!(service.first_failure("streak", "activity", true));
+}
