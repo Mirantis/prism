@@ -2,7 +2,8 @@
 //! borders and fixed widths. It covers the box shapes the screens use, with the
 //! rules Ink's Yoga layout applies to them: text wraps at its box's width, a row
 //! child shrinks in proportion to its basis, edges round to whole columns as
-//! Yoga rounds them, and every line is trimmed.
+//! Yoga rounds them, and every line is trimmed. Unlike Yoga, the layout never
+//! draws a text past the frame's right edge.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -246,17 +247,19 @@ fn fits(lines: &[Line], columns: usize) -> bool {
 
 /// Lay out `el` in `avail` columns. Lines may be narrower than `avail`.
 pub fn render(el: &El, avail: usize) -> Vec<Line> {
-    layout(el, 0.0, avail as f32)
+    layout(el, 0.0, avail as f32, avail)
 }
 
 /// Lay out `el` with its left edge at column `x` of the frame and `width` columns,
 /// both unrounded as Yoga computes them. Each node rounds its own width from these,
 /// so a text inside a box at a fractional column can be a column wider than the box.
+/// `max` is the columns from where the node is drawn to the frame's right edge, and
+/// no text is drawn wider: a line past that edge wraps in the terminal.
 /// The lines start at the node's own left edge.
-fn layout(el: &El, x: f32, width: f32) -> Vec<Line> {
+fn layout(el: &El, x: f32, width: f32, max: usize) -> Vec<Line> {
     match el {
         El::Text(lines) => {
-            let columns = rounded_width(x, width, true);
+            let columns = rounded_width(x, width, true).min(max);
             if let Some(name) = RECORDING.get() {
                 DRAWN_TEXT_WIDTHS.with_borrow_mut(|widths| {
                     widths.entry(name).or_insert(columns);
@@ -272,17 +275,17 @@ fn layout(el: &El, x: f32, width: f32) -> Vec<Line> {
             out
         }
         El::Raw(lines) => {
-            let columns = rounded_width(x, width, true);
+            let columns = rounded_width(x, width, true).min(max);
             if fits(lines, columns) {
                 return lines.clone();
             }
             wrap_lines(lines, columns)
         }
-        El::Box(b) => render_box(b, x, width),
+        El::Box(b) => render_box(b, x, width, max),
     }
 }
 
-fn render_box(b: &BoxEl, x: f32, width: f32) -> Vec<Line> {
+fn render_box(b: &BoxEl, x: f32, width: f32, max: usize) -> Vec<Line> {
     // A fixed width is the box's basis; a row that shrinks the box gives it less.
     let outer_size = b.width.map_or(width, |w| (w as f32).min(width));
     let outer = rounded_width(x, outer_size, false);
@@ -290,10 +293,12 @@ fn render_box(b: &BoxEl, x: f32, width: f32) -> Vec<Line> {
     let frame = b.padding.left + b.padding.right + border.left + border.right;
     let inner_x = x + (b.padding.left + border.left) as f32;
     let inner = (outer_size - frame as f32).max(0.0);
+    // The right border is drawn after the content, so the content leaves it room.
+    let inner_max = max.saturating_sub(b.padding.left + border.left + border.right);
     let outer_recording = RECORDING.replace(b.record.or(RECORDING.get()));
     let content = match b.dir {
-        Dir::Col => render_col(&b.children, inner_x, inner),
-        Dir::Row => render_row(b, inner_x, inner),
+        Dir::Col => render_col(&b.children, inner_x, inner, inner_max),
+        Dir::Row => render_row(b, inner_x, inner, inner_max),
     };
     RECORDING.set(outer_recording);
     let frame_height = b.padding.top + b.padding.bottom + border.top + border.bottom;
@@ -364,7 +369,7 @@ fn render_box(b: &BoxEl, x: f32, width: f32) -> Vec<Line> {
     out
 }
 
-fn render_col(children: &[El], x: f32, inner: f32) -> Vec<Line> {
+fn render_col(children: &[El], x: f32, inner: f32, max: usize) -> Vec<Line> {
     let mut lines = Vec::new();
     for child in children {
         let m = margin_of(child);
@@ -372,7 +377,7 @@ fn render_col(children: &[El], x: f32, inner: f32) -> Vec<Line> {
             lines.push(Line::new());
         }
         let width = (inner - (m.left + m.right) as f32).max(0.0);
-        let rendered = layout(child, x + m.left as f32, width);
+        let rendered = layout(child, x + m.left as f32, width, max.saturating_sub(m.left));
         if m.left == 0 {
             lines.extend(rendered);
         } else {
@@ -390,7 +395,7 @@ fn render_col(children: &[El], x: f32, inner: f32) -> Vec<Line> {
     lines
 }
 
-fn render_row(b: &BoxEl, row_x: f32, inner: f32) -> Vec<Line> {
+fn render_row(b: &BoxEl, row_x: f32, inner: f32, max: usize) -> Vec<Line> {
     let children = &b.children;
     if children.is_empty() {
         return Vec::new();
@@ -422,9 +427,10 @@ fn render_row(b: &BoxEl, row_x: f32, inner: f32) -> Vec<Line> {
     let mut rendered: Vec<Vec<Line>> = Vec::with_capacity(children.len());
     for (i, (child, m)) in children.iter().zip(&margins).enumerate() {
         x += m.left as f32;
-        lefts.push(round_to_grid(x, false, is_measured(child)) as usize);
+        let left = round_to_grid(x, false, is_measured(child)) as usize;
+        lefts.push(left);
         let mut lines = vec![Line::new(); m.top];
-        lines.extend(layout(child, row_x + x, sizes[i]));
+        lines.extend(layout(child, row_x + x, sizes[i], max.saturating_sub(left)));
         lines.extend(std::iter::repeat_n(Line::new(), m.bottom));
         rendered.push(lines);
         x += sizes[i] + m.right as f32;
@@ -603,6 +609,32 @@ mod tests {
     fn fixed_width_cells_line_up() {
         let el = row(vec![col(vec![plain("Name")]).width(6).el(), plain("value")]).el();
         assert_eq!(texts(&frame(&el, 20)), vec!["Name  value"]);
+    }
+
+    #[test]
+    fn a_text_at_the_frames_right_edge_wraps_inside_the_frame() {
+        // The composer's shape: the mark, then a field whose text ends in the cursor cell.
+        let composer = |len: usize| {
+            let field = text(vec![
+                Span::plain("a".repeat(len)),
+                Span::new(" ", Style::new().inverse()),
+            ]);
+            row(vec![plain(" › "), row(vec![field]).el()]).el()
+        };
+        for len in 90..=110 {
+            let widths: Vec<usize> = render(&composer(len), 100)
+                .iter()
+                .map(Line::width)
+                .collect();
+            assert!(
+                widths.iter().all(|&w| w <= 100),
+                "{len} characters: {widths:?}"
+            );
+        }
+        // The row shrinks the field to 97.03 columns from column 2.97. Its text rounds
+        // out to 98 columns but is drawn from column 3, so the cursor cell takes a row.
+        let widths: Vec<usize> = render(&composer(97), 100).iter().map(Line::width).collect();
+        assert_eq!(widths, vec![100, 4]);
     }
 
     #[test]
