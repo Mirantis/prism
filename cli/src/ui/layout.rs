@@ -51,7 +51,7 @@ pub struct BoxEl {
     border: Option<Border>,
     width: Option<usize>,
     grow: bool,
-    /// The name the width of this box's text is recorded under (`drawn_text_width`).
+    /// The name this box's text is recorded under (`drawn_text`).
     record: Option<&'static str>,
 }
 
@@ -174,7 +174,7 @@ impl BoxEl {
         self.grow = true;
         self
     }
-    /// Record the width this box's text is drawn at under `name`.
+    /// Record how this box's text is drawn under `name`.
     pub fn record(mut self, name: &'static str) -> Self {
         self.record = Some(name);
         self
@@ -252,6 +252,33 @@ fn blank_when_trimmed(line: &Line) -> bool {
     line.is_empty()
 }
 
+/// How a text is drawn: the columns it wraps at, and whether the frame's right edge
+/// narrowed it from the width Yoga rounds it to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DrawnText {
+    pub columns: usize,
+    pub at_edge: bool,
+}
+
+impl DrawnText {
+    /// `lines` wrapped into the rows the frame shows. At the edge, a row of spaces that
+    /// the wrap moves past a line's first row is trimmed from the frame, so it goes.
+    pub fn wrap(&self, lines: &[Line]) -> Vec<Line> {
+        if !self.at_edge {
+            return wrap_lines(lines, self.columns);
+        }
+        let mut out = Vec::new();
+        for line in lines {
+            let mut rows = wrap_lines(std::slice::from_ref(line), self.columns);
+            while rows.len() > 1 && rows.last().is_some_and(blank_when_trimmed) {
+                rows.pop();
+            }
+            out.extend(rows);
+        }
+        out
+    }
+}
+
 /// Lay out `el` in `avail` columns. Lines may be narrower than `avail`.
 pub fn render(el: &El, avail: usize) -> Vec<Line> {
     layout(el, 0.0, avail as f32, avail)
@@ -267,24 +294,20 @@ fn layout(el: &El, x: f32, width: f32, max: usize) -> Vec<Line> {
     match el {
         El::Text(lines) => {
             let rounded = rounded_width(x, width, true);
-            let columns = rounded.min(max);
+            let drawn = DrawnText {
+                columns: rounded.min(max),
+                at_edge: rounded > max,
+            };
             if let Some(name) = RECORDING.get() {
-                DRAWN_TEXT_WIDTHS.with_borrow_mut(|widths| {
-                    widths.entry(name).or_insert(columns);
+                DRAWN_TEXTS.with_borrow_mut(|texts| {
+                    texts.entry(name).or_insert(drawn);
                 });
             }
-            let mut out = if fits(lines, columns) {
+            let mut out = if fits(lines, drawn.columns) {
                 lines.clone()
             } else {
-                wrap_lines(lines, columns)
+                drawn.wrap(lines)
             };
-            if columns < rounded {
-                // A trailing space the edge pushes onto its own row is trimmed from the
-                // frame, so that row goes, and the text keeps the rows it measures.
-                while out.last().is_some_and(blank_when_trimmed) {
-                    out.pop();
-                }
-            }
             // The rows a text takes are what it measures at its unrounded width.
             out.resize(out.len().max(measured_height(el, width)), Line::new());
             out
@@ -563,20 +586,20 @@ fn close(a: f32, b: f32) -> bool {
 thread_local! {
     /// The `record` name of the innermost box being laid out that has one.
     static RECORDING: Cell<Option<&'static str>> = const { Cell::new(None) };
-    /// The width each recorded box's first text was drawn at in the last frame.
-    static DRAWN_TEXT_WIDTHS: RefCell<HashMap<&'static str, usize>> = RefCell::new(HashMap::new());
+    /// How each recorded box's first text was drawn in the last frame.
+    static DRAWN_TEXTS: RefCell<HashMap<&'static str, DrawnText>> = RefCell::new(HashMap::new());
 }
 
-/// The width the first text of the box recorded as `name` was drawn at in the last
-/// frame this thread laid out. It can be one column wider than the box, as Yoga
-/// rounds a text's edges outward.
-pub fn drawn_text_width(name: &'static str) -> Option<usize> {
-    DRAWN_TEXT_WIDTHS.with_borrow(|widths| widths.get(name).copied())
+/// How the first text of the box recorded as `name` was drawn in the last frame this
+/// thread laid out. Its width can be one column wider than the box, as Yoga rounds a
+/// text's edges outward.
+pub fn drawn_text(name: &'static str) -> Option<DrawnText> {
+    DRAWN_TEXTS.with_borrow(|texts| texts.get(name).copied())
 }
 
 /// Lay out a frame at the terminal's width, every line trimmed.
 pub fn frame(el: &El, columns: usize) -> Vec<Line> {
-    DRAWN_TEXT_WIDTHS.with_borrow_mut(HashMap::clear);
+    DRAWN_TEXTS.with_borrow_mut(HashMap::clear);
     let mut lines = render(el, columns);
     for l in &mut lines {
         l.trim_end();
@@ -665,6 +688,14 @@ mod tests {
         let spaced = row(vec![plain(" › "), row(vec![plain(draft)]).el()]).el();
         let widths: Vec<usize> = frame(&spaced, 100).iter().map(Line::width).collect();
         assert_eq!(widths, vec![100]);
+        // The same holds for each line of a draft of several lines, and the empty last
+        // line the user typed stays.
+        for (draft, rows) in [("{a} \nb", vec![100, 4]), ("{a} \nb\n", vec![100, 4, 0])] {
+            let draft = draft.replace("{a}", &"a".repeat(97));
+            let lines = row(vec![plain(" › "), row(vec![plain(draft)]).el()]).el();
+            let widths: Vec<usize> = frame(&lines, 100).iter().map(Line::width).collect();
+            assert_eq!(widths, rows);
+        }
     }
 
     #[test]

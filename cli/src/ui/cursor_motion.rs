@@ -7,8 +7,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::layout::DrawnText;
 use crate::term::input::Key;
-use crate::term::text::{Line, wrap_lines_at};
+use crate::term::style::Style;
+use crate::term::text::{Line, Span};
 
 /// A combining mark belongs to the letter before it, so a word move never splits the pair.
 static WORD_CHAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{L}\p{M}\p{N}_]$").unwrap());
@@ -83,51 +85,47 @@ fn line_starts(rendered: &[char]) -> Vec<usize> {
     starts
 }
 
-/// The offset where each drawn row of `rendered` starts, wrapped as a text is drawn
-/// at `width` columns. A text that wrapping changes (a tab, a `\r\n`) gets one row
-/// per line.
-fn row_starts(rendered: &[char], width: usize) -> Vec<usize> {
-    if width == 0 {
+/// The offset where each drawn row of `rendered` starts, wrapped as the field draws
+/// its text. The character at `cursor` draws as the cursor, so the frame keeps its
+/// row. A text that wrapping changes (a tab, a `\r\n`) gets one row per line.
+fn row_starts(rendered: &[char], cursor: usize, drawn: DrawnText) -> Vec<usize> {
+    if drawn.columns == 0 {
         return line_starts(rendered);
     }
-    let text: String = rendered.iter().collect();
-    let lines: Vec<Line> = text.split('\n').map(Line::plain).collect();
-    let rows: Vec<String> = lines
-        .iter()
-        .map(|line| {
-            wrap_lines_at(std::slice::from_ref(line), width as f64)
-                .iter()
-                .map(|row| {
-                    row.spans
-                        .iter()
-                        .map(|s| s.text.as_str())
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .collect();
-    let wrapped: Vec<char> = rows.join("\n").chars().collect();
-    let mut starts = vec![0];
-    let mut i = 0;
-    for &c in &wrapped {
-        if c != '\n' {
-            if rendered.get(i) != Some(&c) {
+    let mut starts = Vec::new();
+    let mut line_start = 0;
+    for line in rendered.split(|&c| c == '\n') {
+        let line_end = line_start + line.len();
+        let mut i = line_start;
+        for row in drawn.wrap(&[styled_line(line, cursor.checked_sub(line_start))]) {
+            let row: Vec<char> = row.spans.iter().flat_map(|s| s.text.chars()).collect();
+            if !rendered[i..line_end].starts_with(&row) {
                 return line_starts(rendered);
             }
-            i += 1;
-            continue;
+            starts.push(i);
+            i += row.len();
         }
-        if rendered.get(i) == Some(&'\n') {
-            i += 1;
+        // What is left are the spaces of the rows the frame's edge dropped.
+        if rendered[i..line_end].iter().any(|&c| c != ' ') {
+            return line_starts(rendered);
         }
-        starts.push(i);
+        line_start = line_end + 1;
     }
-    if i == rendered.len() {
-        starts
-    } else {
-        line_starts(rendered)
+    starts
+}
+
+/// One line of the value, with the character at `cursor` in the cursor's style.
+fn styled_line(line: &[char], cursor: Option<usize>) -> Line {
+    let mut out = Line::new();
+    for (i, c) in line.iter().enumerate() {
+        let style = if Some(i) == cursor {
+            Style::new().inverse()
+        } else {
+            Style::default()
+        };
+        out.push(Span::new(c.to_string(), style));
     }
+    out
 }
 
 /// Up or Down.
@@ -139,12 +137,12 @@ pub enum Vertical {
 
 /// The offset one drawn row up or down at the same column, or `None` when the
 /// cursor is already on the first or last row. The rows are those of the value as
-/// the field draws it at `width` columns: a cursor at the end or on a newline
-/// draws as an extra cell at its offset.
+/// the field draws it (`drawn`): a cursor at the end or on a newline draws as an
+/// extra cell at its offset.
 pub fn vertical_target(
     value: &[char],
     offset: usize,
-    width: usize,
+    drawn: DrawnText,
     direction: Vertical,
 ) -> Option<usize> {
     let cell = offset == value.len() || value[offset] == '\n';
@@ -158,19 +156,18 @@ pub fn vertical_target(
     } else {
         value.to_vec()
     };
-    let drawn = row_starts(&rendered, width);
-    let mut row = drawn.len() - 1;
-    while row > 0 && drawn[row] > offset {
+    let rows = row_starts(&rendered, offset, drawn);
+    let mut row = rows.len() - 1;
+    while row > 0 && rows[row] > offset {
         row -= 1;
     }
     // Only the cursor's row holds the cell, so every later row starts one earlier in the value.
     let starts: Vec<usize> = if cell {
-        drawn
-            .iter()
+        rows.iter()
             .map(|&s| if s > offset { s - 1 } else { s })
             .collect()
     } else {
-        drawn
+        rows
     };
     let next = match direction {
         Vertical::Up => row.checked_sub(1)?,
@@ -211,13 +208,41 @@ mod tests {
         assert_eq!(word_left(&value, word.len()), 0);
     }
 
+    fn drawn(columns: usize, at_edge: bool) -> DrawnText {
+        DrawnText { columns, at_edge }
+    }
+
     #[test]
     fn moves_between_lines_and_wrapped_rows() {
         let value = chars("alpha\nbeta");
-        assert_eq!(vertical_target(&value, 10, 80, Vertical::Up), Some(4));
-        assert_eq!(vertical_target(&value, 4, 80, Vertical::Down), Some(10));
-        assert_eq!(vertical_target(&value, 4, 80, Vertical::Up), None);
+        let wide = drawn(80, false);
+        assert_eq!(vertical_target(&value, 10, wide, Vertical::Up), Some(4));
+        assert_eq!(vertical_target(&value, 4, wide, Vertical::Down), Some(10));
+        assert_eq!(vertical_target(&value, 4, wide, Vertical::Up), None);
         let wrapped = chars("aaaa bbbb cccc");
-        assert_eq!(vertical_target(&wrapped, 14, 10, Vertical::Up), Some(4));
+        assert_eq!(
+            vertical_target(&wrapped, 14, drawn(10, false), Vertical::Up),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn skips_the_row_of_spaces_the_frame_edge_drops() {
+        // 97 letters and a space in a field the frame's right edge narrows to 97 columns.
+        let row = "a".repeat(97);
+        let edge = drawn(97, true);
+        let spaced = chars(&format!("{row} "));
+        assert_eq!(vertical_target(&spaced, 0, edge, Vertical::Down), None);
+        assert_eq!(
+            vertical_target(&spaced, 0, drawn(97, false), Vertical::Down),
+            Some(97)
+        );
+        // The cursor on the space draws it, so that row stays.
+        assert_eq!(vertical_target(&spaced, 97, edge, Vertical::Up), Some(0));
+        assert_eq!(vertical_target(&spaced, 98, edge, Vertical::Up), Some(1));
+        // In a draft of several lines, Down goes from the first line to the next one.
+        let lines = chars(&format!("{row} \nb"));
+        assert_eq!(vertical_target(&lines, 0, edge, Vertical::Down), Some(99));
+        assert_eq!(vertical_target(&lines, 99, edge, Vertical::Up), Some(0));
     }
 }

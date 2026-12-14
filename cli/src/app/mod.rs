@@ -52,6 +52,7 @@ use crate::transcript::{ChatEntry, append_local, mark_failed, upsert_message, wi
 use crate::ui::command_popup::PopupItem;
 use crate::ui::context_report::{CONTEXT_REPORT, report_text};
 use crate::ui::diff_panel::DiffPanel;
+use crate::ui::layout::DrawnText;
 use crate::ui::logo::LogoImage;
 use crate::ui::message_list::{RowCache, TURN_END, TURN_FAILED, is_turn_marker};
 use crate::ui::question_card::{Card, QuestionPanel, card_of};
@@ -170,8 +171,8 @@ pub struct App {
     history_index: Option<usize>,
     /// The composer's value when Up entered history, which Down past the newest entry brings back.
     draft: String,
-    /// The width the composer's text was drawn at in the last frame, for Up and Down.
-    composer_width: usize,
+    /// How the composer's text was drawn in the last frame, for Up and Down.
+    composer_text: DrawnText,
     compacting: bool,
     update_available: Option<String>,
     llm_provider: Option<LlmProviderStatus>,
@@ -324,7 +325,7 @@ impl App {
             history: Vec::new(),
             history_index: None,
             draft: String::new(),
-            composer_width: 0,
+            composer_text: DrawnText::default(),
             compacting: false,
             update_available: None,
             llm_provider: None,

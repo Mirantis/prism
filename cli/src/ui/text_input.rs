@@ -4,13 +4,13 @@
 //! those keys belong to the screen around the field. The editing chords are the
 //! exception: Home, End, Ctrl+A and Ctrl+E go to the start or end of the line, and
 //! Option+Left/Right, Meta+B/F and Ctrl+Left/Right move one word
-//! (`cursor_motion.rs`). Given the width the field is drawn at, Up and Down move
+//! (`cursor_motion.rs`). Given how the field's text is drawn, Up and Down move
 //! one drawn row, and on the first or last row they report the edge; without it
 //! they are ignored. Enter submits. A multi-character input (a paste) is inserted
 //! whole.
 
 use super::cursor_motion::{Vertical, editing_key_target, vertical_target};
-use super::layout::{BoxEl, row, text_line};
+use super::layout::{BoxEl, DrawnText, row, text_line};
 use crate::images::graphics::is_late_probe_reply;
 use crate::term::input::KeyEvent;
 use crate::term::style::Style;
@@ -75,9 +75,9 @@ impl TextInput {
         }
     }
 
-    /// Apply a key. `rows` is the width the value is drawn at, when Up and Down move
-    /// between its rows.
-    pub fn handle(&mut self, ev: &KeyEvent, show_cursor: bool, rows: Option<usize>) -> Edit {
+    /// Apply a key. `drawn` is how the value is drawn, when Up and Down move between
+    /// its rows.
+    pub fn handle(&mut self, ev: &KeyEvent, show_cursor: bool, drawn: Option<DrawnText>) -> Edit {
         let k = &ev.key;
         if k.tab || k.escape || is_late_probe_reply(&ev.input) {
             return Edit::None;
@@ -85,12 +85,12 @@ impl TextInput {
         let shown = self.shown();
         let cursor = self.cursor.min(shown.len());
         if k.up || k.down {
-            let Some(width) = rows else {
+            let Some(drawn) = drawn else {
                 return Edit::None;
             };
             let direction = if k.up { Vertical::Up } else { Vertical::Down };
             let target = show_cursor
-                .then(|| vertical_target(&shown, cursor, width, direction))
+                .then(|| vertical_target(&shown, cursor, drawn, direction))
                 .flatten();
             return match target {
                 Some(t) => {
@@ -195,8 +195,13 @@ mod tests {
     use super::*;
     use crate::term::input::key_event;
 
+    const WIDE: DrawnText = DrawnText {
+        columns: 80,
+        at_edge: false,
+    };
+
     fn press(input: &mut TextInput, s: &str) -> Edit {
-        input.handle(&key_event(s).unwrap(), true, Some(80))
+        input.handle(&key_event(s).unwrap(), true, Some(WIDE))
     }
 
     /// The value after `keys` and then an "X".
@@ -279,7 +284,7 @@ mod tests {
             Edit::None
         );
         assert_eq!(
-            forms.handle(&key_event("\x1b[A").unwrap(), false, Some(80)),
+            forms.handle(&key_event("\x1b[A").unwrap(), false, Some(WIDE)),
             Edit::Edge(Vertical::Up)
         );
     }

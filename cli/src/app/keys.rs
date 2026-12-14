@@ -187,8 +187,8 @@ impl App {
         // While the user walks history, Up and Down stay with the walk, even on an entry
         // that opens the popup, so Down can still bring the draft back.
         let popup_arrows = popup_open && self.history_index.is_none();
-        let rows = (!popup_arrows).then_some(self.composer_width);
-        match self.composer.handle(ev, !self.cfg.hide_cursor, rows) {
+        let drawn = (!popup_arrows).then_some(self.composer_text);
+        match self.composer.handle(ev, !self.cfg.hide_cursor, drawn) {
             Edit::Changed => {
                 // Typing leaves history browsing.
                 self.history_index = None;
