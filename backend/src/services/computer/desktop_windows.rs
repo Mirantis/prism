@@ -130,17 +130,24 @@ pub(super) struct FocusedWindow {
     pub title: String,
 }
 
+pub(super) async fn active_window_id(env: &IndexMap<String, String>) -> anyhow::Result<u64> {
+    Ok(run("xdotool", &["getactivewindow"], env)
+        .await?
+        .trim()
+        .parse()?)
+}
+
 /// Read both properties from the same window, even if focus moves between commands.
 pub(super) async fn focused_window(
     env: &IndexMap<String, String>,
 ) -> anyhow::Result<FocusedWindow> {
-    let active = run("xdotool", &["getactivewindow"], env).await?;
-    let id = active.trim();
-    let name = ["getwindowname", id];
-    let process = ["getwindowpid", id];
+    let active = active_window_id(env).await?;
+    let id = active.to_string();
+    let name = ["getwindowname", id.as_str()];
+    let process = ["getwindowpid", id.as_str()];
     let (title, pid) = tokio::try_join!(run("xdotool", &name, env), run("xdotool", &process, env))?;
     Ok(FocusedWindow {
-        id: id.parse()?,
+        id: active,
         pid: pid.trim().parse()?,
         title: crate::support::js::trim(&title).to_string(),
     })

@@ -29,8 +29,8 @@ use super::desktop_control::{DesktopControl, MouseButton, Point};
 use super::desktop_input::DesktopInput;
 use super::desktop_session::DesktopSession;
 use super::desktop_windows::{
-    FocusedWindow, WindowAction, act_on_window, find_windows, focused_window, focused_window_title,
-    list_windows,
+    FocusedWindow, WindowAction, act_on_window, active_window_id, find_windows, focused_window,
+    focused_window_title, list_windows,
 };
 use super::picture_stream::{FrameSink, PictureStream};
 use super::screen_elements::{describe_elements, find_elements, read_screen_elements};
@@ -1308,6 +1308,8 @@ impl ComputerDesktop for AgentComputer {
         let Some(control) = self.control() else {
             return Ok(DesktopActionResult::new(false, NO_DESKTOP));
         };
+        let env = self.desktop_env();
+        let before = active_window_id(&env).await.ok();
         let matches = match self.locate_text(control, &input.text).await {
             Ok(matches) => matches,
             Err(err) => {
@@ -1356,6 +1358,9 @@ impl ComputerDesktop for AgentComputer {
         Ok(self
             .desktop_action(
                 move |control| async move {
+                    if active_window_id(&env).await.ok() != before {
+                        anyhow::bail!("The active window changed while I was finding the text. Check the screen again.");
+                    }
                     control
                         .click(Some(at), button, if double { 2 } else { 1 })
                         .await
