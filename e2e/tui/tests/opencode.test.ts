@@ -18,6 +18,7 @@ import {
   resetThread,
   runtimeRequest,
   waitForStoredMessage,
+  webThreadCount,
   type RuntimeTestEnv,
 } from '../setup';
 
@@ -233,7 +234,7 @@ describeFeature(
           .toContain(
             `OpenCode does not serve ${UNSERVED_CLASSIFICATION_MODEL}; set OPENCODE_CLASSIFICATION_MODEL_ID to one of the models it serves`,
           );
-        expect(logText()).toContain(CHAT_MODEL);
+        expect(logText()).toMatch(new RegExp(`served: \\[\\s*"${CHAT_MODEL}"`));
       });
     });
 
@@ -248,8 +249,10 @@ describeFeature(
         });
 
         When('I start a new conversation and send "SECOND_ONE"', async () => {
+          const before = webThreadCount(env.dbPath);
           await run('/clear');
-          await sleep(500);
+          await expect.poll(() => webThreadCount(env.dbPath), { timeout: 10_000 }).toBe(before + 1);
+          await expect.poll(() => session.screen(), { timeout: 10_000 }).not.toContain('OPENCODE_OK FIRST_TWO');
           await sendPrompt('SECOND_ONE');
           await waitForStoredMessage(env.dbPath, 'AGENT', 'OPENCODE_OK SECOND_ONE', 60_000);
         });
