@@ -63,7 +63,7 @@ async function globalSetup() {
     } catch (error) {
       const transient = error instanceof Error && (
         ('code' in error && error.code === 'ETIMEDOUT') ||
-        /connection reset by peer/i.test(error.message)
+        /connection reset by peer|TLS handshake timeout|i\/o timeout|context deadline exceeded|Client\.Timeout exceeded/i.test(error.message)
       );
       if (!transient || attempt >= 3) throw error;
       console.warn(`[e2e] Image download interrupted on attempt ${attempt}. Retrying.`);
