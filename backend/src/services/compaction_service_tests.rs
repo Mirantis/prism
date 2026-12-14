@@ -928,8 +928,8 @@ async fn sizes_a_stored_run_as_the_last_measurement_plus_the_rows_stored_since()
 #[test]
 fn counts_a_stored_rows_text_tool_calls_and_blocks() {
     let rows = vec![
-        ("abcd".to_string(), Some(json!([{ "a": 1 }])), None),
-        ("é".to_string(), None, Some(json!({}))),
+        (("abcd".to_string(), Some(json!([{ "a": 1 }])), None), None),
+        (("é".to_string(), None, Some(json!({}))), None),
     ];
     // "abcd" + `[{"a":1}]` (9) + "é" (1) + `{}` (2)
     assert_eq!(stored_chars(&rows), 16);
@@ -1053,7 +1053,7 @@ fn reads_a_recalled_memory_block_stored_in_a_user_row_as_no_request() {
         },
     ]))
     .unwrap();
-    let rows = to_fork_rows(&messages);
+    let rows = to_fork_rows(&messages, &HashMap::new());
     assert!(!rows[0].from_user);
     assert!(rows[0].internal_step);
     assert!(rows[1].from_user);
@@ -1169,4 +1169,12 @@ fn reads_a_slack_timestamp_as_parse_float_does() {
     assert_eq!(js_parse_float("1700.0010"), 1700.001);
     assert_eq!(js_parse_float(" 12abc"), 12.0);
     assert!(js_parse_float("abc").is_nan());
+}
+
+#[test]
+fn sizes_the_replayed_reasoning_and_image_instead_of_the_tool_record() {
+    let exact = json!([{"role":"assistant","content":[{"type":"reasoning","text":"r".repeat(9000)}]},
+        {"role":"tool","content":[{"type":"tool-result","output":{"type":"content","value":[{"type":"image-data","data":"x".repeat(100000)}]}}]}]);
+    let size = stored_chars(&[((String::new(), None, None), Some(exact))]);
+    assert!((15400..16000).contains(&size));
 }

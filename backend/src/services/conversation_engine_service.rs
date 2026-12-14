@@ -611,7 +611,13 @@ fn record_unsaved(work: &ChatWork, key: &str) -> OnUnsaved {
             if !unsaved.is_empty() {
                 kept.unsaved = Some(unsaved);
             }
-            kept.unsaved_messages = messages;
+            // Keep the exact copy only when the whole call list fits. A large
+            // screenshot or document falls back to the bounded tool records.
+            kept.unsaved_messages = messages.filter(|record| {
+                skip == 0
+                    && serde_json::to_vec(record)
+                        .is_ok_and(|bytes| bytes.len() <= UNSAVED_MAX_CALLS * UNSAVED_MAX_CHARS)
+            });
             if !attachment_ids.is_empty() {
                 kept.unsent_attachment_ids = Some(attachment_ids);
             }
@@ -1087,22 +1093,28 @@ impl ConversationEngineService {
                         {
                             reply_id = id;
                         }
-                        // The steps the interrupted turn ran after its last stored step
-                        // become history, as the model read them, then leave the rows. A
-                        // restart between the two stores them twice, and the model reads
-                        // each step twice. The files it shared stay owed on the row the
-                        // first turn keeps.
+                        // The same pending work can resume again after the insert
+                        // commits but before the queue flushes. Give it one row id.
                         if !resumed.unsaved.is_empty() {
-                            let mut row = MessageInput::new(
-                                "",
-                                MessageRole::Agent,
-                                MessageTrigger::UserInput,
-                            );
-                            row.id = Some(hidden_step_id(reply_id));
-                            row.tool_calls = Some(serde_json::to_value(&resumed.unsaved)?);
-                            row.model_messages = resumed.unsaved_messages.clone();
-                            row.internal_step = Some(true);
-                            CONVERSATION_SERVICE.add_message(&thread_id, row).await?;
+                            use sha2::{Digest, Sha256};
+                            let calls = serde_json::to_value(&resumed.unsaved)?;
+                            let key = serde_json::to_vec(&(&thread_id, &message_id, &calls))?;
+                            let id = format!("resumed-{:x}", Sha256::digest(key));
+                            if crate::services::inbound_message_service::find_message(&id)
+                                .await?
+                                .is_none()
+                            {
+                                let mut row = MessageInput::new(
+                                    "",
+                                    MessageRole::Agent,
+                                    MessageTrigger::UserInput,
+                                );
+                                row.id = Some(id);
+                                row.tool_calls = Some(calls);
+                                row.model_messages = resumed.unsaved_messages.clone();
+                                row.internal_step = Some(true);
+                                CONVERSATION_SERVICE.add_message(&thread_id, row).await?;
+                            }
                         }
                         // The first row takes every owed file before the others give theirs up.
                         let owed = exchange.lock().owed.clone();

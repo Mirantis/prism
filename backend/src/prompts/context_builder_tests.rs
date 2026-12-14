@@ -183,7 +183,6 @@ fn history_matches_the_typescript_for_the_same_rows() {
                 protocol,
                 serde_json::from_value(case["sent"].clone()).unwrap(),
             )),
-            declared: None,
         });
         let sender_tags = case["senderTags"] == json!(true);
 
@@ -418,7 +417,6 @@ fn replays_a_tool_load_in_the_form_the_request_gives_it_and_other_calls_as_store
                 output: output.clone(),
             })
         })),
-        declared: None,
     };
 
     let messages = build_conversation_history(&context, &[], Some(&prompt), false).messages;
@@ -554,7 +552,6 @@ fn replays_a_stored_load_from_its_record_once_a_tool_it_loaded_is_no_longer_decl
             &ANTHROPIC_DEFERRED_TOOLS,
             declared.iter().map(|name| name.to_string()).collect(),
         )),
-        declared: Some(declared.iter().map(|name| name.to_string()).collect()),
     };
     let call_id = |declared: &[&str]| {
         let history =
@@ -564,6 +561,19 @@ fn replays_a_stored_load_from_its_record_once_a_tool_it_loaded_is_no_longer_decl
 
     assert_eq!(call_id(&["gh__create_issue"]), "toolu_09");
     assert_eq!(call_id(&[]), "msg-load-tc-0");
+    let other = ToolSearchPrompt {
+        catalog: None,
+        replay_tool_call: Some(replay_for(
+            &OPENAI_DEFERRED_TOOLS,
+            vec!["gh__create_issue".into()],
+        )),
+    };
+    let history = build_conversation_history(&context, &[], Some(&other), false).messages;
+    assert_eq!(
+        content(&history[1])[0]["input"]["call_id"],
+        "tsc_msgloadtc0"
+    );
+    assert_eq!(content(&history[2])[0]["output"]["type"], "json");
 }
 
 #[test]

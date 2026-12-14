@@ -2168,7 +2168,7 @@ impl CronSchedulerService {
         // A run that continues a conversation replies there as itself. One outside a
         // conversation posts under the task's name, and its message replays from that
         // text.
-        let model_messages = bound_thread_id.and(StoredMessages::of_steps(&result.steps));
+        let model_messages = bound_thread_id.and_then(|_| StoredMessages::of_steps(&result.steps));
         let withheld = |thread_id: Option<&str>, content: String| WithheldRun {
             agent_id: task.agent_id.clone(),
             user_id: task.user_id.clone(),

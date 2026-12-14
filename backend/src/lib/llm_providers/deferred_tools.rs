@@ -296,7 +296,11 @@ fn open_ai_load_tool(loader: Arc<ToolLoader>) -> Tool {
 }
 
 fn open_ai_replay(call: &StoredToolLoad, loader: &ToolLoader) -> ReplayedToolLoad {
-    let id = open_ai_call_id(&call.id);
+    let id = if call.id.starts_with("tsc_") {
+        call.id.clone()
+    } else {
+        open_ai_call_id(&call.id)
+    };
     let args = call
         .input
         .get("arguments")

@@ -13,8 +13,8 @@ use serde_json::{Map, Value};
 
 use crate::ai::json::normalize_numbers;
 use crate::ai::{
-    AssistantContentPart, ModelMessage, TextPart, ToolCallPart, ToolContentPart, ToolResultOutput,
-    ToolResultPart, UserContentPart,
+    AssistantContent, AssistantContentPart, ModelMessage, TextPart, ToolCallPart, ToolContentPart,
+    ToolResultOutput, ToolResultPart, UserContentPart,
 };
 use crate::constants::STEP_LIMIT;
 use crate::db::models::MessageRole;
@@ -23,9 +23,7 @@ use crate::lib::llm_providers::deferred_tools::LOAD_TOOLS_NAME;
 use crate::lib::prompt_fence::escape_angles;
 use crate::lib::tool_names::to_model_tool_name;
 use crate::lib::tool_output_limiter::{RenderToolResultOptions, render_legacy_stored_output};
-use crate::lib::tool_search::plan::{
-    ReplayToolCall, ReplayedToolCall, ToolSearchPrompt, parse_stored_load,
-};
+use crate::lib::tool_search::plan::{ReplayToolCall, ReplayedToolCall, ToolSearchPrompt};
 use crate::prompts::agent_message_prompt::{
     AgentMessageColumns, agent_message_columns, agent_message_origin, render_agent_message,
 };
@@ -898,7 +896,8 @@ pub fn build_conversation_history(
                 .steered
                 .iter()
                 .all(|id| row_ids.contains(id.as_str()));
-            (in_place && replays_as_stored(msg, tool_search)).then_some((msg.id.as_str(), stored))
+            (in_place && replays_as_stored(msg, stored, replay_tool_call))
+                .then_some((msg.id.as_str(), stored))
         })
         .collect();
     let steered: HashSet<&str> = exact
@@ -944,18 +943,57 @@ pub fn build_conversation_history(
     }
 }
 
-/// Whether a row's stored messages are valid in this request. A tool load replays as
-/// the model received it only while the request defers tools and declares every tool
-/// the load named; otherwise the row replays from its text and calls.
-fn replays_as_stored(msg: &ConversationMessage, tool_search: Option<&ToolSearchPrompt>) -> bool {
-    let declared = tool_search.and_then(|prompt| prompt.declared.as_ref());
-    parse_tool_calls(msg)
+/// Replay a tool load verbatim only when this request encodes the same call and result.
+fn replays_as_stored(
+    msg: &ConversationMessage,
+    stored: &StoredMessages,
+    replay: Option<&ReplayToolCall>,
+) -> bool {
+    let mut loads = stored
+        .messages
         .iter()
-        .filter(|call| call.tool == LOAD_TOOLS_NAME)
-        .filter_map(|call| parse_stored_load(&call.output))
-        .all(|load| {
-            declared.is_some_and(|declared| load.loaded.iter().all(|name| declared.contains(name)))
+        .filter_map(|m| match m {
+            ModelMessage::Assistant(assistant) => match &assistant.content {
+                AssistantContent::Parts(parts) => Some(parts.iter()),
+                _ => None,
+            },
+            _ => None,
         })
+        .flatten()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolCall(call) if call.tool_name == LOAD_TOOLS_NAME => Some(call),
+            _ => None,
+        })
+        .peekable();
+    if loads.peek().is_none() {
+        return true;
+    }
+    let Some(replay) = replay else {
+        return false;
+    };
+    for record in parse_tool_calls(msg)
+        .into_iter()
+        .filter(|c| c.tool == LOAD_TOOLS_NAME)
+    {
+        let Some(call) = loads.next() else {
+            return false;
+        };
+        let Some(encoded) = replay(&ReplayedToolCall {
+            id: call.tool_call_id.clone(),
+            tool: record.tool,
+            input: record.parsed_input,
+            output: record.output,
+        }) else {
+            return false;
+        };
+        if encoded.id != call.tool_call_id || encoded.input != call.input || !stored.messages.iter().any(|m| {
+            let ModelMessage::Tool(tool) = m else {return false;};
+            tool.content.iter().any(|part| matches!(part, ToolContentPart::ToolResult(r) if r.tool_call_id == encoded.id && r.output == encoded.output))
+        }) {
+            return false;
+        }
+    }
+    loads.next().is_none()
 }
 
 /// An AGENT row stored without its exact messages, rebuilt from its text and its calls:
