@@ -36,10 +36,10 @@ async fn a_burst_of_refreshes_reaches_the_clients_once_per_page() {
 
 #[test]
 fn only_the_first_failed_read_after_a_drawn_page_is_reported() {
-    let service = PageService::default();
-    assert!(service.first_failure("streak", "activity", true));
-    assert!(!service.first_failure("streak", "activity", true));
-    assert!(service.first_failure("streak", "other", true));
-    assert!(!service.first_failure("streak", "activity", false));
-    assert!(service.first_failure("streak", "activity", true));
+    let pages = FailingPages::default();
+    assert!(pages.first_failure("activity", true));
+    assert!(!pages.first_failure("activity", true));
+    assert!(pages.first_failure("other", true));
+    assert!(!pages.first_failure("activity", false));
+    assert!(pages.first_failure("activity", true));
 }
