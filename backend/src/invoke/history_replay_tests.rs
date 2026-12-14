@@ -277,7 +277,8 @@ fn keeps_the_upload_reference_without_copying_the_attachment_into_history() {
     ])).unwrap();
     let stored = stored_step(vec![], vec![], &response).unwrap();
     let replay = serde_json::to_string(&stored).unwrap();
-    assert!(replay.contains("upload-1") && replay.contains("receipt.png"));
+    assert!(replay.contains("upload-1") && replay.contains("same attachmentId to reopen"));
+    assert!(!replay.contains("[Viewing receipt.png]"));
     assert!(!replay.contains("cGljdHVyZQ=="));
     assert!(
         serde_json::to_string(&response)

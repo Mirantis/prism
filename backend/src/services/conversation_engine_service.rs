@@ -588,6 +588,82 @@ fn work_json(work: &ChatWork) -> Value {
     serde_json::to_value(work).expect("chat work serializes")
 }
 
+fn pending_call(call: ToolCallRecord) -> ToolCallRecord {
+    ToolCallRecord {
+        input: cut_input(&call.input).unwrap_or_else(|_| call.input.clone()),
+        output: cut(&call.output),
+        ..call
+    }
+}
+
+/// A step can commit before the pending-work update. Skip the committed prefix
+/// on restart, including when only some of the buffered steps made it to disk.
+async fn store_resumed_steps(
+    thread_id: &str,
+    reply_id: Uuid,
+    resumed: &ResumedReply,
+) -> anyhow::Result<()> {
+    let mut calls = resumed.unsaved.as_slice();
+    if calls.is_empty() {
+        return Ok(());
+    }
+    let thread = thread_id.to_owned();
+    let ids = resumed.message_ids.clone();
+    let rows = crate::db::run(move |conn| {
+        let start = m::conversation_messages
+            .filter(m::id.eq_any(ids))
+            .order(m::created_at.asc())
+            .select(m::created_at)
+            .first::<chrono::DateTime<chrono::Utc>>(conn)?;
+        Ok(m::conversation_messages
+            .filter(m::thread_id.eq(thread))
+            .filter(m::role.eq(MessageRole::Agent))
+            .filter(m::created_at.gt(crate::db::sql_types::DbDateTime(start)))
+            .filter(m::tool_calls.is_not_null())
+            .order((m::created_at.asc(), m::id.asc()))
+            .select((m::id, m::tool_calls))
+            .load::<(String, Option<Value>)>(conn)?)
+    })
+    .await?;
+    let mut messages = resumed.unsaved_messages.clone();
+    for (id, value) in rows {
+        let saved: Vec<_> = crate::types::stored_tool_calls(value.as_ref())
+            .into_iter()
+            .map(pending_call)
+            .collect();
+        if saved.is_empty() || !calls.starts_with(&saved) {
+            continue;
+        }
+        if let Some(pending) = &mut messages {
+            let stored = CONVERSATION_SERVICE
+                .get_stored_messages(vec![id.clone()])
+                .await?;
+            if let Some(step) = stored.get(&id) {
+                // A match includes the provider's original tool call ids.
+                if !pending.messages.starts_with(&step.messages) {
+                    continue;
+                }
+                pending.messages.drain(..step.messages.len());
+                pending.steered.retain(|id| !step.steered.contains(id));
+            } else {
+                messages = None;
+            }
+        }
+        calls = &calls[saved.len()..];
+        if calls.is_empty() {
+            return Ok(());
+        }
+    }
+
+    let mut row = MessageInput::new("", MessageRole::Agent, MessageTrigger::UserInput);
+    row.id = Some(hidden_step_id(reply_id));
+    row.tool_calls = Some(serde_json::to_value(calls)?);
+    row.model_messages = messages;
+    row.internal_step = Some(true);
+    CONVERSATION_SERVICE.add_message(thread_id, row).await?;
+    Ok(())
+}
+
 /// Kept as a turn goes on the row of the first message it answers, which stays
 /// until the turn's reply is out. A restart stores what the turn did before the
 /// resumed turn reads its history, and delivers the files it shared.
@@ -598,15 +674,8 @@ fn record_unsaved(work: &ChatWork, key: &str) -> OnUnsaved {
               messages: Option<StoredMessages>,
               attachment_ids: Vec<String>| {
             let skip = calls.len().saturating_sub(UNSAVED_MAX_CALLS);
-            let unsaved: Vec<ToolCallRecord> = calls
-                .into_iter()
-                .skip(skip)
-                .map(|call| ToolCallRecord {
-                    input: cut_input(&call.input).unwrap_or_else(|_| call.input.clone()),
-                    output: cut(&call.output),
-                    ..call
-                })
-                .collect();
+            let unsaved: Vec<ToolCallRecord> =
+                calls.into_iter().skip(skip).map(pending_call).collect();
             let mut kept = work.clone();
             if !unsaved.is_empty() {
                 kept.unsaved = Some(unsaved);
@@ -1093,29 +1162,7 @@ impl ConversationEngineService {
                         {
                             reply_id = id;
                         }
-                        // The same pending work can resume again after the insert
-                        // commits but before the queue flushes. Give it one row id.
-                        if !resumed.unsaved.is_empty() {
-                            use sha2::{Digest, Sha256};
-                            let calls = serde_json::to_value(&resumed.unsaved)?;
-                            let key = serde_json::to_vec(&(&thread_id, &message_id, &calls))?;
-                            let id = format!("resumed-{:x}", Sha256::digest(key));
-                            if crate::services::inbound_message_service::find_message(&id)
-                                .await?
-                                .is_none()
-                            {
-                                let mut row = MessageInput::new(
-                                    "",
-                                    MessageRole::Agent,
-                                    MessageTrigger::UserInput,
-                                );
-                                row.id = Some(id);
-                                row.tool_calls = Some(calls);
-                                row.model_messages = resumed.unsaved_messages.clone();
-                                row.internal_step = Some(true);
-                                CONVERSATION_SERVICE.add_message(&thread_id, row).await?;
-                            }
-                        }
+                        store_resumed_steps(&thread_id, reply_id, resumed).await?;
                         // The first row takes every owed file before the others give theirs up.
                         let owed = exchange.lock().owed.clone();
                         if let Some(first) = owed.first() {
@@ -2505,6 +2552,52 @@ mod step_row_tests {
             .extend(record("", "memory_write", "toolu_02").messages);
         assert_eq!(work.unsaved_messages, Some(expected));
         assert_eq!(work.unsaved.map(|calls| calls.len()), Some(2));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_restart_during_the_first_save_restores_only_the_unwritten_steps() {
+        let _db = agent().await;
+        let asked = CONVERSATION_SERVICE
+            .add_message(
+                THREAD,
+                MessageInput::new("Save it.", MessageRole::User, MessageTrigger::UserInput),
+            )
+            .await
+            .unwrap()
+            .message;
+        let first = recorded("Checking.", "shell_exec", "toolu_01").unwrap();
+        let second = recorded("", "memory_write", "toolu_02").unwrap();
+        let mut row = MessageInput::new("Checking.", MessageRole::Agent, MessageTrigger::UserInput);
+        row.tool_calls = Some(json!(first.tool_calls));
+        row.model_messages = first.stored.clone();
+        row.internal_step = Some(true);
+        CONVERSATION_SERVICE.add_message(THREAD, row).await.unwrap();
+        let pending = ResumedReply {
+            message_ids: vec![asked.id],
+            unsaved: [first.tool_calls.clone(), second.tool_calls.clone()].concat(),
+            unsaved_messages: StoredMessages::of_steps([&first, &second]),
+            unsent_attachment_ids: Vec::new(),
+        };
+        store_resumed_steps(THREAD, Uuid::new_v4(), &pending)
+            .await
+            .unwrap();
+        store_resumed_steps(THREAD, Uuid::new_v4(), &pending)
+            .await
+            .unwrap();
+        let saved = rows(THREAD).await;
+        let ids: Vec<_> = saved
+            .iter()
+            .filter(|row| row.role == MessageRole::Agent)
+            .map(|row| row.id.clone())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        let stored = CONVERSATION_SERVICE
+            .get_stored_messages(ids.clone())
+            .await
+            .unwrap();
+        assert_eq!(stored.get(&ids[0]), first.stored.as_ref());
+        assert_eq!(stored.get(&ids[1]), second.stored.as_ref());
     }
 
     #[tokio::test]
