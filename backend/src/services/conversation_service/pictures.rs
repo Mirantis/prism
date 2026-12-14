@@ -8,9 +8,6 @@ use crate::ai::{
 
 const ROW_BYTES: usize = 512 * 1024;
 const ROWS: i64 = 512;
-const EXPIRED: &str =
-    "[Picture outside the saved history limit. For a file, reopen the original with view_file.]";
-
 fn parts(messages: &mut [ModelMessage]) -> impl Iterator<Item = &mut Item> {
     messages
         .iter_mut()
@@ -50,7 +47,7 @@ fn bound(messages: &mut [ModelMessage], mut budget: usize) -> bool {
             changed = true;
             if allowance < 1024 {
                 *part = Item::Text {
-                    text: EXPIRED.into(),
+                    text: OMITTED.into(),
                     provider_options: None,
                 };
                 continue;
@@ -58,7 +55,7 @@ fn bound(messages: &mut [ModelMessage], mut budget: usize) -> bool {
             let original = DataContent::Base64(std::mem::take(data));
             let Some(jpeg) = preview(&original, allowance) else {
                 *part = Item::Text {
-                    text: EXPIRED.into(),
+                    text: OMITTED.into(),
                     provider_options: None,
                 };
                 continue;

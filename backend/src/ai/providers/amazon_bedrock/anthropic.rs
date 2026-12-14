@@ -259,6 +259,8 @@ impl BedrockAnthropicProvider {
         let url_model_id = encode_uri_component(model_id);
 
         let mut config = AnthropicMessagesConfig::new("bedrock.anthropic.messages", base_url);
+        // This provider uses InvokeModel, whose body is measured in bytes.
+        config.image_limits.body_bytes = Some(25_000_000);
         config.headers = Some(headers);
         config.fetch = Some(self.fetch.clone());
         config.build_request_url = Some(Arc::new(move |base_url: &str, is_streaming: bool| {
@@ -321,6 +323,7 @@ mod tests {
                 .language_model(case["modelId"].as_str().unwrap())
                 .unwrap();
             assert_eq!(model.provider(), "bedrock.anthropic.messages", "{name}");
+            assert_eq!(model.image_request_limits().body_bytes, Some(25_000_000));
             assert!(model.supported_urls().is_empty(), "{name}");
             let options: LanguageModelV4CallOptions =
                 serde_json::from_value(case["options"].clone()).unwrap();

@@ -408,3 +408,21 @@ fn the_model_reads_image_and_pdf_urls_itself() {
         &urls
     ));
 }
+
+#[test]
+fn only_the_direct_responses_endpoint_has_the_first_party_body_limit() {
+    for (url, limit) in [
+        ("https://api.openai.com/v1", Some(512_000_000)),
+        ("https://api.example.com/v1", None),
+    ] {
+        let model = create_openai_with_env(
+            OpenAIProviderSettings {
+                base_url: Some(url.to_string()),
+                ..Default::default()
+            },
+            no_env(),
+        )
+        .language_model("example");
+        assert_eq!(model.image_request_limits().body_bytes, limit);
+    }
+}

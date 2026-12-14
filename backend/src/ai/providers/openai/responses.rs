@@ -687,6 +687,15 @@ pub fn prepare_request(
 
 #[async_trait]
 impl LanguageModel for OpenAIResponsesLanguageModel {
+    fn image_request_limits(&self) -> crate::ai::model::ImageRequestLimits {
+        let direct = (self.config.url)("/responses", &self.model_id)
+            .is_ok_and(|url| url.starts_with("https://api.openai.com/"));
+        crate::ai::model::ImageRequestLimits {
+            body_bytes: direct.then_some(512_000_000),
+            images: direct.then_some(1500),
+        }
+    }
+
     fn provider(&self) -> &str {
         &self.config.provider
     }

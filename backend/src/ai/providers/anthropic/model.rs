@@ -61,6 +61,7 @@ pub struct AnthropicMessagesConfig {
     /// segment is also a `providerOptions` key the model reads.
     pub provider: String,
     pub base_url: String,
+    pub image_limits: crate::ai::model::ImageRequestLimits,
     pub headers: Option<HeadersFunction>,
     pub fetch: Option<FetchFunction>,
     pub build_request_url: Option<BuildRequestUrlFunction>,
@@ -76,9 +77,15 @@ pub struct AnthropicMessagesConfig {
 impl AnthropicMessagesConfig {
     /// A config with only the provider id and the base URL.
     pub fn new(provider: impl Into<String>, base_url: impl Into<String>) -> Self {
+        let base_url = base_url.into();
+        let direct = base_url.trim_end_matches('/') == super::ANTHROPIC_API_VERSIONED_URL;
         Self {
             provider: provider.into(),
-            base_url: base_url.into(),
+            base_url,
+            image_limits: crate::ai::model::ImageRequestLimits {
+                body_bytes: direct.then_some(128_000_000),
+                images: None,
+            },
             headers: None,
             fetch: None,
             build_request_url: None,
@@ -1461,6 +1468,10 @@ impl AnthropicMessagesLanguageModel {
 
 #[async_trait]
 impl LanguageModel for AnthropicMessagesLanguageModel {
+    fn image_request_limits(&self) -> crate::ai::model::ImageRequestLimits {
+        self.config.image_limits
+    }
+
     fn provider(&self) -> &str {
         &self.config.provider
     }

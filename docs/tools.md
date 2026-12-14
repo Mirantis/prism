@@ -84,8 +84,6 @@ channel messages triggered searches only its own conversation. A scheduled task
 or a goal searches no further than the run that scheduled or started it, and a
 run that edits a task narrows the task to what that run may search.
 
-Prism can use smaller previews for large photos or batches. Ask it to reopen the original attachment if you need a closer look.
-
 ## Self-management
 
 The agent can edit its own identity from inside a conversation — this is how
@@ -306,9 +304,9 @@ decides how to consume the file using two tools:
   attachment's id or the path of a file in the agent's workspace, so the agent
   can also look at a chart or screenshot it made itself. In a voice chat or
   meeting it views images only. Not auto-inlined — the agent invokes this on
-  demand. An image larger than the model accepts is shrunk with a shell command
-  and viewed by path; `pdftotext` via hydrate remains the fallback for oversized
-  PDFs.
+  demand. Prism can show the model smaller previews of large images or batches.
+  For a closer look, ask it to crop the original. For oversized PDFs, ask it
+  to extract the text with `pdftotext`.
 
 **Retention:** attachment content is kept for **7 days** (168 hours,
 configurable via `ATTACHMENT_TTL_HOURS` — see

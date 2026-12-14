@@ -1663,7 +1663,7 @@ impl ConversationService {
                 .order((m::created_at.desc(), m::id.desc()))
                 .select(MessageModelMessages::as_select())
                 .load_iter::<MessageModelMessages, diesel::connection::DefaultLoadingMode>(conn)?;
-            let mut remaining = crate::ai::image_budget::IMAGE_COUNT;
+            let mut remaining = crate::ai::image_budget::HISTORY_IMAGES;
             let mut stored = HashMap::new();
             for row in rows {
                 let row = row?;

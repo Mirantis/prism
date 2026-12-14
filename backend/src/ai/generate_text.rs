@@ -1608,7 +1608,7 @@ pub async fn generate_text(options: GenerateTextOptions) -> anyhow::Result<Gener
             step_settings.apply_to(&mut call_options);
 
             let step_started = Instant::now();
-            let response = super::image_budget::send(call_options, |options| {
+            let response = super::image_budget::send(call_options, step_model.image_request_limits(), |options| {
                 let step_model = &step_model;
                 let abort_signal = &abort_signal;
                 retry.run(move || {
