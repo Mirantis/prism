@@ -3273,6 +3273,15 @@ impl BrowserStack {
         // Spawned as its own process rather than launched by an automation library. See
         // the module comment: that launch path is what Meet answers 403 to.
         let mut command = tokio::process::Command::new(&executable_path);
+        // On the desktop bus, expose the page's named controls as soon as the
+        // tab opens. The browser frame alone leaves a first click to OCR.
+        if options
+            .env
+            .get("ACCESSIBILITY_ENABLED")
+            .is_some_and(|value| value == "1")
+        {
+            command.arg("--force-renderer-accessibility");
+        }
         command
             .args(build_browser_args(
                 port,
