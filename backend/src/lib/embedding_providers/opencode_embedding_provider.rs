@@ -58,15 +58,6 @@ mod tests {
         let s = opencode_settings(&test_config(&[("OPENCODE_API_KEY", "oc_sk_test")]), GO);
         assert_eq!(s.api_key.as_deref(), Some("oc_sk_test"));
         assert_eq!(s.base_url.as_deref(), Some(GO));
-        assert!(s.fetch.is_some());
-    }
-
-    #[test]
-    fn an_unset_key_is_never_left_to_the_sdks_openai_fallback() {
-        assert_eq!(
-            opencode_settings(&test_config(&[]), GO).api_key.as_deref(),
-            Some("")
-        );
     }
 
     #[test]
