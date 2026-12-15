@@ -51,14 +51,17 @@ fn callback_params(text: impl Fn(&str) -> Option<String>) -> ChatGptCallbackPara
     }
 }
 
-/// The callback parameters in an address the user copied from the browser.
+/// The callback parameters in an address the user copied from the browser. An address
+/// with neither `code` nor `error`, such as the authorize link, gives none, so the pending
+/// attempt stays open for the right address.
 fn pasted_callback_params(callback_url: &str) -> Option<ChatGptCallbackParams> {
     let url = url::Url::parse(callback_url.trim()).ok()?;
-    Some(callback_params(|key| {
+    let params = callback_params(|key| {
         url.query_pairs()
             .find(|(name, _)| name == key)
             .map(|(_, value)| value.into_owned())
-    }))
+    });
+    (params.code.is_some() || params.error.is_some()).then_some(params)
 }
 
 fn auth_failure(err: &anyhow::Error, via: &str) -> (u16, String) {
@@ -167,10 +170,7 @@ fn signed_in_message(status: &ChatGptAuthStatus) -> String {
 async fn complete(body: JsonBody) -> Response {
     let pasted = body.field("callbackUrl").and_then(|v| v.as_str());
     let Some(params) = pasted.and_then(pasted_callback_params) else {
-        return error_json(
-            400,
-            "Paste the full address from the browser's address bar.",
-        );
+        return error_json(400, "Paste the full address of the page after sign-in.");
     };
     match CHATGPT_AUTH_SERVICE.handle_callback(params).await {
         Ok(status) => crate::support::http::json(200, status),
@@ -214,6 +214,15 @@ mod tests {
         assert_eq!(params.client_id.as_deref(), Some("oaiapp_x"));
         assert_eq!(params.error, None);
         assert!(pasted_callback_params("code=c1&state=s1").is_none());
+        assert!(
+            pasted_callback_params("https://auth.openai.com/api/accounts/authorize?state=s1")
+                .is_none()
+        );
+        let refused = pasted_callback_params(
+            "http://127.0.0.1:3003/auth/callback?error=access_denied&state=s1",
+        )
+        .unwrap();
+        assert_eq!(refused.error.as_deref(), Some("access_denied"));
     }
 
     #[test]

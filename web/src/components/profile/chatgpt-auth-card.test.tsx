@@ -118,7 +118,7 @@ describe('ChatGptAuthCard', () => {
 
     renderCard();
     fireEvent.click(await screen.findByRole('button', { name: /Sign in with ChatGPT/i }));
-    const field = await screen.findByLabelText('Sign-in page address');
+    const field = await screen.findByLabelText('Address of the page after sign-in');
     const pasted = 'http://127.0.0.1:3003/auth/callback?code=c1&state=xyz';
     fireEvent.change(field, { target: { value: pasted } });
     fireEvent.click(screen.getByRole('button', { name: 'Finish sign-in' }));
@@ -147,7 +147,7 @@ describe('ChatGptAuthCard', () => {
 
     renderCard(client);
     fireEvent.click(await screen.findByRole('button', { name: /Sign in with ChatGPT/i }));
-    fireEvent.change(await screen.findByLabelText('Sign-in page address'), {
+    fireEvent.change(await screen.findByLabelText('Address of the page after sign-in'), {
       target: { value: 'http://127.0.0.1:3003/auth/callback?code=c1&state=xyz' },
     });
     void client.refetchQueries({ queryKey: ['chatgpt-auth-status'] });

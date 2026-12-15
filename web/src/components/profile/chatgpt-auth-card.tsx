@@ -34,10 +34,10 @@ export function ChatGptAuthCard() {
   }
 
   useEffect(() => {
-    if (!waitingForCallback) return;
+    if (!pendingAuthorizeUrl) return;
     const timer = window.setTimeout(() => setPendingAuthorizeUrl(null), PENDING_POLL_MS);
     return () => window.clearTimeout(timer);
-  }, [waitingForCallback]);
+  }, [pendingAuthorizeUrl]);
 
   const startMut = useMutation({
     mutationFn: () => runtimeApi.startChatGptSignIn(),
@@ -142,7 +142,7 @@ export function ChatGptAuthCard() {
               >
                 open the ChatGPT sign-in page
               </a>
-              . If the page after sign-in does not load, copy its address and paste it here.
+              . If the page after sign-in does not load or shows an error, copy its address and paste it here.
             </p>
             <form
               className="flex gap-2"
@@ -152,7 +152,7 @@ export function ChatGptAuthCard() {
               }}
             >
               <Input
-                aria-label="Sign-in page address"
+                aria-label="Address of the page after sign-in"
                 placeholder="http://127.0.0.1:…/auth/callback?code=…"
                 value={callbackUrl}
                 onChange={(event) => setCallbackUrl(event.target.value)}

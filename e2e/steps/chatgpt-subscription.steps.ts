@@ -72,7 +72,7 @@ Then(
 
 When('I paste a sign-in page address with an unknown state', async ({ page }) => {
   await page
-    .getByLabel('Sign-in page address')
+    .getByLabel('Address of the page after sign-in')
     .fill('http://127.0.0.1:3003/auth/callback?code=example-code&state=unknown-state');
   await page.getByRole('button', { name: 'Finish sign-in' }).click();
 });
