@@ -1139,7 +1139,7 @@ When the step limit is reached, a follow-up `generate_text()` call is made **wit
 | `STEP_LIMIT` | `200` | Maximum number of tool-use steps before stopping |
 | `MAX_OUTPUT_TOKENS` | `16000` | Max tokens per `generate_text()` call |
 
-The main `invoke_stream()`/`invoke()` calls send no sampling params (`temperature`, `top_p`, `top_k`) at all — Opus 4.7 and later reject them (per Anthropic's Bedrock migration guide), so the invoke path omits them entirely rather than tracking which model version accepts what. The classification gates apply the same rule through the provider seam: `get_gate_request().sampling_params` is `{ temperature: 0 }` on Mantle only, whose Haiku 4.5 default accepts it. It is `{}` on bedrock, azure, anthropic and litellm, whose Haiku 5.5 default rejects it, and on openai, openrouter and opencode, whose GPT-5.x models reject or strip it.
+The main `invoke_stream()`/`invoke()` calls send no sampling params (`temperature`, `top_p`, `top_k`) at all — Opus 4.7 and later reject them (per Anthropic's Bedrock migration guide), so the invoke path omits them entirely rather than tracking which model version accepts what. The classification gates apply the same rule through the provider seam: `get_gate_request().sampling_params` is `{ temperature: 0 }` on Mantle only, whose Haiku 4.5 default accepts it. It is `{}` on bedrock, azure, anthropic and litellm, whose Haiku 5.5 default rejects it, and on openai, openrouter and opencode, whose GPT models reject or strip it.
 
 ## LLM Error Handling
 
