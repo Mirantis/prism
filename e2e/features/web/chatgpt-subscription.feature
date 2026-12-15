@@ -11,11 +11,19 @@ Feature: ChatGPT subscription provider
     When I navigate to the profile page
     Then the ChatGPT subscription card is not shown
 
-  # A completed sign-in needs an interactive ChatGPT account login, so this
-  # scenario stops after verifying the real authorization URL from the runtime.
+  # A completed sign-in needs an interactive ChatGPT account login, so these
+  # scenarios stop at the authorization URL and at a refused pasted address.
   @chatgpt-subscription
   Scenario: Start Sign in with ChatGPT from the Profile page
     Given the runtime is configured for the ChatGPT subscription provider and not signed in
     When I navigate to the profile page
     And I click Sign in with ChatGPT
     Then the ChatGPT subscription card waits for browser sign-in with an OpenAI authorization link
+
+  @chatgpt-subscription
+  Scenario: A pasted sign-in address from another attempt is refused
+    Given the runtime is configured for the ChatGPT subscription provider and not signed in
+    When I navigate to the profile page
+    And I click Sign in with ChatGPT
+    And I paste a sign-in page address with an unknown state
+    Then the ChatGPT subscription card shows "This sign-in link has expired or is invalid. Start sign-in again."
