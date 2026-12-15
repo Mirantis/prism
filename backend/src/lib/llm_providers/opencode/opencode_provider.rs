@@ -95,27 +95,31 @@ pub(crate) fn opencode_fetch(
         if with_session {
             request.headers.insert(
                 "x-opencode-session".to_string(),
-                opencode_session(current_spend_context().as_ref()),
+                opencode_session(
+                    CONFIG.agent_id().as_deref(),
+                    current_spend_context().as_ref(),
+                ),
             );
         }
         inner(request)
     })
 }
 
-/// `ses_` and the conversation the work runs in; else the scheduled task, goal or
-/// webhook that started it; else the kind of work; else `runtime`. Only ASCII
-/// letters, digits and `_` are kept, so a thread's UUID gives `ses_<32 hex>`.
-fn opencode_session(context: Option<&SpendContext>) -> String {
-    let key = context
-        .and_then(|context| {
-            let source = context.source.as_ref();
-            context
-                .thread_id
-                .clone()
-                .or_else(|| source.and_then(|source| source.id.clone()))
-                .or_else(|| source.map(|source| source.kind.as_str().to_string()))
-        })
-        .unwrap_or_else(|| "runtime".to_string());
+/// `ses_` and the conversation the work runs in. Work outside a conversation gets
+/// `ses_<agent>_` and the scheduled task, goal or webhook that started it, else the
+/// kind of work, else `runtime`, so the value is stable per agent and differs
+/// between agents. Only ASCII letters, digits and `_` are kept, so a UUID gives 32
+/// hex digits.
+fn opencode_session(agent_id: Option<&str>, context: Option<&SpendContext>) -> String {
+    let thread = context.and_then(|context| context.thread_id.clone());
+    let key = thread.unwrap_or_else(|| {
+        let source = context.and_then(|context| context.source.as_ref());
+        let purpose = source
+            .and_then(|source| source.id.clone())
+            .or_else(|| source.map(|source| source.kind.as_str().to_string()))
+            .unwrap_or_else(|| "runtime".to_string());
+        format!("{}_{purpose}", agent_id.unwrap_or_default())
+    });
     let key: String = key
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -252,14 +256,28 @@ mod tests {
     }
 
     #[test]
-    fn work_without_a_conversation_has_a_session_per_purpose() {
-        assert_eq!(opencode_session(None), "ses_runtime");
+    fn work_without_a_conversation_has_a_session_per_purpose_and_agent() {
+        let agent = Some("0b6e2a4c-0000-4000-8000-00000000000a");
+        assert_eq!(
+            opencode_session(agent, None),
+            "ses_0b6e2a4c00004000800000000000000a_runtime"
+        );
         let heartbeat = SpendContext {
             request_id: "run-1".into(),
             thread_id: None,
             source: Some(SpendSource::of(SpendSourceKind::Heartbeat)),
         };
-        assert_eq!(opencode_session(Some(&heartbeat)), "ses_heartbeat");
+        assert_eq!(
+            opencode_session(agent, Some(&heartbeat)),
+            "ses_0b6e2a4c00004000800000000000000a_heartbeat"
+        );
+        assert_ne!(
+            opencode_session(
+                Some("1c7f3b5d-0000-4000-8000-00000000000b"),
+                Some(&heartbeat)
+            ),
+            opencode_session(agent, Some(&heartbeat))
+        );
         let cron = SpendContext {
             source: Some(SpendSource {
                 kind: SpendSourceKind::Cron,
@@ -268,8 +286,8 @@ mod tests {
             ..heartbeat
         };
         assert_eq!(
-            opencode_session(Some(&cron)),
-            "ses_5f0c1d2e000040008000000000000001"
+            opencode_session(agent, Some(&cron)),
+            "ses_0b6e2a4c00004000800000000000000a_5f0c1d2e000040008000000000000001"
         );
     }
 
