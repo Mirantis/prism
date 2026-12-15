@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, KeyRound, LogOut } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { runtimeApi } from '@/api/runtime-client';
 
 const CHATGPT_AUTH_QUERY_KEY = ['chatgpt-auth-status'] as const;
@@ -18,6 +19,7 @@ export function ChatGptAuthCard() {
   const queryClient = useQueryClient();
   const [pendingAuthorizeUrl, setPendingAuthorizeUrl] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [callbackUrl, setCallbackUrl] = useState('');
 
   const waitingForCallback = pendingAuthorizeUrl !== null;
 
@@ -41,8 +43,22 @@ export function ChatGptAuthCard() {
     mutationFn: () => runtimeApi.startChatGptSignIn(),
     onSuccess: ({ authorizeUrl }) => {
       setActionError(null);
+      setCallbackUrl('');
       setPendingAuthorizeUrl(authorizeUrl);
       window.open(authorizeUrl, '_blank', 'noopener,noreferrer');
+    },
+    onError: (err: Error) => {
+      setActionError(err.message);
+    },
+  });
+
+  const completeMut = useMutation({
+    mutationFn: () => runtimeApi.completeChatGptSignIn(callbackUrl),
+    onSuccess: (next) => {
+      setActionError(null);
+      setPendingAuthorizeUrl(null);
+      setCallbackUrl('');
+      queryClient.setQueryData(CHATGPT_AUTH_QUERY_KEY, next);
     },
     onError: (err: Error) => {
       setActionError(err.message);
@@ -114,18 +130,42 @@ export function ChatGptAuthCard() {
           )}
         </div>
         {pendingAuthorizeUrl && !status.signedIn && (
-          <p className="text-xs text-muted-foreground">
-            If the browser tab did not open,{' '}
-            <a
-              href={pendingAuthorizeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline underline-offset-2 hover:text-foreground"
+          <div className="space-y-2">
+            <p className="text-xs text-muted-foreground">
+              If the browser tab did not open,{' '}
+              <a
+                href={pendingAuthorizeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-2 hover:text-foreground"
+              >
+                open the ChatGPT sign-in page
+              </a>
+              . If the page after sign-in does not load, copy its address and paste it here.
+            </p>
+            <form
+              className="flex gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                completeMut.mutate();
+              }}
             >
-              open the ChatGPT sign-in page
-            </a>
-            .
-          </p>
+              <Input
+                aria-label="Sign-in page address"
+                placeholder="http://127.0.0.1:…/auth/callback?code=…"
+                value={callbackUrl}
+                onChange={(event) => setCallbackUrl(event.target.value)}
+              />
+              <Button
+                type="submit"
+                size="sm"
+                variant="outline"
+                disabled={!callbackUrl.trim() || completeMut.isPending}
+              >
+                Finish sign-in
+              </Button>
+            </form>
+          </div>
         )}
         {actionError && (
           <p role="alert" className="text-sm text-destructive">

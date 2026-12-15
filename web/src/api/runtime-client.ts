@@ -201,6 +201,11 @@ export const runtimeApi = {
   // Sign in with ChatGPT (`LLM_PROVIDER=chatgpt`)
   chatGptAuthStatus: () => request<ChatGptAuthStatus>('/agents/chatgpt-auth/status'),
   startChatGptSignIn: () => request<ChatGptSignInStart>('/agents/chatgpt-auth/start', { method: 'POST' }),
+  completeChatGptSignIn: (callbackUrl: string) =>
+    request<ChatGptAuthStatus>('/agents/chatgpt-auth/complete', {
+      method: 'POST',
+      body: JSON.stringify({ callbackUrl }),
+    }),
   signOutChatGpt: () => request<ChatGptAuthStatus>('/agents/chatgpt-auth/sign-out', { method: 'POST' }),
 
   // Verbose (delivery mode)

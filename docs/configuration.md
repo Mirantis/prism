@@ -71,7 +71,9 @@ via OpenAI's Sign in with ChatGPT OAuth flow. The runtime calls
 `OPENAI_CLASSIFICATION_MODEL_ID` model settings as `openai`. After starting the
 runtime with `LLM_PROVIDER=chatgpt`, open **Profile → ChatGPT subscription** in
 the web UI and click **Sign in with ChatGPT** to authorize Prism in your
-browser. If a sign-in fails or a session expires, sign in again from the same
+browser. When the browser and Prism run on different machines, the page after
+sign-in does not load: copy its address into the card and click **Finish
+sign-in**. If a sign-in fails or a session expires, sign in again from the same
 card. Under OpenAI's Sign in with ChatGPT Terms, this self-serve flow is
 for local or self-hosted single-user installs only — tokens must stay under the
 user's own control, and one subscription cannot be pooled or shared to serve

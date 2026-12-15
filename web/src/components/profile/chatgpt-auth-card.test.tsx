@@ -8,6 +8,7 @@ const { mockApi } = vi.hoisted(() => ({
   mockApi: {
     chatGptAuthStatus: vi.fn(),
     startChatGptSignIn: vi.fn(),
+    completeChatGptSignIn: vi.fn(),
     signOutChatGpt: vi.fn(),
   },
 }));
@@ -96,5 +97,34 @@ describe('ChatGptAuthCard', () => {
 
     await waitFor(() => expect(mockApi.signOutChatGpt).toHaveBeenCalled());
     expect(await screen.findByRole('button', { name: /Sign in with ChatGPT/i })).toBeTruthy();
+  });
+
+  it('finishes sign-in with the address pasted from the browser', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    mockApi.chatGptAuthStatus.mockResolvedValue({
+      enabled: true,
+      signedIn: false,
+      email: null,
+      expiresAt: null,
+    });
+    mockApi.startChatGptSignIn.mockResolvedValue({
+      authorizeUrl: 'https://auth.openai.com/api/accounts/authorize?state=xyz',
+    });
+    mockApi.completeChatGptSignIn.mockResolvedValue({
+      enabled: true,
+      signedIn: true,
+      email: 'user@example.com',
+      expiresAt: Date.now() + 3600_000,
+    });
+
+    renderCard();
+    fireEvent.click(await screen.findByRole('button', { name: /Sign in with ChatGPT/i }));
+    const field = await screen.findByLabelText('Sign-in page address');
+    const pasted = 'http://127.0.0.1:3003/auth/callback?code=c1&state=xyz';
+    fireEvent.change(field, { target: { value: pasted } });
+    fireEvent.click(screen.getByRole('button', { name: 'Finish sign-in' }));
+
+    await waitFor(() => expect(mockApi.completeChatGptSignIn).toHaveBeenCalledWith(pasted));
+    expect(await screen.findByText('user@example.com')).toBeTruthy();
   });
 });

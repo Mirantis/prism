@@ -100,7 +100,7 @@ async fn signs_in_with_dynamic_registration_and_keeps_the_issued_client() {
     .await;
 
     let url = auth
-        .start_sign_in("http://127.0.0.1:3003/agents/chatgpt-auth/callback")
+        .start_sign_in("http://127.0.0.1:3003/auth/callback")
         .await
         .unwrap();
     let params = query(&url);

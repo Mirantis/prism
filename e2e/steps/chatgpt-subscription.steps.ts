@@ -2,8 +2,9 @@
  * ChatGPT subscription (`LLM_PROVIDER=chatgpt`) web e2e step definitions.
  *
  * Interactive browser sign-in requires a real ChatGPT account, so the active
- * provider scenario verifies the real Profile card and the OAuth 2.0 + PKCE
- * authorization URL returned by `POST /agents/chatgpt-auth/start`.
+ * provider scenarios verify the real Profile card, the OAuth 2.0 + PKCE
+ * authorization URL returned by `POST /agents/chatgpt-auth/start`, and the
+ * refusal of a pasted address that `POST /agents/chatgpt-auth/complete` returns.
  */
 
 import { createBdd } from 'playwright-bdd';
@@ -65,5 +66,17 @@ Then(
     expect(url.searchParams.get('code_challenge_method')).toBe('S256');
     expect(url.searchParams.get('scope')).toContain('chatgpt.tokens.use.direct');
     expect(url.searchParams.get('resource')).toBe('https://api.openai.com/v1');
+    expect(url.searchParams.get('redirect_uri')).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/);
   },
 );
+
+When('I paste a sign-in page address with an unknown state', async ({ page }) => {
+  await page
+    .getByLabel('Sign-in page address')
+    .fill('http://127.0.0.1:3003/auth/callback?code=example-code&state=unknown-state');
+  await page.getByRole('button', { name: 'Finish sign-in' }).click();
+});
+
+Then('the ChatGPT subscription card shows {string}', async ({ page }, message: string) => {
+  await expect(page.getByRole('alert')).toHaveText(message);
+});

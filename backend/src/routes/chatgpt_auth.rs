@@ -2,12 +2,17 @@
 //!
 //!   GET  /agents/chatgpt-auth/status   — `{ enabled, signedIn, email, expiresAt }`
 //!   POST /agents/chatgpt-auth/start    — `{ authorizeUrl }`
-//!   GET  /agents/chatgpt-auth/callback — the OAuth 2.0 PKCE browser callback
+//!   GET  /auth/callback                — the OAuth 2.0 PKCE browser callback
+//!   POST /agents/chatgpt-auth/complete — `{ callbackUrl }`, the callback address pasted by hand
 //!   POST /agents/chatgpt-auth/sign-out — clears the stored tokens
+//!
+//! OpenAI accepts only `http://127.0.0.1:<port>/auth/callback` as the redirect URI. The
+//! callback reaches the runtime when the browser runs on the runtime's host. Otherwise the
+//! page does not load, and the user pastes its address into `complete`.
 
 use axum::Router;
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HOST};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::json;
@@ -15,50 +20,58 @@ use serde_json::json;
 use crate::config::CONFIG;
 use crate::lib::log_redaction::err_json;
 use crate::services::chatgpt_auth_service::{
-    CHATGPT_AUTH_SERVICE, ChatGptAuthError, ChatGptCallbackParams,
+    CHATGPT_AUTH_SERVICE, ChatGptAuthError, ChatGptAuthStatus, ChatGptCallbackParams,
 };
-use crate::support::http::{QueryParams, error_json};
+use crate::support::http::{JsonBody, QueryParams, error_json};
 use crate::{log_error, log_warn};
 
-const CALLBACK_PATH: &str = "/agents/chatgpt-auth/callback";
+const CALLBACK_PATH: &str = "/auth/callback";
 
 pub fn router() -> Router {
     Router::new()
         .route("/agents/chatgpt-auth/status", get(status))
         .route("/agents/chatgpt-auth/start", post(start))
         .route(CALLBACK_PATH, get(callback))
+        .route("/agents/chatgpt-auth/complete", post(complete))
         .route("/agents/chatgpt-auth/sign-out", post(sign_out))
 }
 
-fn first_header_value(headers: &HeaderMap, name: &str) -> Option<String> {
-    let value = headers.get(name)?.to_str().ok()?;
-    let first = value.split(',').next()?.trim();
-    (!first.is_empty()).then(|| first.to_string())
+fn callback_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}{CALLBACK_PATH}")
 }
 
-/// The callback URL the browser returns to: `PRISM_PUBLIC_URL`, else the host the
-/// request came in on.
-fn callback_url_for(headers: &HeaderMap) -> String {
-    callback_url_from(CONFIG.public_url.as_deref(), CONFIG.port, headers)
-}
-
-fn callback_url_from(public_url: Option<&str>, port: u16, headers: &HeaderMap) -> String {
-    if let Some(public_url) = public_url {
-        return format!("{public_url}{CALLBACK_PATH}");
+fn callback_params(text: impl Fn(&str) -> Option<String>) -> ChatGptCallbackParams {
+    ChatGptCallbackParams {
+        code: text("code"),
+        state: text("state"),
+        client_id: text("client_id"),
+        error: text("error"),
+        error_description: text("error_description"),
     }
-    let host = first_header_value(headers, "x-forwarded-host")
-        .or_else(|| {
-            headers
-                .get(HOST)
-                .and_then(|h| h.to_str().ok())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| format!("127.0.0.1:{port}"));
-    let proto = first_header_value(headers, "x-forwarded-proto")
-        .map(|p| p.to_lowercase())
-        .filter(|p| p == "https" || p == "http")
-        .unwrap_or_else(|| "http".to_string());
-    format!("{proto}://{host}{CALLBACK_PATH}")
+}
+
+/// The callback parameters in an address the user copied from the browser.
+fn pasted_callback_params(callback_url: &str) -> Option<ChatGptCallbackParams> {
+    let url = url::Url::parse(callback_url.trim()).ok()?;
+    let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+    Some(callback_params(|key| {
+        pairs
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.clone())
+    }))
+}
+
+fn auth_failure(err: &anyhow::Error) -> (u16, String) {
+    let (code, message) = match err.downcast_ref::<ChatGptAuthError>() {
+        Some(auth) => (auth.status_code, auth.message.clone()),
+        None => (500, "Sign in with ChatGPT failed. Try again.".to_string()),
+    };
+    log_warn!(
+        json!({ "err": err_json(err), "statusCode": code }),
+        "[ChatGptAuth] Callback failed"
+    );
+    (code, message)
 }
 
 fn escape_html(value: &str) -> String {
@@ -108,9 +121,9 @@ async fn status() -> Response {
     crate::support::http::json(200, CHATGPT_AUTH_SERVICE.status())
 }
 
-async fn start(headers: HeaderMap) -> Response {
+async fn start() -> Response {
     match CHATGPT_AUTH_SERVICE
-        .start_sign_in(&callback_url_for(&headers))
+        .start_sign_in(&callback_url(CONFIG.port))
         .await
     {
         Ok(authorize_url) => {
@@ -127,40 +140,44 @@ async fn start(headers: HeaderMap) -> Response {
 }
 
 async fn callback(query: QueryParams) -> Response {
-    let text = |key: &str| query.str(key).map(str::to_string);
-    let result = CHATGPT_AUTH_SERVICE
-        .handle_callback(ChatGptCallbackParams {
-            code: text("code"),
-            state: text("state"),
-            client_id: text("client_id"),
-            error: text("error"),
-            error_description: text("error_description"),
-        })
-        .await;
-    match result {
-        Ok(status) => {
-            let who = status
-                .email
-                .map(|email| format!(" as {email}"))
-                .unwrap_or_default();
-            callback_page(
-                StatusCode::OK,
-                "Signed in to ChatGPT",
-                &format!("Prism is now connected{who}. You can close this tab."),
-                true,
-            )
-        }
+    let params = callback_params(|key| query.str(key).map(str::to_string));
+    match CHATGPT_AUTH_SERVICE.handle_callback(params).await {
+        Ok(status) => callback_page(
+            StatusCode::OK,
+            "Signed in to ChatGPT",
+            &signed_in_message(&status),
+            true,
+        ),
         Err(err) => {
-            let (code, message) = match err.downcast_ref::<ChatGptAuthError>() {
-                Some(auth) => (auth.status_code, auth.message.clone()),
-                None => (500, "Sign in with ChatGPT failed. Try again.".to_string()),
-            };
-            log_warn!(
-                json!({ "err": err_json(&err), "statusCode": code }),
-                "[ChatGptAuth] Callback failed"
-            );
+            let (code, message) = auth_failure(&err);
             let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             callback_page(status, "ChatGPT sign-in failed", &message, false)
+        }
+    }
+}
+
+fn signed_in_message(status: &ChatGptAuthStatus) -> String {
+    let who = status
+        .email
+        .as_ref()
+        .map(|email| format!(" as {email}"))
+        .unwrap_or_default();
+    format!("Prism is now connected{who}. You can close this tab.")
+}
+
+async fn complete(body: JsonBody) -> Response {
+    let pasted = body.field("callbackUrl").and_then(|v| v.as_str());
+    let Some(params) = pasted.and_then(pasted_callback_params) else {
+        return error_json(
+            400,
+            "Paste the full address from the browser's address bar.",
+        );
+    };
+    match CHATGPT_AUTH_SERVICE.handle_callback(params).await {
+        Ok(status) => crate::support::http::json(200, status),
+        Err(err) => {
+            let (code, message) = auth_failure(&err);
+            error_json(code, message)
         }
     }
 }
@@ -183,30 +200,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_the_callback_from_the_public_url_or_the_request_host() {
-        let mut headers = HeaderMap::new();
-        assert_eq!(
-            callback_url_from(None, 3003, &headers),
-            "http://127.0.0.1:3003/agents/chatgpt-auth/callback"
-        );
-        headers.insert(HOST, HeaderValue::from_static("localhost:5173"));
-        assert_eq!(
-            callback_url_from(None, 3003, &headers),
-            "http://localhost:5173/agents/chatgpt-auth/callback"
-        );
-        headers.insert(
-            "x-forwarded-host",
-            HeaderValue::from_static("prism.example.com, other"),
-        );
-        headers.insert("x-forwarded-proto", HeaderValue::from_static("HTTPS"));
-        assert_eq!(
-            callback_url_from(None, 3003, &headers),
-            "https://prism.example.com/agents/chatgpt-auth/callback"
-        );
-        assert_eq!(
-            callback_url_from(Some("https://prism.example.org"), 3003, &headers),
-            "https://prism.example.org/agents/chatgpt-auth/callback"
-        );
+    fn redirects_to_the_loopback_callback_on_the_runtime_port() {
+        assert_eq!(callback_url(3003), "http://127.0.0.1:3003/auth/callback");
+    }
+
+    #[test]
+    fn reads_the_callback_parameters_from_a_pasted_address() {
+        let params = pasted_callback_params(
+            " http://127.0.0.1:3003/auth/callback?code=c%2B1&state=s1&client_id=oaiapp_x ",
+        )
+        .unwrap();
+        assert_eq!(params.code.as_deref(), Some("c+1"));
+        assert_eq!(params.state.as_deref(), Some("s1"));
+        assert_eq!(params.client_id.as_deref(), Some("oaiapp_x"));
+        assert_eq!(params.error, None);
+        assert!(pasted_callback_params("code=c1&state=s1").is_none());
     }
 
     #[test]
