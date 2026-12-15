@@ -54,7 +54,8 @@ export function ChatGptAuthCard() {
 
   const completeMut = useMutation({
     mutationFn: () => runtimeApi.completeChatGptSignIn(callbackUrl),
-    onSuccess: (next) => {
+    onSuccess: async (next) => {
+      await queryClient.cancelQueries({ queryKey: CHATGPT_AUTH_QUERY_KEY });
       setActionError(null);
       setPendingAuthorizeUrl(null);
       setCallbackUrl('');

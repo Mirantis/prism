@@ -17,8 +17,7 @@ vi.mock('@/api/runtime-client', () => ({
   runtimeApi: mockApi,
 }));
 
-function renderCard() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderCard(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={client}>
       <ChatGptAuthCard />
@@ -126,5 +125,37 @@ describe('ChatGptAuthCard', () => {
 
     await waitFor(() => expect(mockApi.completeChatGptSignIn).toHaveBeenCalledWith(pasted));
     expect(await screen.findByText('user@example.com')).toBeTruthy();
+  });
+
+  it('keeps the sign-in when an older status poll answers after it', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    const signedOut = { enabled: true, signedIn: false, email: null, expiresAt: null };
+    let answerPoll: (status: typeof signedOut) => void = () => {};
+    mockApi.chatGptAuthStatus
+      .mockResolvedValueOnce(signedOut)
+      .mockReturnValueOnce(new Promise((resolve) => (answerPoll = resolve)));
+    mockApi.startChatGptSignIn.mockResolvedValue({
+      authorizeUrl: 'https://auth.openai.com/api/accounts/authorize?state=xyz',
+    });
+    mockApi.completeChatGptSignIn.mockResolvedValue({
+      enabled: true,
+      signedIn: true,
+      email: 'user@example.com',
+      expiresAt: Date.now() + 3600_000,
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    renderCard(client);
+    fireEvent.click(await screen.findByRole('button', { name: /Sign in with ChatGPT/i }));
+    fireEvent.change(await screen.findByLabelText('Sign-in page address'), {
+      target: { value: 'http://127.0.0.1:3003/auth/callback?code=c1&state=xyz' },
+    });
+    void client.refetchQueries({ queryKey: ['chatgpt-auth-status'] });
+    fireEvent.click(screen.getByRole('button', { name: 'Finish sign-in' }));
+
+    expect(await screen.findByText('user@example.com')).toBeTruthy();
+    answerPoll(signedOut);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.getByText('user@example.com')).toBeTruthy();
   });
 });
