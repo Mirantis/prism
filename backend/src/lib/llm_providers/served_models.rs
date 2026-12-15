@@ -38,7 +38,7 @@ pub async fn read_served_models(
 }
 
 /// Sends `request`, a `GET …/models`, and reads the ids of the models it lists.
-pub async fn served_model_ids(request: reqwest::RequestBuilder) -> anyhow::Result<Vec<String>> {
+async fn served_model_ids(request: reqwest::RequestBuilder) -> anyhow::Result<Vec<String>> {
     Ok(served_model_entries(request)
         .await?
         .iter()
