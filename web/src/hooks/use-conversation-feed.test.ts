@@ -95,4 +95,47 @@ describe('a page event', () => {
     await waitFor(() => expect(result.current.data).toEqual({ title: 'third' }));
     expect(renderPage).toHaveBeenCalledTimes(3);
   });
+
+  it('waits for the read of a page the user left, then reads the page again when it opens', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let listener: ChatListener | undefined;
+    const connection = {
+      listen: (l: ChatListener) => {
+        listener = l;
+        return () => {};
+      },
+    } as unknown as ChatConnection;
+    let finishSecondRead: (value: { title: string }) => void = () => {};
+    const renderPage = vi
+      .fn()
+      .mockResolvedValueOnce({ title: 'first' })
+      .mockImplementationOnce(() => new Promise((resolve) => (finishSecondRead = resolve)))
+      .mockResolvedValue({ title: 'third' });
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const openPage = () =>
+      renderHook(() => useQuery({ queryKey: extensionPageQueryKey('feed', 'inbox'), queryFn: renderPage }), { wrapper });
+
+    renderHook(() => useConversationFeed(connection), { wrapper });
+    const page = openPage();
+    await waitFor(() => expect(page.result.current.data).toEqual({ title: 'first' }));
+    listener?.page?.({ extensionId: 'feed', page: 'inbox' });
+    await waitFor(() => expect(renderPage).toHaveBeenCalledTimes(2));
+    page.unmount();
+
+    // `invalidateQueries` resolves at once for a page nobody shows, so a refresher that awaits it here loops in
+    // microtasks and freezes the tab. The stop after 20 calls ends such a loop, so the test fails instead.
+    const invalidate = client.invalidateQueries.bind(client);
+    const invalidations = vi
+      .spyOn(client, 'invalidateQueries')
+      .mockImplementation((...args) => (invalidations.mock.calls.length > 20 ? new Promise(() => {}) : invalidate(...args)));
+    listener?.page?.({ extensionId: 'feed', page: 'inbox' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(invalidations).not.toHaveBeenCalled();
+
+    // The page opens again before the read ends, and shows the read the event asked for.
+    finishSecondRead({ title: 'second' });
+    const reopened = openPage();
+    await waitFor(() => expect(reopened.result.current.data).toEqual({ title: 'third' }));
+    expect(renderPage).toHaveBeenCalledTimes(3);
+  });
 });

@@ -16,7 +16,8 @@ export const extensionPageQueryKey = (extensionId: string, page: string) =>
 /**
  * Reads a page again when its extension says the page has new data. A read in flight
  * finishes, and the events that arrive during it start one more read after it, so a page
- * that gets new data faster than it draws still shows each finished read.
+ * that gets new data faster than it draws still shows each finished read. The wait is on
+ * the read itself, so a page the user left during it is marked to read again when it opens.
  */
 export function pageRefresher(queryClient: QueryClient) {
   const waiting = new Set<string>();
@@ -24,13 +25,19 @@ export function pageRefresher(queryClient: QueryClient) {
     const queryKey = extensionPageQueryKey(extensionId, page);
     const key = hashKey(queryKey);
     if (waiting.has(key)) return;
-    const reading = queryClient.isFetching({ queryKey, exact: true }) > 0;
-    if (reading) waiting.add(key);
-    void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false }).then(() => {
-      if (!reading) return;
-      waiting.delete(key);
-      refresh(extensionId, page);
-    });
+    const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+    const reading = query?.state.fetchStatus === 'fetching' ? query.promise : undefined;
+    if (!reading) {
+      void queryClient.invalidateQueries({ queryKey, exact: true });
+      return;
+    }
+    waiting.add(key);
+    void reading
+      .catch(() => undefined)
+      .then(() => {
+        waiting.delete(key);
+        refresh(extensionId, page);
+      });
   };
   return refresh;
 }
