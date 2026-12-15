@@ -121,9 +121,9 @@ pub fn create_open_ai_compatible_provider(options: OpenAiCompatibleOptions) -> L
     );
     // See the classification caveat in the header: reasoning off, or the gates'
     // tiny token budgets are spent on reasoning instead of the verdict. Written for
-    // GPT-5.x, which is what both vendors' defaults name; OpenRouter forwards the
-    // field to whatever vendor a `vendor/model` id selects, and one that doesn't
-    // understand it ignores it.
+    // GPT models, which the classification defaults of openai, openrouter and
+    // opencode name; OpenRouter forwards the field to whatever vendor a
+    // `vendor/model` id selects, and one that doesn't understand it ignores it.
     provider.classification_provider_options = Some(provider_options(
         json!({ "openai": { "reasoningEffort": "none" } }),
     ));
