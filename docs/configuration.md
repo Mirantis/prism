@@ -679,12 +679,15 @@ use `EMBEDDING_PROVIDER=none` there.
 
 The **[Web UI](web-ui.md#chat)** and **[Terminal UI](terminal-ui.md#status-bar)**
 show how much of the model's context window a conversation has used, and the
-[spending](spending.md) estimate prices each model call. None of the platforms
+[spending](spending.md) estimate prices each model call. Most platforms do not
 report a model's window size or price, so the runtime reads both from a catalog
 sourced from [models.dev](https://models.dev). A copy ships with each release and
-needs no network.
+needs no network. OpenCode reports the window of each model it serves when the
+runtime starts, and that window replaces the catalog's. A positive
+`CONTEXT_WINDOW_TOKENS` replaces both, and OpenCode needs it only when the runtime
+cannot read the model list at startup.
 
-That copy is the only source by default. Set
+That copy is the only catalog source by default. Set
 `MODELS_DEV_URL=https://models.dev/api.json` to also refresh the catalog at
 startup and once a day, so a model released or repriced after the build gets a
 real window and price. The refresh never blocks or fails startup: lookups use the
