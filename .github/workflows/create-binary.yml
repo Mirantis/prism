@@ -61,8 +61,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Test Backend checks and Test CLI tests the code on macOS, so a PR builds
-  # the macos-latest archive only when it changes how the binaries are built.
+  # On macOS, Test Backend type-checks the backend and Test CLI tests the CLI.
+  # So a PR builds the macos-latest archive only when it changes a Cargo manifest
+  # or lockfile, the toolchain, or how the binaries are built. A push to main
+  # that changes the backend builds every archive, which links it on macOS.
   changes:
     runs-on: ubuntu-latest
     outputs:
