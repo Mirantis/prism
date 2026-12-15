@@ -104,7 +104,7 @@ pub fn create_open_ai_compatible_provider(options: OpenAiCompatibleOptions) -> L
     ));
     // The Responses API rejects max_output_tokens < 16.
     provider.classification_min_output_tokens = Some(16);
-    // No explicit temperature: GPT-5.x rejects or strips it (see header).
+    // No explicit temperature: GPT models reject or strip it (see header).
     provider.classification_sampling_params = Some(ClassificationSamplingParams::default());
     provider
 }
