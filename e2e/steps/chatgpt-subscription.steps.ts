@@ -78,5 +78,8 @@ When('I paste a sign-in page address with an unknown state', async ({ page }) =>
 });
 
 Then('the ChatGPT subscription card shows {string}', async ({ page }, message: string) => {
-  await expect(page.getByRole('alert')).toHaveText(message);
+  const card = page.locator('[data-slot="card"]').filter({
+    has: page.getByText('ChatGPT subscription', { exact: true }),
+  });
+  await expect(card.getByRole('alert')).toHaveText(message);
 });

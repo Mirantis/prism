@@ -6,9 +6,10 @@
 //!   POST /agents/chatgpt-auth/complete — `{ callbackUrl }`, the callback address pasted by hand
 //!   POST /agents/chatgpt-auth/sign-out — clears the stored tokens
 //!
-//! OpenAI accepts only `http://127.0.0.1:<port>/auth/callback` as the redirect URI. The
-//! callback reaches the runtime when the browser runs on the runtime's host. Otherwise the
-//! page does not load, and the user pastes its address into `complete`.
+//! OpenAI accepts only `http://127.0.0.1:<port>/auth/callback` as the redirect URI, on any
+//! port (https://developers.openai.com/siwc/token-sharing-open-source/sign-in). The callback
+//! reaches the runtime when the browser runs on the runtime's host. Otherwise the page does
+//! not load, and the user pastes its address into `complete`.
 
 use axum::Router;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
@@ -53,22 +54,20 @@ fn callback_params(text: impl Fn(&str) -> Option<String>) -> ChatGptCallbackPara
 /// The callback parameters in an address the user copied from the browser.
 fn pasted_callback_params(callback_url: &str) -> Option<ChatGptCallbackParams> {
     let url = url::Url::parse(callback_url.trim()).ok()?;
-    let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
     Some(callback_params(|key| {
-        pairs
-            .iter()
+        url.query_pairs()
             .find(|(name, _)| name == key)
-            .map(|(_, value)| value.clone())
+            .map(|(_, value)| value.into_owned())
     }))
 }
 
-fn auth_failure(err: &anyhow::Error) -> (u16, String) {
+fn auth_failure(err: &anyhow::Error, via: &str) -> (u16, String) {
     let (code, message) = match err.downcast_ref::<ChatGptAuthError>() {
         Some(auth) => (auth.status_code, auth.message.clone()),
         None => (500, "Sign in with ChatGPT failed. Try again.".to_string()),
     };
     log_warn!(
-        json!({ "err": err_json(err), "statusCode": code }),
+        json!({ "err": err_json(err), "statusCode": code, "via": via }),
         "[ChatGptAuth] Callback failed"
     );
     (code, message)
@@ -149,7 +148,7 @@ async fn callback(query: QueryParams) -> Response {
             true,
         ),
         Err(err) => {
-            let (code, message) = auth_failure(&err);
+            let (code, message) = auth_failure(&err, "callback");
             let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             callback_page(status, "ChatGPT sign-in failed", &message, false)
         }
@@ -176,7 +175,7 @@ async fn complete(body: JsonBody) -> Response {
     match CHATGPT_AUTH_SERVICE.handle_callback(params).await {
         Ok(status) => crate::support::http::json(200, status),
         Err(err) => {
-            let (code, message) = auth_failure(&err);
+            let (code, message) = auth_failure(&err, "paste");
             error_json(code, message)
         }
     }
