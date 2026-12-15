@@ -61,7 +61,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Test Backend and Test CLI compile and test the code on macOS, so a PR builds
+  # Test Backend checks and Test CLI tests the code on macOS, so a PR builds
   # the macos-latest archive only when it changes how the binaries are built.
   changes:
     runs-on: ubuntu-latest

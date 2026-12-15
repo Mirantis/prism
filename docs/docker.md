@@ -23,10 +23,10 @@ Use `latest` or a `vYYYY.M.DDHHMMSS` tag for a normal deployment. `canary` is
 built from every merge to `main`, so it carries changes that no release has
 shipped yet. A commit-SHA tag pins one exact build, which is what to use when a
 deployment must not change under it. The pull-request tags are for trying a
-change before it merges. They move with every push that rebuilds the image, so a
-docs-only push leaves them on the previous commit. They are deleted when the pull
-request closes. A pull request from a fork publishes no image, because its
-registry token is read-only.
+change before it merges, and are built for linux/amd64 only. They move with
+every push that rebuilds the image, so a docs-only push leaves them on the
+previous commit. They are deleted when the pull request closes. A pull request
+from a fork publishes no image, because its registry token is read-only.
 
 To update, pull a newer tag and recreate the container; the agent's state
 survives on the `/home/node` volume. A platform that runs the container can update
