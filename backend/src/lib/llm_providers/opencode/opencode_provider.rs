@@ -12,8 +12,8 @@
 //!    routes the request to its prompt cache. `opencode_fetch` sets both on every
 //!    request, after the SDK has built the headers.
 //!  - **The model check.** Model ids are whatever the Console model list serves, so
-//!    the startup check reads that list and names it when a configured id is not on
-//!    it.
+//!    the startup check reads that list, records the context window of each model on
+//!    it, and names the list when a configured id is not on it.
 //!
 //! Auth: `OPENCODE_API_KEY`, sent as a bearer header, read verbatim so it may be a
 //! `__nexus_cred:<uuid>__` sentinel the proxy rewrites on the wire.
@@ -22,16 +22,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::FutureExt;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::ai::providers::openai::api::{FetchFunction, FetchRequest, default_fetch};
 use crate::config::{CONFIG, Config};
+use crate::lib::context_window::set_discovered_context_window;
 use crate::lib::llm_providers::llm_provider::LlmProvider;
 use crate::lib::llm_providers::openai_compatible::{
     OpenAiCompatibleOptions, create_open_ai_compatible_provider,
 };
 use crate::lib::llm_providers::served_models::{
-    PROBE_TIMEOUT_MS, probe_client, served_model_ids, unserved_model_warnings,
+    PROBE_TIMEOUT_MS, probe_client, served_model_entries, unserved_model_warnings,
 };
 use crate::lib::log_redaction::err_json;
 use crate::lib::spend_context::{SpendContext, current_spend_context};
@@ -138,15 +139,16 @@ fn configured_models(config: &Config) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Warn when a configured model is not one OpenCode serves, naming the ones it
-/// does. The list needs no key.
+/// Record the context window of each model OpenCode serves, then warn when a
+/// configured model is not one of them, naming the ones it does. The list needs
+/// no key.
 async fn check_models(models_url: String, user_agent: String, checks: Vec<(&'static str, String)>) {
     let request = probe_client()
         .get(&models_url)
         .timeout(Duration::from_millis(PROBE_TIMEOUT_MS))
         .header("user-agent", user_agent);
-    let served = match served_model_ids(request).await {
-        Ok(served) => served,
+    let entries = match served_model_entries(request).await {
+        Ok(entries) => entries,
         Err(err) => {
             log_warn!(
                 json!({ "err": err_json(&err) }),
@@ -155,9 +157,24 @@ async fn check_models(models_url: String, user_agent: String, checks: Vec<(&'sta
             return;
         }
     };
+    let served = record_context_windows(&entries);
     for (fields, message) in unserved_model_warnings(&served, &checks, VENDOR_LABEL, |_, _| false) {
         log_warn!(fields, "{}", message);
     }
+}
+
+/// Records each listed model's `limit.context`, and returns the listed ids. The
+/// bundled catalog lists few of OpenCode's models, so their windows come from here.
+fn record_context_windows(entries: &[Value]) -> Vec<String> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.get("id").and_then(Value::as_str)?;
+            let context = entry.pointer("/limit/context").and_then(Value::as_i64);
+            set_discovered_context_window(id, context);
+            Some(id.to_string())
+        })
+        .collect()
 }
 
 /// The settings OpenCode still needs, by variable name; empty when it can serve
@@ -185,6 +202,7 @@ mod tests {
     use crate::ai::providers::openai::api::FetchResponse;
     use crate::ai::{GenerateTextOptions, Prompt, generate_text};
     use crate::config::test_config;
+    use crate::lib::context_window::discovered_context_window;
     use crate::lib::spend_context::{SpendSource, SpendSourceKind, with_spend_context};
 
     const GO: &str = "https://opencode.ai/inference/go/openai/v1";
@@ -363,6 +381,29 @@ mod tests {
             "{head}"
         );
         assert!(!head.contains("oc_sk_test"), "{head}");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn the_model_check_records_the_window_of_each_listed_model() {
+        let (root, server) = serve_once(
+            r#"{"object":"list","data":[{"id":"oc-test-windowed","limit":{"context":1048576,"output":1048576}},{"id":"oc-test-bare"}]}"#,
+        )
+        .await;
+        let config = test_config(&[KEY, ("OPENCODE_BASE_URL", root.as_str())]);
+        check_models(
+            config.opencode_models_url.clone(),
+            opencode_user_agent(""),
+            configured_models(&config),
+        )
+        .await;
+        server.await.unwrap();
+        assert_eq!(
+            discovered_context_window("oc-test-windowed"),
+            Some(1_048_576)
+        );
+        assert_eq!(discovered_context_window("oc-test-bare"), None);
+        set_discovered_context_window("oc-test-windowed", None);
     }
 
     #[test]
