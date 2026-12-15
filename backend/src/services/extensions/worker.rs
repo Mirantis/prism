@@ -5,12 +5,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::json;
 use tokio::time::{Instant, sleep};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::engine;
 use super::extension_service::{LoadedExtension, extension_props};
 use crate::config::CONFIG;
+use crate::lib::log_redaction::err_json;
 use crate::lib::telemetry::track_event;
 use crate::{log_debug, log_warn};
 
@@ -98,10 +100,15 @@ async fn supervise(extension: Arc<LoadedExtension>) {
         let ran = started.elapsed() >= RAN;
         if reports_failure(&mut failing, ran) {
             event(&extension, "extension worker failed");
-            log_warn!("[Extensions] worker {} failed: {err:#}", extension.key());
+            log_warn!(
+                json!({ "err": err_json(&err) }),
+                "[Extensions] worker {} failed",
+                extension.key()
+            );
         } else {
             log_debug!(
-                "[Extensions] worker {} failed again: {err:#}",
+                json!({ "err": err_json(&err) }),
+                "[Extensions] worker {} failed again",
                 extension.key()
             );
         }

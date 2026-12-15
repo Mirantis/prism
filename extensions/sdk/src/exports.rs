@@ -165,9 +165,9 @@ impl<E: Extension> pages::Guest for Exports<E> {
 ///   [`Extension::call_tool`] runs.
 /// - `triggers`: a `&[TriggerSpec]` of the triggers that
 ///   [`Extension::poll_trigger`] and [`Extension::verify_trigger`] serve.
-/// - `worker`: set to true to run [`Extension::worker_step`] in the background.
 /// - `pages`: a `&[PageSpec]` of the web UI pages that
 ///   [`Extension::render_page`] draws.
+/// - `worker`: set to true to run [`Extension::worker_step`] in the background.
 ///
 /// The version, authors, license, repository and description come from
 /// `Cargo.toml`.

@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAgent } from '@/lib/agent-context';
 import type { ChatConnection } from '@/lib/chat-socket/chat-connection';
-import { EXTENSIONS_QUERY_KEY, EXTENSION_PAGES_QUERY_KEY, extensionPageQueryKey } from '@/lib/extensions';
+import { EXTENSIONS_QUERY_KEY, EXTENSION_PAGES_QUERY_KEY, pageRefresher } from '@/lib/extensions';
 import type { ConversationThread } from '@/types';
 import { useComputerStatusFeed } from './use-computer-status';
 import { recentThreadsQueryKey } from './use-recent-threads';
@@ -19,9 +19,9 @@ export function useConversationFeed(connection: ChatConnection) {
   const queryClient = useQueryClient();
   const writeComputerStatus = useComputerStatusFeed();
 
-  useEffect(
-    () =>
-      connection.listen({
+  useEffect(() => {
+    const refreshPage = pageRefresher(queryClient);
+    return connection.listen({
         message: (message) => {
           queryClient.setQueryData<LoadedThread>(threadQueryKey(agentId, message.threadId), (thread) =>
             thread ? upsertIntoHistory(thread, message) : thread,
@@ -62,8 +62,7 @@ export function useConversationFeed(connection: ChatConnection) {
           void queryClient.invalidateQueries({ queryKey: threadQueryKey(agentId, threadId) });
         },
         computer: writeComputerStatus,
-        page: ({ extensionId, page }) =>
-          void queryClient.invalidateQueries({ queryKey: extensionPageQueryKey(extensionId, page) }),
+        page: ({ extensionId, page }) => refreshPage(extensionId, page),
         // A resync can follow a restart, which can change the thread mode too. The chat's
         // events wait until the returned reads settle, so the extension reads start outside
         // them: listing the extensions can compile one, and a page render can take minutes.
@@ -76,7 +75,6 @@ export function useConversationFeed(connection: ChatConnection) {
             queryClient.invalidateQueries({ queryKey: ['agent', 'me'] }),
           ]);
         },
-      }),
-    [connection, queryClient, agentId, userId, writeComputerStatus],
-  );
+    });
+  }, [connection, queryClient, agentId, userId, writeComputerStatus]);
 }
