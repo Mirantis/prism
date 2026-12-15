@@ -77,7 +77,7 @@ jobs:
 
   # A PR image is built for linux/amd64 alone, the architecture of the
   # deployments a change is tried on. Release Canary builds both architectures
-  # for every merge to main.
+  # when the change merges to main.
   build-prism:
     needs: tag
     runs-on: ubuntu-latest
