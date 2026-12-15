@@ -39,20 +39,25 @@ pub async fn read_served_models(
 
 /// Sends `request`, a `GET …/models`, and reads the ids of the models it lists.
 pub async fn served_model_ids(request: reqwest::RequestBuilder) -> anyhow::Result<Vec<String>> {
-    let response = request.send().await?;
-    if !response.status().is_success() {
-        anyhow::bail!("GET /models answered {}", response.status().as_u16());
-    }
-    let body: Value = response.json().await?;
-    let data = body
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or_else(|| anyhow::anyhow!("GET /models response has no data array"))?;
-    Ok(data
+    Ok(served_model_entries(request)
+        .await?
         .iter()
         .filter_map(|model| model.get("id").and_then(Value::as_str))
         .map(str::to_string)
         .collect())
+}
+
+/// Sends `request`, a `GET …/models`, and returns the entries of its `data` array.
+pub async fn served_model_entries(request: reqwest::RequestBuilder) -> anyhow::Result<Vec<Value>> {
+    let response = request.send().await?;
+    if !response.status().is_success() {
+        anyhow::bail!("GET /models answered {}", response.status().as_u16());
+    }
+    let mut body: Value = response.json().await?;
+    match body.get_mut("data").map(Value::take) {
+        Some(Value::Array(data)) => Ok(data),
+        _ => anyhow::bail!("GET /models response has no data array"),
+    }
 }
 
 /// Warning fields and messages for each configured model the server does not
