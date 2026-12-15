@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use indexmap::IndexMap;
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 
@@ -89,20 +90,20 @@ impl PageService {
         let extension = page_owner(extension_key, page).ok_or(PageError::NotFound)?;
         let started = Instant::now();
         let rendered = extension
-            .run(None, |instance, _| {
+            .run_unreported(None, |instance, _| {
                 Box::pin(async move {
                     let guest = instance.bindings.prism_extension_pages().map_err(missing)?;
                     guest.call_render(&mut instance.store, page).await
                 })
             })
             .await;
-        let outcome = match rendered {
-            Err(failure) => Err(PageError::Failed(failure)),
-            Ok(Err(err)) => Err(PageError::Failed(err.message)),
-            Ok(Ok(spec)) => checked(&spec, &format!("{extension_key}:{page}")),
+        let (outcome, trap) = match rendered {
+            Err(failure) => (Err(PageError::Failed(failure.text)), failure.kind),
+            Ok(Err(err)) => (Err(PageError::Failed(err.message)), None),
+            Ok(Ok(spec)) => (checked(&spec, &format!("{extension_key}:{page}")), None),
         };
         // Each open copy draws again on every refresh and at its refresh interval, so
-        // only the first failed read after a drawn page is an event.
+        // only the first failed read after a drawn page is an event, a trap included.
         let failure = match &outcome {
             Ok(_) => None,
             Err(PageError::Invalid(_)) => Some("invalid"),
@@ -111,17 +112,18 @@ impl PageService {
         let first = extension
             .failing_pages
             .first_failure(page, failure.is_some());
-        if let Some(status) = failure
-            && first
-        {
-            track_page_event(
-                "extension page failed",
-                &extension,
-                page,
-                status,
-                started.elapsed(),
-            );
+        let Some(status) = failure.filter(|_| first) else {
+            return outcome;
+        };
+        let mut props = page_props(&extension, page, status, started.elapsed());
+        if let Some(kind) = trap {
+            props.insert("extension.failure".into(), kind.into());
         }
+        track_event(
+            "extension page failed",
+            Some(&CONFIG.owner_user_id()),
+            Some(props),
+        );
         outcome
     }
 
@@ -152,12 +154,10 @@ impl PageService {
             Ok(Ok(())) => Ok(()),
         };
         let status = if outcome.is_ok() { "success" } else { "error" };
-        track_page_event(
+        track_event(
             "extension page pressed",
-            &extension,
-            page,
-            status,
-            started.elapsed(),
+            Some(&CONFIG.owner_user_id()),
+            Some(page_props(&extension, page, status, started.elapsed())),
         );
         outcome
     }
@@ -202,18 +202,17 @@ fn checked(spec: &str, id: &str) -> Result<GeneratedUiBlock, PageError> {
     Ok(parsed.into_block(id.to_string()))
 }
 
-fn track_page_event(
-    name: &str,
+fn page_props(
     extension: &LoadedExtension,
     page: &str,
     status: &str,
     elapsed: Duration,
-) {
+) -> IndexMap<String, String> {
     let mut props = extension_props(&extension.details);
     props.insert("page.name".into(), page.into());
     props.insert("page.status".into(), status.into());
     props.insert("page.elapsed_ms".into(), elapsed.as_millis().to_string());
-    track_event(name, Some(&CONFIG.owner_user_id()), Some(props));
+    props
 }
 
 pub static PAGE_SERVICE: LazyLock<PageService> = LazyLock::new(PageService::default);

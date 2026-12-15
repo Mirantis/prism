@@ -56,3 +56,43 @@ describe('the resync after a lost replay', () => {
     expect(renderPage).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('a page event', () => {
+  it('lets the read in flight finish, then reads the page once more for every event during it', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let listener: ChatListener | undefined;
+    const connection = {
+      listen: (l: ChatListener) => {
+        listener = l;
+        return () => {};
+      },
+    } as unknown as ChatConnection;
+    let finishSecondRead: (value: { title: string }) => void = () => {};
+    const renderPage = vi
+      .fn()
+      .mockResolvedValueOnce({ title: 'first' })
+      .mockImplementationOnce(() => new Promise((resolve) => (finishSecondRead = resolve)))
+      .mockResolvedValue({ title: 'third' });
+
+    const { result } = renderHook(
+      () => {
+        useConversationFeed(connection);
+        return useQuery({ queryKey: extensionPageQueryKey('feed', 'inbox'), queryFn: renderPage });
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children),
+      },
+    );
+    await waitFor(() => expect(result.current.data).toEqual({ title: 'first' }));
+
+    listener?.page?.({ extensionId: 'feed', page: 'inbox' });
+    await waitFor(() => expect(renderPage).toHaveBeenCalledTimes(2));
+    for (let i = 0; i < 3; i++) listener?.page?.({ extensionId: 'feed', page: 'inbox' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(renderPage).toHaveBeenCalledTimes(2);
+
+    finishSecondRead({ title: 'second' });
+    await waitFor(() => expect(result.current.data).toEqual({ title: 'third' }));
+    expect(renderPage).toHaveBeenCalledTimes(3);
+  });
+});

@@ -128,16 +128,46 @@ impl LoadedExtension {
             PhantomData<&'a &'c ()>,
         ) -> BoxFuture<'a, wasmtime::Result<T>>,
     ) -> Result<T, String> {
-        let mut instance = self.instantiate().await.map_err(|err| format!("{err:#}"))?;
+        self.run_unreported(conversation, call)
+            .await
+            .map_err(|failure| {
+                if let Some(kind) = failure.kind {
+                    report_failure(&self.details, kind);
+                }
+                failure.text
+            })
+    }
+
+    /// Runs `call` as [`run`](Self::run) does. The caller reports a trap or the deadline.
+    pub async fn run_unreported<'c, T>(
+        &self,
+        conversation: Option<TaskNotificationTarget>,
+        call: impl for<'a> FnOnce(
+            &'a mut Instance,
+            PhantomData<&'a &'c ()>,
+        ) -> BoxFuture<'a, wasmtime::Result<T>>,
+    ) -> Result<T, CallFailure> {
+        let mut instance = self.instantiate().await.map_err(|err| CallFailure {
+            kind: None,
+            text: format!("{err:#}"),
+        })?;
         if let Some(target) = conversation {
             instance.store.data_mut().set_conversation(target);
         }
         let result = engine::within(engine::CALL_DEADLINE, call(&mut instance, PhantomData)).await;
-        result.map_err(|err| {
-            report_failure(&self.details, engine::failure_kind(&err));
-            instance.describe(err).to_string()
+        result.map_err(|err| CallFailure {
+            kind: Some(engine::failure_kind(&err)),
+            text: instance.describe(err).to_string(),
         })
     }
+}
+
+/// A call on a fresh instance that failed.
+pub struct CallFailure {
+    /// `trap` or `timeout` once the instance started, `None` when it could not start.
+    pub kind: Option<&'static str>,
+    /// What happened, for the user.
+    pub text: String,
 }
 
 #[derive(Clone)]
@@ -1365,6 +1395,7 @@ pub fn extension_props(details: &ExtensionDetails) -> IndexMap<String, String> {
 }
 
 /// The one emitter of `extension failed`: a load that failed, or a call that trapped.
+/// `extension page failed` reports a page read that trapped.
 pub fn report_failure(details: &ExtensionDetails, kind: &str) {
     let mut props = extension_props(details);
     props.insert("extension.failure".into(), kind.into());
