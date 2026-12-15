@@ -128,7 +128,8 @@ async fn runs_a_development_extension_only_once_enabled_and_never_as_the_install
     let service = ExtensionService::new();
     service.install(example("hello_command")).await.unwrap();
     let dev_dir = get_execution_environment().paths().extensions_dev_dir;
-    std::fs::create_dir_all(&dev_dir).unwrap();
+    // This read creates the missing directory and records no mtime, so the
+    // `refresh` after the write scans whatever mtime the write leaves.
     service.refresh_throttled().await;
     std::fs::write(format!("{dev_dir}/hello.wasm"), example("hello_command")).unwrap();
 
