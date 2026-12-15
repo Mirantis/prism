@@ -39,11 +39,8 @@ OpenRouter.
 `opencode` runs the agent on an [OpenCode Go](https://opencode.ai/docs/console/go)
 subscription with an OpenCode Console API key in `OPENCODE_API_KEY`. To use Console
 pay-as-you-go instead, set `OPENCODE_BASE_URL=https://opencode.ai/inference`.
-OpenCode Go accepts a client that identifies itself and sends one session per
-conversation, and Prism Agent does both. OpenCode serves its free
-models to its own clients only, so choose a Go or paid model. A key without a Go
-subscription gets `OpenCode Go subscription required`; use pay-as-you-go with that
-key.
+A key without a Go subscription gets `OpenCode Go subscription required`; use
+pay-as-you-go with that key.
 
 `bedrock-mantle` targets [Amazon Bedrock's mantle endpoint](https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html)
 (`https://bedrock-mantle.{region}.api.aws/anthropic/v1/messages`), which AWS
