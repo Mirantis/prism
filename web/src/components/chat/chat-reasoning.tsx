@@ -14,9 +14,9 @@ export function ChatReasoning({ texts }: { texts: string[] }) {
         <span>{texts.length === 1 ? 'Thinking' : `Thinking · ${texts.length} steps`}</span>
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <div className="mt-2 space-y-3 border-l-2 border-border pl-3 text-sm text-muted-foreground">
+        <div className="mt-2 min-w-0 space-y-3 border-l-2 border-border pl-3 text-sm break-words text-muted-foreground">
           {texts.map((text, index) => (
-            <p key={index} className="break-words whitespace-pre-wrap">
+            <p key={index} className="whitespace-pre-wrap">
               {text.trim()}
             </p>
           ))}
