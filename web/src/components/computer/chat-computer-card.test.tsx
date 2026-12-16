@@ -72,7 +72,8 @@ describe('chat computer card', () => {
     render(<ChatComputerCard computer={computer()} agentName="Prism" beside="watch" onOpen={vi.fn()} />);
     expect(useComputerScreen).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }));
     expect(screen.queryByTestId('chat-computer-card-screen')).toBeNull();
-    expect(screen.getByText('Open beside the chat')).toBeTruthy();
+    expect(screen.getByText('Shown beside the chat')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Shown beside the chat' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('leaves the side of the window to a help request, and cannot open while it has it', () => {

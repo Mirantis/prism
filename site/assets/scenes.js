@@ -1,10 +1,9 @@
 // Scripted sessions for the replicas. The names, hosts and numbers are invented.
 import { icon } from './icons.js';
-import { WebUI, el, esc, taskHtml, toolRow, LOGO } from './webui.js';
+import { WebUI, el, esc, taskHtml, toolRow, LOGO, CHAT_ACTIONS } from './webui.js';
 import { TUI } from './tui.js';
 import { Player } from './player.js';
 
-const PHONE = () => `<span class="pw-round">${icon('phone')}</span>`;
 const RECENTS = ['Kubernetes cost review', 'Set up nightly backups', 'Weekly on-call summary', 'Migrate auth to Postgres 16'];
 
 const RETRY_PROMPT = "The retry tests fail. Run them and show me the fix as a diff. Don't edit any file.";
@@ -55,7 +54,7 @@ export async function heroWeb(host, p) {
   await p.wait(700);
   await send(ui, p, RETRY_PROMPT, '09:41 AM');
   ui.addRecent('Retry test failures');
-  ui.crumbs(['Atlas', 'Chat', 'Retry test failures'], PHONE());
+  ui.crumbs(['Atlas', 'Chat', 'Retry test failures'], CHAT_ACTIONS());
   await p.wait(3200);
   const msg = ui.agentMessage(`<p>${md(RETRY_TEXT)}</p>${codeBlock('diff', RETRY_DIFF)}`, '09:41 AM', RETRY_TOOLS);
   ui.status = 'idle';
@@ -130,7 +129,7 @@ export async function computer(host, p) {
   await p.wait(600);
   await send(ui, p, 'Download the November invoice from the billing portal and attach it here.', '11:02 AM');
   ui.addRecent('November invoice');
-  ui.crumbs(['Atlas', 'Chat', 'November invoice'], PHONE());
+  ui.crumbs(['Atlas', 'Chat', 'November invoice'], CHAT_ACTIONS());
   await p.wait(1800);
   ui.agentMessage(`<p>I'm signing in to the billing portal in my browser now. You can watch on the Computer page.</p>`, '11:02 AM', [['Computer Browse', 'https://billing.example.com', 'run']]);
   await p.wait(1200);
@@ -286,7 +285,7 @@ export async function schedule(host, p) {
   await p.wait(600);
   await send(ui, p, 'Every weekday at 9, list the payments-api pull requests open longer than two days and post a summary in #eng-payments.', '04:12 PM');
   ui.addRecent('Stale PR summary');
-  ui.crumbs(['Atlas', 'Chat', 'Stale PR summary'], PHONE());
+  ui.crumbs(['Atlas', 'Chat', 'Stale PR summary'], CHAT_ACTIONS());
   await p.wait(2600);
   ui.agentMessage(`<p>Scheduled. <strong>Stale PR summary</strong> runs on weekdays at 09:00 and posts to <code>#eng-payments</code> in Slack. The first run is tomorrow morning, and I'll skip the post on days with nothing to report.</p>`, '04:12 PM', [['Schedule Task', 'Stale PR summary · 0 9 * * 1-5']]);
   ui.status = 'idle';

@@ -8,8 +8,7 @@ import { noScreenNotice } from './no-screen-notice';
 /**
  * The computer a conversation is working on, as a small live picture in the conversation.
  * Pressing it opens the computer beside the chat. While a panel beside the chat is open, the
- * card shows no picture, so the page holds one screen stream; a help request's panel keeps
- * the side of the window, so the card cannot open it then.
+ * card shows no picture and says so, so the page holds one screen stream.
  */
 export function ChatComputerCard({
   computer,
@@ -26,6 +25,8 @@ export function ChatComputerCard({
   const ignoreAudio = useCallback(() => {}, []);
   const screen = useComputerScreen({ enabled: beside === null, computerId: computer.id, onAudio: ignoreAudio });
   const noScreen = noScreenNotice(screen.state);
+  const besideText =
+    beside === 'help' ? 'Computer help is open beside the chat' : beside === 'watch' ? 'Shown beside the chat' : null;
   const where = computer.id === LOCAL_COMPUTER_ID ? 'its computer' : computer.name;
 
   return (
@@ -48,13 +49,13 @@ export function ChatComputerCard({
       <button
         type="button"
         onClick={() => onOpen(computer.id)}
-        disabled={beside === 'help'}
-        aria-label={beside === 'help' ? 'Computer help is open beside the chat' : 'Open computer'}
+        disabled={beside !== null}
+        aria-label={besideText ?? 'Open computer'}
         className="group relative block aspect-video w-full overflow-hidden rounded-xl bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
       >
         {beside ? (
           <span className="flex h-full items-center justify-center text-xs text-white/70">
-            {beside === 'help' ? 'Computer help is open beside the chat' : 'Open beside the chat'}
+            {besideText}
           </span>
         ) : (
           <>
