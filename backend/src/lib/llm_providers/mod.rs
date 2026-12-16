@@ -15,6 +15,7 @@ pub mod openai;
 pub mod openai_compatible;
 pub mod opencode;
 pub mod openrouter;
+pub mod readable_reasoning;
 pub mod served_models;
 pub mod tool_changes;
 // @generated-modules-end

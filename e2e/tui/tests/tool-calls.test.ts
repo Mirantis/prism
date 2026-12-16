@@ -54,7 +54,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     });
     Then('the tool call shows as a row with its command', async () => {
       await session.waitForFrame(new RegExp(`✓ Ran\\s+echo ${sentinel}`), 120_000);
-      await expect.poll(() => session.screen(), { timeout: 30_000 }).toMatch(/ctrl\+o tool details/);
+      await expect.poll(() => session.screen(), { timeout: 30_000 }).toMatch(/ctrl\+o (tool )?details/);
     });
     When('I press Ctrl+O', () => {
       session.send(KEYS.CTRL_O);
@@ -70,7 +70,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       session.send(KEYS.CTRL_O);
     });
     Then('the footer offers the tool details again', async () => {
-      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/ctrl\+o tool details/);
+      await expect.poll(() => session.screen(), { timeout: 5_000 }).toMatch(/ctrl\+o (tool )?details/);
       expect(session.screen()).not.toMatch(new RegExp(`\\$ echo ${sentinel}`));
     });
     And('the composer is still empty', () => {

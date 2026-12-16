@@ -296,18 +296,24 @@ pub fn cache_ttl_ms(provider: &LlmProvider, model_id: &str, ttl: CacheTtl) -> i6
     }
 }
 
-/// The request-level `providerOptions` a request of `ttl` sends; `write: false`
-/// asks for no new entry.
-pub fn cache_request_options(
+/// The request-level `providerOptions` of a request of `ttl` that shares a
+/// conversation's cached prefix: the cache lifetime and the readable-reasoning
+/// option. `write: false` asks for no new cache entry.
+pub fn request_options(
     provider: &LlmProvider,
     model_id: &str,
     ttl: CacheTtl,
     write: bool,
 ) -> ProviderOptionsFragment {
-    match provider.cache_request.as_ref() {
-        Some(request) => request(model_id, ttl, write),
-        None => provider_options(json!({})),
-    }
+    let cache = provider
+        .cache_request
+        .as_ref()
+        .map(|request| request(model_id, ttl, write));
+    let reasoning = provider
+        .readable_reasoning
+        .as_ref()
+        .and_then(|reasoning| reasoning(model_id));
+    merge_provider_options([cache.as_ref(), reasoning.as_ref()])
 }
 
 /// The fragment for vendors whose prompt caching needs no breakpoints — and for the
@@ -373,6 +379,11 @@ pub struct LlmProvider {
     /// thread's entry instead of reading it.
     pub cache_request:
         Option<Arc<dyn Fn(&str, CacheTtl, bool) -> ProviderOptionsFragment + Send + Sync>>,
+    /// The request option that makes one model return its reasoning as readable
+    /// text, or `None` when the model gets none. It depends on the model alone, so
+    /// the cached prefix stays the same from turn to turn.
+    pub readable_reasoning:
+        Option<Arc<dyn Fn(&str) -> Option<ProviderOptionsFragment> + Send + Sync>>,
     /// How long an entry stays warm, for a vendor whose lifetime `cache_point` does
     /// not show.
     pub cache_ttl_ms: Option<Arc<dyn Fn(&str, CacheTtl) -> i64 + Send + Sync>>,
@@ -471,6 +482,7 @@ impl LlmProvider {
             dispatch,
             cache_point,
             cache_request: None,
+            readable_reasoning: None,
             cache_ttl_ms: None,
             prompt_cache_state: None,
             tool_changes: None,
@@ -552,12 +564,7 @@ mod tests {
     fn sends_no_request_level_options_for_a_vendor_that_declares_none() {
         let anthropic = with_point(|_, ttl| anthropic_cache_point(ttl));
         assert_eq!(
-            provider_options_json(&cache_request_options(
-                &anthropic,
-                "m",
-                CacheTtl::OneHour,
-                true
-            )),
+            provider_options_json(&request_options(&anthropic, "m", CacheTtl::OneHour, true)),
             json!({})
         );
     }

@@ -36,7 +36,7 @@ use crate::lib::llm_providers::create_provider::{create_provider, missing_provid
 use crate::lib::llm_providers::deferred_tools::{LOAD_TOOLS_NAME, record_deferral_refusal};
 use crate::lib::llm_providers::llm_provider::{
     CachePointFragment, DeferredToolProtocol, LlmProvider, ProviderOptionsFragment,
-    ToolChangeProtocol, cache_request_options, cache_ttl_for, merge_provider_options,
+    ToolChangeProtocol, cache_ttl_for, merge_provider_options, request_options,
 };
 use crate::lib::log_redaction::err_json;
 use crate::lib::model_call::{ModelCallMeta, apply_telemetry, call_model};
@@ -1537,7 +1537,7 @@ async fn run_invocation(
 
     let model = provider.model(&model_id)?;
     let cache_point = provider.cache_point(&model_id, Some(cache_ttl_for(mode)));
-    let cache_request = cache_request_options(&provider, &model_id, cache_ttl_for(mode), true);
+    let cache_request = request_options(&provider, &model_id, cache_ttl_for(mode), true);
     let tool_change_protocol = provider.tool_changes(&model_id);
     let deferred_tool_protocol = provider.deferred_tools(&model_id);
 

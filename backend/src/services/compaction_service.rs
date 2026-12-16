@@ -74,7 +74,7 @@ use crate::lib::llm_errors::is_context_overflow_error;
 use crate::lib::llm_providers::create_provider::create_provider;
 use crate::lib::llm_providers::llm_provider::{
     CachePointFragment, CacheTtl, LlmProvider, NO_CACHE_POINT, ProviderOptionsFragment,
-    cache_request_options, cache_ttl_for, cache_ttl_ms,
+    cache_ttl_for, cache_ttl_ms, request_options,
 };
 use crate::lib::log_redaction::err_json;
 use crate::lib::model_call::{ModelCallMeta, apply_telemetry, call_model};
@@ -1115,7 +1115,7 @@ impl CompactionService {
         } else {
             provider.cache_point(&model_id, Some(ttl))
         };
-        let cache_request = cache_request_options(&provider, &model_id, ttl, !cold);
+        let cache_request = request_options(&provider, &model_id, ttl, !cold);
 
         // A conversation with a declared tool list sends that list: its cached
         // prefix starts with it, and its tool-change announcements name it.

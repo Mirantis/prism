@@ -135,7 +135,7 @@ pub(crate) mod tests {
     use crate::ai::{GenerateTextOptions, Prompt, generate_text};
     use crate::config::Env;
     use crate::lib::llm_providers::llm_provider::{
-        ClassificationSamplingParams, cache_request_options, cache_ttl_ms, provider_options_json,
+        ClassificationSamplingParams, cache_ttl_ms, provider_options_json, request_options,
     };
 
     pub(crate) const GATEWAY: &str = "https://gateway.example.com";
@@ -260,7 +260,7 @@ pub(crate) mod tests {
     fn asks_for_a_12_hour_entry_under_1h_and_nothing_at_the_default() {
         let provider = create_open_ai_provider(None);
         let options = |ttl, write| {
-            provider_options_json(&cache_request_options(&provider, "gpt-5.6-sol", ttl, write))
+            provider_options_json(&request_options(&provider, "gpt-5.6-sol", ttl, write))
         };
         assert_eq!(options(CacheTtl::FiveMinutes, true), json!({}));
         assert_eq!(options(CacheTtl::FiveMinutes, false), json!({}));

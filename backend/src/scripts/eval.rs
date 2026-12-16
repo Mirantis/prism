@@ -30,7 +30,7 @@ use crate::config::{CONFIG, ModelSelectionMode};
 use crate::constants::MAX_OUTPUT_TOKENS;
 use crate::lib::classification::get_gate_request;
 use crate::lib::llm_providers::create_provider::create_provider;
-use crate::lib::llm_providers::llm_provider::{cache_request_options, cache_ttl_for};
+use crate::lib::llm_providers::llm_provider::{cache_ttl_for, request_options};
 use crate::lib::model_call::{ModelCallMeta, call_model};
 use crate::lib::model_routing::{RoutedRequest, TurnModelReason, select_turn_model};
 use crate::lib::model_selection::{ModelSelection, ModelTier, ModelTiers};
@@ -604,7 +604,7 @@ async fn turn(
     options.tools = Some(tools);
     options.tool_choice = Some(ToolChoice::Auto);
     options.max_output_tokens = Some(MAX_OUTPUT_TOKENS);
-    options.provider_options = Some(cache_request_options(&provider, &model_id, ttl, true));
+    options.provider_options = Some(request_options(&provider, &model_id, ttl, true));
     options.stop_when = Some(vec![step_count_is(params.max_steps.unwrap_or(1))]);
     let result = call_model(
         ModelCallMeta {
