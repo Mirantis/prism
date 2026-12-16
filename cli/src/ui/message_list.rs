@@ -1,6 +1,7 @@
 //! The conversation: the newest 50 entries. Your messages sit on a tinted band,
-//! the agent's text starts with `◆`, each tool call is a row under the text that
-//! made it (in full with Ctrl+O), and each finished turn ends with a `◇` line.
+//! the agent's text starts with `◆` after the model's thinking, each tool call is a
+//! row under the text that made it (thinking and calls in full with Ctrl+O), and each
+//! finished turn ends with a `◇` line.
 
 use std::rc::Rc;
 
@@ -22,6 +23,7 @@ use crate::term::theme::{self, theme};
 use crate::transcript::ChatEntry;
 use crate::ui::generated_ui;
 use crate::ui::question_card;
+use crate::ui::reasoning;
 
 /// A cell when the terminal did not report its size: twice as tall as wide.
 pub const DEFAULT_CELL: Cell = Cell {
@@ -407,6 +409,19 @@ fn agent_row(
         out.push(head);
         needs_glyph = false;
     }
+    // The thinking comes before the text it led to.
+    let thinking = reasoning::rows(message, expanded, screen.markdown, body_width);
+    for (i, row) in wrap_lines(&thinking, body_width).into_iter().enumerate() {
+        let lead = if i == 0 && needs_glyph {
+            glyph.clone()
+        } else {
+            Span::plain(" ".repeat(GUTTER))
+        };
+        let mut l = Line::from_spans(vec![lead]);
+        l.append(row);
+        out.push(l);
+    }
+    needs_glyph &= out.is_empty();
     let body = if let Some(card) = question_card::card_of(message) {
         question_card::transcript_lines(&card, body_width)
     } else if let Some(ui) = generated_ui::block_of(message) {
@@ -674,6 +689,31 @@ mod tests {
         assert_eq!(
             texts(&entry_lines(&e, "Atlas", &screen(&parts), 60)),
             vec![" ◆ Done.", "   ✓ Ran  ls", "     ⎿ exit 0 · 2 lines"]
+        );
+    }
+
+    #[test]
+    fn the_agents_thinking_comes_first_as_a_label_and_opens_in_full() {
+        let parts = screen_parts();
+        let e = entry(json!({
+            "id":"7","role":"AGENT","content":"Done.",
+            "blocks":[{"type":"reasoning","text":"List the files first."}],
+            "toolCalls":[{"tool":"shell_exec","input":{"command":"ls"},"output":"{\"stdout\":\"a\",\"stderr\":\"\",\"exitCode\":0}","success":true}]
+        }));
+        assert_eq!(
+            texts(&entry_lines(&e, "Atlas", &screen(&parts), 60)),
+            vec![
+                " ◆ ✻ Thinking",
+                "   Done.",
+                "   ✓ Ran  ls",
+                "     ⎿ exit 0 · 1 line"
+            ]
+        );
+        let label = user_label(&e.message, None);
+        let open = message_row("Atlas", &label, &e, true, None, &screen(&parts), 60);
+        assert_eq!(
+            texts(&open)[..3],
+            [" ◆ ✻ Thinking", "     List the files first.", "   Done."]
         );
     }
 

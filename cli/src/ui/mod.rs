@@ -12,6 +12,7 @@ pub mod llm_warning;
 pub mod logo;
 pub mod message_list;
 pub mod question_card;
+pub mod reasoning;
 pub mod render_cache;
 pub mod spinner;
 pub mod status_bar;

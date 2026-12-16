@@ -453,6 +453,19 @@ mod tests {
     }
 
     #[test]
+    fn keeps_a_reasoning_block_beside_blocks_it_does_not_know() {
+        let blocks = json!([
+            {"type":"reasoning","text":"Check CI first."},
+            {"type":"from_a_newer_runtime","id":"x"},
+        ]);
+        let m = coerce_message(&json!({"id":"m1","content":"","role":"AGENT","blocks":blocks}))
+            .unwrap();
+        assert_eq!(m.blocks, blocks);
+        assert!(sign_in_request_in(&m.blocks).is_none());
+        assert_eq!(ended_sign_in_in(&m.blocks), None);
+    }
+
+    #[test]
     fn reads_a_waiting_sign_in() {
         let blocks = json!([{"type":"computer_help","credentials":true,"status":"waiting","id":"h1","reason":"Log in","credentialFields":"password"}]);
         let r = sign_in_request_in(&blocks).unwrap();
