@@ -828,6 +828,15 @@ pub struct QuestionCardBlock {
     pub answered_by: Option<Option<QuestionCardPerson>>,
 }
 
+/// A block on an AGENT message: what the model wrote while it reasoned, as plain text.
+/// Clients show it folded, before the message's content. `docs/websocket-protocol.md`
+/// is the contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename = "reasoning")]
+pub struct ReasoningBlock {
+    pub text: String,
+}
+
 /// A block on an AGENT message: components the agent chose to show. The message's
 /// content is the same UI as plain text. `docs/websocket-protocol.md` is the contract.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

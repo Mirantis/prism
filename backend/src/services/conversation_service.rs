@@ -47,6 +47,7 @@ use crate::utils::thread_title::derive_thread_title;
 use crate::{log_info, log_warn};
 
 pub(crate) mod pictures;
+pub(crate) mod reasoning;
 
 // ============================================================================
 // Types
@@ -1004,7 +1005,8 @@ impl ConversationService {
                     .await?
             }
         };
-        let messages = self.with_hidden_step_tool_calls(thread_id, read).await?;
+        let mut messages = self.with_hidden_step_tool_calls(thread_id, read).await?;
+        self.show_reasoning(messages.iter_mut()).await?;
 
         // Attach file metadata (no bytes) so the web UI renders chips on history.
         let with_attachments = ATTACHMENT_SERVICE.attach_meta_to_messages(messages).await?;
