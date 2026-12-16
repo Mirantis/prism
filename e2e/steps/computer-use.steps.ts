@@ -284,9 +284,7 @@ Then('I can resize the computer panel', async ({ page }) => {
     const pageBox = await page.locator('[data-slot="sidebar-inset"]').boundingBox();
     if (!panelBox || !pageBox || !before) return false;
     return (
-      panelBox.width > before.width &&
-      Math.round(pageBox.width) >= 319 &&
-      pageBox.x + pageBox.width <= panelBox.x
+      panelBox.width > before.width && Math.abs(pageBox.width - 320) < 2 && pageBox.x + pageBox.width <= panelBox.x
     );
   }).toBe(true);
 });
