@@ -16,6 +16,8 @@ Opening **Computer** shows the live desktop at 1920×1080, scaled to fit your wi
 
 Click the screen to use the mouse and keyboard. Paste types into the focused field. Press Esc or **Return control** to hand the computer back to Prism. Closing the page while you have control keeps Prism paused.
 
+While Prism uses a computer in a chat, a card in the conversation shows its screen live. Press the card, or the monitor at the top right of the chat, to see the computer beside the chat.
+
 While you have control, ask Prism to inspect the screen if you need guidance. Desktop sound is on; use **Sound** to mute it. Choose **Talk** to start optional [voice chat](voice-chat.md), initially muted.
 
 ## Showing Prism your own screen

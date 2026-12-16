@@ -1,5 +1,5 @@
 import { createRootRoute, Outlet } from '@tanstack/react-router';
-import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
+import { SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { Separator } from '@/components/ui/separator';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AppSidebar } from '@/components/layout/app-sidebar';
@@ -8,9 +8,11 @@ import { UpdateBanner } from '@/components/layout/update-banner';
 import { UpdateRequiredBanner } from '@/components/layout/update-required-banner';
 import { TelemetryNotice } from '@/components/layout/telemetry-notice';
 import { HeaderActionsSlot } from '@/components/layout/header-actions-slot';
+import { SidePanelInset } from '@/components/layout/side-panel-inset';
 import { AgentProvider } from '@/lib/agent-context';
 import { ChatConnectionProvider } from '@/lib/chat-socket/chat-connection-context';
 import { HeaderActionsProvider } from '@/lib/header-actions-context';
+import { SidePanelProvider } from '@/lib/side-panel-context';
 import { CommandMenuProvider } from '@/lib/command-menu-context';
 import { CommandMenu } from '@/components/layout/command-menu';
 import { DocumentTitle } from '@/components/layout/document-title';
@@ -37,7 +39,8 @@ function RootLayout() {
               <CommandMenu />
               <DocumentTitle />
               <HeaderActionsProvider>
-                <SidebarInset className="app-canvas flex min-h-0 flex-col overflow-hidden md:ring-1 md:ring-foreground/5">
+                <SidePanelProvider>
+                <SidePanelInset className="app-canvas flex min-h-0 flex-col overflow-hidden md:ring-1 md:ring-foreground/5">
                   <header className="flex h-14 shrink-0 items-center gap-2">
                     <div className="flex min-w-0 items-center gap-2 px-4 md:px-6">
                       <SidebarTrigger className="-ml-1.5 text-muted-foreground hover:text-strong" />
@@ -57,7 +60,8 @@ function RootLayout() {
                   >
                     <Outlet />
                   </div>
-                </SidebarInset>
+                </SidePanelInset>
+                </SidePanelProvider>
               </HeaderActionsProvider>
             </CommandMenuProvider>
           </SidebarProvider>
