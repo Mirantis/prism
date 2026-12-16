@@ -93,7 +93,7 @@ The main conversation surface.
 - **Several tabs, browsers or devices.** Every open chat shows the same
   conversation as it happens: your messages, other people's messages with their
   names, and whether the agent is working. Once a second person writes, the agent
-  also knows who wrote each message;
+  also knows who wrote each message, by the name the ingress forwards;
   [`CHAT_SENDER_NAMES=always`](configuration.md#core) tells it from the first
   message. Any of them can stop the agent. A chat that lost its connection
   catches up when it reconnects.

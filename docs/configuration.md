@@ -194,8 +194,8 @@ public HTTPS (see [Microsoft Teams](teams.md#the-public-messaging-endpoint)).
 | `TOOL_RISK_GATE_MODE` | Fast-model pre-execution evaluation for sensitive [tool calls](tools.md#risk-gate): `off`, `observe`, or `enforce`. | `off` |
 | `TOOL_OUTPUT_TTL_HOURS` | How long the saved copy of an oversized tool result is kept before the hourly sweep deletes it, so the agent can search the part it wasn't shown. See [Tools](tools.md#large-tool-outputs). | `168` (7 days) |
 | `THREAD_MODE` | `single` gives the agent one conversation, which every client opens and which scheduled tasks, goals and heartbeats post into. See [one conversation](web-ui.md#one-conversation). | `multi` |
-| `CHAT_SENDER_NAMES` | When a web chat is treated as shared. `always` does so from the first message, so the agent knows who wrote each message and gets the channel instructions (`CHANNEL_PROMPT`). `auto` does so once a second person writes in the conversation. | `auto` |
-| `CHANNEL_PROMPT` | The instructions the agent gets in a conversation several people write in: a Slack or Teams channel, or a shared web chat. `{channel_label}` in the text is replaced with the conversation's name. | built-in guidance for team channels |
+| `CHAT_SENDER_NAMES` | When a web chat is treated as shared. `always` does so from the first message, so the agent knows who wrote each message and gets the channel rules (`CHANNEL_PROMPT`). `auto` does so once a second person writes in the conversation. The names are the ones the ingress forwards in `x-forwarded-user`, `x-forwarded-user-id` and `x-forwarded-user-display-name`; a chat without them has none. | `auto` |
+| `CHANNEL_PROMPT` | The rules the agent follows in a conversation several people write in: a Slack or Teams channel, or a shared web chat. They replace the built-in rules, written as a Markdown list. The agent is still told which conversation it is in and what the name tag before a person's message is. | built-in rules for team channels |
 
 Set `CODING_AGENT` to `claude-code`, `codex`, or `agy` to choose the default coding agent.
 Each coding task can override it with the optional `agent` parameter; the tool lists
