@@ -146,6 +146,15 @@ Then('the computer covers the window', async ({ page }) => {
   await expect(panel).toHaveAttribute('data-cover', 'true');
   await expect.poll(async () => (await panel.boundingBox())?.width).toBe(375);
   await expect(panel.getByRole('button', { name: 'Close computer panel' })).toBeInViewport();
+  // The page under the panel is out of the tab order.
+  await panel.getByRole('button', { name: 'Close computer panel' }).focus();
+  for (const key of ['Shift+Tab', 'Tab', 'Tab', 'Tab']) {
+    await page.keyboard.press(key);
+    const onPage = await page.evaluate(() =>
+      Boolean(document.querySelector('[data-slot="sidebar-wrapper"]')?.contains(document.activeElement)),
+    );
+    expect(onPage).toBe(false);
+  }
 });
 
 Then('Prism reports the public notes, and the card goes once it is done', async ({ page }) => {

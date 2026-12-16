@@ -94,6 +94,95 @@ describe('computer panel shell', () => {
     expect(screen.getByLabelText('Page margin').textContent).toBe('none');
   });
 
+  it('takes a covered page out of the tab order, and gives focus back when it closes', () => {
+    setWindowWidth(375);
+    const page = (open: boolean) => (
+      <div data-slot="sidebar-wrapper">
+        <textarea aria-label="Message" />
+        <ComputerPanelShell
+          open={open}
+          width={null}
+          onWidthChange={vi.fn()}
+          label="Computer help panel"
+          title="Computer"
+          detail="Help"
+          tone="warning"
+          onClose={vi.fn()}
+        >
+          Screen
+        </ComputerPanelShell>
+      </div>
+    );
+    const view = render(page(false));
+    screen.getByLabelText('Message').focus();
+    view.rerender(page(true));
+    const wrapper = screen.getByLabelText('Message').parentElement!;
+    expect(wrapper.hasAttribute('inert')).toBe(true);
+    expect(document.activeElement).toBe(screen.getByLabelText('Computer help panel'));
+
+    view.rerender(page(false));
+    expect(wrapper.hasAttribute('inert')).toBe(false);
+    act(() => vi.runAllTimers());
+    expect(document.activeElement).toBe(screen.getByLabelText('Message'));
+  });
+
+  it('keeps focus in an open panel when the window widens out of cover', () => {
+    setWindowWidth(375);
+    const page = (open: boolean) => (
+      <div data-slot="sidebar-wrapper">
+        <textarea aria-label="Message" />
+        <ComputerPanelShell
+          open={open}
+          width={null}
+          onWidthChange={vi.fn()}
+          label="Computer help panel"
+          title="Computer"
+          detail="Help"
+          tone="warning"
+          onClose={vi.fn()}
+        >
+          Screen
+        </ComputerPanelShell>
+      </div>
+    );
+    const view = render(page(false));
+    screen.getByLabelText('Message').focus();
+    view.rerender(page(true));
+    const close = screen.getByRole('button', { name: 'Close computer panel' });
+    close.focus();
+
+    setWindowWidth(1440);
+    act(() => window.dispatchEvent(new Event('resize')));
+    act(() => vi.runAllTimers());
+    expect(screen.getByLabelText('Message').parentElement!.hasAttribute('inert')).toBe(false);
+    expect(document.activeElement).toBe(close);
+  });
+
+  it('leaves focus on the body when a panel that opened with nothing focused closes', () => {
+    const page = (open: boolean) => (
+      <>
+        <button type="button" aria-label={SHOW_COMPUTER_LABEL} />
+        <ComputerPanelShell
+          open={open}
+          width={null}
+          onWidthChange={vi.fn()}
+          label="Computer help panel"
+          title="Computer"
+          detail="Help"
+          tone="warning"
+          onClose={vi.fn()}
+        >
+          Screen
+        </ComputerPanelShell>
+      </>
+    );
+    const view = render(page(false));
+    view.rerender(page(true));
+    view.rerender(page(false));
+    act(() => vi.runAllTimers());
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it('gives focus back to the control that opened it', () => {
     const view = render(
       <>
