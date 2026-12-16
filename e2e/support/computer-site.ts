@@ -114,6 +114,8 @@ const STALE_PAGE_SCRIPT =
 export async function startComputerSite(): Promise<{
   url: string;
   close: () => Promise<void>;
+  /** Answer the slow notes page, which waits for this call. */
+  releaseSlowNotes: () => void;
   isSignedIn: () => boolean;
   passwordLength: () => number;
   signInPageLoads: () => number;
@@ -134,6 +136,8 @@ export async function startComputerSite(): Promise<{
   let expensesSignIns = 0;
   let calendarAccount: string | null = null;
   let calendarPassword: string | null = null;
+  let slowNotesReleased = false;
+  let slowNotesWaiting: (() => void)[] = [];
   const url = `http://${randomUUID()}.localhost:${PORT}`;
   const host = new URL(url).host;
   const server: Server = createServer((req, res) => {
@@ -153,13 +157,15 @@ export async function startComputerSite(): Promise<{
       res.end();
       return;
     }
-    // The public notes, answered after a delay, so the agent is still on its computer while
-    // a scenario looks at the chat.
+    // The public notes, answered only once the scenario releases them, so the agent is still
+    // on its computer while the scenario looks at the chat.
     if (req.url === '/slow-notes') {
-      setTimeout(() => {
+      const answer = () => {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         res.end('<!doctype html><title>Public notes</title><h1>Public notes</h1><p>Reference: NOTES-42.</p>');
-      }, 15_000);
+      };
+      if (slowNotesReleased) answer();
+      else slowNotesWaiting.push(answer);
       return;
     }
     if (req.method === 'POST' && req.url?.startsWith('/typed')) {
@@ -334,6 +340,11 @@ export async function startComputerSite(): Promise<{
     calendarPassword: () => calendarPassword,
     approve: () => {
       approved = true;
+    },
+    releaseSlowNotes: () => {
+      slowNotesReleased = true;
+      for (const answer of slowNotesWaiting) answer();
+      slowNotesWaiting = [];
     },
     url,
     close: () =>

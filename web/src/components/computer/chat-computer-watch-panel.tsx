@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ScreenView } from '@/components/voice/screen-view';
 import { useComputerScreen } from '@/hooks/use-computer-screen';
-import { ComputerPanelShell, PANEL_TRANSITION_MS } from './computer-panel-shell';
+import { SIDE_PANEL_TRANSITION_MS } from '@/lib/side-panel-context';
+import { ComputerPanelShell } from './computer-panel-shell';
 import { noScreenNotice } from './no-screen-notice';
 
 /**
@@ -51,7 +52,7 @@ export function ChatComputerWatchPanel({
 
   useEffect(() => {
     if (!closing) return;
-    const timer = window.setTimeout(onClosed, PANEL_TRANSITION_MS);
+    const timer = window.setTimeout(onClosed, SIDE_PANEL_TRANSITION_MS);
     return () => window.clearTimeout(timer);
   }, [closing, onClosed]);
 

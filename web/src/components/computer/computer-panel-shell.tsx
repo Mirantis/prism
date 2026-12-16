@@ -1,11 +1,11 @@
 import { useRef, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Monitor, X } from 'lucide-react';
+import { SIDE_PANEL_TRANSITION_MS } from '@/lib/side-panel-context';
 import { cn } from '@/lib/utils';
 
+
 const MIN_PANEL_WIDTH = 320;
-/** How long the panel takes to slide in or out; the class below says the same. */
-export const PANEL_TRANSITION_MS = 1200;
 
 /**
  * The panel a computer opens in beside the chat: it slides in from the right, the reader
@@ -76,9 +76,9 @@ export function ComputerPanelShell({
       ref={panelRef}
       aria-label={label}
       data-state={open ? 'open' : 'closed'}
-      style={{ width: width ?? '50vw', maxWidth: '100vw' }}
+      style={{ width: width ?? '50vw', maxWidth: '100vw', transitionDuration: `${SIDE_PANEL_TRANSITION_MS}ms` }}
       className={cn(
-        'fixed inset-y-0 right-0 z-50 flex min-w-0 flex-col border-l bg-background shadow-2xl transition-transform duration-[1200ms] ease-in-out motion-reduce:transition-none',
+        'fixed inset-y-0 right-0 z-50 flex min-w-0 flex-col border-l bg-background shadow-2xl transition-transform ease-in-out motion-reduce:transition-none',
         !open && 'translate-x-full',
       )}
     >

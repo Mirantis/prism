@@ -101,7 +101,7 @@ describe('chat computer panel', () => {
     expect(panel.getAttribute('data-state')).toBe('open');
     expect(panel.style.width).toBe('50vw');
     expect(panel.className).toContain('transition-transform');
-    expect(panel.className).toContain('duration-[1200ms]');
+    expect(panel.style.transitionDuration).toBe('1200ms');
     expect(panel.className).not.toContain('opacity');
 
     fireEvent.click(screen.getByRole('button', { name: 'Take control' }));

@@ -59,7 +59,9 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
   const [computerPanelWidth, setComputerPanelWidth] = useState<string | null>(null);
   const [computerPanelResizing, setComputerPanelResizing] = useState(false);
   // The computer opened from its card, and how wide its panel is while open.
-  const [watchedComputerId, setWatchedComputerId] = useState<string>();
+  // A new token on each open, so a reopen during the slide-out mounts a new panel.
+  const [watchRequest, setWatchRequest] = useState<{ computerId: string; token: number }>();
+  const watchedComputerId = watchRequest?.computerId;
   const [watchPanelWidth, setWatchPanelWidth] = useState<string | null>(null);
   // Terminal compaction event pending a SYSTEM note. Staged as state (not appended
   // directly in the socket handler) so the note goes through appendSystemMessage,
@@ -157,7 +159,7 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
     setTurnError(null);
     setDialog((open) => (open?.kind === 'context' ? null : open));
     // The computer panel belongs to the conversation its card was in.
-    setWatchedComputerId(undefined);
+    setWatchRequest(undefined);
     seededUsageFor.current = undefined;
   }, [activeThreadId]);
 
@@ -202,15 +204,21 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
   // A help request takes the side of the window over from a computer opened to watch.
   const changeHelpPanelWidth = useCallback((width: string | null) => {
     setComputerPanelWidth(width);
-    if (width) setWatchedComputerId(undefined);
+    if (width) setWatchRequest(undefined);
   }, []);
   const openWatchedComputer = useCallback(
     (computerId: string) => {
-      if (!computerPanelWidth) setWatchedComputerId(computerId);
+      if (computerPanelWidth) return;
+      setWatchRequest((current) =>
+        // An open panel showing this computer stays as it is.
+        current?.computerId === computerId && watchPanelWidth !== null
+          ? current
+          : { computerId, token: (current?.token ?? 0) + 1 },
+      );
     },
-    [computerPanelWidth],
+    [computerPanelWidth, watchPanelWidth],
   );
-  const closeWatchedComputer = useCallback(() => setWatchedComputerId(undefined), []);
+  const closeWatchedComputer = useCallback(() => setWatchRequest(undefined), []);
   // The layout moves aside for whichever computer panel is open, so it and the chat sit
   // side by side.
   const sidePanel = useSidePanelSetters();
@@ -523,6 +531,7 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
         onOpenComputerHelp={openComputerPanel}
         onOpenComputer={openWatchedComputer}
         watchedComputerId={watchedComputerId}
+        helpPanelOpen={computerPanelWidth !== null}
         onRetry={connection.retry}
         onEdit={handleEditFailed}
       />
@@ -534,10 +543,10 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
           onResizingChange={setComputerPanelResizing}
         />
       )}
-      {watchedComputerId && (
+      {watchRequest && (
         <ChatComputerWatchPanel
-          key={watchedComputerId}
-          computerId={watchedComputerId}
+          key={watchRequest.token}
+          computerId={watchRequest.computerId}
           agentName={agent.name}
           onClosed={closeWatchedComputer}
           onLayoutChange={setWatchPanelWidth}

@@ -7,23 +7,24 @@ import { noScreenNotice } from './no-screen-notice';
 
 /**
  * The computer a conversation is working on, as a small live picture in the conversation.
- * Pressing it opens the computer beside the chat. While that panel shows the same computer,
- * the card shows no picture, so the page holds one screen stream.
+ * Pressing it opens the computer beside the chat. While a panel beside the chat is open, the
+ * card shows no picture, so the page holds one screen stream; a help request's panel keeps
+ * the side of the window, so the card cannot open it then.
  */
 export function ChatComputerCard({
   computer,
   agentName,
-  watching,
+  beside,
   onOpen,
 }: {
   computer: ComputerSummary;
   agentName: string;
-  /** The panel beside the chat shows this computer. */
-  watching: boolean;
+  /** Which panel is open beside the chat: one showing this computer, or a help request. */
+  beside: 'watch' | 'help' | null;
   onOpen: (computerId: string) => void;
 }) {
   const ignoreAudio = useCallback(() => {}, []);
-  const screen = useComputerScreen({ enabled: !watching, computerId: computer.id, onAudio: ignoreAudio });
+  const screen = useComputerScreen({ enabled: beside === null, computerId: computer.id, onAudio: ignoreAudio });
   const noScreen = noScreenNotice(screen.state);
   const where = computer.id === LOCAL_COMPUTER_ID ? 'its computer' : computer.name;
 
@@ -47,11 +48,14 @@ export function ChatComputerCard({
       <button
         type="button"
         onClick={() => onOpen(computer.id)}
-        aria-label="Open computer"
-        className="group relative block aspect-video w-full overflow-hidden rounded-xl bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        disabled={beside === 'help'}
+        aria-label={beside === 'help' ? 'Computer help is open beside the chat' : 'Open computer'}
+        className="group relative block aspect-video w-full overflow-hidden rounded-xl bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
       >
-        {watching ? (
-          <span className="flex h-full items-center justify-center text-xs text-white/70">Open beside the chat</span>
+        {beside ? (
+          <span className="flex h-full items-center justify-center text-xs text-white/70">
+            {beside === 'help' ? 'Computer help is open beside the chat' : 'Open beside the chat'}
+          </span>
         ) : (
           <>
             <canvas
