@@ -252,21 +252,42 @@ Then('I can close and reopen the computer panel', async ({ page }) => {
 
 Then('I can resize the computer panel', async ({ page }) => {
   const panel = page.getByLabel('Computer help panel');
-  const before = await panel.boundingBox();
-  const handle = await page.getByRole('button', { name: 'Resize computer panel' }).boundingBox();
-  if (!handle) throw new Error('The computer panel resize handle is not visible.');
-  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(handle.x - 80, handle.y + handle.height / 2);
+  const resizeHandle = page.getByRole('button', { name: 'Resize computer panel' });
+  // The panel at rest against the window's right edge, after its slide.
+  const viewportWidth = page.viewportSize()!.width;
   await expect.poll(async () => {
-    const panelBox = await panel.boundingBox();
-    const sendBox = await page.getByRole('button', { name: /^Send/ }).boundingBox();
-    return Boolean(panelBox && sendBox && sendBox.x + sendBox.width <= panelBox.x);
-  }).toBe(true);
-  await page.mouse.up();
+    const box = await panel.boundingBox();
+    return box ? Math.round(box.x + box.width) : 0;
+  }).toBe(viewportWidth);
+  const drag = async (toX: (x: number) => number) => {
+    const handle = await resizeHandle.boundingBox();
+    if (!handle) throw new Error('The computer panel resize handle is not visible.');
+    const x = handle.x + handle.width / 2;
+    const y = handle.y + handle.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(toX(x), y);
+    await page.mouse.up();
+  };
+
+  const before = await panel.boundingBox();
+  await drag((x) => x + 86);
   await expect.poll(async () => {
     const after = await panel.boundingBox();
-    return Boolean(after && before && Math.abs(after.width - before.width - 86) < 2);
+    return Boolean(after && before && Math.abs(before.width - after.width - 86) < 2);
+  }).toBe(true);
+
+  // Dragged as wide as it goes, the panel stops where the chat keeps 320 px beside it.
+  await drag(() => 5);
+  await expect.poll(async () => {
+    const panelBox = await panel.boundingBox();
+    const pageBox = await page.locator('[data-slot="sidebar-inset"]').boundingBox();
+    if (!panelBox || !pageBox || !before) return false;
+    return (
+      panelBox.width > before.width &&
+      Math.round(pageBox.width) >= 319 &&
+      pageBox.x + pageBox.width <= panelBox.x
+    );
   }).toBe(true);
 });
 
