@@ -261,3 +261,59 @@ async fn reads_the_reasoning_of_a_whole_long_history() {
     let reply = thread.messages.iter().find(|m| m.id == last).unwrap();
     assert_eq!(reasoning_of(reply), ["The last one."]);
 }
+
+/// Replaces a row's stored model messages with the text `stored`, which need not be
+/// JSON.
+async fn store_raw(id: &str, stored: &str) {
+    let (id, stored) = (id.to_string(), stored.to_string());
+    crate::db::run(move |conn| {
+        diesel::sql_query("UPDATE message_model_messages SET messages = ? WHERE messageId = ?")
+            .bind::<diesel::sql_types::Text, _>(stored)
+            .bind::<diesel::sql_types::Text, _>(id)
+            .execute(conn)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_row_that_cannot_be_read_leaves_the_page_without_its_reasoning() {
+    let _db = agent().await;
+    let broken = "4d5e6f7a-8b9c-4d0e-1f2a-3b4c5d6e7f8a";
+    let kept = "5e6f7a8b-9c0d-4e1f-2a3b-4c5d6e7f8a9b";
+    add(
+        broken,
+        MessageRole::Agent,
+        false,
+        Some(step(thinking("Lost."), "c1")),
+    )
+    .await;
+    store_raw(broken, "[{\"role\":\"assistant\",").await;
+    add(
+        kept,
+        MessageRole::Agent,
+        false,
+        Some(step(thinking("Kept."), "c2")),
+    )
+    .await;
+    // Only an assistant message is built, so a tool result of any shape is read past.
+    let stored = json!([
+        { "role": "assistant", "content": [{ "type": "reasoning", "text": "Kept." }] },
+        { "role": "tool", "content": [{ "type": "from-another-build" }] },
+    ]);
+    store_raw(kept, &stored.to_string()).await;
+
+    let thread = CONVERSATION_SERVICE
+        .get_thread(USER, &agent_id(), THREAD, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let shown = |id: &str| {
+        let message = thread.messages.iter().find(|m| m.id == id).unwrap();
+        reasoning_of(&message.inner)
+    };
+    assert!(shown(broken).is_empty());
+    assert_eq!(shown(kept), ["Kept."]);
+}

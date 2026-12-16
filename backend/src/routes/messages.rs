@@ -87,7 +87,7 @@ async fn messages_page(query: &QueryParams) -> anyhow::Result<Response> {
         .await?;
     CONVERSATION_SERVICE
         .show_reasoning(messages.iter_mut().map(|message| &mut message.inner))
-        .await?;
+        .await;
     messages.sort_by(|a, b| {
         a.created_at
             .timestamp_millis()

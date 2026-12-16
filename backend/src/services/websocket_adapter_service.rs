@@ -8,11 +8,11 @@ use std::sync::LazyLock;
 
 use async_trait::async_trait;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::db::models::ConversationMessage;
 use crate::lib::agent_message_kind::agent_message_kind;
-use crate::lib::log_redaction::err_json;
+use crate::log_info;
 use crate::protocol::chat_protocol::{AttachmentPayload, MessageEventPayload, StreamEvent};
 use crate::services::channel_adapter_interface::{
     ChannelAdapter, ChannelContext, ChannelDestination, ChannelName, DeliverableMessage,
@@ -22,7 +22,6 @@ use crate::services::event_stream_service::EVENT_STREAM_SERVICE;
 use crate::services::inbound_message_service::INBOUND_MESSAGE_SERVICE;
 use crate::services::web_chat_label::web_chat_label;
 use crate::types::ResumedReply;
-use crate::{log_info, log_warn};
 
 /// The wire form of a stored message, for any role.
 ///
@@ -106,15 +105,9 @@ impl ChannelAdapter for WebSocketAdapterService {
         _channel_context: Option<&ChannelContext>,
     ) -> anyhow::Result<()> {
         let mut shown = message.clone();
-        if let Err(err) = CONVERSATION_SERVICE
+        CONVERSATION_SERVICE
             .show_reasoning([&mut shown.inner])
-            .await
-        {
-            log_warn!(
-                json!({ "messageId": message.id, "err": err_json(&err) }),
-                "[WebSocketAdapter] could not read a message's reasoning"
-            );
-        }
+            .await;
         // Publishing has no failure to report: the frame always serializes, and a
         // subscriber only queues it for its socket.
         EVENT_STREAM_SERVICE.publish(StreamEvent::Message(message_event_payload(&shown)));
