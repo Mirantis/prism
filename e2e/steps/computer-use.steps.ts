@@ -92,7 +92,7 @@ Then('the computer opens beside the chat, and the card leaves the screen to it',
   // The card is checked first: it goes when the turn ends, and the panel stays open after.
   // The notes page answers only now, so the turn holds the computer until here.
   const card = page.getByTestId('chat-computer-card');
-  await expect(card).toContainText('Open beside the chat');
+  await expect(card).toContainText('Shown beside the chat');
   await expect(card.getByTestId('chat-computer-card-screen')).toHaveCount(0);
   site!.releaseSlowNotes();
   const panel = page.getByLabel('Computer panel', { exact: true });
