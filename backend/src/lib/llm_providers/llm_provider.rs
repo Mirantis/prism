@@ -311,26 +311,41 @@ pub fn cache_request_options(
     }
 }
 
-/// Asks the API to drop a replayed thinking block whose earlier conversation
-/// changed, with the blocks after it, so the request still runs. The API takes
-/// a binding only with a thinking type. Adaptive is these models' default.
-pub fn thinking_binding_options(
-    provider: &LlmProvider,
-    model_id: &str,
-) -> Option<ProviderOptionsFragment> {
-    let accepts = provider
+/// The `thinking` setting of a request that replays a conversation, as one object,
+/// since a second fragment with the key replaces the first one when they merge.
+/// `display` asks the API to return the reasoning of a model that thinks unasked as a
+/// summary for the clients. `blockBinding` asks the API to drop a replayed thinking block whose
+/// earlier conversation changed, with the blocks after it, so the request still
+/// runs. The API takes either only with a thinking type, and adaptive is these
+/// models' default.
+fn thinking_options(provider: &LlmProvider, model_id: &str) -> Option<ProviderOptionsFragment> {
+    let display = provider
+        .readable_reasoning
+        .as_ref()
+        .is_some_and(|shows| shows(model_id));
+    let binds = provider
         .thinking_binding
         .as_ref()
-        .is_some_and(|accepts| accepts(model_id));
-    (accepts && binds_thinking_to_conversation(model_id)).then(|| {
-        provider_options(json!({ "anthropic": { "thinking": {
-            "type": "adaptive",
-            "blockBinding": { "prefixMismatchBehavior": "drop_block" },
-        } } }))
-    })
+        .is_some_and(|accepts| accepts(model_id))
+        && binds_thinking_to_conversation(model_id);
+    if !display && !binds {
+        return None;
+    }
+    let mut thinking = json!({ "type": "adaptive" });
+    if display {
+        thinking["display"] = json!("summarized");
+    }
+    if binds {
+        thinking["blockBinding"] = json!({ "prefixMismatchBehavior": "drop_block" });
+    }
+    Some(provider_options(
+        json!({ "anthropic": { "thinking": thinking } }),
+    ))
 }
 
 /// The request-level `providerOptions` of a request that replays a conversation.
+/// The `thinking` setting depends on the model alone, so the cached prefix stays the
+/// same from turn to turn.
 pub fn conversation_request_options(
     provider: &LlmProvider,
     model_id: &str,
@@ -338,7 +353,7 @@ pub fn conversation_request_options(
     write: bool,
 ) -> ProviderOptionsFragment {
     let cache = cache_request_options(provider, model_id, ttl, write);
-    let thinking = thinking_binding_options(provider, model_id);
+    let thinking = thinking_options(provider, model_id);
     merge_provider_options([Some(&cache), thinking.as_ref()])
 }
 
@@ -405,6 +420,9 @@ pub struct LlmProvider {
     /// thread's entry instead of reading it.
     pub cache_request:
         Option<Arc<dyn Fn(&str, CacheTtl, bool) -> ProviderOptionsFragment + Send + Sync>>,
+    /// Whether a conversation request asks one model to return its reasoning as a
+    /// readable summary.
+    pub readable_reasoning: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// How long an entry stays warm, for a vendor whose lifetime `cache_point` does
     /// not show.
     pub cache_ttl_ms: Option<Arc<dyn Fn(&str, CacheTtl) -> i64 + Send + Sync>>,
@@ -507,6 +525,7 @@ impl LlmProvider {
             dispatch,
             cache_point,
             cache_request: None,
+            readable_reasoning: None,
             cache_ttl_ms: None,
             prompt_cache_state: None,
             tool_changes: None,
