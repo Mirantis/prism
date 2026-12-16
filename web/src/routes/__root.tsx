@@ -40,27 +40,27 @@ function RootLayout() {
               <DocumentTitle />
               <HeaderActionsProvider>
                 <SidePanelProvider>
-                <SidePanelInset className="app-canvas flex min-h-0 flex-col overflow-hidden md:ring-1 md:ring-foreground/5">
-                  <header className="flex h-14 shrink-0 items-center gap-2">
-                    <div className="flex min-w-0 items-center gap-2 px-4 md:px-6">
-                      <SidebarTrigger className="-ml-1.5 text-muted-foreground hover:text-strong" />
-                      <Separator orientation="vertical" className="mr-1 h-4" />
-                      <AppBreadcrumb />
+                  <SidePanelInset className="app-canvas flex min-h-0 flex-col overflow-hidden md:ring-1 md:ring-foreground/5">
+                    <header className="flex h-14 shrink-0 items-center gap-2">
+                      <div className="flex min-w-0 items-center gap-2 px-4 md:px-6">
+                        <SidebarTrigger className="-ml-1.5 text-muted-foreground hover:text-strong" />
+                        <Separator orientation="vertical" className="mr-1 h-4" />
+                        <AppBreadcrumb />
+                      </div>
+                      <HeaderActionsSlot />
+                    </header>
+                    <UpdateRequiredBanner />
+                    <UpdateBanner />
+                    <TelemetryNotice />
+                    {/* A div: the inset is already the page's one <main>. */}
+                    <div
+                      id="main-content"
+                      tabIndex={-1}
+                      className="relative min-h-0 min-w-0 flex-1 overflow-auto px-4 pt-2 pb-6 outline-none md:px-8"
+                    >
+                      <Outlet />
                     </div>
-                    <HeaderActionsSlot />
-                  </header>
-                  <UpdateRequiredBanner />
-                  <UpdateBanner />
-                  <TelemetryNotice />
-                  {/* A div: the inset is already the page's one <main>. */}
-                  <div
-                    id="main-content"
-                    tabIndex={-1}
-                    className="relative min-h-0 min-w-0 flex-1 overflow-auto px-4 pt-2 pb-6 outline-none md:px-8"
-                  >
-                    <Outlet />
-                  </div>
-                </SidePanelInset>
+                  </SidePanelInset>
                 </SidePanelProvider>
               </HeaderActionsProvider>
             </CommandMenuProvider>

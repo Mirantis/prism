@@ -75,6 +75,8 @@ interface ChatMessageListProps {
   onOpenComputer: (computerId: string) => void;
   /** The computer the panel beside the chat shows, if one is open. */
   watchedComputerId?: string;
+  /** A help request has the panel beside the chat. */
+  helpPanelOpen: boolean;
   onRetry: (id: string) => void;
   onEdit: (id: string) => void;
 }
@@ -94,6 +96,7 @@ export default function ChatMessageList({
   onOpenComputerHelp,
   onOpenComputer,
   watchedComputerId,
+  helpPanelOpen,
   onRetry,
   onEdit,
 }: ChatMessageListProps) {
@@ -248,7 +251,7 @@ export default function ChatMessageList({
               <ChatComputerCard
                 computer={ownedComputer}
                 agentName={agentName}
-                watching={watchedComputerId === ownedComputer.id}
+                beside={helpPanelOpen ? 'help' : watchedComputerId === ownedComputer.id ? 'watch' : null}
                 onOpen={onOpenComputer}
               />
             )}

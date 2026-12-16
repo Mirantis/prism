@@ -18,6 +18,9 @@ interface SidePanelSetters {
   setResizing: (resizing: boolean) => void;
 }
 
+/** How long a side panel takes to slide in or out, and the layout to move aside for it. */
+export const SIDE_PANEL_TRANSITION_MS = 1200;
+
 const SidePanelStateContext = createContext<SidePanelState | null>(null);
 const SidePanelSettersContext = createContext<SidePanelSetters | null>(null);
 

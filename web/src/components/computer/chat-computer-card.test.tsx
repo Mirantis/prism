@@ -45,7 +45,7 @@ describe('chat computer card', () => {
 
   it('streams the computer and opens it when pressed', () => {
     const onOpen = vi.fn();
-    render(<ChatComputerCard computer={computer()} agentName="Prism" watching={false} onOpen={onOpen} />);
+    render(<ChatComputerCard computer={computer()} agentName="Prism" beside={null} onOpen={onOpen} />);
 
     expect(screen.getByText('Prism is using its computer')).toBeTruthy();
     expect(useComputerScreen).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true, computerId: 'local' }));
@@ -60,7 +60,7 @@ describe('chat computer card', () => {
       <ChatComputerCard
         computer={computer({ id: 'remote-1', kind: 'remote', name: 'Work laptop' })}
         agentName="Prism"
-        watching={false}
+        beside={null}
         onOpen={vi.fn()}
       />,
     );
@@ -69,9 +69,20 @@ describe('chat computer card', () => {
   });
 
   it('leaves the stream to the panel while the panel shows the same computer', () => {
-    render(<ChatComputerCard computer={computer()} agentName="Prism" watching onOpen={vi.fn()} />);
+    render(<ChatComputerCard computer={computer()} agentName="Prism" beside="watch" onOpen={vi.fn()} />);
     expect(useComputerScreen).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }));
     expect(screen.queryByTestId('chat-computer-card-screen')).toBeNull();
     expect(screen.getByText('Open beside the chat')).toBeTruthy();
+  });
+
+  it('leaves the side of the window to a help request, and cannot open while it has it', () => {
+    const onOpen = vi.fn();
+    render(<ChatComputerCard computer={computer()} agentName="Prism" beside="help" onOpen={onOpen} />);
+    expect(useComputerScreen).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }));
+    expect(screen.getByText('Computer help is open beside the chat')).toBeTruthy();
+    const open = screen.getByRole('button', { name: 'Computer help is open beside the chat' }) as HTMLButtonElement;
+    expect(open.disabled).toBe(true);
+    fireEvent.click(open);
+    expect(onOpen).not.toHaveBeenCalled();
   });
 });

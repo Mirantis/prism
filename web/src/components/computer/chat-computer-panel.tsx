@@ -6,7 +6,8 @@ import { useComputerScreen } from '@/hooks/use-computer-screen';
 import { useComputerStatus, useCurrentHelp } from '@/hooks/use-computer-status';
 import { helpComputerId, LOCAL_COMPUTER_ID, type ComputerHelp } from '@/types';
 import { ComputerHelpCard } from './computer-help-card';
-import { ComputerPanelShell, PANEL_TRANSITION_MS } from './computer-panel-shell';
+import { SIDE_PANEL_TRANSITION_MS } from '@/lib/side-panel-context';
+import { ComputerPanelShell } from './computer-panel-shell';
 import { noScreenNotice } from './no-screen-notice';
 
 export function ChatComputerPanel({
@@ -98,7 +99,7 @@ export function ChatComputerPanel({
         closeTimerRef.current = null;
         setDisplayed((value) => (value?.id === id ? null : value));
       },
-      PANEL_TRANSITION_MS,
+      SIDE_PANEL_TRANSITION_MS,
     );
   }, [onLayoutChange, onResizingChange]);
 
