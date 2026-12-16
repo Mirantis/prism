@@ -174,7 +174,7 @@ describe('ChatMessage images in the text', () => {
     it('folds the thinking of every step into one closed chip before the reply and opens it on a click', () => {
       renderMessage(
         agentMessage([
-          { type: 'reasoning', text: 'Check **CI** first.' },
+          { type: 'reasoning', text: 'Check CI first.' },
           { type: 'reasoning', text: 'Then read the deploy log.' },
         ]),
         ADA,
@@ -186,11 +186,20 @@ describe('ChatMessage images in the text', () => {
 
       const trigger = screen.getByRole('button', { name: /Thinking · 2 steps/ });
       fireEvent.click(trigger);
-      expect(screen.getByText('CI').tagName).toBe('STRONG');
+      expect(screen.getByText('Check CI first.')).toBeTruthy();
       expect(screen.getByText('Then read the deploy log.')).toBeTruthy();
 
       fireEvent.click(trigger);
       expect(screen.queryByText('Then read the deploy log.')).toBeNull();
+    });
+
+    it('shows the thinking verbatim, with its paragraph breaks', () => {
+      const text = '13*17 = 221 … 221 = 13*17\n\nSo it is not prime.';
+      renderMessage(agentMessage([{ type: 'reasoning', text }]), ADA);
+      fireEvent.click(screen.getByRole('button', { name: /Thinking/ }));
+      const shown = screen.getByTestId('message-reasoning').querySelector('p');
+      expect(shown?.textContent).toBe(text);
+      expect(shown?.querySelector('em')).toBeNull();
     });
 
     it('shows no thinking for a reply without readable reasoning or with unknown blocks', () => {

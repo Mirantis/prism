@@ -1,10 +1,9 @@
 //! The model's thinking on an agent message: one `✻ Thinking` row for its `reasoning`
 //! blocks, and with Ctrl+O the text of each under it.
 
-use super::render_cache::MarkdownCache;
 use crate::protocol::TuiMessage;
-use crate::term::text::{Line, Span};
-use crate::term::theme::{self, theme};
+use crate::term::text::{Line, Span, hang};
+use crate::term::theme;
 
 /// The text of each `reasoning` block of the message, in order.
 pub fn texts(message: &TuiMessage) -> Vec<&str> {
@@ -25,13 +24,8 @@ pub fn has_thinking(message: &TuiMessage) -> bool {
 }
 
 /// The rows of the message's thinking at `width`: one label, and when `expanded` the
-/// text of each step in turn as Markdown in the dim colour, two columns in.
-pub fn rows(
-    message: &TuiMessage,
-    expanded: bool,
-    markdown: &MarkdownCache,
-    width: usize,
-) -> Vec<Line> {
+/// text of each step in turn, verbatim in the dim colour, two columns in.
+pub fn rows(message: &TuiMessage, expanded: bool, width: usize) -> Vec<Line> {
     let texts = texts(message);
     if texts.is_empty() {
         return Vec::new();
@@ -44,19 +38,14 @@ pub fn rows(
     if !expanded {
         return out;
     }
+    let indent = || vec![Span::plain("  ")];
     for (i, text) in texts.into_iter().enumerate() {
         if i > 0 {
             out.push(Line::new());
         }
-        let key = format!("{}#reasoning-{i}", message.id);
-        for line in markdown.lines(&key, text, width.saturating_sub(2)).iter() {
-            let mut row = Line::plain("  ");
-            for span in &line.spans {
-                let mut style = span.style;
-                style.fg = style.fg.or(Some(theme().dim));
-                row.push(Span::new(span.text.clone(), style));
-            }
-            out.push(row);
+        for line in text.trim().lines() {
+            let line = Line::styled(line, theme::dim());
+            out.extend(hang(&line, indent(), indent(), width));
         }
     }
     out
@@ -89,23 +78,19 @@ mod tests {
             {"type":"reasoning","text":"   "},
         ]));
         assert!(has_thinking(&m));
-        let lines = rows(&m, false, &MarkdownCache::default(), 40);
+        let lines = rows(&m, false, 40);
         assert_eq!(texts_of(&lines), ["✻ Thinking"]);
     }
 
     #[test]
     fn expanded_thinking_shows_each_step_in_turn_under_one_label() {
         let m = message(json!([
-            {"type":"reasoning","text":"Check **CI** first."},
+            {"type":"reasoning","text":"Check CI first."},
             {"type":"reasoning","text":"Then deploy."},
         ]));
-        let markdown = MarkdownCache::default();
+        assert_eq!(texts_of(&rows(&m, false, 40)), ["✻ Thinking · 2 steps"]);
         assert_eq!(
-            texts_of(&rows(&m, false, &markdown, 40)),
-            ["✻ Thinking · 2 steps"]
-        );
-        assert_eq!(
-            texts_of(&rows(&m, true, &markdown, 40)),
+            texts_of(&rows(&m, true, 40)),
             [
                 "✻ Thinking · 2 steps",
                 "  Check CI first.",
@@ -116,9 +101,34 @@ mod tests {
     }
 
     #[test]
+    fn expanded_thinking_shows_its_text_verbatim_with_paragraph_breaks() {
+        let m = message(json!([
+            {"type":"reasoning","text":"13*17 = 221 … 221 = 13*17\n\nSo it is not prime."},
+        ]));
+        assert_eq!(
+            texts_of(&rows(&m, true, 40)),
+            [
+                "✻ Thinking",
+                "  13*17 = 221 … 221 = 13*17",
+                "",
+                "  So it is not prime."
+            ]
+        );
+    }
+
+    #[test]
+    fn expanded_thinking_wraps_under_its_indent() {
+        let m = message(json!([{"type":"reasoning","text":"one two three four"}]));
+        assert_eq!(
+            texts_of(&rows(&m, true, 12)),
+            ["✻ Thinking", "  one two", "  three four"]
+        );
+    }
+
+    #[test]
     fn a_message_without_reasoning_has_no_rows() {
         let m = message(Value::Null);
         assert!(!has_thinking(&m));
-        assert!(rows(&m, true, &MarkdownCache::default(), 40).is_empty());
+        assert!(rows(&m, true, 40).is_empty());
     }
 }
