@@ -252,6 +252,11 @@ fn calls_after(entries: &[ChatEntry], from: Option<&str>) -> usize {
         .sum()
 }
 
+/// Whether the message lists tool calls.
+fn has_calls(message: &TuiMessage) -> bool {
+    message.tool_calls.as_array().is_some_and(|a| !a.is_empty())
+}
+
 /// The popup row that `draft` names in full, if any.
 fn exact_row(rows: &[PopupItem], draft: &str) -> Option<usize> {
     rows.iter().position(|r| r.name == draft)
@@ -444,10 +449,10 @@ impl App {
         });
     }
 
-    /// The newest agent message with tool calls: the one Ctrl+O shows in full.
-    fn latest_with_calls(&self) -> Option<&TuiMessage> {
+    /// The newest agent message with tool calls or thinking: the one Ctrl+O shows in full.
+    fn latest_with_details(&self) -> Option<&TuiMessage> {
         self.entries.iter().rev().map(|e| &e.message).find(|m| {
-            m.role == Role::Agent && m.tool_calls.as_array().is_some_and(|a| !a.is_empty())
+            m.role == Role::Agent && (has_calls(m) || crate::ui::reasoning::has_thinking(m))
         })
     }
 

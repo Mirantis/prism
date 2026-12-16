@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::{App, Panel};
+use super::{App, Panel, has_calls};
 use crate::attachments::format_file_size;
 use crate::protocol::TurnState;
 use crate::term::style::{Color, Style};
@@ -202,9 +202,14 @@ impl App {
         } else if self.pressable_ui().is_some() {
             hints.push(("tab", "buttons"));
         }
-        if let Some(m) = self.latest_with_calls() {
+        if let Some(m) = self.latest_with_details() {
             let expanded = self.expanded_message_id.as_deref() == Some(m.id.as_str());
-            hints.push(("ctrl+o", if expanded { "collapse" } else { "tool details" }));
+            let details = match (has_calls(m), crate::ui::reasoning::has_thinking(m)) {
+                (true, true) => "details",
+                (true, false) => "tool details",
+                _ => "show thinking",
+            };
+            hints.push(("ctrl+o", if expanded { "collapse" } else { details }));
         }
         hints
     }

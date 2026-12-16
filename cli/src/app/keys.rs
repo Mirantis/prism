@@ -230,9 +230,9 @@ impl App {
                 return;
             }
         }
-        // Ctrl+O toggles the tool calls of the newest agent message that has any.
+        // Ctrl+O toggles the tool calls and thinking of the newest agent message that has any.
         if ev.is_ctrl('o') {
-            if let Some(m) = self.latest_with_calls() {
+            if let Some(m) = self.latest_with_details() {
                 let id = m.id.clone();
                 self.expanded_message_id = if self.expanded_message_id.as_deref() == Some(&id) {
                     None
