@@ -18,3 +18,14 @@ Feature: llama.cpp provider
     When I send the prompt "TRIGGER_OVERFLOW"
     Then the thread stores a compaction summary
     And a follow-up prompt "AFTER_OVERFLOW" receives "OVERFLOW_RECOVERED"
+
+  Scenario: Folds the model's thinking above each reply and Ctrl+O opens it
+    Given a reply that thought and ran a shell command is in the conversation
+    When I send the prompt "THINK_ONLY"
+    Then the newest reply shows a folded thinking row and the footer reads "ctrl+o show thinking"
+    When I press Ctrl+O
+    Then the newest reply's thinking is shown and the footer reads "ctrl+o details"
+    When I press Ctrl+O again
+    Then the earlier reply's command is shown, the newest thinking is folded, and the footer reads "ctrl+o collapse"
+    When I press Ctrl+O a third time
+    Then every detail is folded, the footer reads "ctrl+o show thinking", and the composer is empty

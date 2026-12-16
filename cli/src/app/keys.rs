@@ -2,7 +2,7 @@
 //! the composer with its popup and history. A colour reply from the terminal goes to
 //! the theme before any key is read.
 
-use super::{App, Panel, last_message_content};
+use super::{App, Panel, last_message_content, next_target};
 use crate::attachments::latest_turn_attachments;
 use crate::commands::{
     self, CommandContext, SlashTarget, find_exact, parse_command_line, resolve_slash, run_extension,
@@ -230,15 +230,12 @@ impl App {
                 return;
             }
         }
-        // Ctrl+O toggles the tool calls and thinking of the newest agent message that has any.
+        // Ctrl+O opens the details of each of its targets in turn, then closes them.
         if ev.is_ctrl('o') {
-            if let Some(m) = self.latest_with_details() {
-                let id = m.id.clone();
-                self.expanded_message_id = if self.expanded_message_id.as_deref() == Some(&id) {
-                    None
-                } else {
-                    Some(id)
-                };
+            let targets = self.details_targets();
+            if !targets.is_empty() {
+                let next = next_target(&targets, self.expanded_message_id.as_deref());
+                self.expanded_message_id = next.map(|m| m.id.clone());
             }
             return;
         }
