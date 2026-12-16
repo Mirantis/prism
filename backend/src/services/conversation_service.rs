@@ -1006,7 +1006,7 @@ impl ConversationService {
             }
         };
         let mut messages = self.with_hidden_step_tool_calls(thread_id, read).await?;
-        self.show_reasoning(messages.iter_mut()).await?;
+        self.show_reasoning(messages.iter_mut()).await;
 
         // Attach file metadata (no bytes) so the web UI renders chips on history.
         let with_attachments = ATTACHMENT_SERVICE.attach_meta_to_messages(messages).await?;
