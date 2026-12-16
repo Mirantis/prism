@@ -12,7 +12,7 @@ Feature: A web chat that names its writer from the first message
   # last line of the reply is only in the operator's CHANNEL_PROMPT.
   Scenario: The agent knows the only writer's name in its first reply
     Given a web conversation titled "Sender names"
-    When "Grace Åström", signed in as "person@example.com", sends "What is my first name? Reply with one line: NAME=<my first name>, or NAME=UNKNOWN when you cannot tell." to the "Sender names" conversation
+    When "Grace Åström", signed in as "person@example.com", sends "What is my first name? Start your reply with the line NAME=<my first name>, or NAME=UNKNOWN when you cannot tell." to the "Sender names" conversation
     And I open the "Sender names" conversation
     Then the agent reply contains "NAME=Grace"
     And the agent reply contains "RULES=OPERATOR"
