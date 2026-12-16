@@ -39,8 +39,8 @@ fn page_limit(raw: Option<String>) -> i64 {
 ///
 /// One page of a thread's history, oldest first with a tie broken by id (the order
 /// every chat client keeps), each message with its shared-file metadata (no bytes)
-/// so a client can render attachment chips. A page shorter than `limit` holds the
-/// thread's first message.
+/// so a client can render attachment chips, and each agent message with its
+/// `reasoning` blocks. A page shorter than `limit` holds the thread's first message.
 ///
 /// With `threadId`, a cheap ownership check (no message load) answers 404
 /// `Thread not found` when the thread does not belong to this agent and user;
@@ -84,6 +84,9 @@ async fn messages_page(query: &QueryParams) -> anyhow::Result<Response> {
     let before = query.str("before").filter(|before| !before.is_empty());
     let mut messages = CONVERSATION_SERVICE
         .get_recent_messages(&thread_id, limit, before)
+        .await?;
+    CONVERSATION_SERVICE
+        .show_reasoning(messages.iter_mut().map(|message| &mut message.inner))
         .await?;
     messages.sort_by(|a, b| {
         a.created_at
