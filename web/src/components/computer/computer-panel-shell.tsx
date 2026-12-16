@@ -9,15 +9,43 @@ const MIN_PANEL_WIDTH = 320;
 /** How much of the window the chat keeps beside the panel, when the window has it. */
 const MIN_CHAT_WIDTH = 320;
 
+/** The space the page keeps between itself and the panel from `md` up, as `SidePanelInset` sets it. */
+const PAGE_GAP_FROM_MD = 8;
+
 /**
  * The widest the panel may be beside the page, which keeps `MIN_CHAT_WIDTH`. A window with no
  * room for both gets `cover`: the panel takes the whole window and the page stays where it is.
  */
 function panelLimit(): { cover: boolean; maxWidth: number } {
   const page = document.querySelector('[data-slot="sidebar-inset"]');
-  const room = window.innerWidth - (page ? page.getBoundingClientRect().left : 0);
+  const gap = window.matchMedia?.('(min-width: 48rem)').matches ? PAGE_GAP_FROM_MD : 0;
+  const room = window.innerWidth - (page ? page.getBoundingClientRect().left : 0) - gap;
   if (room < MIN_PANEL_WIDTH + MIN_CHAT_WIDTH) return { cover: true, maxWidth: window.innerWidth };
   return { cover: false, maxWidth: room - MIN_CHAT_WIDTH };
+}
+
+/**
+ * Gives focus back to `opener`, or to the chat header's computer button while `opener` is
+ * disabled, gone or inert. Focus moves only from `panel`, or from the body when `opener` is set.
+ */
+function returnFocus(opener: Element | null, panel: HTMLElement | null) {
+  const lost = () => {
+    const focused = document.activeElement;
+    if (focused && panel?.contains(focused)) return true;
+    return opener !== null && (!focused || focused === document.body);
+  };
+  if (!lost()) return;
+  const focusable = (element: Element | null): element is HTMLElement =>
+    element instanceof HTMLElement &&
+    element.isConnected &&
+    !element.matches(':disabled') &&
+    !element.closest('[inert]');
+  // The timeout runs after the render that closes the panel.
+  window.setTimeout(() => {
+    if (!lost()) return;
+    const target = focusable(opener) ? opener : document.querySelector(`button[aria-label="${SHOW_COMPUTER_LABEL}"]`);
+    if (focusable(target)) target.focus();
+  });
 }
 
 /**
@@ -89,29 +117,26 @@ export function ComputerPanelShell({
     return () => sidePanel?.setWidth(null);
   }, [drawnWidth, limit.cover, open, sidePanel]);
 
-  // A panel that takes focus when it opens gives it back when it closes: to the control that
-  // had it, or to the chat header's computer button while that control is disabled or gone.
+  // The panel keeps the control that had focus when it opened, and gives focus back to it when it
+  // closes.
   useLayoutEffect(() => {
-    if (!open || !focusOnOpen) return;
+    if (!open) return;
     const opener = document.activeElement === document.body ? null : document.activeElement;
     const panel = panelRef.current;
-    closeRef.current?.focus();
-    const lost = () => {
-      const focused = document.activeElement;
-      return !focused || focused === document.body || Boolean(panel?.contains(focused));
-    };
-    return () => {
-      if (!lost()) return;
-      const focusable = (element: Element | null): element is HTMLElement =>
-        element instanceof HTMLElement && element.isConnected && !element.matches(':disabled');
-      // The timeout runs after the render that closes the panel.
-      window.setTimeout(() => {
-        if (!lost()) return;
-        const target = focusable(opener) ? opener : document.querySelector(`button[aria-label="${SHOW_COMPUTER_LABEL}"]`);
-        if (focusable(target)) target.focus();
-      });
-    };
+    if (focusOnOpen) closeRef.current?.focus();
+    return () => returnFocus(opener, panel);
   }, [focusOnOpen, open]);
+
+  // A panel that covers the window takes the page out of the tab order, and focus moves to the
+  // panel itself, where a key press does nothing.
+  useLayoutEffect(() => {
+    if (!open || !limit.cover) return;
+    const panel = panelRef.current;
+    if (!panel?.contains(document.activeElement)) panel?.focus();
+    const page = document.querySelector('[data-slot="sidebar-wrapper"]');
+    page?.setAttribute('inert', '');
+    return () => page?.removeAttribute('inert');
+  }, [limit.cover, open]);
 
   const clampWidth = (next: number) => Math.min(limit.maxWidth, Math.max(MIN_PANEL_WIDTH, next));
 
@@ -154,6 +179,7 @@ export function ComputerPanelShell({
     <aside
       ref={panelRef}
       aria-label={label}
+      tabIndex={-1}
       data-state={open ? 'open' : 'closed'}
       data-cover={limit.cover || undefined}
       style={{
@@ -162,7 +188,7 @@ export function ComputerPanelShell({
         transitionDuration: `${SIDE_PANEL_TRANSITION_MS}ms`,
       }}
       className={cn(
-        'fixed inset-y-0 right-0 z-50 flex min-w-0 flex-col border-l bg-background shadow-2xl transition-transform ease-in-out motion-reduce:transition-none',
+        'fixed inset-y-0 right-0 z-50 flex min-w-0 flex-col outline-none border-l bg-background shadow-2xl transition-transform ease-in-out motion-reduce:transition-none',
         !open && 'translate-x-full',
       )}
     >
