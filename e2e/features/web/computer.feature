@@ -41,9 +41,12 @@ Feature: The agent's computer in the browser
     When I open the computer from the card
     Then the computer opens beside the chat, and the card leaves the screen to it
     When I close the computer panel
-    Then Prism reports the public notes, and the card goes once it is done
+    Then keyboard focus goes back to the chat
+    And Prism reports the public notes, and the card goes once it is done
     When I show the computer from the chat header
     Then the computer and the chat sit side by side
+    When the window is too narrow for the chat beside the computer
+    Then the computer covers the window
 
   Scenario: A blocked sign-in allows independent work and resumes after user help
     Given the runtime can give the agent a computer

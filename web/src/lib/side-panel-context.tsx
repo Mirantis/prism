@@ -3,8 +3,8 @@ import { createContext, useContext, useMemo, useState, type ReactNode } from 're
 /**
  * The panel a page opens at the right edge of the window, such as the chat's computer. The
  * root layout moves its header and page aside by the panel's width, so the two sit side by
- * side. The setters have a context of their own, so the page that opens a panel does not
- * render again for each width it reports.
+ * side. The setters have a context of their own, so a panel that reports its width does not
+ * render the page that opened it again.
  */
 interface SidePanelState {
   /** A CSS width, or null while no panel is open. */
@@ -41,7 +41,7 @@ export function useSidePanelState(): SidePanelState | null {
   return useContext(SidePanelStateContext);
 }
 
-/** How a page reports its panel, or null outside a provider, where there is no layout to move. */
+/** How a panel reports its width, or null outside a provider, where there is no layout to move. */
 export function useSidePanelSetters(): SidePanelSetters | null {
   return useContext(SidePanelSettersContext);
 }

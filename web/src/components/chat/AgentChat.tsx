@@ -219,21 +219,10 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
     [computerPanelWidth, watchPanelWidth],
   );
   const closeWatchedComputer = useCallback(() => setWatchRequest(undefined), []);
-  // The layout moves aside for whichever computer panel is open, so it and the chat sit
-  // side by side.
-  const sidePanel = useSidePanelSetters();
-  const setSidePanelWidth = sidePanel?.setWidth;
-  const setSidePanelResizing = sidePanel?.setResizing;
-  const sidePanelWidth = computerPanelWidth ?? watchPanelWidth;
-  useEffect(() => setSidePanelWidth?.(sidePanelWidth), [setSidePanelWidth, sidePanelWidth]);
+  // The layout follows a drag of either panel's edge without easing.
+  const setSidePanelResizing = useSidePanelSetters()?.setResizing;
   useEffect(() => setSidePanelResizing?.(computerPanelResizing), [setSidePanelResizing, computerPanelResizing]);
-  useEffect(
-    () => () => {
-      setSidePanelWidth?.(null);
-      setSidePanelResizing?.(false);
-    },
-    [setSidePanelWidth, setSidePanelResizing],
-  );
+  useEffect(() => () => setSidePanelResizing?.(false), [setSidePanelResizing]);
 
   const appendNote = useCallback(
     (kind: 'cmd' | 'stopped' | 'error', content: string) => {
@@ -530,7 +519,7 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
         onSuggestion={status === 'connected' && activeThreadId ? sendChat : undefined}
         onOpenComputerHelp={openComputerPanel}
         onOpenComputer={openWatchedComputer}
-        watchedComputerId={watchedComputerId}
+        watchedComputerId={watchPanelWidth === null ? undefined : watchedComputerId}
         helpPanelOpen={computerPanelWidth !== null}
         onRetry={connection.retry}
         onEdit={handleEditFailed}

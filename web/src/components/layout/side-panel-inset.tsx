@@ -9,15 +9,18 @@ export function SidePanelInset({ className, style, ...props }: ComponentProps<ty
   const width = panel?.width;
   const margins = width
     ? ({
-        // The chat keeps 20rem of the window, however wide the panel is dragged.
-        '--side-panel-width': `max(0px, min(${width}, 100vw - 20rem))`,
-        '--side-panel-gap-width': `max(0px, min(${width} + 0.5rem, 100vw - 20rem))`,
+        '--side-panel-width': width,
+        '--side-panel-gap-width': `calc(${width} + 0.5rem)`,
       } as CSSProperties)
     : {};
   return (
     <SidebarInset
       {...props}
-      style={{ ...style, ...margins, transitionDuration: panel?.resizing ? '0ms' : `${SIDE_PANEL_TRANSITION_MS}ms` }}
+      style={{
+        ...style,
+        ...margins,
+        transitionDuration: panel?.resizing ? '0ms' : `${SIDE_PANEL_TRANSITION_MS}ms`,
+      }}
       className={cn(
         className,
         // Important: from md up the inset's own margin comes from a more specific selector,
