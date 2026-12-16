@@ -68,6 +68,8 @@ export function ChatComputerWatchPanel({
       title="Computer"
       detail={`${agentName}'s screen, live`}
       tone="primary"
+      // Opened from a card or a header button, which the reader's focus would otherwise leave.
+      focusOnOpen
       onClose={() => {
         setOpen(false);
         setClosing(true);

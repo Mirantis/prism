@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useRef, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Monitor, X } from 'lucide-react';
 import { SIDE_PANEL_TRANSITION_MS } from '@/lib/side-panel-context';
@@ -22,6 +22,7 @@ export function ComputerPanelShell({
   tone,
   onClose,
   closeDisabled,
+  focusOnOpen = false,
   children,
 }: {
   open: boolean;
@@ -35,9 +36,15 @@ export function ComputerPanelShell({
   tone: 'warning' | 'primary';
   onClose: () => void;
   closeDisabled?: boolean;
+  /** Move keyboard focus to the close button when the panel opens. */
+  focusOnOpen?: boolean;
   children: ReactNode;
 }) {
   const panelRef = useRef<HTMLElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (open && focusOnOpen) closeRef.current?.focus();
+  }, [focusOnOpen, open]);
   const resizeRef = useRef<{ startX: number; startWidth: number; maxWidth: number } | null>(null);
 
   const startResize = (event: PointerEvent<HTMLButtonElement>) => {
@@ -113,6 +120,7 @@ export function ComputerPanelShell({
           <p className="text-xs text-muted-foreground">{detail}</p>
         </div>
         <button
+          ref={closeRef}
           type="button"
           aria-label="Close computer panel"
           title="Close"

@@ -51,7 +51,7 @@ export function ChatComputerCard({
         onClick={() => onOpen(computer.id)}
         disabled={beside !== null}
         aria-label={besideText ?? 'Open computer'}
-        className="group relative block aspect-video w-full overflow-hidden rounded-xl bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+        className="group relative block aspect-video w-full overflow-hidden rounded-xl bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {beside ? (
           <span className="flex h-full items-center justify-center text-xs text-white/70">
@@ -73,9 +73,11 @@ export function ChatComputerCard({
             )}
           </>
         )}
-        <span className="absolute right-2 bottom-2 flex size-7 items-center justify-center rounded-full bg-black/60 text-white opacity-80 transition-opacity group-hover:opacity-100">
-          <Maximize2 className="size-3.5" aria-hidden="true" />
-        </span>
+        {!beside && (
+          <span className="absolute right-2 bottom-2 flex size-7 items-center justify-center rounded-full bg-black/60 text-white opacity-80 transition-opacity group-hover:opacity-100">
+            <Maximize2 className="size-3.5" aria-hidden="true" />
+          </span>
+        )}
       </button>
     </section>
   );

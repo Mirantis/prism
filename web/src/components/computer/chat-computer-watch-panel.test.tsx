@@ -55,6 +55,7 @@ describe('chat computer watch panel', () => {
 
     const panel = screen.getByLabelText('Computer panel');
     expect(panel.getAttribute('data-state')).toBe('open');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close computer panel' }));
     expect(onLayoutChange).toHaveBeenLastCalledWith('50vw');
     expect(screen.getByText("Prism's screen, live")).toBeTruthy();
     expect(screenViewProps).toHaveBeenLastCalledWith(
