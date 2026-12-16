@@ -54,7 +54,8 @@ press **Escape** to stop it. Each tool call shows as a row under the text that
 made it, with its command and how it ended. When the model writes out its
 reasoning, a `✻ Thinking` row appears above the reply it led to. Press **Ctrl+O**
 to see the latest reply's thinking and calls in full: the command, its output and
-its exit code.
+its exit code. When that reply has no calls, press **Ctrl+O** again to see the
+calls of the latest reply that has some.
 
 The footer shows the keys that work right now, then the model, how full its
 context is, how many [tasks](scheduled-tasks.md) are on, and an active
