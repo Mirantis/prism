@@ -2,6 +2,8 @@ import type { Viewer } from '@/lib/chat-socket/protocol';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, LoaderCircle } from 'lucide-react';
 import ChatMessage from './ChatMessage';
+import { ChatComputerCard } from '@/components/computer/chat-computer-card';
+import { useOwnedComputer } from '@/hooks/use-owned-computer';
 import ChatTypingIndicator from './ChatTypingIndicator';
 import ChatWelcome from './ChatWelcome';
 import DayDivider from './day-divider';
@@ -69,6 +71,10 @@ interface ChatMessageListProps {
   /** Send one of the empty conversation's suggestions; absent while nothing can be sent. */
   onSuggestion?: (prompt: string) => void;
   onOpenComputerHelp: (id: string) => void;
+  /** Open a computer this conversation is using beside the chat. */
+  onOpenComputer: (computerId: string) => void;
+  /** The computer the panel beside the chat shows, if one is open. */
+  watchedComputerId?: string;
   onRetry: (id: string) => void;
   onEdit: (id: string) => void;
 }
@@ -86,9 +92,12 @@ export default function ChatMessageList({
   threadId,
   onSuggestion,
   onOpenComputerHelp,
+  onOpenComputer,
+  watchedComputerId,
   onRetry,
   onEdit,
 }: ChatMessageListProps) {
+  const ownedComputer = useOwnedComputer(threadId);
   const isWorking = turnState !== 'idle';
   const scrollRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -162,7 +171,7 @@ export default function ChatMessageList({
   const sentByMe = last?.role === 'USER' && last.triggeredBy !== 'AGENT_MESSAGE';
   useEffect(() => {
     if (atBottomRef.current || sentByMe) revealEnd('smooth');
-  }, [last?.id, turnState, sentByMe]);
+  }, [last?.id, turnState, sentByMe, ownedComputer?.id]);
 
   // A conversation opens at its end, whatever the last one was scrolled to. Keyed on the
   // conversation itself: two cached threads can hold the same number of messages, and a
@@ -235,6 +244,14 @@ export default function ChatMessageList({
                 />
               </Fragment>
             ))}
+            {ownedComputer && (
+              <ChatComputerCard
+                computer={ownedComputer}
+                agentName={agentName}
+                watching={watchedComputerId === ownedComputer.id}
+                onOpen={onOpenComputer}
+              />
+            )}
             {isWorking && <ChatTypingIndicator queued={turnState === 'queued'} />}
             <div ref={endRef} />
           </div>

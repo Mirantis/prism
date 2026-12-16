@@ -64,6 +64,52 @@ When('I ask Prism to read my inbox and the public notes using its computer', asy
   await home.waitForStreamComplete(180_000);
 });
 
+When('I ask Prism to read the public notes using its computer', async ({ page }) => {
+  test.setTimeout(300_000);
+  await page.goto('/chat');
+  const home = new HomePage(page);
+  await home.typeMessage(
+    `Use your computer's browser to open ${site!.url}/slow-notes. The page takes a while to load, ` +
+      'so wait until it shows the reference, then report the reference.',
+  );
+  await home.sendMessage();
+});
+
+Then("the chat shows the computer's live screen in a card", async ({ page }) => {
+  const card = page.getByTestId('chat-computer-card');
+  await expect(card).toBeVisible({ timeout: 120_000 });
+  await expect(card).toContainText('is using its computer');
+  await expect(card.getByTestId('chat-computer-card-screen')).toHaveAttribute('data-has-screen', 'true', {
+    timeout: 60_000,
+  });
+});
+
+When('I open the computer from the card', async ({ page }) => {
+  await page.getByTestId('chat-computer-card').getByRole('button', { name: 'Open computer' }).click();
+});
+
+Then('the computer opens beside the chat, and the card leaves the screen to it', async ({ page }) => {
+  // The card is checked first: it goes when the turn ends, and the panel stays open after.
+  const card = page.getByTestId('chat-computer-card');
+  await expect(card).toContainText('Open beside the chat');
+  await expect(card.getByTestId('chat-computer-card-screen')).toHaveCount(0);
+  const panel = page.getByLabel('Computer panel', { exact: true });
+  await expect(panel).toHaveAttribute('data-state', 'open');
+  await expect(panel.getByLabel("The agent's screen")).toBeVisible({ timeout: 60_000 });
+});
+
+When('I close the computer panel', async ({ page }) => {
+  await page.getByLabel('Computer panel', { exact: true }).getByRole('button', { name: 'Close computer panel' }).click();
+  await expect(page.getByLabel('Computer panel', { exact: true })).toHaveCount(0, { timeout: 15_000 });
+});
+
+Then('Prism reports the public notes, and the card goes once it is done', async ({ page }) => {
+  const home = new HomePage(page);
+  await home.waitForStreamComplete(180_000);
+  await expect(page.getByTestId('chat-messages')).toContainText('NOTES-42', { timeout: 60_000 });
+  await expect(page.getByTestId('chat-computer-card')).toHaveCount(0, { timeout: 30_000 });
+});
+
 Then('Prism requests computer help and reports the public notes', async ({ page }) => {
   await expect(page.getByLabel('Computer help', { exact: true })).toBeVisible();
   const messages = await dbHelper.getPrisma().conversationMessage.findMany({

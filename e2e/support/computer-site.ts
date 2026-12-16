@@ -153,6 +153,15 @@ export async function startComputerSite(): Promise<{
       res.end();
       return;
     }
+    // The public notes, answered after a delay, so the agent is still on its computer while
+    // a scenario looks at the chat.
+    if (req.url === '/slow-notes') {
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><title>Public notes</title><h1>Public notes</h1><p>Reference: NOTES-42.</p>');
+      }, 15_000);
+      return;
+    }
     if (req.method === 'POST' && req.url?.startsWith('/typed')) {
       passwordLength = Number(new URL(req.url, 'http://site').searchParams.get('length')) || 0;
       req.resume();
