@@ -310,6 +310,52 @@ pub fn cache_request_options(
     }
 }
 
+/// Model families whose thinking blocks are bound to the conversation that
+/// produced them.
+const CONVERSATION_BOUND_THINKING: &[&str] = &[
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+    "claude-mythos-5-1",
+    "claude-mythos-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+];
+
+/// Asks the API to drop a replayed thinking block whose earlier conversation
+/// changed, with the blocks after it, so the request still runs. The fragment
+/// names adaptive thinking, which is already these models' default.
+pub fn thinking_binding_options(
+    provider: &LlmProvider,
+    model_id: &str,
+) -> Option<ProviderOptionsFragment> {
+    let accepts = provider
+        .thinking_binding
+        .as_ref()
+        .is_some_and(|accepts| accepts(model_id));
+    let binds = CONVERSATION_BOUND_THINKING
+        .iter()
+        .any(|family| model_id.contains(family));
+    (accepts && binds).then(|| {
+        provider_options(json!({ "anthropic": { "thinking": {
+            "type": "adaptive",
+            "blockBinding": { "prefixMismatchBehavior": "drop_block" },
+        } } }))
+    })
+}
+
+/// The request-level `providerOptions` of a request that replays a conversation.
+pub fn conversation_request_options(
+    provider: &LlmProvider,
+    model_id: &str,
+    ttl: CacheTtl,
+    write: bool,
+) -> ProviderOptionsFragment {
+    let cache = cache_request_options(provider, model_id, ttl, write);
+    let thinking = thinking_binding_options(provider, model_id);
+    merge_provider_options([Some(&cache), thinking.as_ref()])
+}
+
 /// The fragment for vendors whose prompt caching needs no breakpoints — and for the
 /// ones whose support for them is unknown. Both mean "send nothing", which merges
 /// into `providerOptions` as a no-op.
@@ -442,6 +488,10 @@ pub struct LlmProvider {
     pub classification_sampling_params: Option<ClassificationSamplingParams>,
     /// The images a request may hold.
     pub image_limit: ImageLimit,
+    /// Whether this vendor's requests for one model take the thinking block-binding
+    /// controls: `thinking.block_binding` and the `thinking-binding-controls-2026-08-01`
+    /// beta.
+    pub thinking_binding: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
 }
 
 /// The images a model takes in a tool result.
@@ -481,6 +531,7 @@ impl LlmProvider {
             classification_min_output_tokens: None,
             classification_sampling_params: None,
             image_limit: ImageLimit::Base64Bytes(DEFAULT_MAX_IMAGE_BASE64_BYTES),
+            thinking_binding: None,
         }
     }
 
@@ -571,5 +622,53 @@ mod tests {
             serde_json::to_string(&merge_provider_options([Some(&a), None, Some(&b)])).unwrap(),
             r#"{"anthropic":{"deferLoading":true,"cacheControl":{"type":"ephemeral"}}}"#
         );
+    }
+
+    #[test]
+    fn a_conversation_request_binds_thinking_where_the_vendor_and_model_take_it() {
+        let drop_block = json!({ "anthropic": {
+            "cacheControl": { "type": "ephemeral" },
+            "thinking": {
+                "type": "adaptive",
+                "blockBinding": { "prefixMismatchBehavior": "drop_block" },
+            },
+        } });
+        let mut provider = with_point(|_, _| CachePointFragment::None);
+        provider.cache_request = Some(Arc::new(|_, _, _| {
+            provider_options(json!({ "anthropic": { "cacheControl": { "type": "ephemeral" } } }))
+        }));
+        let request = |provider: &LlmProvider, model: &str| {
+            provider_options_json(&conversation_request_options(
+                provider,
+                model,
+                CacheTtl::FiveMinutes,
+                true,
+            ))
+        };
+        assert_eq!(
+            request(&provider, "eu.anthropic.claude-sonnet-5-5"),
+            json!({ "anthropic": { "cacheControl": { "type": "ephemeral" } } }),
+            "a vendor without the controls"
+        );
+        provider.thinking_binding = Some(Arc::new(|model: &str| model.contains("anthropic.")));
+        for model in [
+            "eu.anthropic.claude-sonnet-5-5",
+            "global.anthropic.claude-opus-5-5",
+            "us.anthropic.claude-haiku-5-5",
+            "global.anthropic.claude-fable-5-2",
+        ] {
+            assert_eq!(request(&provider, model), drop_block, "{model}");
+        }
+        for model in [
+            "claude-sonnet-5-5",
+            "eu.anthropic.claude-opus-5",
+            "eu.anthropic.claude-sonnet-4-5",
+        ] {
+            assert_eq!(
+                request(&provider, model),
+                json!({ "anthropic": { "cacheControl": { "type": "ephemeral" } } }),
+                "{model}"
+            );
+        }
     }
 }

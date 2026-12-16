@@ -144,7 +144,7 @@ fn fork(thread_id: &str, model: Arc<Scripted>) -> AutoCompactFork {
             model_id: MODEL.into(),
             model,
             cache_point: ANTHROPIC_CACHE_POINT,
-            cache_request: crate::lib::llm_providers::llm_provider::provider_options(json!({})),
+            request_options: crate::lib::llm_providers::llm_provider::provider_options(json!({})),
             system: vec![SystemModelMessage::new("system prompt")],
             tools,
             declared_tools: false,

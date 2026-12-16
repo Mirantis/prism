@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use crate::ai::{
     GenerateObjectOptions, GenerateObjectResult, GenerateTextOptions, GenerateTextResult,
-    LanguageModelUsage, NoObjectGeneratedError, PrepareStepOptions, StepResult, generate_object,
-    generate_text,
+    LanguageModelUsage, NoObjectGeneratedError, PrepareStepOptions, ProviderMetadata, StepResult,
+    generate_object, generate_text,
 };
 use serde_json::Value;
 
@@ -16,7 +16,7 @@ use crate::lib::inference_gate::INFERENCE_GATE;
 use crate::lib::spend_context::{
     SpendContext, SpendSource, current_spend_context, with_spend_context,
 };
-use crate::lib::telemetry::LangfuseTelemetry;
+use crate::lib::telemetry::{LangfuseTelemetry, track_event};
 use crate::services::llm_call_service::{LLM_CALL_SERVICE, LlmCallPurpose, RecordInput};
 
 /// What a model call is for, recorded on its `llm_calls` rows.
@@ -91,6 +91,8 @@ pub async fn call_model(
     INFERENCE_GATE.wait(params.abort_signal.as_ref()).await?;
     let model = params.model.model_id().to_string();
     let scope = meta_spend_context(&meta);
+    let dropped_meta = meta.clone();
+    let dropped_model = model.clone();
     let caller_on_step_finish = params.on_step_finish.take();
     let caller_prepare_step = params.prepare_step.take();
     let abort_signal = params.abort_signal.clone();
@@ -132,7 +134,47 @@ pub async fn call_model(
         })
     }));
 
-    in_spend_context(scope, generate_text(params)).await
+    let result = in_spend_context(scope, generate_text(params)).await?;
+    track_dropped_thinking(&dropped_meta, &dropped_model, &result);
+    Ok(result)
+}
+
+/// Records a call whose replayed thinking the API dropped because the
+/// conversation before it changed. `path` names the first dropped block.
+fn track_dropped_thinking(meta: &ModelCallMeta, model: &str, result: &GenerateTextResult) {
+    let paths: Vec<&str> = result
+        .steps
+        .iter()
+        .filter_map(|step| prefix_drop_path(step.provider_metadata.as_ref()))
+        .collect();
+    let Some(path) = paths.first() else {
+        return;
+    };
+    track_event(
+        "thinking blocks dropped",
+        None,
+        Some(indexmap::indexmap! {
+            "model".into() => model.to_string(),
+            "purpose".into() => meta.purpose.as_str().into_owned(),
+            "path".into() => (*path).to_string(),
+            "dropped_steps".into() => paths.len().to_string(),
+        }),
+    );
+}
+
+/// The first block a step's request dropped because the conversation before it
+/// changed. A drop for a model switch is expected and is left out.
+fn prefix_drop_path(metadata: Option<&ProviderMetadata>) -> Option<&str> {
+    metadata?
+        .get("anthropic")?
+        .get("inputTransformations")?
+        .as_array()?
+        .iter()
+        .find(|entry| {
+            entry["type"] == "thinking_dropped" && entry["reason"] == "prefix_binding_mismatch"
+        })?
+        .get("path")?
+        .as_str()
 }
 
 /// `generate_object`, with one `llm_calls` row for the call.
@@ -363,5 +405,33 @@ mod tests {
         );
         assert_eq!(params.runtime_context["userId"], "user-1");
         assert!(params.telemetry.is_none());
+    }
+
+    #[test]
+    fn a_drop_for_a_changed_conversation_is_found_and_a_model_switch_is_not() {
+        let metadata = |entries: Value| -> ProviderMetadata {
+            serde_json::from_value(serde_json::json!({
+                "anthropic": { "inputTransformations": entries }
+            }))
+            .unwrap()
+        };
+        let mixed = metadata(serde_json::json!([
+            { "type": "thinking_dropped", "path": "messages.3.content.0", "reason": "model_binding_mismatch" },
+            { "type": "thinking_mismatch_allowed", "path": "messages.5.content.0", "reason": "prefix_binding_mismatch" },
+            { "type": "thinking_dropped", "path": "messages.59.content.0", "reason": "prefix_binding_mismatch" },
+        ]));
+        assert_eq!(
+            prefix_drop_path(Some(&mixed)),
+            Some("messages.59.content.0")
+        );
+        let switch_only = metadata(serde_json::json!([
+            { "type": "thinking_dropped", "path": "messages.3.content.0", "reason": "model_binding_mismatch" },
+        ]));
+        assert_eq!(prefix_drop_path(Some(&switch_only)), None);
+        assert_eq!(
+            prefix_drop_path(Some(&metadata(serde_json::json!([])))),
+            None
+        );
+        assert_eq!(prefix_drop_path(None), None);
     }
 }

@@ -122,6 +122,8 @@ fn bedrock_provider_from(shared_options: AmazonBedrockProviderSettings) -> LlmPr
     // models too.
     provider.classification_provider_options = Some(ANTHROPIC_THINKING_OFF.clone());
     provider.classification_sampling_params = Some(ClassificationSamplingParams::default());
+    // Bedrock's InvokeModel takes the controls in the body's `anthropic_beta`.
+    provider.thinking_binding = Some(Arc::new(is_anthropic_model_id));
     // Derived from the fragment rather than repeating the rule, so the startup line
     // cannot disagree with what the request has.
     provider.prompt_cache_state = Some(Arc::new(|model_id: &str| {

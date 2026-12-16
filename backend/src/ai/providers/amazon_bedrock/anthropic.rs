@@ -369,6 +369,54 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn sends_a_thinking_block_binding_with_its_beta_in_the_body() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let response = json!({
+            "headers": { "content-type": "application/json" },
+            "body": {
+                "type": "message", "id": "msg_1", "model": "m", "role": "assistant",
+                "content": [{ "type": "text", "text": "ok" }],
+                "stop_reason": "end_turn", "stop_sequence": null,
+                "usage": { "input_tokens": 1, "output_tokens": 1 }
+            }
+        });
+        let provider = create_bedrock_anthropic_in(
+            AmazonBedrockProviderSettings {
+                region: Some("eu-west-1".into()),
+                api_key: Some("test-key".into()),
+                fetch: Some(fake_fetch(&response, seen.clone())),
+                ..Default::default()
+            },
+            Arc::new(|_: &str| None),
+        );
+        let model = provider
+            .language_model("eu.anthropic.claude-sonnet-5-5")
+            .unwrap();
+        let options: LanguageModelV4CallOptions = serde_json::from_value(json!({
+            "prompt": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }],
+            "providerOptions": { "anthropic": { "thinking": {
+                "type": "adaptive",
+                "blockBinding": { "prefixMismatchBehavior": "drop_block" }
+            } } }
+        }))
+        .unwrap();
+        model.do_generate(options).await.unwrap();
+
+        let body: Value = serde_json::from_str(&seen.lock()[0].body).unwrap();
+        assert_eq!(
+            body["thinking"],
+            json!({ "type": "adaptive", "block_binding": { "mismatch_behavior": "drop_block" } })
+        );
+        assert!(
+            body["anthropic_beta"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("thinking-binding-controls-2026-08-01")),
+            "{body}"
+        );
+    }
+
     #[test]
     fn upgrades_tools_bedrock_knows_only_in_a_newer_version() {
         let betas: IndexSet<String> = ["context-1m-2025-08-07".to_string()].into_iter().collect();
