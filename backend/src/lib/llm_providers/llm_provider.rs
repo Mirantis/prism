@@ -11,6 +11,7 @@ use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::thinking_binding::binds_thinking_to_conversation;
 use crate::ai::{LanguageModel, SystemModelMessage, Tool, ToolResultOutput};
 use crate::config::CONFIG;
 
@@ -310,21 +311,9 @@ pub fn cache_request_options(
     }
 }
 
-/// Model families whose thinking blocks are bound to the conversation that
-/// produced them.
-const CONVERSATION_BOUND_THINKING: &[&str] = &[
-    "claude-fable-5-1",
-    "claude-fable-5-2",
-    "claude-mythos-5-1",
-    "claude-mythos-5-2",
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "claude-haiku-5-5",
-];
-
 /// Asks the API to drop a replayed thinking block whose earlier conversation
-/// changed, with the blocks after it, so the request still runs. The fragment
-/// names adaptive thinking, which is already these models' default.
+/// changed, with the blocks after it, so the request still runs. The API takes
+/// a binding only with a thinking type. Adaptive is these models' default.
 pub fn thinking_binding_options(
     provider: &LlmProvider,
     model_id: &str,
@@ -333,10 +322,7 @@ pub fn thinking_binding_options(
         .thinking_binding
         .as_ref()
         .is_some_and(|accepts| accepts(model_id));
-    let binds = CONVERSATION_BOUND_THINKING
-        .iter()
-        .any(|family| model_id.contains(family));
-    (accepts && binds).then(|| {
+    (accepts && binds_thinking_to_conversation(model_id)).then(|| {
         provider_options(json!({ "anthropic": { "thinking": {
             "type": "adaptive",
             "blockBinding": { "prefixMismatchBehavior": "drop_block" },
@@ -655,6 +641,7 @@ mod tests {
             "eu.anthropic.claude-sonnet-5-5",
             "global.anthropic.claude-opus-5-5",
             "us.anthropic.claude-haiku-5-5",
+            "eu.anthropic.claude-opus-5-6",
             "global.anthropic.claude-fable-5-2",
         ] {
             assert_eq!(request(&provider, model), drop_block, "{model}");
