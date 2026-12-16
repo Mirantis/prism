@@ -2664,6 +2664,70 @@ mod step_row_tests {
         assert_eq!(stored.get(&resumed_row.id), Some(&cut_short));
     }
 
+    /// `step` with what it stored: its reasoning, its text and its one call.
+    fn reasoned(text: &str, reasoning: &str, tool: Option<&str>) -> anyhow::Result<InvokeStep> {
+        let mut step = step(text, tool.as_slice())?;
+        let mut content = vec![json!({ "type": "reasoning", "text": reasoning })];
+        if !text.is_empty() {
+            content.push(json!({ "type": "text", "text": text }));
+        }
+        let mut messages = vec![];
+        if let Some(tool) = tool {
+            content.push(
+                json!({ "type": "tool-call", "toolCallId": "c1", "toolName": tool, "input": {} }),
+            );
+            messages.push(json!({ "role": "tool", "content": [{
+                "type": "tool-result", "toolCallId": "c1", "toolName": tool,
+                "output": { "type": "text", "value": "ok" },
+            }] }));
+        }
+        messages.insert(0, json!({ "role": "assistant", "content": content }));
+        step.stored = Some(serde_json::from_value(json!({ "messages": messages })).unwrap());
+        Ok(step)
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_concise_reply_shows_the_reasoning_of_each_step_of_its_turn() {
+        let _db = agent().await;
+        let steps = parking_lot::Mutex::new(Some(vec![
+            reasoned("", "Read the receipt first.", Some("view_attachment")),
+            reasoned("Saved.", "It says EUR 38.00.", None),
+        ]));
+        *testing::INVOKE.write() = Some(Arc::new(move |_: InvokeRequest| {
+            futures::stream::iter(steps.lock().take().unwrap_or_default()).boxed()
+        }));
+        let chatted = Box::pin(CONVERSATION_ENGINE_SERVICE.chat(ChatInput {
+            agent_id: agent_id(),
+            user_id: USER.into(),
+            message: "read the receipt".into(),
+            thread_id: Some(THREAD.into()),
+            ..ChatInput::default()
+        }))
+        .await;
+        *testing::INVOKE.write() = None;
+        chatted.unwrap();
+
+        let thread = CONVERSATION_SERVICE
+            .get_thread(USER, &agent_id(), THREAD, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let reply = thread
+            .messages
+            .iter()
+            .find(|message| message.role == MessageRole::Agent)
+            .unwrap();
+        assert_eq!(reply.content, "Saved.");
+        assert_eq!(
+            reply.blocks,
+            Some(json!([
+                { "type": "reasoning", "text": "Read the receipt first." },
+                { "type": "reasoning", "text": "It says EUR 38.00." },
+            ]))
+        );
+    }
+
     #[tokio::test]
     #[serial_test::serial]
     async fn ends_a_turn_without_text_on_an_empty_reply_after_its_steps() {

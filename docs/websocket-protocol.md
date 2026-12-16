@@ -208,6 +208,21 @@ pings, and a phone can keep a socket that is dead without noticing.
 - Audio is binary frames, both ways.
 - An agent has one voice call at a time.
 
+## Thinking
+
+An `AGENT` message can hold blocks of type `reasoning`: what the model wrote while
+it reasoned toward the message, in plain text.
+
+```json
+{ "type": "reasoning", "text": "The user asks whether CI is green, so check the latest run first." }
+```
+
+- Blocks of type `reasoning` are in the order the model wrote them, after the
+  message's other blocks. Show them before `content`, folded.
+- A concise reply holds the thinking of every step of its turn.
+- Only reasoning that the model returned as readable text becomes a block.
+- `GET /messages` and `GET /agents/threads/:id` return the same blocks.
+
 ## Question cards
 
 An `AGENT` message can hold one block of type `question_card`. Its `content` is the
