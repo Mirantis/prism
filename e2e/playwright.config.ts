@@ -262,6 +262,9 @@ export default defineConfig({
         // otherwise run the whole suite with one conversation. The @single-thread
         // job sets it.
         THREAD_MODE: process.env.THREAD_MODE || 'multi',
+        // Pinned for the same reason, at the defaults.
+        CHAT_SENDER_NAMES: 'auto',
+        CHANNEL_PROMPT: '',
         // Pinned for the same reason, at the default. The @tool-search job sets 0,
         // which defers the demo plugin's MCP tool.
         TOOL_SEARCH: 'auto',

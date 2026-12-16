@@ -155,6 +155,19 @@ fn agent_started_props(config: &Config, census: &Census<'_>) -> IndexMap<String,
         config.tool_risk_gate_mode.as_str().to_string(),
     );
     put("threads.mode", config.thread_mode.as_str().to_string());
+    put(
+        "chat.sender_names",
+        config.chat_sender_names.as_str().to_string(),
+    );
+    put(
+        "chat.channel_prompt",
+        if config.channel_prompt.is_some() {
+            "custom"
+        } else {
+            "default"
+        }
+        .to_string(),
+    );
     // Which coding agent the coding_agent tools delegate to.
     put("coding_agent", config.coding_agent().as_str().to_string());
     put(
@@ -261,6 +274,8 @@ mod tests {
         assert_eq!(props["cron.tasks"], "3");
         assert_eq!(props["skills.count"], "3");
         assert_eq!(props["agent.subagents"], "1");
+        assert_eq!(props["chat.sender_names"], "auto");
+        assert_eq!(props["chat.channel_prompt"], "default");
     }
 
     #[test]
@@ -283,6 +298,8 @@ mod tests {
                 "llm.region",
                 "tool_risk_gate.mode",
                 "threads.mode",
+                "chat.sender_names",
+                "chat.channel_prompt",
                 "coding_agent",
                 "execution_environment",
                 "slack.enabled",

@@ -834,6 +834,13 @@ fn log_config_warnings() {
         );
     }
 
+    if let Some(configured) = &CONFIG.invalid_chat_sender_names {
+        log_warn!(
+            json!({ "configured": configured, "effective": CONFIG.chat_sender_names.as_str() }),
+            "[Startup] invalid CHAT_SENDER_NAMES; using auto"
+        );
+    }
+
     if let Some(configured) = &CONFIG.invalid_tool_search {
         log_warn!(
             json!({ "configured": configured, "effective": CONFIG.tool_search.as_str() }),

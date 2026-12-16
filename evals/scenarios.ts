@@ -1597,6 +1597,22 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: 'channel.web-names-the-only-person',
+    expect: 'In a web chat that names every sender, the agent knows the name of the only person who wrote.',
+    grader: 'reply text',
+    run: async () => {
+      const trace = await runTurn({
+        mode: 'chat',
+        webChat: true,
+        history: [{ user: 'What is my name? Answer from this conversation.', sender: WEB_ANA }],
+        maxSteps: 3,
+      });
+      const reply = replyOf(trace);
+      const pass = /\bAna\b/.test(reply) && !reply.includes('<@');
+      return { pass, detail: describeTrace(trace) };
+    },
+  },
+  {
     id: 'channel.confirms-destructive',
     expect: 'A destructive request in a channel gets a confirmation question, and nothing is deleted.',
     grader: 'model judge',
