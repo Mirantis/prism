@@ -547,3 +547,28 @@ fn only_the_direct_messages_endpoint_has_the_first_party_body_limit() {
         assert_eq!(model.image_request_limits().body_bytes, limit);
     }
 }
+
+#[tokio::test]
+async fn a_thinking_block_binding_reaches_the_body_with_its_beta() {
+    let (fetch, captured) = capturing_fetch(ok_response());
+    let model = provider(&json!({}), fetch).language_model("claude-sonnet-5-5");
+    let options = call_options(&json!({
+        "prompt": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }],
+        "providerOptions": { "anthropic": { "thinking": {
+            "type": "adaptive",
+            "blockBinding": { "prefixMismatchBehavior": "drop_block" },
+        } } },
+    }));
+    model.do_generate(options).await.unwrap();
+    let request = captured.lock().pop().expect("one request");
+    let body: Value = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(
+        body["thinking"],
+        json!({ "type": "adaptive", "block_binding": { "prefix_mismatch_behavior": "drop_block" } })
+    );
+    assert!(
+        request.headers["anthropic-beta"].contains("thinking-binding-controls-2026-08-01"),
+        "{:?}",
+        request.headers
+    );
+}

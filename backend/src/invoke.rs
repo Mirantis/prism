@@ -36,7 +36,7 @@ use crate::lib::llm_providers::create_provider::{create_provider, missing_provid
 use crate::lib::llm_providers::deferred_tools::{LOAD_TOOLS_NAME, record_deferral_refusal};
 use crate::lib::llm_providers::llm_provider::{
     CachePointFragment, DeferredToolProtocol, LlmProvider, ProviderOptionsFragment,
-    ToolChangeProtocol, cache_request_options, cache_ttl_for, merge_provider_options,
+    ToolChangeProtocol, cache_ttl_for, conversation_request_options, merge_provider_options,
 };
 use crate::lib::log_redaction::err_json;
 use crate::lib::model_call::{ModelCallMeta, apply_telemetry, call_model};
@@ -920,7 +920,7 @@ struct Turn {
     inputs: RequestInputs,
     provider: LlmProvider,
     model: Arc<dyn LanguageModel>,
-    cache_request: ProviderOptionsFragment,
+    request_options: ProviderOptionsFragment,
     channel: Arc<AsyncChannel<InvokeStep>>,
     ending: Arc<Mutex<TurnEnding>>,
     computer_use: Arc<ComputerUse>,
@@ -988,7 +988,7 @@ impl Turn {
             model_id: self.inputs.model_id.clone(),
             model: self.model.clone(),
             cache_point: self.inputs.cache_point,
-            cache_request: self.cache_request.clone(),
+            request_options: self.request_options.clone(),
             system: model_request.cached_system,
             tools: model_request.cached_tools,
             declared_tools: model_request.summary_declares_tools,
@@ -1200,7 +1200,7 @@ impl Turn {
             (!model_request.cached_tools.is_empty()).then(|| model_request.cached_tools.clone());
         params.tool_choice = Some(ToolChoice::Auto);
         params.max_output_tokens = Some(MAX_OUTPUT_TOKENS);
-        params.provider_options = Some(self.cache_request.clone());
+        params.provider_options = Some(self.request_options.clone());
         params.stop_when = Some(vec![step_count_is(STEP_LIMIT as usize)]);
         params.abort_signal = request.abort_signal.clone();
         apply_telemetry(
@@ -1304,7 +1304,7 @@ impl Turn {
             params.allow_system_in_messages = summary_tools.allow_system_in_messages;
             params.stop_when = summary_tools.stop_when.map(|stop| vec![stop]);
             params.max_output_tokens = Some(MAX_OUTPUT_TOKENS);
-            params.provider_options = Some(self.cache_request.clone());
+            params.provider_options = Some(self.request_options.clone());
             params.abort_signal = request.abort_signal.clone();
             apply_telemetry(&mut params, self.telemetry("invoke-early-stopping"));
 
@@ -1537,7 +1537,8 @@ async fn run_invocation(
 
     let model = provider.model(&model_id)?;
     let cache_point = provider.cache_point(&model_id, Some(cache_ttl_for(mode)));
-    let cache_request = cache_request_options(&provider, &model_id, cache_ttl_for(mode), true);
+    let request_options =
+        conversation_request_options(&provider, &model_id, cache_ttl_for(mode), true);
     let tool_change_protocol = provider.tool_changes(&model_id);
     let deferred_tool_protocol = provider.deferred_tools(&model_id);
 
@@ -1721,7 +1722,7 @@ async fn run_invocation(
         inputs,
         provider,
         model,
-        cache_request,
+        request_options,
         channel: channel.clone(),
         ending: out.ending.clone(),
         computer_use: computer_use.clone(),

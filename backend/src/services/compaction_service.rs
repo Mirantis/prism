@@ -74,7 +74,7 @@ use crate::lib::llm_errors::is_context_overflow_error;
 use crate::lib::llm_providers::create_provider::create_provider;
 use crate::lib::llm_providers::llm_provider::{
     CachePointFragment, CacheTtl, LlmProvider, NO_CACHE_POINT, ProviderOptionsFragment,
-    cache_request_options, cache_ttl_for, cache_ttl_ms,
+    cache_ttl_for, cache_ttl_ms, conversation_request_options,
 };
 use crate::lib::log_redaction::err_json;
 use crate::lib::model_call::{ModelCallMeta, apply_telemetry, call_model};
@@ -141,8 +141,8 @@ pub struct CompactionFork {
     pub model: Arc<dyn LanguageModel>,
     /// The provider's prompt-cache breakpoint fragment.
     pub cache_point: CachePointFragment,
-    /// The turn's request-level cache options, which the summary sends too.
-    pub cache_request: ProviderOptionsFragment,
+    /// The turn's request-level options, which the summary sends too.
+    pub request_options: ProviderOptionsFragment,
     /// cachedSystem — cache breakpoints included.
     pub system: Vec<SystemModelMessage>,
     /// cachedTools — what the summarize call declares (see `declared_tools`).
@@ -1115,7 +1115,7 @@ impl CompactionService {
         } else {
             provider.cache_point(&model_id, Some(ttl))
         };
-        let cache_request = cache_request_options(&provider, &model_id, ttl, !cold);
+        let request_options = conversation_request_options(&provider, &model_id, ttl, !cold);
 
         // A conversation with a declared tool list sends that list: its cached
         // prefix starts with it, and its tool-change announcements name it.
@@ -1314,7 +1314,7 @@ impl CompactionService {
             context_window_for(&model_id).map(|window| window.tokens),
             thread.as_ref().and_then(|thread| thread.context_tokens),
         ));
-        params.provider_options = Some(cache_request);
+        params.provider_options = Some(request_options);
         compaction_telemetry(&mut params, user_id, thread_id);
         let result = call_model(compaction_meta(thread_id), params).await?;
         let summary = match read_summary(&result.text(), result.finish_reason().as_str()) {
@@ -1411,7 +1411,7 @@ impl CompactionService {
                 Some(snapshot.window_tokens),
                 Some(snapshot.used_tokens),
             ));
-            params.provider_options = Some(fork.cache_request.clone());
+            params.provider_options = Some(fork.request_options.clone());
             compaction_telemetry(&mut params, &user_id, &thread_id);
             let result = call_model(compaction_meta(&thread_id), params).await?;
             let summary = match read_summary(&result.text(), result.finish_reason().as_str()) {
@@ -1503,7 +1503,7 @@ impl CompactionService {
                 params.messages = Some(messages);
                 apply_fork_tools(&mut params, &fork);
                 params.max_output_tokens = Some(MAX_OUTPUT_TOKENS);
-                params.provider_options = Some(fork.cache_request.clone());
+                params.provider_options = Some(fork.request_options.clone());
                 compaction_telemetry(&mut params, &user_id, &thread_id);
                 match call_model(meta.clone(), params)
                 .await
