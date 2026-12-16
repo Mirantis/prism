@@ -33,6 +33,16 @@ Feature: The agent's computer in the browser
     And I start voice on Computer
     Then the page says the computer is live
 
+  Scenario: The chat shows the computer while Prism works on it
+    Given the runtime can give the agent a computer
+    And a website with a sign-in page and public notes
+    When I ask Prism to read the public notes using its computer
+    Then the chat shows the computer's live screen in a card
+    When I open the computer from the card
+    Then the computer opens beside the chat, and the card leaves the screen to it
+    When I close the computer panel
+    Then Prism reports the public notes, and the card goes once it is done
+
   Scenario: A blocked sign-in allows independent work and resumes after user help
     Given the runtime can give the agent a computer
     And a website with a sign-in page and public notes

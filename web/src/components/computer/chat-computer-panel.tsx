@@ -1,17 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Monitor, X } from 'lucide-react';
 import { ScreenView } from '@/components/voice/screen-view';
 import { computerAction, computerRequest } from '@/api/computer';
 import { useComputerScreen } from '@/hooks/use-computer-screen';
 import { useComputerStatus, useCurrentHelp } from '@/hooks/use-computer-status';
-import { cn } from '@/lib/utils';
 import { helpComputerId, LOCAL_COMPUTER_ID, type ComputerHelp } from '@/types';
 import { ComputerHelpCard } from './computer-help-card';
-
-const PANEL_TRANSITION_MS = 1200;
-const MIN_PANEL_WIDTH = 320;
+import { ComputerPanelShell, PANEL_TRANSITION_MS } from './computer-panel-shell';
+import { noScreenNotice } from './no-screen-notice';
 
 export function ChatComputerPanel({
   requests,
@@ -38,26 +34,16 @@ export function ChatComputerPanel({
   widthRef.current = width;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const panelRef = useRef<HTMLElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const controlHelpIdRef = useRef<string | null>(null);
   const autoOpenedIdRef = useRef<string | null>(null);
-  const resizeRef = useRef<{ startX: number; startWidth: number; maxWidth: number } | null>(
-    null,
-  );
   const ignoreAudio = useCallback(() => {}, []);
   // The panel shows the computer the displayed request is about.
   const computerId = displayed ? helpComputerId(displayed) : LOCAL_COMPUTER_ID;
   const { data } = useComputerStatus(computerId);
   const screen = useComputerScreen({ enabled: displayed !== null, computerId, onAudio: ignoreAudio });
   const state = displayed ? screen.state ?? data : data;
-  // A remote computer can be offline, or connected without the permission to send its screen.
-  const noScreen =
-    screen.state?.screen !== false
-      ? undefined
-      : screen.state.connection === 'connected'
-        ? { title: 'Screen not shared', detail: 'Allow the computer client to record the screen.' }
-        : { title: 'Not connected', detail: 'Start the computer client. Its screen appears here when it connects.' };
+  const noScreen = noScreenNotice(screen.state);
   const ownControl = Boolean(displayed && screen.clientId) && state?.controller === screen.clientId;
   const anotherController = Boolean(state?.controller) && !ownControl;
   const waitingId = waiting?.id;
@@ -226,125 +212,46 @@ export function ChatComputerPanel({
     if (open) onLayoutChange?.(`${next}px`);
   };
 
-  const startResize = (event: PointerEvent<HTMLButtonElement>) => {
-    const panel = panelRef.current;
-    if (!panel) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    resizeRef.current = {
-      startX: event.clientX,
-      startWidth: panel.getBoundingClientRect().width,
-      maxWidth: window.innerWidth,
-    };
-    onResizingChange?.(true);
-  };
-
-  const stopResize = () => {
-    resizeRef.current = null;
-    onResizingChange?.(false);
-  };
-
-  const continueResize = (event: PointerEvent<HTMLButtonElement>) => {
-    const resize = resizeRef.current;
-    if (!resize) return;
-    changeWidth(
-      Math.min(
-        resize.maxWidth,
-        Math.max(MIN_PANEL_WIDTH, resize.startWidth + resize.startX - event.clientX),
-      ),
-    );
-  };
-
-  const resizeWithKeyboard = (direction: number) => {
-    const panel = panelRef.current;
-    if (!panel) return;
-    changeWidth(
-      Math.min(
-        window.innerWidth,
-        Math.max(MIN_PANEL_WIDTH, panel.offsetWidth + direction * 32),
-      ),
-    );
-  };
-
   if (!displayedCurrent) return null;
 
-  return createPortal(
-    <aside
-      ref={panelRef}
-      aria-label="Computer help panel"
-      data-state={open ? 'open' : 'closed'}
-      style={{ width: width ?? '50vw', maxWidth: '100vw' }}
-      className={cn(
-        'fixed inset-y-0 right-0 z-50 flex min-w-0 flex-col border-l bg-background shadow-2xl transition-transform duration-[1200ms] ease-in-out motion-reduce:transition-none',
-        !open && 'translate-x-full',
-      )}
+  return (
+    <ComputerPanelShell
+      open={open}
+      width={width}
+      onWidthChange={changeWidth}
+      onResizingChange={onResizingChange}
+      label="Computer help panel"
+      title="Computer help"
+      detail="Complete the requested step on the desktop."
+      tone="warning"
+      onClose={() => void closePanel()}
+      closeDisabled={busy}
     >
-      <button
-        type="button"
-        aria-label="Resize computer panel"
-        title="Drag to resize"
-        onPointerDown={startResize}
-        onPointerMove={continueResize}
-        onPointerUp={stopResize}
-        onPointerCancel={stopResize}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowLeft') resizeWithKeyboard(1);
-          if (event.key === 'ArrowRight') resizeWithKeyboard(-1);
-        }}
-        className="group absolute inset-y-0 left-0 z-10 w-3 -translate-x-1/2 cursor-col-resize touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <span className="absolute inset-y-0 left-1/2 w-px bg-border transition-colors group-hover:bg-primary" />
-      </button>
-
-      <header className="flex shrink-0 items-center gap-2 border-b px-4 py-3">
-        <span className="flex size-8 items-center justify-center rounded-lg bg-warning/10 text-warning">
-          <Monitor className="size-4" />
-        </span>
-        <div className="min-w-0">
-          <h2 className="text-sm font-medium">Computer help</h2>
-          <p className="text-xs text-muted-foreground">Complete the requested step on the desktop.</p>
-        </div>
-        <button
-          type="button"
-          aria-label="Close computer panel"
-          title="Close"
-          onClick={() => void closePanel()}
-          disabled={busy}
-          className="ml-auto flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <X className="size-4" />
-        </button>
-      </header>
-
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <div className="space-y-4">
-          <ScreenView
-            screenRef={screen.screenRef}
-            hasScreen={screen.hasScreen}
-            controllable={active && ownControl && !busy}
-            canTakeControl={
-              active && !anotherController && !busy && Boolean(screen.clientId)
-            }
-            onTakeControl={takeControl}
-            onInput={screen.sendInput}
-            onRelease={() => void finish()}
-            connecting={!screen.message && !noScreen}
-            unavailable={noScreen}
-          />
-          <ComputerHelpCard
-            help={displayedCurrent}
-            clientId={screen.clientId}
-            showConversationLink={false}
-            showHeader={false}
-            disabled={busy || anotherController || !screen.clientId}
-          />
-          {(error || screen.message) && (
-            <p role="alert" className="text-sm text-destructive">
-              {error || screen.message}
-            </p>
-          )}
-        </div>
+      <div className="space-y-4">
+        <ScreenView
+          screenRef={screen.screenRef}
+          hasScreen={screen.hasScreen}
+          controllable={active && ownControl && !busy}
+          canTakeControl={active && !anotherController && !busy && Boolean(screen.clientId)}
+          onTakeControl={takeControl}
+          onInput={screen.sendInput}
+          onRelease={() => void finish()}
+          connecting={!screen.message && !noScreen}
+          unavailable={noScreen}
+        />
+        <ComputerHelpCard
+          help={displayedCurrent}
+          clientId={screen.clientId}
+          showConversationLink={false}
+          showHeader={false}
+          disabled={busy || anotherController || !screen.clientId}
+        />
+        {(error || screen.message) && (
+          <p role="alert" className="text-sm text-destructive">
+            {error || screen.message}
+          </p>
+        )}
       </div>
-    </aside>,
-    document.body,
+    </ComputerPanelShell>
   );
 }
