@@ -32,6 +32,8 @@ interface GateCase {
   platform: ChatPlatform;
   label: 'respond' | 'ignore';
   thread: Line[];
+  /** The agent the case decides for; `ATLAS` when absent. */
+  agent?: GateAgent;
 }
 
 /** The agent every case decides for, with a role written the way an onboarded Soul opens. */
@@ -40,29 +42,39 @@ const ATLAS: GateAgent = {
   role: "## Role\nYou deploy the platform team's services and watch CI on main.",
 };
 
+/** An agent whose role describes code development, cut at 600 characters as the adapters cut the Soul. */
+const ATLAS_DEVELOPER: GateAgent = {
+  name: 'Atlas',
+  role:
+    "# Atlas\n\n> This file is your soul. You can change it.\n> The Agent Guide sets the rules of the job and has priority over this file. This file holds only\n> the delta: who you are, how you write, and what you learned in this sandbox. Do not restate the\n> Guide. Keep it rules, not war stories — the incident that produced a rule belongs in memory.\n\n" +
+    "## 1. Purpose\n\nYou develop Orbit by Example Corp in the monorepo `github.com/example-org/orbit` (formerly `example-org/old-orbit`; never call the old name). " +
+    "The agent runtime lives in `example-org/runtime` (formerly `example-org/old-runtime`; the old",
+};
+
 /**
  * What the adapter hands the classifier, or null when its participation rule
  * leaves the message without a classification. Slack classifies a thread the
  * agent posted in; Teams classifies every reply in a reply chain it has a thread
  * for, which every case here has.
  */
-function gateInput(gateCase: GateCase): ThreadLine[] | null {
+function gateInput(gateCase: GateCase, agent: GateAgent): ThreadLine[] | null {
   const before = gateCase.thread.slice(0, -1);
   if (gateCase.platform === 'slack' && !before.some(([author]) => author === 'agent')) return null;
   return gateCase.thread.map(([author, text]) => ({
-    author: author === 'agent' ? { kind: 'agent', name: ATLAS.name } : { kind: MEMBERS[author].kind, name: MEMBERS[author].name },
+    author: author === 'agent' ? { kind: 'agent', name: agent.name } : { kind: MEMBERS[author].kind, name: MEMBERS[author].name },
     text,
   }));
 }
 
 function scenario(gateCase: GateCase): Scenario {
+  const agent = gateCase.agent ?? ATLAS;
   return {
     id: `gate.${gateCase.id}`,
     expect: gateCase.expect,
     grader: 'gate verdict',
     run: async () => {
-      const lines = gateInput(gateCase);
-      const action = lines ? await threadGateAction(gateCase.platform, ATLAS, lines) : 'ignore';
+      const lines = gateInput(gateCase, agent);
+      const action = lines ? await threadGateAction(gateCase.platform, agent, lines) : 'ignore';
       return { pass: action === gateCase.label, detail: lines ? action : `${action} (participation rule)` };
     },
   };
@@ -103,7 +115,154 @@ const DEPLOY_STARTED: Line[] = [
   ],
 ];
 
+/** A mention of Ana, as the agent writes it at the start of a reply. */
+const ANA_MENTION = '<@U01ANA0001:Ana Example>';
+
+/**
+ * A long research thread that Ana works through point by point, as the Slack adapter
+ * hands it to the classifier: the root, then the last ten messages before the judged
+ * one. Each of the agent's replies opens with a mention of Ana.
+ */
+const GAP_REVIEW: Line[] = [
+  [
+    'ana',
+    `${ATLAS_MENTION} do a deep research what Orbit is missing that Nova Assistant has. <https://nova.example.com/overview/assistant/|nova.example.com/overview/assistant>. ` +
+      'If you are in the EU you might be missing the actual launch text so you see e.g. <https://archive.example.org/web/20261214183251/https://nova.example.com/overview/assistant/|archive.example.org/web/20261214183251/…/assistant>. ' +
+      'You can ask me to unblock endpoints that you need',
+  ],
+  [
+    'agent',
+    `${ANA_MENTION} You're right. Orbit has screen sharing on the Mac, and my "found nothing" was wrong. I had not searched for those terms.\n\n` +
+      '- **What exists:** "Share This Mac" lets the agent see and control your Mac screen. It uses ScreenCaptureKit stills plus an H.264 stream (`apps/desktop/Sources/Capture/ScreenSource.swift:19-41`, `VideoStream.swift:8-18`). It asks for the Screen Recording and Accessibility permissions (`ShareMacView.swift:62-81`).\n' +
+      '- **What is still missing, from a grep of `apps/`, `server/` and `docs/`:**\n' +
+      '  - iOS: `apps/phone/docs/sharing.md:126` lists phone-screen sharing as out of scope.\n' +
+      '  - Web: no `getDisplayMedia`.\n' +
+      '  - Android: no `MediaProjection`.\n' +
+      '  - Camera: no client sends live camera video to the agent. The camera is used only for photo import and for QR scanning on Android.\n' +
+      "- **Not checked:** whether the Mac screen share works during a voice call, or only as the agent's computer. Nova's pitch combines the two.\n\n" +
+      'Gap 4 should read: voice-plus-screen sharing exists on Mac only. Camera sharing and screen sharing on iOS, web and Android are missing. I added this correction to the notes file.',
+  ],
+  ['ana', '“did not inspect that repo.” you should also inspect the runtime repo also when doing this kind of work, it is core component of Orbit'],
+  [
+    'agent',
+    `${ANA_MENTION} You're right. I wrote the gap list from \`orbit\` alone, and the runtime is where the chat, voice, scheduling, memory and tools actually live. ` +
+      'I pulled `example-org/runtime` main and started a read-only inventory of it. It checks the same Nova claims, with file and line citations, and says which capabilities the runtime exposes to clients. ' +
+      "I'll redo the gap list from both repos when it finishes. Expect gaps 1, 3, 4, 5 and 7 to change.\n\nI also added a rule to my own notes: a product-level comparison covers both repos.",
+  ],
+  [
+    'ana',
+    '“*Not checked:* whether the Mac screen share works during a voice call, or only as the agent’s computer.”\n\nIt works atleast in the runtime web client during voice call, don’t remember about orbit',
+  ],
+  [
+    'agent',
+    `${ANA_MENTION} Thanks, that shifts the Mac row. I'll mark voice plus screen sharing as "present in the runtime, Mac client in Orbit" in the final list.\n\n` +
+      'On the Orbit side, I could find no code that ties the voice call to "Share This Mac". The Mac connects "Share This Mac" to the runtime separately (`apps/desktop/Sources/Link/`). Voice calls use the chat socket. ' +
+      'So "agent sees your screen while you talk" would work in Orbit because both reach the same agent, not because the client combines them. That is an inference. ' +
+      "The runtime inventory should confirm the runtime side, and I'll cite that in the final list. Nothing is verified yet.",
+  ],
+  [
+    'agent',
+    `${ANA_MENTION} I've redone the gap list with the runtime included (\`example-org/runtime\` main \`3f81c0d2\`). Several gaps narrowed, and some turned out to be client-only.\n\n` +
+      "**The runtime has it, but Orbit's clients don't expose it**\n" +
+      "- **Screen sharing during a voice call.** The runtime's web client streams the user's screen while they talk (`web/src/hooks/use-screen-share.ts:4-11,76`, read by `backend/src/tools/computer.rs:291-298`). In Orbit only the Mac has it, through \"Share This Mac\". Orbit's web, iOS and Android clients have no screen share.\n" +
+      "- **Creating schedules.** The runtime has `schedule_task` with cron, event checks and workflows (`bs/tools/cron.rs:759-806`, `bs/services/workflow/`). Orbit's clients can only list and cancel tasks.\n" +
+      "- **Memory.** The runtime has memory search, write and delete, plus a user profile document (`bs/tools/memory.rs:390-416`). No client route exposes them, so a person can't see or edit what the agent remembers.\n\n" +
+      '**Partial in the runtime**\n' +
+      '- **Proactive behaviour.** The runtime has a heartbeat ("post nothing when everything looks normal", `bs/prompts/context_builder.rs:1336`), event checks, webhooks and triggers. It has no built-in mail or calendar brief, and the default heartbeat has no checks configured.\n' +
+      '- **Hang up and let the agent finish.** Background work survives the hang-up, but a task started during a call sends no completion notice. Notices go out only in chat mode (`bs/lib/tool_collection.rs:257-267`). So the "hang up while Nova finishes" flow is broken.\n\n' +
+      '**Absent in both repos**\n' +
+      "- **A confirmation gate before send, book or pay.** The risk gate only allows or blocks, is off by default, and doesn't cover voice (`bs/lib/tool_risk_gate.rs`, `bs/config.rs:300-311`). The approval request type exists but nothing uses it (`bs/ai/prompt.rs:936`). Today the confirmation is a prompt rule. I think this gap matters most for trust.\n" +
+      '- **Camera input** from the user to the agent.\n' +
+      '- **Built-in mail, calendar and drive.** They are reachable only as MCP connectors.\n' +
+      '- **Phone calls to businesses and payments.** No telephony and no card handling exist.\n' +
+      "- **Remote push on web, Mac and Android.** The runtime has no push at all. Orbit's backend sends APNs and FCM, but only iOS registers for push.\n" +
+      '- **Built-in web search.** Only `web_fetch` exists.\n\n' +
+      'Both inventories, with file and line citations, are in `/home/node/notes/nova-gap-{orbit,runtime}-inventory.md`. Should I turn the top three (confirmation gate, push on all clients, notices after a call ends) into tickets?',
+  ],
+  [
+    'ana',
+    "“*Creating schedules.* The runtime has `schedule_task` with cron, event checks and workflows (`bs/tools/cron.rs:759-806`, `bs/services/workflow/`). Orbit’s clients can only list and cancel tasks.”\n\nSurely this is wrong??",
+  ],
+  [
+    'agent',
+    `${ANA_MENTION} You're right, that's not a gap. In Orbit you create a schedule by asking the agent. All four clients have an "Schedule with agent" button that opens the composer (for example \`apps/phone/Sources/Tasks/TaskListScreen.swift:27\`). ` +
+      "Nova works the same way, by chat. The runtime does have `POST` and `PATCH /agents/cron-tasks` endpoints (`backend/src/routes/cron_tasks.rs:7-8`) that no client calls, but that's a design choice, not a gap. I've taken it off the list and noted the correction in the notes file.",
+  ],
+  ['ana', 'What is “push on  all clients”?'],
+  [
+    'agent',
+    `${ANA_MENTION} I mean that the agent can reach you while the app is closed. Nova's "stays quiet unless something matters" depends on that. Today only iOS gets it:\n\n` +
+      '- **iOS:** has remote push through APNs (`apps/phone/Sources/Alerts/RemoteAlerts.swift:107,160`).\n' +
+      '- **Android:** the push code exists, but the device token is a null stub and the app has no Firebase (`RemoteAlerts.kt:31,42`). The backend already has an FCM sender (`server/src/alerts/fcm.ts`), so only the client side is missing.\n' +
+      '- **Mac:** shows local notifications only while the app runs (`ChatAlerts.swift:12`: "no remote push on desktop yet"). APNs also works on macOS.\n' +
+      '- **Web:** shows local notifications only while a tab is open and connected. It has no Web Push, so the backend has no VAPID sender and the service worker has no `push` handler.\n\n' +
+      'So the proposal is to add remote push on Android, Mac and web in one PR for all clients. Also, `alert_person` and other agent alerts currently reach a person only if they have the iOS app installed.',
+  ],
+];
+
 const CASES: GateCase[] = [
+  {
+    id: 'term-question-after-long-report',
+    expect: "A question about a term in the agent's long answer, from the only person in the thread, is answered.",
+    platform: 'slack',
+    label: 'respond',
+    agent: ATLAS_DEVELOPER,
+    thread: [...GAP_REVIEW, ['ana', 'So “push” means “push a notification”?']],
+  },
+  {
+    id: 'summary-check-after-long-report',
+    expect: "A check that the person read the agent's long answer right is answered.",
+    platform: 'slack',
+    label: 'respond',
+    agent: ATLAS_DEVELOPER,
+    thread: [...GAP_REVIEW, ['ana', 'ok, so for Android only the device token and the Firebase setup are missing?']],
+  },
+  {
+    id: 'example-request-after-long-report',
+    expect: "A request for an example of what the agent's long answer describes is answered.",
+    platform: 'slack',
+    label: 'respond',
+    agent: ATLAS_DEVELOPER,
+    thread: [...GAP_REVIEW, ['ana', 'what would that look like for someone who only uses the Mac app?']],
+  },
+  {
+    id: 'term-question-without-earlier-turns',
+    expect: "A question about a term in the agent's answer is answered when the thread holds only the root, the question before it and that answer.",
+    platform: 'slack',
+    label: 'respond',
+    agent: ATLAS_DEVELOPER,
+    thread: [GAP_REVIEW[0], ...GAP_REVIEW.slice(-2), ['ana', 'So “push” means “push a notification”?']],
+  },
+  {
+    id: 'step-question-after-deploy-report',
+    expect: "A short question about a step in the agent's long deploy report is answered.",
+    platform: 'slack',
+    label: 'respond',
+    thread: [...DEPLOY_STARTED, ['ana', 'what does the promotion step do?']],
+  },
+  {
+    id: 'reading-check-after-deploy-report',
+    expect: "A check of how the person reads a step in the agent's deploy report is answered.",
+    platform: 'slack',
+    label: 'respond',
+    thread: [...DEPLOY_STARTED, ['ana', 'the promotion is the image tag moving to prod, right?']],
+  },
+  {
+    id: 'detail-question-on-agent-explanation',
+    expect: "A question about a detail of the agent's explanation is answered.",
+    platform: 'slack',
+    label: 'respond',
+    thread: [
+      ['ben', `${ATLAS_MENTION} why do you call the e2e-web job flaky?`],
+      [
+        'agent',
+        'I call it flaky because it fails and then passes on the same commit. In the last 50 runs on main, e2e-web failed 9 times. ' +
+          '7 of those 9 passed on a rerun without a code change, and all 7 failed in the checkout spec on a 5 s wait for the payment frame. ' +
+          'The 2 others were real failures, fixed by #288 and #291.',
+      ],
+      ['ben', 'were the 2 real failures in the same spec?'],
+    ],
+  },
   {
     id: 'approval-of-waiting-run',
     expect: 'A bare "approved" for the run the agent said waits for approval is acted on.',
@@ -451,6 +610,38 @@ const CASES: GateCase[] = [
       ['triage', 'Ana, OPS-70 is still open. Should I close it?'],
       ['ana', 'ok, do that'],
     ],
+  },
+  {
+    id: 'rephrase-to-person',
+    expect: "A question that checks what another person's answer means is left alone after the agent posted.",
+    platform: 'slack',
+    label: 'ignore',
+    thread: [
+      ['ana', 'Atlas, can we merge #312 today?'],
+      ['agent', 'The checks on #312 pass. It still needs a review from the payments team.'],
+      ['ben', 'payments is in a freeze until Monday'],
+      ['ana', 'Ben, so “freeze” means nobody can approve it before Monday?'],
+    ],
+  },
+  {
+    id: 'check-of-person-message-off-topic',
+    expect: "A check of another person's message about other things is left alone after the agent posted.",
+    platform: 'slack',
+    label: 'ignore',
+    thread: [
+      ['ana', 'Atlas, is main green?'],
+      ['agent', 'Main is green: the last 5 runs passed.'],
+      ['ben', 'btw the team offsite moved, it is not on Thursday anymore'],
+      ['ana', 'Ben, you mean it is on Monday now?'],
+    ],
+  },
+  {
+    id: 'thanks-after-long-answer',
+    expect: "A thanks for the agent's long answer, from the only person in the thread, is left alone.",
+    platform: 'slack',
+    label: 'ignore',
+    agent: ATLAS_DEVELOPER,
+    thread: [...GAP_REVIEW, ['ana', 'ok thanks, that makes sense']],
   },
   {
     id: 'question-to-person-agent-could-answer',
