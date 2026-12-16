@@ -1,9 +1,8 @@
 import { useState } from 'react';
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible';
 import { Brain, ChevronRight } from 'lucide-react';
-import ChatMarkdown from './ChatMarkdown';
 
-/** What the model wrote while it reasoned toward a reply: one closed chip that opens into each step's text. */
+/** What the model wrote while it reasoned toward a reply: one closed chip that opens into each step's text, shown verbatim. */
 export function ChatReasoning({ texts }: { texts: string[] }) {
   const [open, setOpen] = useState(false);
   if (texts.length === 0) return null;
@@ -17,7 +16,9 @@ export function ChatReasoning({ texts }: { texts: string[] }) {
       <CollapsibleContent>
         <div className="mt-2 space-y-3 border-l-2 border-border pl-3 text-sm text-muted-foreground">
           {texts.map((text, index) => (
-            <ChatMarkdown key={index} content={text} />
+            <p key={index} className="break-words whitespace-pre-wrap">
+              {text.trim()}
+            </p>
           ))}
         </div>
       </CollapsibleContent>

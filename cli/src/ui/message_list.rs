@@ -410,7 +410,7 @@ fn agent_row(
         needs_glyph = false;
     }
     // The thinking comes before the text it led to.
-    let thinking = reasoning::rows(message, expanded, screen.markdown, body_width);
+    let thinking = reasoning::rows(message, expanded, body_width);
     for (i, row) in wrap_lines(&thinking, body_width).into_iter().enumerate() {
         let lead = if i == 0 && needs_glyph {
             glyph.clone()
