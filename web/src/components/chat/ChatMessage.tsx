@@ -1,12 +1,19 @@
 import { ChatComputerHelp } from '@/components/computer/chat-computer-help';
 import { ChatCodingAgentSignIn } from '@/components/coding-agents/chat-coding-agent-sign-in';
-import { codingAgentSignInBlocks, computerHelpBlocks, generatedUiBlocks, questionCardBlocks } from '@/types';
+import {
+  codingAgentSignInBlocks,
+  computerHelpBlocks,
+  generatedUiBlocks,
+  questionCardBlocks,
+  reasoningBlocks,
+} from '@/types';
 import { memo } from 'react';
 import { CopyButton } from '@/components/shared/copy-button';
 import AgentAvatar from './agent-avatar';
 import ParticipantAvatar from './participant-avatar';
 import ChatMarkdown from './ChatMarkdown';
 import ChatToolCalls from './ChatToolCalls';
+import { ChatReasoning } from './chat-reasoning';
 import { QuestionCard } from './question-card';
 import { GeneratedUi } from './generated-ui/generated-ui';
 import { MessageAttachmentChip } from './ChatAttachmentChip';
@@ -173,6 +180,7 @@ const ChatMessage = memo(function ChatMessage({
   const questionCards = questionCardBlocks(message);
   const generatedUis = generatedUiBlocks(message);
   const hasCard = help.length > 0 || signIns.length > 0 || questionCards.length > 0 || generatedUis.length > 0;
+  const reasoning = reasoningBlocks(message);
   return (
     <div className={`group flex gap-3 ${ENTER}`} data-message-role="agent" data-message-id={message.id}>
       <AgentAvatar className="mt-0.5" />
@@ -181,6 +189,8 @@ const ChatMessage = memo(function ChatMessage({
           <span className="text-sm font-medium text-strong">{agentName}</span>
           <span className="text-[11px] text-muted-foreground">{time}</span>
         </div>
+        {/* The model's thinking comes before the reply it led to. */}
+        <ChatReasoning texts={reasoning.map((block) => block.text)} />
         {/* A bubble like every other participant's, the full width of the column so
             tables and code keep their room. */}
         {!hasCard && message.content.trim() && (

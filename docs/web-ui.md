@@ -119,6 +119,8 @@ The main conversation surface.
 - **Tool calls.** When the agent uses a tool, the message shows an
   expandable section with the tool name, its input, and its output — so you can
   see exactly what it did.
+- **Thinking.** When the model writes out its reasoning, a closed **Thinking**
+  section appears above the reply it led to. Click it to read the reasoning.
 - **Markdown & downloads.** Agent messages render as markdown (headings, lists,
   code blocks, links). Files the agent shares back appear as downloadable chips.
   The copy button under a reply, and the one on each code block, copy it to the

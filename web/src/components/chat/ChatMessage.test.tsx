@@ -166,4 +166,37 @@ describe('ChatMessage images in the text', () => {
     expect(screen.queryByTestId('inline-image')).toBeNull();
     expect(screen.getByTestId('inline-image-expired').textContent).toBe('chart · expired');
   });
+
+  describe('thinking', () => {
+    const agentMessage = (blocks: unknown[] | null): TranscriptMessage =>
+      userMessage({ id: 'reply-1', role: 'AGENT', content: 'The build is green.', blocks, senderId: null, senderName: null });
+
+    it('folds the thinking of every step into one closed chip before the reply and opens it on a click', () => {
+      renderMessage(
+        agentMessage([
+          { type: 'reasoning', text: 'Check **CI** first.' },
+          { type: 'reasoning', text: 'Then read the deploy log.' },
+        ]),
+        ADA,
+      );
+      const chip = screen.getByTestId('message-reasoning');
+      expect(screen.queryByText('Then read the deploy log.')).toBeNull();
+      const reply = screen.getByText('The build is green.');
+      expect(chip.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      const trigger = screen.getByRole('button', { name: /Thinking · 2 steps/ });
+      fireEvent.click(trigger);
+      expect(screen.getByText('CI').tagName).toBe('STRONG');
+      expect(screen.getByText('Then read the deploy log.')).toBeTruthy();
+
+      fireEvent.click(trigger);
+      expect(screen.queryByText('Then read the deploy log.')).toBeNull();
+    });
+
+    it('shows no thinking for a reply without readable reasoning or with unknown blocks', () => {
+      renderMessage(agentMessage([{ type: 'reasoning', text: ' ' }, { type: 'from_a_newer_runtime' }]), ADA);
+      expect(screen.queryByTestId('message-reasoning')).toBeNull();
+      expect(screen.getByText('The build is green.')).toBeTruthy();
+    });
+  });
 });
