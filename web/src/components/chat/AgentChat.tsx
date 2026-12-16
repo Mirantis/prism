@@ -1,12 +1,14 @@
 import { ComputerWaiting } from '@/components/computer/computer-waiting';
 import { ChatComputerPanel } from '@/components/computer/chat-computer-panel';
 import { ChatComputerWatchPanel } from '@/components/computer/chat-computer-watch-panel';
+import { ComputerHeaderButton } from '@/components/computer/computer-header-button';
 import { useState, useEffect, useCallback, useMemo, useRef, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { runtimeApi } from '@/api/runtime-client';
 import { ApiError } from '@/api/errors';
 import { useAgent } from '@/lib/agent-context';
+import { useSidePanelSetters } from '@/lib/side-panel-context';
 import { EXTENSION_COMMANDS_QUERY_KEY } from '@/lib/extensions';
 import { buildTranscript, compareMessages, type TranscriptNote } from '@/lib/chat-socket/transcript';
 import { useChatSocket } from '@/hooks/use-chat-socket';
@@ -191,7 +193,7 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
   );
 
   const computerHelp = transcript.flatMap(computerHelpBlocks);
-  // A sign-in is answered in the message itself, so it never slides the live desktop over
+  // A sign-in is answered in the message itself, so it never opens the live desktop beside
   // the chat.
   const desktopHelp = computerHelp.filter((help) => !help.credentials);
   const openComputerPanel = useCallback((id: string) => {
@@ -209,6 +211,21 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
     [computerPanelWidth],
   );
   const closeWatchedComputer = useCallback(() => setWatchedComputerId(undefined), []);
+  // The layout moves aside for whichever computer panel is open, so it and the chat sit
+  // side by side.
+  const sidePanel = useSidePanelSetters();
+  const setSidePanelWidth = sidePanel?.setWidth;
+  const setSidePanelResizing = sidePanel?.setResizing;
+  const sidePanelWidth = computerPanelWidth ?? watchPanelWidth;
+  useEffect(() => setSidePanelWidth?.(sidePanelWidth), [setSidePanelWidth, sidePanelWidth]);
+  useEffect(() => setSidePanelResizing?.(computerPanelResizing), [setSidePanelResizing, computerPanelResizing]);
+  useEffect(
+    () => () => {
+      setSidePanelWidth?.(null);
+      setSidePanelResizing?.(false);
+    },
+    [setSidePanelWidth, setSidePanelResizing],
+  );
 
   const appendNote = useCallback(
     (kind: 'cmd' | 'stopped' | 'error', content: string) => {
@@ -483,6 +500,11 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
   return (
     <div className="flex h-full flex-col">
       <HeaderActions>
+        <ComputerHeaderButton
+          threadId={activeThreadId}
+          blockedReason={computerPanelWidth ? 'Computer help is open' : null}
+          onOpen={openWatchedComputer}
+        />
         <VoiceCallControl call={voice} blockedReason={callBlockedReason} />
       </HeaderActions>
       <VoiceCallBar call={voice} agentName={agent.name} />
@@ -525,31 +547,24 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
       <div className="mx-auto w-full max-w-3xl px-4 empty:hidden">
         <ComputerWaiting threadId={activeThreadId} />
       </div>
-      <div
-        style={{ marginRight: computerPanelWidth ?? watchPanelWidth ?? undefined }}
-        className={computerPanelResizing
-          ? 'transition-none'
-          : 'transition-[margin-right] duration-[1200ms] ease-in-out motion-reduce:transition-none'}
-      >
-        <ChatInput
-          value={message}
-          onChange={setMessage}
-          onSend={handleSend}
-          isPending={isWorking}
-          onCancel={handleCancel}
-          // Nothing is sent before a thread exists: a message needs one to belong to.
-          connectionStatus={activeThreadId || status === 'update-required' ? status : 'connecting'}
-          attachments={attachments}
-          onFilesSelected={handleFilesSelected}
-          onRemoveAttachment={handleRemoveAttachment}
-          contextUsage={contextUsage}
-          isCompacting={isCompacting}
-          dictation={dictation}
-          dictationBlockedReason={dictationBlockedReason}
-          commands={commands}
-          onCommandListOpen={handleCommandListOpen}
-        />
-      </div>
+      <ChatInput
+        value={message}
+        onChange={setMessage}
+        onSend={handleSend}
+        isPending={isWorking}
+        onCancel={handleCancel}
+        // Nothing is sent before a thread exists: a message needs one to belong to.
+        connectionStatus={activeThreadId || status === 'update-required' ? status : 'connecting'}
+        attachments={attachments}
+        onFilesSelected={handleFilesSelected}
+        onRemoveAttachment={handleRemoveAttachment}
+        contextUsage={contextUsage}
+        isCompacting={isCompacting}
+        dictation={dictation}
+        dictationBlockedReason={dictationBlockedReason}
+        commands={commands}
+        onCommandListOpen={handleCommandListOpen}
+      />
       <FeedbackDialog
         isOpen={dialog?.kind === 'feedback'}
         onClose={() => setDialog(null)}

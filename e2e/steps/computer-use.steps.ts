@@ -103,6 +103,30 @@ When('I close the computer panel', async ({ page }) => {
   await expect(page.getByLabel('Computer panel', { exact: true })).toHaveCount(0, { timeout: 15_000 });
 });
 
+When('I show the computer from the chat header', async ({ page }) => {
+  await page.getByRole('button', { name: 'Show the computer' }).click();
+});
+
+Then('the computer and the chat sit side by side', async ({ page }) => {
+  const panel = page.getByLabel('Computer panel', { exact: true });
+  await expect(panel).toHaveAttribute('data-state', 'open');
+  await expect(panel.getByLabel("The agent's screen")).toBeVisible({ timeout: 60_000 });
+  await expect
+    .poll(async () => {
+      const panelBox = await panel.boundingBox();
+      const messagesBox = await page.getByTestId('chat-messages').boundingBox();
+      const callBox = await page.getByRole('button', { name: 'Start voice call' }).boundingBox();
+      return Boolean(
+        panelBox &&
+          messagesBox &&
+          callBox &&
+          messagesBox.x + messagesBox.width <= panelBox.x &&
+          callBox.x + callBox.width <= panelBox.x,
+      );
+    })
+    .toBe(true);
+});
+
 Then('Prism reports the public notes, and the card goes once it is done', async ({ page }) => {
   const home = new HomePage(page);
   await home.waitForStreamComplete(180_000);
@@ -121,7 +145,7 @@ Then('Prism requests computer help and reports the public notes', async ({ page 
   );
 });
 
-Then('the live computer opens over the chat', async ({ page, $testInfo }) => {
+Then('the live computer opens beside the chat', async ({ page, $testInfo }) => {
   const help = page.getByLabel('Computer help', { exact: true });
   const panel = page.getByLabel('Computer help panel');
   const messages = page.getByTestId('chat-messages');
@@ -160,7 +184,8 @@ Then('the live computer opens over the chat', async ({ page, $testInfo }) => {
       sendBox &&
       viewport &&
       Math.abs(panelBox.width - viewport.width * 0.5) < 2 &&
-      panelBox.x < messagesBox.x + messagesBox.width &&
+      // The chat moves aside, so the panel sits beside the messages.
+      messagesBox.x + messagesBox.width <= panelBox.x &&
       sendBox.x + sendBox.width <= panelBox.x &&
       panelBox.y === 0 &&
       panelBox.height === viewport.height &&

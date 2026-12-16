@@ -42,13 +42,15 @@ Feature: The agent's computer in the browser
     Then the computer opens beside the chat, and the card leaves the screen to it
     When I close the computer panel
     Then Prism reports the public notes, and the card goes once it is done
+    When I show the computer from the chat header
+    Then the computer and the chat sit side by side
 
   Scenario: A blocked sign-in allows independent work and resumes after user help
     Given the runtime can give the agent a computer
     And a website with a sign-in page and public notes
     When I ask Prism to read my inbox and the public notes using its computer
     Then Prism requests computer help and reports the public notes
-    Then the live computer opens over the chat
+    Then the live computer opens beside the chat
     And the Computer page shows the same help beside the screen
     And I can close and reopen the computer panel
     And I can resize the computer panel

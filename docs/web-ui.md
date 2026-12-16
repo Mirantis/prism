@@ -71,6 +71,8 @@ The main conversation surface.
   in the conversation, and `/goal`/`/skills run` stream the agent's reply in.
   A one-line note renders as a centered aside; a listing (`/skills`, `/plugins`)
   renders as a normal left-aligned block so the list is readable.
+- **The computer.** Press the monitor at the top right to see the agent's
+  computer beside the chat — see **[The agent's computer](computer.md)**.
 - **Voice calls.** Press the phone at the top right to talk to the agent out
   loud. A bar above the conversation shows the call, with mute and hang-up, and
   the call adds no message to the thread — see **[Voice chat](voice-chat.md)**.

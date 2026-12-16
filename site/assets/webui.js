@@ -75,7 +75,7 @@ export class WebUI {
   // ---- Chat ----
   chat({ crumbs, recents, active, day = 'Today' }) {
     this.nav('chat');
-    this.crumbs(['Atlas', 'Chat', ...crumbs], `<span class="pw-round">${icon('phone')}</span>`);
+    this.crumbs(['Atlas', 'Chat', ...crumbs], `<span class="pw-round">${icon('monitor')}</span><span class="pw-round">${icon('phone')}</span>`);
     this.recents(recents, active);
     this.view.innerHTML = `<div class="pw-view-in">
       <div class="pw-scroll"><div class="pw-col">${day ? `<div class="pw-day"><i></i><span>${day}</span><i></i></div>` : ''}</div></div>
