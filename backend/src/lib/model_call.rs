@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use parking_lot::Mutex;
+
 use crate::ai::{
     GenerateObjectOptions, GenerateObjectResult, GenerateTextOptions, GenerateTextResult,
     LanguageModelUsage, NoObjectGeneratedError, PrepareStepOptions, ProviderMetadata, StepResult,
@@ -91,8 +93,10 @@ pub async fn call_model(
     INFERENCE_GATE.wait(params.abort_signal.as_ref()).await?;
     let model = params.model.model_id().to_string();
     let scope = meta_spend_context(&meta);
-    let dropped_meta = meta.clone();
-    let dropped_model = model.clone();
+    let dropped = Arc::new(Mutex::new(DroppedThinking::default()));
+    let dropped_in_step = dropped.clone();
+    let call_meta = meta.clone();
+    let call_model_id = model.clone();
     let caller_on_step_finish = params.on_step_finish.take();
     let caller_prepare_step = params.prepare_step.take();
     let abort_signal = params.abort_signal.clone();
@@ -118,7 +122,11 @@ pub async fn call_model(
         let meta = meta.clone();
         let model = model.clone();
         let caller_on_step_finish = caller_on_step_finish.clone();
+        let dropped = dropped_in_step.clone();
         Box::pin(async move {
+            dropped
+                .lock()
+                .add(prefix_drop_path(step.provider_metadata.as_ref()));
             LLM_CALL_SERVICE.record(RecordInput {
                 purpose: meta.purpose,
                 model,
@@ -134,32 +142,46 @@ pub async fn call_model(
         })
     }));
 
-    let result = in_spend_context(scope, generate_text(params)).await?;
-    track_dropped_thinking(&dropped_meta, &dropped_model, &result);
-    Ok(result)
+    let result = in_spend_context(scope, generate_text(params)).await;
+    let dropped = std::mem::take(&mut *dropped.lock());
+    dropped.track(&call_meta, &call_model_id);
+    result
 }
 
-/// Records a call whose replayed thinking the API dropped because the
-/// conversation before it changed. `path` names the first dropped block.
-fn track_dropped_thinking(meta: &ModelCallMeta, model: &str, result: &GenerateTextResult) {
-    let paths: Vec<&str> = result
-        .steps
-        .iter()
-        .filter_map(|step| prefix_drop_path(step.provider_metadata.as_ref()))
-        .collect();
-    let Some(path) = paths.first() else {
-        return;
-    };
-    track_event(
-        "thinking blocks dropped",
-        None,
-        Some(indexmap::indexmap! {
+/// The finished steps of a call whose request dropped replayed thinking because
+/// the conversation before it changed.
+#[derive(Debug, Default, PartialEq)]
+struct DroppedThinking {
+    /// The first dropped block of the first such step.
+    first_path: Option<String>,
+    steps: usize,
+}
+
+impl DroppedThinking {
+    fn add(&mut self, path: Option<&str>) {
+        let Some(path) = path else {
+            return;
+        };
+        self.first_path.get_or_insert_with(|| path.to_string());
+        self.steps += 1;
+    }
+
+    /// One event per call, for the steps that finished before it ended or failed.
+    fn track(self, meta: &ModelCallMeta, model: &str) {
+        let Some(path) = self.first_path else {
+            return;
+        };
+        let mut props = indexmap::indexmap! {
             "model".into() => model.to_string(),
             "purpose".into() => meta.purpose.as_str().into_owned(),
-            "path".into() => (*path).to_string(),
-            "dropped_steps".into() => paths.len().to_string(),
-        }),
-    );
+            "path".into() => path,
+            "dropped_steps".into() => self.steps.to_string(),
+        };
+        if let Some(thread_id) = &meta.thread_id {
+            props.insert("thread.id".into(), thread_id.clone());
+        }
+        track_event("thinking blocks dropped", None, Some(props));
+    }
 }
 
 /// The first block a step's request dropped because the conversation before it
@@ -249,7 +271,6 @@ mod tests {
         LanguageModelV4OutputTokens, LanguageModelV4Usage, PrepareStepResult,
     };
     use async_trait::async_trait;
-    use parking_lot::Mutex;
 
     /// A model that answers every call with one text and records what it was sent,
     /// and the spend context it was sent in.
@@ -433,5 +454,21 @@ mod tests {
             None
         );
         assert_eq!(prefix_drop_path(None), None);
+
+        let mut dropped = DroppedThinking::default();
+        for path in [
+            None,
+            Some("messages.59.content.0"),
+            Some("messages.61.content.0"),
+        ] {
+            dropped.add(path);
+        }
+        assert_eq!(
+            dropped,
+            DroppedThinking {
+                first_path: Some("messages.59.content.0".into()),
+                steps: 2,
+            }
+        );
     }
 }
