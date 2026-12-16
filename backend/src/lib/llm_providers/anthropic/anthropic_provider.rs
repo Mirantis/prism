@@ -37,6 +37,7 @@ use crate::lib::llm_providers::llm_provider::{
     ANTHROPIC_THINKING_OFF, CacheTtl, ClassificationSamplingParams, ImageLimit, LlmProvider,
     anthropic_cache_point,
 };
+use crate::lib::llm_providers::readable_reasoning::claude_thinks_unasked;
 use crate::{log_info, log_warn};
 
 /// A Bedrock spelling of a Claude id: an optional cross-region inference-profile
@@ -107,6 +108,9 @@ fn create_anthropic_provider_for(config: &Config) -> LlmProvider {
         ),
         Arc::new(|_model_id: &str, ttl: Option<CacheTtl>| anthropic_cache_point(ttl)),
     );
+    provider.readable_reasoning = Some(Arc::new(|model_id: &str| {
+        claude_thinks_unasked(&to_first_party_model_id(model_id))
+    }));
     provider.classification_provider_options = Some(ANTHROPIC_THINKING_OFF.clone());
     provider.classification_sampling_params = Some(ClassificationSamplingParams::default());
     provider.thinking_binding = Some(Arc::new(|_: &str| true));

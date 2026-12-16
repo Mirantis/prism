@@ -46,6 +46,7 @@ use crate::lib::llm_providers::llm_provider::{
     ClassificationSamplingParams, LlmProvider, NO_CACHE_POINT, PromptCacheState,
     anthropic_cache_point,
 };
+use crate::lib::llm_providers::readable_reasoning::claude_thinks_unasked;
 use crate::lib::llm_providers::tool_changes::{ANTHROPIC_TOOL_CHANGES, supports_tool_changes};
 use crate::log_info;
 use serde_json::json;
@@ -124,6 +125,11 @@ fn bedrock_provider_from(shared_options: AmazonBedrockProviderSettings) -> LlmPr
     provider.classification_sampling_params = Some(ClassificationSamplingParams::default());
     // Bedrock's InvokeModel takes the controls in the body's `anthropic_beta`.
     provider.thinking_binding = Some(Arc::new(is_anthropic_model_id));
+    // Converse models return their reasoning as text unasked, or only when asked to
+    // reason, which costs more; only Claude takes the option.
+    provider.readable_reasoning = Some(Arc::new(|model_id: &str| {
+        is_anthropic_model_id(model_id) && claude_thinks_unasked(model_id)
+    }));
     // Derived from the fragment rather than repeating the rule, so the startup line
     // cannot disagree with what the request has.
     provider.prompt_cache_state = Some(Arc::new(|model_id: &str| {
@@ -215,6 +221,70 @@ mod tests {
         let model = provider().model("moonshotai.kimi-k2.5").unwrap();
         assert_eq!(model.provider(), "amazon-bedrock");
         assert_eq!(model.model_id(), "moonshotai.kimi-k2.5");
+    }
+
+    /// The JSON body of the one request a chat call to `model_id` sends.
+    async fn chat_body(model_id: &str) -> serde_json::Value {
+        use crate::ai::providers::amazon_bedrock::api::FetchRequest;
+        use crate::ai::{GenerateTextOptions, Prompt, generate_text};
+        use crate::lib::llm_providers::llm_provider::{CacheTtl, conversation_request_options};
+        let sent: Arc<parking_lot::Mutex<Option<serde_json::Value>>> = Arc::default();
+        let sink = sent.clone();
+        let provider = bedrock_provider_from(AmazonBedrockProviderSettings {
+            region: Some("us-east-1".into()),
+            api_key: Some("test-key".into()),
+            fetch: Some(Arc::new(move |request: FetchRequest, _| {
+                *sink.lock() = Some(serde_json::from_str(&request.body).unwrap());
+                Box::pin(async { anyhow::bail!("not sent") })
+            })),
+            ..Default::default()
+        });
+        let mut call = GenerateTextOptions::new(provider.model(model_id).unwrap());
+        call.prompt = Some(Prompt::from("hello"));
+        call.max_retries = Some(0);
+        call.provider_options = Some(conversation_request_options(
+            &provider,
+            model_id,
+            CacheTtl::FiveMinutes,
+            true,
+        ));
+        assert!(generate_text(call).await.is_err());
+        sent.lock().clone().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_chat_request_asks_the_default_claude_model_for_readable_and_bound_thinking() {
+        let body = chat_body("global.anthropic.claude-opus-5-5").await;
+        assert_eq!(
+            body["thinking"],
+            json!({
+                "type": "adaptive",
+                "display": "summarized",
+                "block_binding": { "mismatch_behavior": "drop_block" },
+            })
+        );
+        assert!(
+            body["anthropic_beta"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("thinking-binding-controls-2026-08-01")),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chat_request_asks_a_claude_model_that_binds_no_thinking_for_readable_thinking() {
+        let body = chat_body("global.anthropic.claude-opus-5").await;
+        assert_eq!(
+            body["thinking"],
+            json!({ "type": "adaptive", "display": "summarized" })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chat_request_asks_a_converse_model_for_no_reasoning() {
+        let body = chat_body("openai.gpt-oss-120b-1:0").await;
+        assert!(body.get("additionalModelRequestFields").is_none(), "{body}");
     }
 
     #[test]

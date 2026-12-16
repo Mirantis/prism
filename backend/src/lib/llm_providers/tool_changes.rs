@@ -21,7 +21,7 @@ use crate::ai::SystemModelMessage;
 const TOOL_CHANGE_MODELS: [&str; 3] = ["claude-opus-5-5", "claude-opus-4-8", "claude-sonnet-5-5"];
 
 static PROFILE_OR_VENDOR_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:(?:us-gov|us|eu|apac|jp|au|ca|global)\.)?(?:anthropic\.)?").unwrap()
+    Regex::new(r"(?i)^(?:(?:us-gov|us|eu|apac|jp|au|ca|in|global)\.)?(?:anthropic\.)?").unwrap()
 });
 
 /// The bare first-party id inside a Bedrock model id: no inference-profile or
@@ -54,3 +54,26 @@ pub static ANTHROPIC_TOOL_CHANGES: LazyLock<ToolChangeProtocol> =
         deferred_tool: provider_options(json!({ "anthropic": { "deferLoading": true } })),
         announce,
     });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_each_inference_profile_and_the_vendor_prefix() {
+        for (id, bare) in [
+            ("claude-opus-5-5", "claude-opus-5-5"),
+            ("anthropic.claude-opus-5-5", "claude-opus-5-5"),
+            ("global.anthropic.claude-opus-5-5", "claude-opus-5-5"),
+            ("us-gov.anthropic.claude-sonnet-4-5", "claude-sonnet-4-5"),
+            ("in.anthropic.claude-opus-5", "claude-opus-5"),
+            ("in.anthropic.claude-sonnet-5", "claude-sonnet-5"),
+            (
+                "arn:aws:bedrock:ap-south-1:123456789012:inference-profile/in.anthropic.claude-opus-5",
+                "claude-opus-5",
+            ),
+        ] {
+            assert_eq!(bare_model_id(id), bare, "{id}");
+        }
+    }
+}
