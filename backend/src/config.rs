@@ -299,6 +299,32 @@ impl ThreadMode {
     }
 }
 
+/// CHAT_SENDER_NAMES: `auto` (the default) puts each person's name before their
+/// message once a second person writes in a web conversation; `always` does so from
+/// the first message. Any other value runs `auto`, and index warns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatSenderNames {
+    Auto,
+    Always,
+}
+
+pub const CHAT_SENDER_NAMES: [ChatSenderNames; 2] =
+    [ChatSenderNames::Auto, ChatSenderNames::Always];
+
+impl ChatSenderNames {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Always => "always",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        CHAT_SENDER_NAMES.into_iter().find(|m| m.as_str() == text)
+    }
+}
+
 /// Optional pre-execution risk evaluation for mutation-capable and otherwise
 /// sensitive tools. Off by default, so existing deployments keep their latency
 /// and behavior until an operator opts in. `observe` runs the classifier and
@@ -746,6 +772,15 @@ pub struct Config {
     /// unrecognized non-empty value, kept for the startup warning.
     pub thread_mode: ThreadMode,
     pub invalid_thread_mode: Option<String>,
+
+    /// CHAT_SENDER_NAMES: `auto` or `always`. `invalid_chat_sender_names` is the
+    /// unrecognized non-empty value, kept for the startup warning.
+    pub chat_sender_names: ChatSenderNames,
+    pub invalid_chat_sender_names: Option<String>,
+
+    /// CHANNEL_PROMPT: the instructions of a conversation several people write in,
+    /// with `{channel_label}` where its label goes. `None` when unset or blank.
+    pub channel_prompt: Option<String>,
 
     /// Goals: `goal_max_turns` overrides the GOAL_MAX_TURNS hard cap.
     /// `goal_default_token_budget` is the per-goal token budget applied when the
@@ -1622,6 +1657,22 @@ impl Config {
         let invalid_thread_mode = (!raw_thread_mode.is_empty() && parsed_thread_mode.is_none())
             .then(|| raw_thread_mode.clone());
 
+        let raw_sender_names = e
+            .or("CHAT_SENDER_NAMES")
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let parsed_sender_names = ChatSenderNames::parse(&raw_sender_names);
+        let chat_sender_names = parsed_sender_names.unwrap_or(ChatSenderNames::Auto);
+        let invalid_chat_sender_names = (!raw_sender_names.is_empty()
+            && parsed_sender_names.is_none())
+        .then(|| raw_sender_names.clone());
+
+        let channel_prompt = e
+            .or("CHANNEL_PROMPT")
+            .filter(|prompt| !prompt.trim().is_empty())
+            .map(str::to_string);
+
         // PRISM_PROGRAM_STATUS: `on` or `off` sets whether the runtime reports the
         // agent's state on its stdout with OSC 7501. Any other value reports when
         // stdout is a terminal, as in a sandbox.
@@ -2031,6 +2082,9 @@ impl Config {
             program_status_reports,
             thread_mode,
             invalid_thread_mode,
+            chat_sender_names,
+            invalid_chat_sender_names,
+            channel_prompt,
             goal_max_turns,
             goal_default_token_budget,
             attachment_content_ttl_ms,
