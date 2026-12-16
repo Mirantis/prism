@@ -2056,3 +2056,30 @@ fn a_build_without_a_built_in_collector_sends_nothing_by_default() {
     assert_eq!(telemetry.api_key, "");
     assert_eq!(telemetry.environment, "development");
 }
+
+#[test]
+fn reads_chat_sender_names_and_runs_auto_for_an_unknown_value() {
+    let unset = load(&[]);
+    assert_eq!(unset.chat_sender_names, ChatSenderNames::Auto);
+    assert_eq!(unset.invalid_chat_sender_names, None);
+
+    let always = load(&[("CHAT_SENDER_NAMES", " Always ")]);
+    assert_eq!(always.chat_sender_names, ChatSenderNames::Always);
+    assert_eq!(always.invalid_chat_sender_names, None);
+
+    let typo = load(&[("CHAT_SENDER_NAMES", "allways")]);
+    assert_eq!(typo.chat_sender_names, ChatSenderNames::Auto);
+    assert_eq!(typo.invalid_chat_sender_names.as_deref(), Some("allways"));
+}
+
+#[test]
+fn reads_a_channel_prompt_and_treats_a_blank_one_as_unset() {
+    assert_eq!(load(&[]).channel_prompt, None);
+    assert_eq!(load(&[("CHANNEL_PROMPT", " \n ")]).channel_prompt, None);
+    assert_eq!(
+        load(&[("CHANNEL_PROMPT", "- Answer briefly.")])
+            .channel_prompt
+            .as_deref(),
+        Some("- Answer briefly.")
+    );
+}

@@ -778,8 +778,8 @@ pub struct Config {
     pub chat_sender_names: ChatSenderNames,
     pub invalid_chat_sender_names: Option<String>,
 
-    /// CHANNEL_PROMPT: the instructions of a conversation several people write in,
-    /// with `{channel_label}` where its label goes. `None` when unset or blank.
+    /// CHANNEL_PROMPT: the rules for a conversation several people write in, in place
+    /// of the built-in ones. `None` when unset or blank.
     pub channel_prompt: Option<String>,
 
     /// Goals: `goal_max_turns` overrides the GOAL_MAX_TURNS hard cap.
