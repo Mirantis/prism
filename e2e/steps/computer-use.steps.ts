@@ -102,6 +102,14 @@ Then('the computer opens beside the chat, and the card leaves the screen to it',
 
 When('I close the computer panel', async ({ page }) => {
   await page.getByLabel('Computer panel', { exact: true }).getByRole('button', { name: 'Close computer panel' }).click();
+});
+
+Then('keyboard focus goes back to the chat', async ({ page }) => {
+  // The card's button when the card is still there, else the header's. The card goes when the
+  // turn ends, so focus is read before the panel has slid out.
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')))
+    .toMatch(/^(Open computer|Show the computer)$/);
   await expect(page.getByLabel('Computer panel', { exact: true })).toHaveCount(0, { timeout: 15_000 });
 });
 
@@ -127,6 +135,17 @@ Then('the computer and the chat sit side by side', async ({ page }) => {
       );
     })
     .toBe(true);
+});
+
+When('the window is too narrow for the chat beside the computer', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 740 });
+});
+
+Then('the computer covers the window', async ({ page }) => {
+  const panel = page.getByLabel('Computer panel', { exact: true });
+  await expect(panel).toHaveAttribute('data-cover', 'true');
+  await expect.poll(async () => (await panel.boundingBox())?.width).toBe(375);
+  await expect(panel.getByRole('button', { name: 'Close computer panel' })).toBeInViewport();
 });
 
 Then('Prism reports the public notes, and the card goes once it is done', async ({ page }) => {

@@ -3,6 +3,9 @@ import { Button } from '@/components/ui/button';
 import { useComputers } from '@/hooks/use-computers';
 import { useOwnedComputer } from '@/hooks/use-owned-computer';
 
+/** The chat header's computer button's name, where a closing panel gives focus back. */
+export const SHOW_COMPUTER_LABEL = 'Show the computer';
+
 /**
  * The chat header's computer button: it opens the agent's computer beside the chat. That is
  * the computer this conversation is working on, or else the first the agent lists: its own
@@ -24,7 +27,7 @@ export function ComputerHeaderButton({
   if (!computer) return null;
 
   return (
-    <span className="inline-flex" title={blockedReason ?? 'Show the computer'}>
+    <span className="inline-flex" title={blockedReason ?? SHOW_COMPUTER_LABEL}>
       <Button
         type="button"
         variant="ghost"
@@ -32,7 +35,7 @@ export function ComputerHeaderButton({
         className="size-9 rounded-full text-muted-foreground hover:text-foreground"
         onClick={() => onOpen(computer.id)}
         disabled={blockedReason !== null}
-        aria-label="Show the computer"
+        aria-label={SHOW_COMPUTER_LABEL}
       >
         <Monitor className="size-[18px]" />
       </Button>

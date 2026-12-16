@@ -71,6 +71,9 @@ export function ChatComputerWatchPanel({
       // Opened from a card or a header button, which the reader's focus would otherwise leave.
       focusOnOpen
       onClose={() => {
+        // The page hears of the close in the same render, so the card that opened the panel is
+        // enabled again when the panel gives focus back.
+        onLayoutChange(null);
         setOpen(false);
         setClosing(true);
       }}
