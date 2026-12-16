@@ -1178,3 +1178,16 @@ export function isGeneratedUi(value: unknown): value is GeneratedUiBlock {
 export function generatedUiBlocks(message: ConversationMessage): GeneratedUiBlock[] {
   return message.blocks?.filter(isGeneratedUi) ?? [];
 }
+
+/** What the model wrote while it reasoned toward a message, as plain text. */
+export interface ReasoningBlock {
+  type: 'reasoning';
+  text: string;
+}
+
+export function reasoningBlocks(message: ConversationMessage): ReasoningBlock[] {
+  return message.blocks?.filter(
+    (block): block is ReasoningBlock =>
+      isRecord(block) && block.type === 'reasoning' && isString(block.text) && block.text.trim() !== '',
+  ) ?? [];
+}
