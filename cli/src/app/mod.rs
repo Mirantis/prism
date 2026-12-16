@@ -252,6 +252,35 @@ fn calls_after(entries: &[ChatEntry], from: Option<&str>) -> usize {
         .sum()
 }
 
+/// What Ctrl+O opens, in turn: the newest agent message with tool calls or thinking,
+/// then the newest one with tool calls when that first message has none.
+fn details_targets(entries: &[ChatEntry]) -> Vec<&TuiMessage> {
+    let mut agents = entries
+        .iter()
+        .rev()
+        .map(|e| &e.message)
+        .filter(|m| m.role == Role::Agent);
+    let Some(first) = agents.find(|m| has_calls(m) || crate::ui::reasoning::has_thinking(m)) else {
+        return Vec::new();
+    };
+    if has_calls(first) {
+        return vec![first];
+    }
+    std::iter::once(first)
+        .chain(agents.find(|m| has_calls(m)))
+        .collect()
+}
+
+/// The message the next Ctrl+O opens after `open`: the next target, and none after
+/// the last, which closes the details.
+fn next_target<'a>(targets: &[&'a TuiMessage], open: Option<&str>) -> Option<&'a TuiMessage> {
+    let next = match targets.iter().position(|m| Some(m.id.as_str()) == open) {
+        Some(i) => i + 1,
+        None => 0,
+    };
+    targets.get(next).copied()
+}
+
 /// Whether the message lists tool calls.
 fn has_calls(message: &TuiMessage) -> bool {
     message.tool_calls.as_array().is_some_and(|a| !a.is_empty())
@@ -449,11 +478,9 @@ impl App {
         });
     }
 
-    /// The newest agent message with tool calls or thinking: the one Ctrl+O shows in full.
-    fn latest_with_details(&self) -> Option<&TuiMessage> {
-        self.entries.iter().rev().map(|e| &e.message).find(|m| {
-            m.role == Role::Agent && (has_calls(m) || crate::ui::reasoning::has_thinking(m))
-        })
+    /// The messages Ctrl+O shows in full, in the order it opens them.
+    fn details_targets(&self) -> Vec<&TuiMessage> {
+        details_targets(&self.entries)
     }
 
     /// The tool calls the agent made in this turn.
@@ -1356,6 +1383,42 @@ mod tests {
             local: false,
             failed: None,
         }
+    }
+
+    fn thinking(id: &str, calls: usize) -> ChatEntry {
+        let mut e = entry(id, "AGENT", calls);
+        e.message.blocks = json!([{"type": "reasoning", "text": "Check CI first."}]);
+        e
+    }
+
+    fn ids(targets: &[&TuiMessage]) -> Vec<String> {
+        targets.iter().map(|m| m.id.clone()).collect()
+    }
+
+    #[test]
+    fn ctrl_o_opens_the_newest_thinking_then_the_newest_tool_calls_then_closes() {
+        let entries = vec![
+            entry("ran", "AGENT", 1),
+            entry("thanks", "USER", 0),
+            thinking("thought", 0),
+        ];
+        let targets = details_targets(&entries);
+        assert_eq!(ids(&targets), ["thought", "ran"]);
+        let next = |open| next_target(&targets, open).map(|m| m.id.as_str());
+        assert_eq!(next(None), Some("thought"));
+        assert_eq!(next(Some("thought")), Some("ran"));
+        assert_eq!(next(Some("ran")), None);
+    }
+
+    #[test]
+    fn ctrl_o_opens_one_message_when_the_newest_has_tool_calls() {
+        let entries = vec![entry("ran", "AGENT", 1), thinking("both", 2)];
+        let targets = details_targets(&entries);
+        assert_eq!(ids(&targets), ["both"]);
+        assert!(next_target(&targets, Some("both")).is_none());
+        let only_thinking = vec![thinking("thought", 0)];
+        assert_eq!(ids(&details_targets(&only_thinking)), ["thought"]);
+        assert!(details_targets(&[entry("plain", "AGENT", 0)]).is_empty());
     }
 
     #[test]

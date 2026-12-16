@@ -28,6 +28,8 @@ const feature = loadFeatureFromText(
 );
 
 const SERVED_MODEL = 'local-qwen3.gguf';
+/** The thinking of the reply to `THINK_ONLY`, with a pair of asterisks a Markdown pass would drop. */
+const THOUGHT = '13*17 = 221 … 221 = 13*17';
 const DISCOVERED_N_CTX = 32768;
 
 interface MessageRequest {
@@ -145,6 +147,26 @@ async function startLlamaServerStub(): Promise<StubState> {
               stop_reason: 'end_turn',
               stop_sequence: null,
               usage: { cache_read_input_tokens: 100, input_tokens: 300, output_tokens: 10 },
+            }),
+          );
+          return;
+        }
+
+        // Thinking scenario: a reply that thinks and calls no tool.
+        if (lastText.includes('THINK_ONLY')) {
+          res.end(
+            JSON.stringify({
+              id: 'msg_thought',
+              type: 'message',
+              role: 'assistant',
+              content: [
+                { type: 'thinking', thinking: THOUGHT, signature: '' },
+                { type: 'text', text: 'THOUGHT_REPLY' },
+              ],
+              model: SERVED_MODEL,
+              stop_reason: 'end_turn',
+              stop_sequence: null,
+              usage: { cache_read_input_tokens: 0, input_tokens: 400, output_tokens: 10 },
             }),
           );
           return;
@@ -417,6 +439,74 @@ describeFeature(
         });
       },
     );
+
+    Scenario("Folds the model's thinking above each reply and Ctrl+O opens it", ({ Given, When, Then }) => {
+      const screen = () => session.screen();
+      const footer = (hint: string) =>
+        expect.poll(screen, { timeout: 5_000 }).toMatch(new RegExp(hint.replace('+', '\\+')));
+
+      Given('a reply that thought and ran a shell command is in the conversation', async () => {
+        await sendPrompt('Run a quick shell check');
+        await waitForStoredMessage(env.dbPath, 'AGENT', 'LLAMA_TOOL_OK', 60_000);
+        await expect.poll(screen, { timeout: 15_000 }).toMatch(/✓ Ran\s+echo LLAMA_TOOL_OK/);
+        expect(screen()).toMatch(/✻ Thinking/);
+        await footer('ctrl+o details');
+      });
+
+      When('I send the prompt {string}', async (_ctx, prompt: string) => {
+        await sendPrompt(prompt);
+        await waitForStoredMessage(env.dbPath, 'AGENT', 'THOUGHT_REPLY', 60_000);
+      });
+
+      Then(
+        'the newest reply shows a folded thinking row and the footer reads {string}',
+        async (_ctx, hint: string) => {
+          await expect.poll(screen, { timeout: 15_000 }).toMatch(/THOUGHT_REPLY/);
+          await footer(hint);
+          expect(screen().match(/✻ Thinking/g)).toHaveLength(2);
+          expect(screen()).not.toContain(THOUGHT);
+        },
+      );
+
+      When('I press Ctrl+O', () => {
+        session.send(KEYS.CTRL_O);
+      });
+
+      Then("the newest reply's thinking is shown and the footer reads {string}", async (_ctx, hint: string) => {
+        await expect.poll(screen, { timeout: 5_000 }).toContain(THOUGHT);
+        await footer(hint);
+        expect(screen()).not.toMatch(/\$ echo LLAMA_TOOL_OK/);
+      });
+
+      When('I press Ctrl+O again', () => {
+        session.send(KEYS.CTRL_O);
+      });
+
+      Then(
+        "the earlier reply's command is shown, the newest thinking is folded, and the footer reads {string}",
+        async (_ctx, hint: string) => {
+          await expect.poll(screen, { timeout: 5_000 }).toMatch(/\$ echo LLAMA_TOOL_OK/);
+          expect(screen()).toContain('Running shell_exec');
+          expect(screen()).not.toContain(THOUGHT);
+          await footer(hint);
+        },
+      );
+
+      When('I press Ctrl+O a third time', () => {
+        session.send(KEYS.CTRL_O);
+      });
+
+      Then(
+        'every detail is folded, the footer reads {string}, and the composer is empty',
+        async (_ctx, hint: string) => {
+          await footer(hint);
+          expect(screen()).not.toMatch(/\$ echo LLAMA_TOOL_OK/);
+          expect(screen()).not.toContain(THOUGHT);
+          // The Ctrl+O presses leave no trace in the draft.
+          expect(screen()).toMatch(/^ ›$/m);
+        },
+      );
+    });
 
     Scenario(
       'Recovers from a llama-server context overflow error by compacting the thread',
