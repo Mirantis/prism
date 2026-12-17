@@ -1213,14 +1213,15 @@ impl RealtimeSession {
                         );
                     }
                 }
-                let called_tool = done
-                    .and_then(|d| d.get("output"))
-                    .and_then(Value::as_array)
-                    .is_some_and(|output| {
-                        output
-                            .iter()
-                            .any(|item| str_field(item, "type") == Some("function_call"))
-                    });
+                let called_tool = status.is_none_or(|status| status == "completed")
+                    && done
+                        .and_then(|d| d.get("output"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|output| {
+                            output
+                                .iter()
+                                .any(|item| str_field(item, "type") == Some("function_call"))
+                        });
                 followup
                     .events
                     .push(RealtimeSessionEvent::ResponseDone { called_tool });

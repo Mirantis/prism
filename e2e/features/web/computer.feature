@@ -129,3 +129,18 @@ Feature: The agent's computer in the browser
     And a website with a sign-in page and public notes
     When I ask Prism to prepare a report on its desktop
     Then the saved click includes the report confirmation
+
+  Scenario: A call from the chat uses the computer, and the chat shows it working
+    Given the runtime can give the agent a computer
+    And I open a fresh chat
+    And the voice model has heard nothing yet
+    And the voice model's next answer moves the computer's pointer
+    When I start a voice chat from the chat header
+    Then the chat shows the call is live
+    And the call offers the agent its computer, but not my own screen
+    And the voice model got the moved pointer back
+    And the chat shows the computer card while the call holds the computer
+    When the voice model answers
+    Then the card goes once the agent has answered
+    When I end the voice chat
+    Then the voice model has no session open

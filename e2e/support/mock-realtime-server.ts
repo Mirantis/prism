@@ -12,6 +12,11 @@
  * a commit answers with a transcript that states how much speech the buffer held, so a
  * scenario can tell the runtime's audio reached it from the text alone.
  *
+ * `POST /next-tool-call` with `{ name, arguments }` makes the next answer call that tool.
+ * The answer to the tool's result then waits for `POST /release-answer`, so a scenario
+ * can check the page while the agent holds what the tool started. Until then the
+ * microphone starts no new turn. `POST /reset-steering` clears both.
+ *
  * `GET /state` reports what it has seen, so a failing scenario can name the step
  * that did not complete: a `sessions` of zero means the runtime has no socket open,
  * an `inboundMs` of zero means the browser's microphone did not reach it, and a
@@ -57,9 +62,64 @@ const state = {
   contextText: '',
   /** The voice the newest session asked to speak with, or empty when it named none. */
   voice: '',
+  /** The tools the newest session declared. */
+  declaredTools: [] as string[],
+  /** The results the runtime sent back for steered calls, in order. */
+  toolOutputs: [] as { name: string; output: string }[],
+  /** Whether an answer waits for `POST /release-answer`. */
+  answerHeld: false,
 };
 
+/** The call the next answer makes, set by `POST /next-tool-call`. */
+let nextToolCall: { name: string; arguments: string } | null = null;
+/** Sends the rest of the answer held after a tool's result. */
+let heldAnswer: (() => void) | null = null;
+/** Set from a steered call until its answer is released: the microphone starts no turn. */
+let steering = false;
+
+/** Clear what `/next-tool-call` set, so a failed scenario leaves the next one a plain model. */
+function resetSteering(): void {
+  nextToolCall = null;
+  heldAnswer = null;
+  steering = false;
+  state.answerHeld = false;
+}
+
 const server = http.createServer((req, res) => {
+  if (req.method === 'POST' && req.url === '/next-tool-call') {
+    let body = '';
+    req.on('data', (chunk) => (body += chunk));
+    req.on('end', () => {
+      let call: { name?: string; arguments?: string };
+      try {
+        call = JSON.parse(body || '{}');
+      } catch {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+      nextToolCall = { name: call.name ?? '', arguments: call.arguments ?? '{}' };
+      res.writeHead(204);
+      res.end();
+    });
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/reset-steering') {
+    resetSteering();
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/release-answer') {
+    const send = heldAnswer;
+    heldAnswer = null;
+    state.answerHeld = false;
+    steering = false;
+    send?.();
+    res.writeHead(send ? 204 : 409);
+    res.end();
+    return;
+  }
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.end('ok');
@@ -85,6 +145,8 @@ wss.on('connection', (ws: WebSocket) => {
   state.managedHandshakes += 1;
   state.contextText = '';
   state.voice = '';
+  state.declaredTools = [];
+  state.toolOutputs = [];
   log(`session opened (${state.sessions} open)`);
   let turns = 0;
   // Both counted for this socket only. The turn boundary is a property of one
@@ -94,6 +156,10 @@ wss.on('connection', (ws: WebSocket) => {
   let responses = 0;
   // Set by a `session.update` with turn detection off, which is how a dictation asks.
   let dictation = false;
+  // Set when a tool's result arrives, so the answer to it waits for `/release-answer`.
+  let toolAnswered = false;
+  // The tool each call id on this socket named, to name the results that come back.
+  const callNames = new Map<string, string>();
 
   send(ws, { type: 'session.created', session: { id: 'sess_mock' } });
 
@@ -103,7 +169,11 @@ wss.on('connection', (ws: WebSocket) => {
       audio?: string;
       event_id?: string;
       item?: unknown;
-      session?: { audio?: { input?: { turn_detection?: unknown }; output?: { voice?: string } } };
+      response?: { tool_choice?: string };
+      session?: {
+        audio?: { input?: { turn_detection?: unknown }; output?: { voice?: string } };
+        tools?: { name?: string }[];
+      };
     };
     try {
       event = JSON.parse(data.toString());
@@ -115,6 +185,9 @@ wss.on('connection', (ws: WebSocket) => {
     if (event.type === 'session.update') {
       dictation = event.session?.audio?.input?.turn_detection === null;
       if (event.session?.audio?.output?.voice) state.voice = event.session.audio.output.voice;
+      if (Array.isArray(event.session?.tools)) {
+        state.declaredTools = event.session.tools.map((tool) => tool.name ?? '');
+      }
       send(ws, { type: 'session.updated', session: { id: 'sess_mock' } });
       return;
     }
@@ -126,6 +199,15 @@ wss.on('connection', (ws: WebSocket) => {
     }
 
     if (event.type === 'conversation.item.create') {
+      const output = event.item as { type?: string; call_id?: string; output?: unknown } | undefined;
+      if (output?.type === 'function_call_output') {
+        const name = callNames.get(output.call_id ?? '');
+        if (name === undefined) return;
+        const text = typeof output.output === 'string' ? output.output : JSON.stringify(output.output ?? '');
+        state.toolOutputs.push({ name, output: text });
+        toolAnswered = true;
+        return;
+      }
       countRecordingSegment(event.item);
       recordContext(event.item);
       return;
@@ -136,6 +218,10 @@ wss.on('connection', (ws: WebSocket) => {
       heardMs += arrivedMs;
       state.inboundMs += arrivedMs;
       if (dictation) return;
+      if (steering) {
+        announcedMs = heardMs;
+        return;
+      }
       // One turn per `UTTERANCE_MS` of speech. The runtime answers a turn
       // boundary, so this is what makes the agent talk back.
       if (heardMs - announcedMs >= UTTERANCE_MS) {
@@ -147,12 +233,31 @@ wss.on('connection', (ws: WebSocket) => {
 
     if (event.type === 'response.create') {
       state.responsesRequested += 1;
-      answerWithTone(ws, `resp_mock_${++responses}`);
+      const responseId = `resp_mock_${++responses}`;
+      // A probe asks with `tool_choice: 'none'` and is never the answer a scenario steers.
+      const probe = event.response?.tool_choice === 'none';
+      if (nextToolCall && !probe) {
+        const call = nextToolCall;
+        nextToolCall = null;
+        steering = true;
+        callTool(ws, responseId, call, callNames);
+        return;
+      }
+      if (toolAnswered && !probe) {
+        toolAnswered = false;
+        state.answerHeld = true;
+        // Confirm the response now, so the runtime holds its one answer slot for it.
+        send(ws, { type: 'response.created', response: { id: responseId } });
+        heldAnswer = () => answerWithTone(ws, responseId, { created: true });
+        return;
+      }
+      answerWithTone(ws, responseId);
       return;
     }
   });
 
   ws.on('close', () => {
+    resetSteering();
     state.sessions = Math.max(0, state.sessions - 1);
     log(`session closed (${state.sessions} open)`);
   });
@@ -232,8 +337,8 @@ function transcribe(ws: WebSocket, itemId: string, heardMs: number): void {
  * Answer a `response.create` with a tone, streamed as the real API streams audio, and a
  * word of its transcript beside each of the first deltas.
  */
-function answerWithTone(ws: WebSocket, responseId: string): void {
-  send(ws, { type: 'response.created', response: { id: responseId } });
+function answerWithTone(ws: WebSocket, responseId: string, { created = false } = {}): void {
+  if (!created) send(ws, { type: 'response.created', response: { id: responseId } });
 
   const itemId = `${responseId}_item`;
   const chunkSamples = (SAMPLE_RATE * DELTA_MS) / 1000;
@@ -260,6 +365,35 @@ function answerWithTone(ws: WebSocket, responseId: string): void {
   send(ws, { type: 'response.output_audio.done', response_id: responseId, item_id: itemId });
   send(ws, { type: 'response.done', response: { id: responseId, status: 'completed' } });
   log(`answered ${responseId} with ${TONE_MS}ms of tone`);
+}
+
+/** Answer a `response.create` with one call of `call.name`, as the real API streams one. */
+function callTool(
+  ws: WebSocket,
+  responseId: string,
+  call: { name: string; arguments: string },
+  callNames: Map<string, string>,
+): void {
+  const callId = `call_${responseId}`;
+  callNames.set(callId, call.name);
+  send(ws, { type: 'response.created', response: { id: responseId } });
+  send(ws, {
+    type: 'response.function_call_arguments.done',
+    response_id: responseId,
+    item_id: `${responseId}_item`,
+    call_id: callId,
+    name: call.name,
+    arguments: call.arguments,
+  });
+  send(ws, {
+    type: 'response.done',
+    response: {
+      id: responseId,
+      status: 'completed',
+      output: [{ type: 'function_call', call_id: callId, name: call.name }],
+    },
+  });
+  log(`answered ${responseId} with a call of ${call.name}`);
 }
 
 /** `sampleCount` samples of a continuous sine, starting at sample `from`. */

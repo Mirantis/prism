@@ -6,6 +6,7 @@ import { HomePage } from '../pages/home.page';
 import { SIGN_IN_PASSWORD, startComputerSite } from '../support/computer-site';
 import * as dbHelper from '../support/db-helper';
 import { getSlackState } from '../support/slack-state';
+import { callToolNext, readState, releaseAnswer } from '../support/voice-model';
 import { DEFAULT_AGENT_ID } from '../fixtures/test-data';
 
 const { Given, When, Then, After } = createBdd();
@@ -998,4 +999,41 @@ Then('the saved click includes the report confirmation', async () => {
   const confirmation = clicks.find((output) => output?.includes('REPORT READY'));
   expect(confirmation).toContain('Quarterly report');
   expect(confirmation).toContain('/report');
+});
+
+Given("the voice model's next answer moves the computer's pointer", async () => {
+  // The move starts the desktop, which the default test time does not cover.
+  test.setTimeout(300_000);
+  await callToolNext('computer_move', { x: 100, y: 100 });
+});
+
+Then('the call offers the agent its computer, but not my own screen', async () => {
+  await expect
+    .poll(async () => (await readState()).declaredTools, { timeout: 30_000 })
+    .toContain('computer_screen');
+  expect((await readState()).declaredTools).not.toContain('computer_user_screen');
+});
+
+Then('the voice model got the moved pointer back', async () => {
+  // The computer opens on this first call, so the desktop's start is in the wait.
+  await expect
+    .poll(async () => (await readState()).toolOutputs.map((result) => result.name), { timeout: 120_000 })
+    .toContain('computer_move');
+  const [result] = (await readState()).toolOutputs;
+  expect(result.output).toContain('Moved the pointer to (100, 100)');
+  await expect.poll(async () => (await readState()).answerHeld, { timeout: 30_000 }).toBe(true);
+});
+
+Then('the chat shows the computer card while the call holds the computer', async ({ page }) => {
+  const card = page.getByTestId('chat-computer-card');
+  await expect(card).toBeVisible({ timeout: 60_000 });
+  await expect(card).toContainText('is using its computer');
+});
+
+When('the voice model answers', async () => {
+  await releaseAnswer();
+});
+
+Then('the card goes once the agent has answered', async ({ page }) => {
+  await expect(page.getByTestId('chat-computer-card')).toHaveCount(0, { timeout: 30_000 });
 });

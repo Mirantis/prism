@@ -17,7 +17,8 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { MOCK_REALTIME_PORT } from './mock-realtime-port';
 
-const STATE_URL = `http://127.0.0.1:${MOCK_REALTIME_PORT}/state`;
+const MOCK_URL = `http://127.0.0.1:${MOCK_REALTIME_PORT}`;
+const STATE_URL = `${MOCK_URL}/state`;
 
 /** How much of the microphone counts as the browser reaching the model. */
 export const MICROPHONE_MS = 500;
@@ -40,6 +41,12 @@ export interface MockState {
   contextText: string;
   /** The voice the newest session asked to speak with, or empty when it named none. */
   voice: string;
+  /** The tools the newest session declared. */
+  declaredTools: string[];
+  /** The results the runtime sent back for steered calls, in order. */
+  toolOutputs: { name: string; output: string }[];
+  /** Whether an answer waits for `releaseAnswer`. */
+  answerHeld: boolean;
 }
 
 /** What the page showed and complained about, for the same failure message. */
@@ -57,6 +64,9 @@ let baseline: MockState = {
   dictationsTranscribed: 0,
   contextText: '',
   voice: '',
+  declaredTools: [],
+  toolOutputs: [],
+  answerHeld: false,
 };
 
 export async function readState(): Promise<MockState> {
@@ -69,6 +79,9 @@ export async function readState(): Promise<MockState> {
 
 /** Take the baseline every later assertion is growth on, and hand it back. */
 export async function takeBaseline(): Promise<MockState> {
+  // A scenario that failed mid-steer leaves a tool call or a held answer behind.
+  const reset = await fetch(`${MOCK_URL}/reset-steering`, { method: 'POST' });
+  if (!reset.ok) throw new Error(`the voice model answered ${reset.status} to a reset`);
   baseline = await readState();
   return baseline;
 }
@@ -153,4 +166,19 @@ export function watchPage(page: Page): void {
 
 export function describeBrowser(): string {
   return `browser: ${pageProblems.length === 0 ? 'nothing on the console' : pageProblems.join(' | ')}`;
+}
+
+/** Make the model's next answer call `name`; the answer to its result then waits. */
+export async function callToolNext(name: string, args: Record<string, unknown> = {}): Promise<void> {
+  const response = await fetch(`${MOCK_URL}/next-tool-call`, {
+    method: 'POST',
+    body: JSON.stringify({ name, arguments: JSON.stringify(args) }),
+  });
+  if (!response.ok) throw new Error(`the voice model answered ${response.status} to a tool call`);
+}
+
+/** Send the answer that waits after a tool's result. */
+export async function releaseAnswer(): Promise<void> {
+  const response = await fetch(`${MOCK_URL}/release-answer`, { method: 'POST' });
+  if (!response.ok) throw new Error(`the voice model held no answer (${response.status})`);
 }
