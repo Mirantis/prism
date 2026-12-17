@@ -160,6 +160,8 @@ struct SessionState {
     answer_owed: bool,
     /// Whether a task waits for the gate to open to ask for `answer_owed`.
     gate_waiter: bool,
+    /// `session.close` was sent: the backend starts no further response.
+    closing: bool,
     tools: Vec<RealtimeFunctionTool>,
     /// The session's billed seconds so far.
     seconds: i64,
@@ -220,7 +222,9 @@ impl SessionState {
     /// Start a backend response, which also answers one the gate held back.
     fn request(&mut self) {
         self.answer_owed = false;
-        self.send(json!({ "type": "response.create" }));
+        if !self.closing {
+            self.send(json!({ "type": "response.create" }));
+        }
     }
 
     /// Whether `item` fits in the backend's input with what the session already gave it.
@@ -256,6 +260,7 @@ impl LiveSession {
                 input_bytes: Cell::new(0),
                 answer_owed: false,
                 gate_waiter: false,
+                closing: false,
                 tools,
                 seconds: 0,
                 #[cfg(test)]
@@ -633,7 +638,8 @@ impl LiveSession {
     }
 
     /// Add a user message to the backend's input. Held while a function call waits for
-    /// its output, and handed over right after the outputs, before the response continues.
+    /// its output or an earlier item is held, and handed over right after the outputs, before
+    /// the response continues.
     /// Answers whether it was sent now.
     pub fn send_backend_message(&self, content: Vec<Value>) -> bool {
         let item = json!({ "type": "message", "role": "user", "content": content });
@@ -704,7 +710,8 @@ impl LiveSession {
     }
 
     fn add_backend_item(state: &mut SessionState, item: Value) -> bool {
-        if !state.call_delegations.is_empty() {
+        // Behind held items too, so the backend reads the items in the order given.
+        if !state.call_delegations.is_empty() || !state.held_items.is_empty() {
             state.held_items.push(item);
             return false;
         }
@@ -766,10 +773,11 @@ impl LiveSession {
     /// seconds are read even when its owner lets go at once.
     pub fn close(&self) {
         {
-            let state = self.state.lock();
+            let mut state = self.state.lock();
             if !state.open || state.closed {
                 return;
             }
+            state.closing = true;
             state.send(json!({ "type": "session.close" }));
         }
         let Some(session) = self.this.upgrade() else {
