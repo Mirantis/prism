@@ -1366,6 +1366,65 @@ impl ConversationService {
         .await
     }
 
+    /// Marks each successful `tool` call of the stored row `id` failed with `error`, in
+    /// its call record and in the result its model messages replay.
+    pub async fn fail_tool_calls(&self, id: &str, tool: &str, error: &str) -> anyhow::Result<()> {
+        use crate::ai::messages::{ModelMessage, ToolContentPart};
+        use crate::ai::provider::ToolResultOutput;
+        let (id, tool, error) = (id.to_string(), tool.to_string(), error.to_string());
+        crate::db::run(move |conn| {
+            conn.immediate_transaction(|conn| {
+                let calls: Option<Value> = m::conversation_messages
+                    .find(&id)
+                    .select(m::tool_calls)
+                    .first(conn)?;
+                if let Some(Value::Array(mut calls)) = calls {
+                    for call in &mut calls {
+                        if call["tool"] == tool.as_str() && call["success"] == true {
+                            call["success"] = json!(false);
+                            call["output"] = json!(error);
+                        }
+                    }
+                    diesel::update(m::conversation_messages.find(&id))
+                        .set(m::tool_calls.eq(Some(DbJson(Value::Array(calls)))))
+                        .execute(conn)?;
+                }
+                let stored: Option<Value> = mm::message_model_messages
+                    .find(&id)
+                    .select(mm::messages)
+                    .first(conn)
+                    .optional()?;
+                let Some(Ok(mut messages)) =
+                    stored.map(serde_json::from_value::<Vec<ModelMessage>>)
+                else {
+                    return Ok(());
+                };
+                let results = messages
+                    .iter_mut()
+                    .filter_map(|message| match message {
+                        ModelMessage::Tool(message) => Some(message.content.iter_mut()),
+                        _ => None,
+                    })
+                    .flatten();
+                for part in results {
+                    if let ToolContentPart::ToolResult(result) = part
+                        && result.tool_name == tool
+                    {
+                        result.output = ToolResultOutput::ErrorText {
+                            value: error.clone(),
+                            provider_options: None,
+                        };
+                    }
+                }
+                diesel::update(mm::message_model_messages.find(&id))
+                    .set(mm::messages.eq(DbJson(serde_json::to_value(messages)?)))
+                    .execute(conn)?;
+                Ok(())
+            })
+        })
+        .await
+    }
+
     /// Reuse a pending reply id after a restart. A published reply closes the
     /// group, even if the process stopped before clearing its pending work.
     pub async fn pending_reply_id(

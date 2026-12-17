@@ -62,6 +62,7 @@ pub(crate) async fn agent() -> crate::db::testing::TestDb {
     let db = crate::db::testing::test_db();
     INBOUND_MESSAGE_SERVICE.reset_for_tests();
     QUESTION_CARD_SERVICE.reset_for_tests();
+    QUESTION_CARD_SERVICE.open_turn(THREAD);
     *crate::services::conversation_engine_service::testing::INVOKE.write() =
         Some(Arc::new(|_: InvokeRequest| {
             futures::stream::empty().boxed()
@@ -278,10 +279,12 @@ async fn fails_the_tool_call_with_the_reason_while_a_card_waits() {
 async fn refuses_a_card_while_an_accepted_one_is_not_posted_yet() {
     let _db = agent().await;
     QUESTION_CARD_SERVICE
-        .reserve(&caller(), input(None))
+        .reserve(&caller(), input(None), "call-1")
         .await
         .unwrap();
-    let refused = QUESTION_CARD_SERVICE.reserve(&caller(), input(None)).await;
+    let refused = QUESTION_CARD_SERVICE
+        .reserve(&caller(), input(None), "call-2")
+        .await;
     assert!(
         refused
             .unwrap_err()
@@ -289,6 +292,67 @@ async fn refuses_a_card_while_an_accepted_one_is_not_posted_yet() {
             .is_some()
     );
     assert!(rows(THREAD).await.is_empty());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn refuses_a_card_once_the_turn_has_ended() {
+    let _db = agent().await;
+    QUESTION_CARD_SERVICE.close_turn(THREAD);
+    let refused = QUESTION_CARD_SERVICE
+        .reserve(&caller(), input(None), "call-1")
+        .await;
+    assert!(
+        refused
+            .unwrap_err()
+            .downcast_ref::<QuestionCardWaitingError>()
+            .is_some()
+    );
+    assert!(
+        QUESTION_CARD_SERVICE
+            .publish_reserved(THREAD, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn refuses_a_card_from_a_call_of_another_turn() {
+    let _db = agent().await;
+    let other = crate::lib::spend_context::SpendContext {
+        request_id: "an-earlier-turn".into(),
+        thread_id: Some(THREAD.into()),
+        source: None,
+    };
+    let refused = crate::lib::spend_context::with_spend_context(
+        other,
+        QUESTION_CARD_SERVICE.reserve(&caller(), input(None), "call-1"),
+    )
+    .await;
+    assert!(
+        refused
+            .unwrap_err()
+            .downcast_ref::<QuestionCardWaitingError>()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn keeps_a_card_when_another_call_of_the_turn_failed() {
+    let _db = agent().await;
+    QUESTION_CARD_SERVICE
+        .reserve(&caller(), input(None), "call-2")
+        .await
+        .unwrap();
+    QUESTION_CARD_SERVICE.drop_reserved(THREAD, "call-1");
+    let posted = QUESTION_CARD_SERVICE
+        .publish_reserved(THREAD, None)
+        .await
+        .unwrap();
+    assert!(posted.is_some());
 }
 
 #[tokio::test]

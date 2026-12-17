@@ -1688,8 +1688,8 @@ impl ConversationEngineService {
         let mut error: Option<InvokeError> = None;
         // Whether the row holds calls or files that this turn's reply takes over.
         let mut owes = !all_attachment_ids.is_empty();
-        // Whether a show_ui call posted a UI this turn.
-        let mut ui_shown = false;
+        // Whether the turn posted a UI or a question card as a message of its own.
+        let mut shown_alone = false;
 
         let request = InvokeRequest {
             user_id: user_id.clone(),
@@ -1714,7 +1714,8 @@ impl ConversationEngineService {
             ..InvokeRequest::default()
         };
         let _step_ended = StepEnded(thread_id.clone());
-        let _reserved = ReservedCardDropped(thread_id.clone());
+        QUESTION_CARD_SERVICE.open_turn(thread_id);
+        let _cards = TurnCardsClosed(thread_id.clone());
         let mut steps = stream_of(request);
         while let Some(step) = steps.next().await {
             let step = step?;
@@ -1781,6 +1782,10 @@ impl ConversationEngineService {
                 .tool_calls
                 .iter()
                 .any(|call| call.tool == ASK_QUESTIONS_TOOL_NAME && call.success);
+            // A call whose result a hook turned into a failure accepted a card nobody sees.
+            for call_id in failed_calls(&step, ASK_QUESTIONS_TOOL_NAME) {
+                QUESTION_CARD_SERVICE.drop_reserved(thread_id, &call_id);
+            }
             if !shown.is_empty() || asked {
                 // A step that called a tool is not the turn's last, so its text goes out
                 // now and the UI or card shows after it, in concise mode too. The text of
@@ -1810,11 +1815,13 @@ impl ConversationEngineService {
                     &mut agent_message,
                 )
                 .await?;
+                // This step's calls are on the row stored last: its text, or its hidden row.
+                let asked_in = agent_message.as_ref().map(|row| row.id.clone());
                 let mut reply_id = Some(params.reply_id);
                 for spec in shown {
                     let images_of = image_attachment_ids(&spec.elements);
                     all_attachment_ids.retain(|id| !images_of.contains(id));
-                    GENERATED_UI_SERVICE
+                    let published = GENERATED_UI_SERVICE
                         .publish(
                             agent_id,
                             user_id,
@@ -1824,12 +1831,26 @@ impl ConversationEngineService {
                             reply_id.take(),
                         )
                         .await?;
-                    ui_shown = true;
+                    agent_message = Some(published);
+                    shown_alone = true;
                 }
                 if asked {
-                    QUESTION_CARD_SERVICE
+                    match QUESTION_CARD_SERVICE
                         .publish_reserved(thread_id, reply_id.take())
-                        .await?;
+                        .await
+                    {
+                        Ok(Some(card)) => {
+                            agent_message = Some(card);
+                            shown_alone = true;
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            if let Some(row) = asked_in {
+                                fail_ask(&row, &err).await;
+                            }
+                            return Err(err);
+                        }
+                    }
                 }
                 params.reply_id = Uuid::new_v4();
             }
@@ -1946,9 +1967,9 @@ impl ConversationEngineService {
             agent_message = reply;
         }
 
-        // The turn ended on a UI: the files it still owes go out, and nothing empty shows.
-        // Its later calls are hidden step rows already.
-        if ui_shown && buffered_step.is_none() && !all_attachment_ids.is_empty() {
+        // The turn ended on a UI or a card: the files it still owes go out, and nothing
+        // empty shows. Its later calls are hidden step rows already.
+        if shown_alone && buffered_step.is_none() && !all_attachment_ids.is_empty() {
             images.attached += all_attachment_ids.len();
             agent_message = Some(
                 MESSAGE_DELIVERY_SERVICE
@@ -1977,7 +1998,7 @@ impl ConversationEngineService {
         // A turn with no text step shows an empty reply when it called tools or shared
         // files. Clients show the hidden steps' calls on it.
         if response_texts.is_empty()
-            && !ui_shown
+            && !shown_alone
             && ((!asked && !all_tool_calls.is_empty()) || !all_attachment_ids.is_empty())
         {
             images.attached += all_attachment_ids.len();
@@ -2014,12 +2035,58 @@ impl ConversationEngineService {
     }
 }
 
-/// Drops a card the turn accepted and did not post when the turn ends.
-struct ReservedCardDropped(String);
+/// Ends the turn's part in its thread's question cards when the turn ends.
+struct TurnCardsClosed(String);
 
-impl Drop for ReservedCardDropped {
+impl Drop for TurnCardsClosed {
     fn drop(&mut self) {
-        QUESTION_CARD_SERVICE.drop_reserved(&self.0);
+        QUESTION_CARD_SERVICE.close_turn(&self.0);
+    }
+}
+
+/// The ids of the step's `tool` calls whose result the model reads as a failure.
+fn failed_calls(step: &InvokeStep, tool: &str) -> Vec<String> {
+    use crate::ai::messages::{ModelMessage, ToolContentPart};
+    use crate::ai::provider::ToolResultOutput;
+    let Some(stored) = &step.stored else {
+        return Vec::new();
+    };
+    stored
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            ModelMessage::Tool(message) => Some(&message.content),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|part| match part {
+            ToolContentPart::ToolResult(result) if result.tool_name == tool => Some(result),
+            _ => None,
+        })
+        .filter(|result| {
+            matches!(
+                result.output,
+                ToolResultOutput::ErrorText { .. }
+                    | ToolResultOutput::ErrorJson { .. }
+                    | ToolResultOutput::ExecutionDenied { .. }
+            )
+        })
+        .map(|result| result.tool_call_id.clone())
+        .collect()
+}
+
+/// Records on the stored row `row` that its `ask_questions` call failed with `err`, so
+/// the history does not say the questions went out. The turn fails either way.
+async fn fail_ask(row: &str, err: &anyhow::Error) {
+    let error = format!("The questions could not be posted: {err}");
+    if let Err(stored) = CONVERSATION_SERVICE
+        .fail_tool_calls(row, ASK_QUESTIONS_TOOL_NAME, &error)
+        .await
+    {
+        log_error!(
+            json!({ "messageId": row, "err": err_json(&stored) }),
+            "[ConversationEngine] could not record the failed question card"
+        );
     }
 }
 

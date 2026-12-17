@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 use crate::db::models::NewMessageAttachment;
 use crate::db::models::{ConversationMessage, MessageRole};
 use crate::db::schema::{agent_workspaces, message_attachments};
-use crate::services::conversation_engine_service::{CONVERSATION_ENGINE_SERVICE, ChatInput};
+use crate::services::channel_adapter_interface::ChannelName;
+use crate::services::conversation_engine_service::{
+    CONVERSATION_ENGINE_SERVICE, ChatInput, ChatMetadata,
+};
 use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::question_cards::question_card_service::tests::{
     THREAD, USER, agent, agent_id, called, message_sent, reasoned, reasoning_sent, reasoning_texts,
@@ -62,6 +65,10 @@ async fn chat() {
         user_id: USER.into(),
         message: "How did deploys go?".into(),
         thread_id: Some(THREAD.into()),
+        metadata: Some(ChatMetadata {
+            channel: Some(ChannelName::Websocket),
+            ..ChatMetadata::default()
+        }),
         ..ChatInput::default()
     }))
     .await
