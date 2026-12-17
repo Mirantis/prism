@@ -45,6 +45,8 @@ Feature: The agent's computer in the browser
     And Prism reports the public notes, and the card goes once it is done
     When I show the computer from the chat header
     Then the computer and the chat sit side by side
+    When I take control in the computer panel
+    Then Esc hands the computer back from the panel
     When the window is too narrow for the chat beside the computer
     Then the computer covers the window
 

@@ -142,6 +142,20 @@ Then('the computer and the chat sit side by side', async ({ page }) => {
     .toBe(true);
 });
 
+When('I take control in the computer panel', async ({ page }) => {
+  const panel = page.getByLabel('Computer panel', { exact: true });
+  await panel.getByLabel("The agent's screen").click();
+  await expect(panel.getByRole('status')).toHaveText('You have control');
+  await expect(panel).toContainText('Press Esc to hand control back.');
+});
+
+Then('Esc hands the computer back from the panel', async ({ page }) => {
+  const panel = page.getByLabel('Computer panel', { exact: true });
+  await page.keyboard.press('Escape');
+  await expect(panel.getByRole('status')).toHaveText('Ready');
+  await expect(panel).toHaveAttribute('data-state', 'open');
+});
+
 When('the window is too narrow for the chat beside the computer', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 740 });
 });

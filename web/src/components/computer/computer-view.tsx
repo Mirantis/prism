@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import {
   AudioLines,
   MessageSquare,
@@ -22,9 +21,11 @@ import { useComputerAudio } from '@/hooks/use-computer-audio';
 import { useComputerVoice } from '@/hooks/use-computer-voice';
 import { useScreenRecording } from '@/hooks/use-screen-recording';
 import { useScreenShare } from '@/hooks/use-screen-share';
-import { computerAction, computerRequest } from '@/api/computer';
+import { useComputerControl } from '@/hooks/use-computer-control';
 import type { ComputerSummary } from '@/types';
 import { ComputerHelpPanel } from './computer-help-panel';
+import { ComputerControlHint } from './computer-control-hint';
+import { computerStatus, STATUS_DOT } from './computer-status';
 import { cn } from '@/lib/utils';
 
 /**
@@ -50,7 +51,6 @@ export function ComputerView({ computer, helpId }: { computer: ComputerSummary; 
     onRecordingStarted: () => setMicOpen(true),
   });
   const { data } = useComputerStatus(computer.id);
-  const queryClient = useQueryClient();
   const state = screen.state ?? data;
   const connected = !remote || (screen.state?.connection ?? computer.connection) === 'connected';
   // A connected computer can still lack the permission to send its screen.
@@ -120,9 +120,8 @@ export function ComputerView({ computer, helpId }: { computer: ComputerSummary; 
     mutedBeforeRecording.current = callRef.current?.isMuted ?? true;
     recorder.start(stream);
   };
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const controlHelpId = useRef<string | undefined>(undefined);
+  const control = useComputerControl(computer.id, screen.clientId);
+  const { busy, error, action } = control;
   const ownControl = Boolean(screen.clientId) && state?.controller === screen.clientId;
   const anotherController = Boolean(state?.controller) && !ownControl;
   const waiting = data?.help?.filter((help) => help.status === 'waiting') ?? [];
@@ -138,64 +137,21 @@ export function ComputerView({ computer, helpId }: { computer: ComputerSummary; 
     if (threadId) setLastThreadId(threadId);
   }, [threadId]);
   const conversationThreadId = threadId ?? lastThreadId;
-  const action = async (name: 'control' | 'continue' | 'stop', selectedHelp?: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await computerAction(computer.id, name, {
-        clientId: screen.clientId,
-        ...(selectedHelp ? { helpId: selectedHelp } : {}),
-      });
-      if (name === 'control') controlHelpId.current = selectedHelp;
-      await queryClient.invalidateQueries({ queryKey: ['computer'] });
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  };
-  const handBack = async () => {
-    const currentHelp = waiting.find((item) => item.id === controlHelpId.current);
-    if (!currentHelp) {
-      await action('continue');
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      await computerRequest(`/help/${currentHelp.id}`, {
-        action: 'continue',
-        clientId: screen.clientId,
-      });
-      controlHelpId.current = undefined;
-      await queryClient.invalidateQueries({ queryKey: ['computer'] });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const label = !connected
-    ? 'Not connected'
-    : !screen.hasScreen
-      ? sharing ? 'Preparing your computer' : 'Screen not shared'
-      : ownControl
-        ? state?.secure
-          ? 'You have control · Prism is stopped'
-          : 'You have control'
-        : state?.controller === 'local'
-          ? `The person at ${computer.name} has control`
-          : anotherController
-            ? 'Another viewer has control'
-            : state?.paused
-              ? 'Paused · Waiting for hand-back'
-              : state?.owner
-                ? 'Prism is working'
-                : selected
-                  ? 'Waiting for you'
-                  : 'Ready';
+  const handBack = () => control.handBack(waiting);
+  const status = computerStatus({
+    agentName: 'Prism',
+    computerName: computer.name,
+    connected,
+    sharing,
+    hasScreen: screen.hasScreen,
+    ownControl,
+    anotherController,
+    secure: state?.secure,
+    controller: state?.controller,
+    paused: state?.paused,
+    working: Boolean(state?.owner),
+    waitingForYou: Boolean(selected),
+  });
 
   return (
     <div className={cn('grid items-start gap-4', selected && 'xl:grid-cols-[minmax(0,1fr)_20rem]')}>
@@ -244,19 +200,8 @@ export function ComputerView({ computer, helpId }: { computer: ComputerSummary; 
           >
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2 text-sm font-medium" role="status">
-                <span
-                  className={cn(
-                    'size-2 shrink-0 rounded-full',
-                    !sharing
-                      ? 'bg-muted-foreground'
-                      : state?.paused || (selected && !state?.owner)
-                        ? 'bg-amber-500'
-                        : screen.hasScreen
-                          ? 'bg-emerald-500'
-                          : 'bg-muted-foreground animate-pulse',
-                  )}
-                />
-                {label}
+                <span className={cn('size-2 shrink-0 rounded-full', STATUS_DOT[status.tone])} />
+                {status.label}
                 {Boolean(state?.waiting.length) && (
                   <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground">
                     {state?.waiting.length} waiting
@@ -354,21 +299,13 @@ export function ComputerView({ computer, helpId }: { computer: ComputerSummary; 
           </div>
           {/* The screen itself says what to do while the computer is not connected or not sharing it. */}
           {sharing && (
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {state?.controller === 'local' ? (
-                `You’re watching. Somebody at ${computer.name} is using it.`
-              ) : anotherController ? (
-                'You’re watching. Another viewer is using the computer.'
-              ) : ownControl ? (
-                'You have the mouse and keyboard. Press Esc to hand control back.'
-              ) : (
-                <>
-                  Click the screen to take control.{' '}
-                  <kbd className="rounded border bg-muted px-1 py-0.5 text-[10px]">Esc</kbd> hands it
-                  back to Prism.
-                </>
-              )}
-            </p>
+            <ComputerControlHint
+              agentName="Prism"
+              computerName={computer.name}
+              controller={state?.controller}
+              ownControl={ownControl}
+              anotherController={anotherController}
+            />
           )}
           {(error || screen.message || call.error || share.error || audio.error) && (
             <p role="alert" className="text-sm text-destructive">

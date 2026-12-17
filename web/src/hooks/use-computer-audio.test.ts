@@ -45,3 +45,13 @@ it('closes playback that finishes opening after the user mutes', async () => {
   expect(result.current.enabled).toBe(false);
   unmount();
 });
+
+it('starts muted when asked, and plays once the user turns sound on', async () => {
+  const { result, unmount } = renderHook(() => useComputerAudio(true));
+  expect(result.current.enabled).toBe(false);
+  expect(startVoiceAudio).not.toHaveBeenCalled();
+  act(() => result.current.toggle());
+  await waitFor(() => expect(startVoiceAudio).toHaveBeenCalledOnce());
+  expect(result.current.enabled).toBe(true);
+  unmount();
+});
