@@ -565,6 +565,9 @@ impl VoiceChatService {
         };
         // The request the call's turn on its thread spends on.
         let call_request_id = uuid::Uuid::new_v4().to_string();
+        // Turns true once the call has its thread's mutex. A turn that runs at the start of
+        // the call has the mutex until that turn ends.
+        let (taken, taken_by_call) = tokio::sync::watch::channel(false);
         let turns = kept_thread_id.as_ref().map(|thread_id| {
             let signal = input.signal.clone();
             VoiceTurns::new(
@@ -576,6 +579,7 @@ impl VoiceChatService {
                     sender: input.sender.clone(),
                 }),
                 Arc::new(move |caption: VoiceCaption| signal.caption(&caption)),
+                Some(taken_by_call),
             )
         });
         let computer = locals.computer.clone();
@@ -717,6 +721,7 @@ impl VoiceChatService {
                                 true
                             }),
                             turns.answered(),
+                            taken,
                         )
                     });
                 state.started_at = Some(clock_ms());
