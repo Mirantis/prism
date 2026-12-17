@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 
 use crate::config::{CONFIG, ThreadMode};
 use crate::db::models::ThreadSource;
+use crate::lib::forwarded_sender::ForwardedSender;
 use crate::lib::log_redaction::err_json;
 use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
 use crate::lib::realtime_providers::voice_session::{
@@ -294,6 +295,8 @@ pub struct StartVoiceChatInput {
     pub screen: Option<ScreenRect>,
     /// Said as soon as the session is live. Left out, the agent waits to be spoken to.
     pub greeting: Option<String>,
+    /// The person on the call, as their connection names them.
+    pub sender: Option<ForwardedSender>,
 }
 
 /// How a session ended, as reported in telemetry.
@@ -570,6 +573,7 @@ impl VoiceChatService {
                     user_id: input.user_id.clone(),
                     thread_id: thread_id.clone(),
                     request_id: call_request_id.clone(),
+                    sender: input.sender.clone(),
                 }),
                 Arc::new(move |caption: VoiceCaption| signal.caption(&caption)),
             )
@@ -700,6 +704,7 @@ impl VoiceChatService {
                         ThreadHold::take(
                             thread_id,
                             call_request_id.clone(),
+                            input.sender.clone(),
                             Arc::new(move |messages: &[String], mark: u64| {
                                 if !session.is_open() {
                                     return false;

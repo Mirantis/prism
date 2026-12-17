@@ -611,3 +611,68 @@ async fn keeps_the_persons_last_words_that_arrive_after_the_hang_up() {
         .collect();
     assert_eq!(told, ["heard And the date?"]);
 }
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn keeps_the_agents_words_heard_before_the_hang_up_that_arrive_after_it() {
+    let told = Arc::new(Told::default());
+    let h = harness_keeping(None, Some(told.clone())).await;
+    let audio = |ms: usize| {
+        json!({
+            "type": "session.output_audio.delta",
+            "delta": base64::engine::general_purpose::STANDARD.encode(tone(ms, 4_000)),
+        })
+    };
+    h.server.emit(audio(600));
+    // Words arrive 600 ms after their stamp, so by the hang-up at 1,500 ms the person had
+    // heard the words stamped up to 900 ms.
+    h.server
+        .emit(json!({ "type": "session.output_transcript.delta", "delta": " Done,", "start_ms": 0, "end_ms": 300 }));
+    h.server.emit(audio(900));
+    h.handled(3).await;
+    eventually("the audio played", || {
+        !h.conversation.playback.is_speaking()
+    })
+    .await;
+    let conversation = h.conversation.clone();
+    let hanging_up = tokio::spawn(async move { conversation.hang_up().await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    h.server
+        .emit(json!({ "type": "session.output_transcript.delta", "delta": " I opened the issue.", "start_ms": 500, "end_ms": 900 }));
+    h.server
+        .emit(json!({ "type": "session.output_transcript.delta", "delta": " Anything else?", "start_ms": 1_200, "end_ms": 1_600 }));
+    hanging_up.await.unwrap();
+    let told: Vec<String> = told
+        .0
+        .lock()
+        .iter()
+        .filter(|line| !line.starts_with("listening") && !line.starts_with("speaking"))
+        .cloned()
+        .collect();
+    assert_eq!(told, ["said Done, I opened the issue."]);
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn drops_the_agents_words_whose_audio_had_not_played_at_the_hang_up() {
+    let told = Arc::new(Told::default());
+    let h = harness_keeping(None, Some(told.clone())).await;
+    let audio = json!({
+        "type": "session.output_audio.delta",
+        "delta": base64::engine::general_purpose::STANDARD.encode(tone(1_500, 4_000)),
+    });
+    h.server.emit(audio);
+    h.server
+        .emit(json!({ "type": "session.output_transcript.delta", "delta": " Done.", "start_ms": 0, "end_ms": 300 }));
+    h.handled(2).await;
+    // The 1,500 ms of audio arrived at once and is still playing.
+    h.conversation.hang_up().await;
+    let told: Vec<String> = told
+        .0
+        .lock()
+        .iter()
+        .filter(|line| !line.starts_with("listening") && !line.starts_with("speaking"))
+        .cloned()
+        .collect();
+    assert!(told.is_empty(), "{told:?}");
+}

@@ -318,6 +318,13 @@ impl AudioPlayback {
         state.queued_bytes > 0 || state.outstanding_ms() > TICK_MS as f64
     }
 
+    /// Milliseconds of audio received and not heard yet: the queue, and what the device
+    /// holds.
+    pub fn unplayed_ms(&self) -> f64 {
+        let state = self.inner.state.lock();
+        pcm16_bytes_duration_ms(state.queued_bytes, self.inner.sample_rate) + state.outstanding_ms()
+    }
+
     /// How much of `item_id` has been heard, 0 before any of it reached the sink.
     pub fn item_played_ms(&self, item_id: &str) -> f64 {
         let state = self.inner.state.lock();

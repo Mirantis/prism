@@ -1437,6 +1437,7 @@ impl WebSocketGatewayService {
                 height: screen.height as i64,
             }),
             greeting: string_field(payload, "greeting"),
+            sender: ws.sender.clone(),
         };
         let ws = Arc::clone(ws);
         tokio::spawn(async move {

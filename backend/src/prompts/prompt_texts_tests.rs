@@ -268,7 +268,11 @@ fn prompt_texts_match_the_typescript() {
         "voiceChatConversation",
         voice(ResponseMode::Addressed, None, false, true, false),
     );
-    check("voiceTyped", s(typed_during_call("TEXT")));
+    check("voiceTyped", s(typed_during_call("TEXT", None)));
+    check(
+        "voiceTypedByOther",
+        s(typed_during_call("TEXT", Some("NAME"))),
+    );
     check("notForYou", s(voice_delivery_prompt::NOT_FOR_YOU));
     check(
         "speaking",

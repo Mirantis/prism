@@ -49,6 +49,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
+use crate::lib::forwarded_sender::ForwardedSender;
 use crate::types::{AgentMessageOrigin, TaskNotificationOrigin};
 use crate::{log_info, log_warn};
 
@@ -70,6 +71,9 @@ pub struct PendingMessage {
     /// Set when the runtime wrote it to report a task that ended, so it is nobody's request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_notification: Option<TaskNotificationOrigin>,
+    /// The person who wrote it, as their connection names them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<ForwardedSender>,
 }
 
 /// One claim's messages, oldest first, and the signal that one arrived. Compared by
@@ -616,6 +620,7 @@ mod tests {
             attachment_ids: attachment_ids.iter().map(|id| id.to_string()).collect(),
             agent_message: None,
             task_notification: None,
+            sender: None,
         }
     }
 

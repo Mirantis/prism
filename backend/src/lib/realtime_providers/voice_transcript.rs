@@ -124,6 +124,8 @@ pub struct TimedTranscript {
     /// The least and the most an agent piece has arrived after its stamp. The stamps run
     /// on another timeline, so only the difference measures how late words can arrive.
     agent_lag_ms: Option<(f64, f64)>,
+    /// Set at the hang-up: the last stamp of the agent's words whose audio had played.
+    agent_heard_until: Option<f64>,
 }
 
 impl TimedTranscript {
@@ -141,6 +143,21 @@ impl TimedTranscript {
     /// pause in the agent's speech or before the person's next words.
     pub fn tool(&mut self) {
         self.tools.push(self.latest_ms);
+    }
+
+    /// The person hung up when the audio up to `heard_ms` on the call's clock had played.
+    /// The agent's words not released yet, and those that arrive later, are kept when they
+    /// were heard. A piece arrives after its audio, and the least lag measured is the
+    /// shortest such delay. So a piece stamped the least lag or more before `heard_ms` was
+    /// heard.
+    pub fn hang_up(&mut self, heard_ms: f64) {
+        let until = self
+            .agent_lag_ms
+            .map_or(f64::NEG_INFINITY, |(least, _)| heard_ms - least);
+        self.agent_heard_until = Some(until);
+        self.pending.retain(|piece| {
+            !matches!(piece.kind, PieceKind::Words(Speaker::Agent, _)) || piece.start_ms <= until
+        });
     }
 
     /// The call was given message `mark` at `clock_ms`. The agent answers it with an
@@ -176,11 +193,18 @@ impl TimedTranscript {
 
     fn push(&mut self, speaker: Speaker, text: &str, start_ms: f64, clock_ms: f64) {
         if speaker == Speaker::Agent {
-            let lag = clock_ms - start_ms;
-            self.agent_lag_ms = Some(match self.agent_lag_ms {
-                Some((least, most)) => (least.min(lag), most.max(lag)),
-                None => (lag, lag),
-            });
+            match self.agent_heard_until {
+                Some(until) if start_ms > until => return,
+                // The clock stops at the hang-up, so lag is measured only before it.
+                Some(_) => {}
+                None => {
+                    let lag = clock_ms - start_ms;
+                    self.agent_lag_ms = Some(match self.agent_lag_ms {
+                        Some((least, most)) => (least.min(lag), most.max(lag)),
+                        None => (lag, lag),
+                    });
+                }
+            }
         }
         self.latest_ms = self.latest_ms.max(start_ms);
         self.arrived_ms = clock_ms;
@@ -466,6 +490,8 @@ impl ItemTranscript {
         if let Some(Entry::Agent {
             text, done, played, ..
         }) = self.agent_entry(item_id)
+            // An item heard to its end keeps its words.
+            && !*played
         {
             *text = heard_part(text, heard_chars(text, played_ms, total_ms));
             *done = true;
@@ -620,10 +646,14 @@ fn unspaced(c: char) -> bool {
 }
 
 /// How many characters of `text` were heard when `played_ms` of its `total_ms` of audio
-/// had played. Speech is taken as even across the audio.
+/// had played. Speech is taken as even across the audio, and words with no audio yet are
+/// unheard.
 pub fn heard_chars(text: &str, played_ms: f64, total_ms: f64) -> usize {
     let length = text.chars().count();
-    if total_ms <= 0.0 || played_ms >= total_ms {
+    if total_ms <= 0.0 {
+        return 0;
+    }
+    if played_ms >= total_ms {
         return length;
     }
     ((played_ms.max(0.0) / total_ms) * length as f64).floor() as usize
@@ -963,6 +993,47 @@ mod tests {
     }
 
     #[test]
+    fn keeps_only_the_agents_words_heard_before_the_hang_up() {
+        let mut transcript = TimedTranscript::default();
+        transcript.agent(" Done,", 0.0, 600.0);
+        transcript.agent(" Not heard.", 1_000.0, 1_600.0);
+        transcript.hang_up(1_500.0);
+        transcript.agent(" I opened the issue.", 500.0, 1_500.0);
+        transcript.agent(" Anything else?", 1_200.0, 1_500.0);
+        assert_eq!(
+            transcript.finish(),
+            vec![Spoken::Said("Done, I opened the issue.".into())]
+        );
+    }
+
+    #[test]
+    fn keeps_none_of_the_agents_words_after_a_hang_up_before_it_spoke() {
+        let mut transcript = TimedTranscript::default();
+        transcript.hang_up(1_500.0);
+        transcript.agent(" Hello.", 0.0, 1_500.0);
+        assert_eq!(transcript.finish(), vec![]);
+    }
+
+    #[test]
+    fn keeps_the_words_of_an_item_heard_to_its_end_when_a_later_cut_names_it() {
+        let mut items = ItemTranscript::default();
+        items.person_committed("p1");
+        items.agent_text("a1", "All merged.");
+        items.response_done();
+        items.played("a1");
+        // The item's audio total is gone once it played, so the cut names it with none.
+        items.agent_cut("a1", 0.0, 0.0);
+        items.person_text("p1", "Are they merged?");
+        assert_eq!(
+            items.release(),
+            vec![
+                Spoken::Heard("Are they merged?".into()),
+                Spoken::Said("All merged.".into())
+            ]
+        );
+    }
+
+    #[test]
     fn cuts_on_a_word_boundary() {
         assert_eq!(heard_part("one two three", 5), "one");
         assert_eq!(heard_part("one two three", 7), "one two");
@@ -976,5 +1047,6 @@ mod tests {
         assert_eq!(heard_part("Hello世界", 5), "Hello");
         assert_eq!(heard_chars("abcdefghij", 500.0, 1_000.0), 5);
         assert_eq!(heard_chars("abcdefghij", 2_000.0, 1_000.0), 10);
+        assert_eq!(heard_chars("abcdefghij", 0.0, 0.0), 0);
     }
 }

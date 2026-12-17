@@ -5,7 +5,7 @@
 //! text turn stores it, so clients fold the call's work the same way and a later text
 //! turn replays it. Captions of the words in progress go to the calling client only.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::ai::messages::{ModelMessage, UserContent, UserContentPart};
 use crate::db::models::{MessageRole, MessageTrigger};
+use crate::lib::forwarded_sender::ForwardedSender;
 use crate::lib::realtime_providers::voice_transcript::VoiceTranscript;
 use crate::prompts::context_builder::{SteeringMessage, build_steering_message};
 use crate::prompts::voice_chat_prompt::typed_during_call;
@@ -79,6 +80,8 @@ pub struct ConversationTurns {
     pub thread_id: String,
     /// The request the call spends on, which names a thread the call starts.
     pub request_id: String,
+    /// The person on the call, whose words are stored as theirs.
+    pub sender: Option<ForwardedSender>,
 }
 
 #[async_trait]
@@ -86,7 +89,10 @@ impl TurnStore for ConversationTurns {
     async fn store(&self, row: TurnRow) -> anyhow::Result<()> {
         match row {
             TurnRow::Person(text) => {
-                let input = MessageInput::new(&text, MessageRole::User, MessageTrigger::UserInput);
+                let mut input =
+                    MessageInput::new(&text, MessageRole::User, MessageTrigger::UserInput);
+                input.sender_external_id = self.sender.as_ref().map(|sender| sender.id.clone());
+                input.sender_name = self.sender.as_ref().map(|sender| sender.name.clone());
                 let added = CONVERSATION_SERVICE
                     .add_message(&self.thread_id, input)
                     .await?;
@@ -356,9 +362,9 @@ impl VoiceTranscript for VoiceTurns {
 /// given, and asks it to answer them. Answers false when the session has ended and took none.
 pub type CallInbox = Arc<dyn Fn(&[String], u64) -> bool + Send + Sync>;
 
-/// The call's turn on its thread. It holds the thread's claim, so a message the person
-/// sends to the thread while the call runs is handed to the call and answered by voice,
-/// and any other message waits for a text turn after the call. It holds the thread's mutex
+/// The call's turn on its thread. It holds the thread's claim, so a message a person sends
+/// to the thread while the call runs is handed to the call and answered by voice, and a
+/// message from another agent or the runtime waits for a text turn after the call. It holds the thread's mutex
 /// until the call ends, so a turn that waits for the thread reads the call's last words.
 pub struct ThreadHold {
     closing: CancellationToken,
@@ -373,6 +379,7 @@ impl ThreadHold {
     pub fn take(
         thread_id: String,
         request_id: String,
+        caller: Option<ForwardedSender>,
         inbox: CallInbox,
         answered: watch::Receiver<u64>,
     ) -> Self {
@@ -382,11 +389,14 @@ impl ThreadHold {
         let task = tokio::spawn(hold(
             thread_id,
             request_id,
+            caller,
             inbox,
             answered,
-            closing.clone(),
-            releasing.clone(),
-            closed.clone(),
+            HoldSignals {
+                closing: closing.clone(),
+                releasing: releasing.clone(),
+                closed: closed.clone(),
+            },
         ));
         ThreadHold {
             closing,
@@ -420,17 +430,29 @@ impl Drop for ThreadHold {
     }
 }
 
+/// How `ThreadHold` steers its task: `closing` stops the hand-overs, `releasing` gives the
+/// thread back, and the task cancels `closed` once it gives the call no more messages.
+struct HoldSignals {
+    closing: CancellationToken,
+    releasing: CancellationToken,
+    closed: CancellationToken,
+}
+
 /// The hold's task. The hand-overs are told while the claim waits for the thread's mutex
 /// too, since another turn can still be leaving it.
 async fn hold(
     thread_id: String,
     request_id: String,
+    caller: Option<ForwardedSender>,
     inbox: CallInbox,
     mut answered: watch::Receiver<u64>,
-    closing: CancellationToken,
-    releasing: CancellationToken,
-    closed: CancellationToken,
+    signals: HoldSignals,
 ) {
+    let HoldSignals {
+        closing,
+        releasing,
+        closed,
+    } = signals;
     let closed = closed.drop_guard();
     let Some(claim) = THREAD_TURN_SERVICE
         .claim_when_free_unless(&thread_id, &request_id, closing.cancelled())
@@ -449,17 +471,21 @@ async fn hold(
     // Messages the session took, by the mark they were given at.
     let mut told: Vec<(u64, Vec<PendingMessage>)> = Vec::new();
     let mut marks = 0;
+    // Each id is given to the call or kept for a turn after it once, so a message sent again
+    // under its id is dropped.
+    let mut given: HashSet<String> = HashSet::new();
     loop {
         tokio::select! {
             biased;
             _ = closing.cancelled() => break,
             _ = claim.handed_over() => {
-                let messages = claim.drain(Some(&from_the_person)).unwrap_or_default();
+                let mut messages = claim.drain(Some(&written_by_a_person)).unwrap_or_default();
+                messages.retain(|message| given.insert(message.id.clone()));
                 if messages.is_empty() {
                     continue;
                 }
                 marks += 1;
-                let (taken, refused) = tell(&inbox, messages, marks).await;
+                let (taken, refused) = tell(&inbox, messages, marks, caller.as_ref()).await;
                 untold.extend(refused);
                 if !taken.is_empty() {
                     told.push((marks, taken));
@@ -480,7 +506,9 @@ async fn hold(
     // A message sent from now on takes the thread for a turn of its own, which runs once
     // this hold leaves the mutex.
     claim.close();
-    untold.extend(claim.drain(None).unwrap_or_default());
+    let mut rest = claim.drain(None).unwrap_or_default();
+    rest.retain(|message| given.insert(message.id.clone()));
+    untold.extend(rest);
     drop(closed);
     tokio::select! {
         biased;
@@ -489,7 +517,9 @@ async fn hold(
         _ = releasing.cancelled() => {}
     }
     drop(held);
-    untold.extend(claim.end());
+    let mut rest = claim.end();
+    rest.retain(|message| given.insert(message.id.clone()));
+    untold.extend(rest);
     // The call stored its last rows before the release, so nothing more is answered.
     settle_answered(&mut told, *answered.borrow());
     untold.extend(told.into_iter().flat_map(|(_, messages)| messages));
@@ -517,13 +547,14 @@ async fn tell(
     inbox: &CallInbox,
     messages: Vec<PendingMessage>,
     mark: u64,
+    caller: Option<&ForwardedSender>,
 ) -> (Vec<PendingMessage>, Vec<PendingMessage>) {
     if messages.is_empty() {
         return (Vec::new(), Vec::new());
     }
     let mut spoken = Vec::with_capacity(messages.len());
     for message in &messages {
-        spoken.push(spoken_form(message).await);
+        spoken.push(spoken_form(message, caller).await);
     }
     if !inbox(&spoken, mark) {
         return (Vec::new(), messages);
@@ -565,9 +596,9 @@ async fn stored_row(id: &str) -> Option<crate::db::models::ConversationMessage> 
     None
 }
 
-/// A message of the person's as the call reads it: as history shows it, with a stub per
-/// file it carries, marked as typed.
-async fn spoken_form(message: &PendingMessage) -> String {
+/// A message of a person's as the call reads it: as history shows it, with a stub per
+/// file it has, marked as typed, and named when someone other than `caller` wrote it.
+async fn spoken_form(message: &PendingMessage, caller: Option<&ForwardedSender>) -> String {
     let attachments = match ATTACHMENT_SERVICE
         .get_meta_by_ids(&message.attachment_ids)
         .await
@@ -601,13 +632,24 @@ async fn spoken_form(message: &PendingMessage) -> String {
         },
         _ => message.text.clone(),
     };
-    typed_during_call(&text)
+    typed_during_call(&text, typist(message.sender.as_ref(), caller))
 }
 
-/// Whether the person on the call wrote the message. The call's tools act with the
-/// person's authority, so a message from another agent or a task notification waits for a
-/// text turn after the call, which reads it as its sender's.
-fn from_the_person(message: &PendingMessage) -> bool {
+/// The name the call reads a typed message under: its sender's, when both the sender and
+/// the caller are known and differ. Otherwise the call reads it as the caller's.
+fn typist<'a>(
+    sender: Option<&'a ForwardedSender>,
+    caller: Option<&ForwardedSender>,
+) -> Option<&'a str> {
+    sender
+        .filter(|sender| caller.is_some_and(|caller| caller.id != sender.id))
+        .map(|sender| sender.name.as_str())
+}
+
+/// Whether a person wrote the message. The call's tools act for the people of the
+/// conversation, so a message from another agent or a task notification waits for a text
+/// turn after the call, which reads it as its sender's.
+fn written_by_a_person(message: &PendingMessage) -> bool {
     message.agent_message.is_none() && message.task_notification.is_none()
 }
 
@@ -836,6 +878,7 @@ mod tests {
             user_id: USER.into(),
             thread_id: "t-voice".into(),
             request_id: "call-1".into(),
+            sender: Some(ada()),
         };
         let reply = Uuid::new_v4();
         for row in [
@@ -861,6 +904,8 @@ mod tests {
         assert_eq!(messages.len(), 2, "{messages:#?}");
         assert_eq!(messages[0]["role"], "USER");
         assert_eq!(messages[0]["content"], "Are the PRs merged?");
+        assert_eq!(messages[0]["senderId"], "ada@example.com");
+        assert_eq!(messages[0]["senderName"], "Ada");
         assert_eq!(messages[1]["role"], "AGENT");
         assert_eq!(messages[1]["content"], "All merged.");
         assert_eq!(messages[1]["toolCalls"][0]["tool"], "github_search");
@@ -874,6 +919,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-hold".into(),
             "call-2".into(),
+            None,
             told_into(&heard),
             watch::channel(0).1,
         );
@@ -884,6 +930,7 @@ mod tests {
             attachment_ids: Vec::new(),
             agent_message: None,
             task_notification: None,
+            sender: None,
         };
         // Handed to the call, so no turn of its own starts.
         assert!(
@@ -894,7 +941,7 @@ mod tests {
         eventually("the hand-over", || !heard.lock().is_empty()).await;
         assert_eq!(
             *heard.lock(),
-            [typed_during_call("Use the staging cluster.")]
+            [typed_during_call("Use the staging cluster.", None)]
         );
         hold.release().await;
         assert!(!THREAD_TURN_SERVICE.is_claimed("t-hold"));
@@ -908,6 +955,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-hold-other".into(),
             "call-3".into(),
+            None,
             told_into(&heard),
             watch::channel(0).1,
         );
@@ -934,7 +982,7 @@ mod tests {
         eventually("the hand-over", || !heard.lock().is_empty()).await;
         assert_eq!(
             *heard.lock(),
-            [typed_during_call("Use the staging cluster.")]
+            [typed_during_call("Use the staging cluster.", None)]
         );
         // Kept for the turn after the call.
         assert_eq!(THREAD_TURN_SERVICE.pending_count("t-hold-other"), 1);
@@ -948,7 +996,107 @@ mod tests {
             attachment_ids: Vec::new(),
             agent_message: None,
             task_notification: None,
+            sender: None,
         }
+    }
+
+    fn ada() -> ForwardedSender {
+        ForwardedSender {
+            id: "ada@example.com".into(),
+            name: "Ada".into(),
+        }
+    }
+
+    fn grace() -> ForwardedSender {
+        ForwardedSender {
+            id: "grace@example.com".into(),
+            name: "Grace".into(),
+        }
+    }
+
+    fn from(id: &str, sender: ForwardedSender) -> PendingMessage {
+        PendingMessage {
+            sender: Some(sender),
+            ..typed(id)
+        }
+    }
+
+    #[test]
+    fn names_the_typist_only_when_both_people_are_known_and_differ() {
+        assert_eq!(typist(Some(&grace()), Some(&ada())), Some("Grace"));
+        assert_eq!(typist(Some(&ada()), Some(&ada())), None);
+        assert_eq!(typist(Some(&grace()), None), None);
+        assert_eq!(typist(None, Some(&ada())), None);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn names_a_message_someone_else_typed_during_the_call() {
+        let _db = crate::db::testing::test_db();
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let hold = ThreadHold::take(
+            "t-hold-two".into(),
+            "call-6".into(),
+            Some(ada()),
+            told_into(&heard),
+            watch::channel(0).1,
+        );
+        eventually("the claim", || THREAD_TURN_SERVICE.is_claimed("t-hold-two")).await;
+        // One at a time, so the hand-overs keep this order.
+        for (count, message) in [from("m-ada", ada()), from("m-grace", grace())]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(
+                THREAD_TURN_SERVICE
+                    .claim_or_offer("t-hold-two", message)
+                    .is_none()
+            );
+            eventually("the hand-over", || heard.lock().len() == count + 1).await;
+        }
+        assert_eq!(
+            *heard.lock(),
+            [
+                typed_during_call("Use the staging cluster.", None),
+                typed_during_call("Use the staging cluster.", Some("Grace")),
+            ]
+        );
+        hold.release().await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn gives_a_message_sent_again_to_the_call_once() {
+        let _db = crate::db::testing::test_db();
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let hold = ThreadHold::take(
+            "t-hold-again".into(),
+            "call-7".into(),
+            Some(ada()),
+            told_into(&heard),
+            watch::channel(0).1,
+        );
+        eventually("the claim", || {
+            THREAD_TURN_SERVICE.is_claimed("t-hold-again")
+        })
+        .await;
+        assert!(
+            THREAD_TURN_SERVICE
+                .claim_or_offer("t-hold-again", typed("m-again"))
+                .is_none()
+        );
+        eventually("the hand-over", || !heard.lock().is_empty()).await;
+        // Sent again under its id after a reconnect.
+        assert!(
+            THREAD_TURN_SERVICE
+                .claim_or_offer("t-hold-again", typed("m-again"))
+                .is_none()
+        );
+        hold.release().await;
+        assert_eq!(
+            *heard.lock(),
+            [typed_during_call("Use the staging cluster.", None)]
+        );
     }
 
     fn told_into(heard: &Arc<Mutex<Vec<String>>>) -> CallInbox {
@@ -971,6 +1119,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-busy".into(),
             "call-3".into(),
+            None,
             told_into(&heard),
             watch::channel(0).1,
         );
@@ -997,6 +1146,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-ending".into(),
             "call-4".into(),
+            None,
             told_into(&heard),
             watch::channel(0).1,
         );
@@ -1034,7 +1184,7 @@ mod tests {
     #[tokio::test]
     async fn hands_back_the_messages_a_stopped_session_did_not_take() {
         let refused: CallInbox = Arc::new(|_: &[String], _: u64| false);
-        let (taken, untold) = tell(&refused, vec![typed("m-refused")], 1).await;
+        let (taken, untold) = tell(&refused, vec![typed("m-refused")], 1, None).await;
         assert!(taken.is_empty());
         assert_eq!(untold, vec![typed("m-refused")]);
     }
@@ -1071,7 +1221,13 @@ mod tests {
 
         let heard = Arc::new(Mutex::new(Vec::new()));
         let (answered, answers) = watch::channel(0);
-        let hold = ThreadHold::take("t-told".into(), "call-5".into(), told_into(&heard), answers);
+        let hold = ThreadHold::take(
+            "t-told".into(),
+            "call-5".into(),
+            None,
+            told_into(&heard),
+            answers,
+        );
         eventually("the claim", || THREAD_TURN_SERVICE.is_claimed("t-told")).await;
         assert!(
             THREAD_TURN_SERVICE

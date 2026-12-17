@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 use http::HeaderMap;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 use crate::lib::origin_guard::header_text;
 use crate::support::js;
@@ -21,7 +22,7 @@ static SENDER_UNSAFE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[<>:\x00-\x1f\x7f]").expect("valid regex"));
 
 /// Who the ingress says sent a request. Display and attribution only.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForwardedSender {
     pub id: String,
     pub name: String,
