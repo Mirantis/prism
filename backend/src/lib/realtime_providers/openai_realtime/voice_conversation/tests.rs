@@ -728,6 +728,31 @@ async fn does_not_count_a_response_asked_for_before_a_message_as_its_answer() {
 }
 
 #[tokio::test]
+async fn counts_the_response_to_a_typed_message_as_its_answer() {
+    let told = Arc::new(Told::default());
+    let transcript: Arc<dyn VoiceTranscript> = told.clone();
+    let h = harness_with(MEETING_SAMPLE_RATE, |o| {
+        o.response_mode = ResponseMode::Open;
+        o.transcript = Some(transcript);
+    })
+    .await;
+    assert!(h.conversation.ask(&["What is next?".to_string()], Some(1)));
+    h.server.emit(json!({
+        "type": "response.output_audio_transcript.delta",
+        "item_id": "a1",
+        "response_id": "r-1",
+        "delta": "The review.",
+    }));
+    h.server.emit(json!({
+        "type": "response.done",
+        "response": { "id": "r-1", "status": "completed", "output": [] },
+    }));
+    h.settle().await;
+    assert_eq!(*told.0.lock(), ["told 1", "said The review."]);
+    h.conversation.stop();
+}
+
+#[tokio::test]
 async fn transcribes_a_kept_call_and_tells_the_answer_after_the_question() {
     let told = Arc::new(Told::default());
     let transcript: Arc<dyn VoiceTranscript> = told.clone();

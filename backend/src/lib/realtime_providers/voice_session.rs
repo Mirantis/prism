@@ -56,6 +56,18 @@ pub trait VoiceSession: ModelChannel {
     fn is_open(&self) -> bool;
     /// Mark where in the call it was given message `mark`, for the transcript.
     fn told(&self, mark: u64);
+    /// Give the model messages to act on as on a spoken request, marked as message `mark`
+    /// (`told`) before the answer is asked for. Returns whether the session took them.
+    fn ask(&self, messages: &[String], mark: Option<u64>) -> bool {
+        for message in messages {
+            self.notify(message);
+        }
+        if let Some(mark) = mark {
+            self.told(mark);
+        }
+        self.speak_now();
+        true
+    }
     /// End the session.
     fn stop(&self);
     /// End the session once the transcript of what the person said last has arrived, for

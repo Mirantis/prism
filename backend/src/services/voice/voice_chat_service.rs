@@ -770,15 +770,7 @@ impl VoiceChatService {
                             call_request_id.clone(),
                             input.sender.clone(),
                             Arc::new(move |messages: &[String], mark: u64| {
-                                if !session.is_open() {
-                                    return false;
-                                }
-                                for message in messages {
-                                    session.notify(message);
-                                }
-                                session.told(mark);
-                                session.speak_now();
-                                true
+                                session.is_open() && session.ask(messages, Some(mark))
                             }),
                             turns.answered(),
                             taken,
@@ -1075,7 +1067,7 @@ impl VoiceChatService {
 
     /// The user finished helping on the computer: tell the model what the help request was,
     /// as `Your user finished helping. The help request was: {reason as JSON}\n\nInspect the
-    /// current screen and continue their request.`, and have it speak.
+    /// current screen and continue their request.`, and ask it to act on that.
     pub fn continue_computer(&self, reason: &str) {
         self.continue_computer_where(reason, |_| true);
     }
@@ -1119,11 +1111,15 @@ impl VoiceChatService {
         let Some(conversation) = conversation else {
             return false;
         };
-        conversation.notify(text);
-        if answer {
-            conversation.speak_now();
+        if !answer {
+            conversation.notify(text);
+            return true;
         }
-        true
+        let asked = conversation.ask(&[text.to_string()], None);
+        if !asked {
+            log_warn!("[VoiceChat] The call ended before it could continue after the help request");
+        }
+        asked
     }
 
     /// Called from the process shutdown path so a container exit ends the call.

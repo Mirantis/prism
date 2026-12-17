@@ -658,6 +658,15 @@ impl LiveSession {
         self.state.lock().send(json!({ "type": "response.create" }));
     }
 
+    /// `request_response`, unless a function call still waits for its output. The output
+    /// continues the response then, with the items held meanwhile.
+    pub fn request_response_when_answered(&self) {
+        let state = self.state.lock();
+        if state.call_delegations.is_empty() {
+            state.send(json!({ "type": "response.create" }));
+        }
+    }
+
     /// Hand a function call's output back; the backend continues once its response's
     /// calls all have one.
     pub fn send_function_output(&self, call_id: &str, output: &str) {
