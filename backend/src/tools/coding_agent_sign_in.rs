@@ -1,9 +1,9 @@
 //! `coding_agent_sign_in`: the agent asking the person to sign a coding agent in
 //! to their own Claude or ChatGPT subscription.
 //!
-//! Chat, and a voice call in a stored conversation: a person is there to answer. Offered for the coding agents whose
-//! CLI runs here. The sign-in itself happens where the card opens it, so no code
-//! passes through the conversation.
+//! Chat, and a voice call in a stored conversation: a person is there to answer.
+//! Offered for the coding agents whose CLI runs here. The sign-in itself happens
+//! where the card opens it, so no code passes through the conversation.
 
 use serde::Deserialize;
 use serde_json::{Value, json};

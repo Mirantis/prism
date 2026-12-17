@@ -899,3 +899,22 @@ async fn hands_the_computer_back_after_the_answer_not_after_a_tool_call() {
     eventually("the answer finished", || *finished.lock() == 1).await;
     h.conversation.stop();
 }
+
+#[tokio::test]
+async fn hands_the_computer_back_after_a_cancelled_tool_call() {
+    let finished = Arc::new(Mutex::new(0));
+    let counted = finished.clone();
+    let h = harness_with(MEETING_SAMPLE_RATE, move |o| {
+        o.response_mode = ResponseMode::Open;
+        o.on_response_finished = Some(Arc::new(move || *counted.lock() += 1));
+    })
+    .await;
+    // A cancelled response ends the chain, so no answer to the call follows it.
+    h.server.emit(json!({
+        "type": "response.done",
+        "response": { "id": "r-1", "status": "cancelled", "output": [{ "type": "function_call", "call_id": "c-1" }] },
+    }));
+    h.settle().await;
+    eventually("the cancelled answer finished", || *finished.lock() == 1).await;
+    h.conversation.stop();
+}
