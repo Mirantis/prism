@@ -28,8 +28,8 @@ use crate::lib::realtime_providers::dictation::{
 };
 use crate::lib::realtime_providers::realtime_provider::RealtimeProvider;
 use crate::lib::realtime_providers::voice_session::{
-    EffectiveMode, RealtimeFunctionTool, RecordingSegment, StopWithTextRequest, VoiceSession,
-    VoiceSessionOptions, VoiceSessionStats,
+    EffectiveMode, RealtimeFunctionTool, RecordingSegment, VoiceSession, VoiceSessionOptions,
+    VoiceSessionStats,
 };
 use crate::lib::realtime_providers::voice_tools::VoiceTools;
 use crate::log_warn;
@@ -111,6 +111,10 @@ impl RealtimeProvider for ExtensionRealtimeProvider {
     /// An extension's session shows the model no image.
     fn image_limit(&self) -> ImageLimit {
         ImageLimit::NoImages
+    }
+
+    fn transcribes(&self) -> bool {
+        false
     }
 
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>> {
@@ -336,6 +340,12 @@ impl VoiceSession for ExtensionVoiceSession {
         None
     }
 
+    fn is_open(&self) -> bool {
+        !self.shared.stopped.load(Ordering::SeqCst)
+    }
+
+    fn told(&self, _mark: u64) {}
+
     fn statistics(&self) -> VoiceSessionStats {
         *self.shared.stats.lock()
     }
@@ -346,11 +356,6 @@ impl VoiceSession for ExtensionVoiceSession {
         }
         let _ = self.shared.controls.send(Control::Stop);
         self.shared.playback.dispose();
-    }
-
-    async fn stop_with_text(&self, _request: StopWithTextRequest) -> Option<String> {
-        self.stop();
-        None
     }
 }
 

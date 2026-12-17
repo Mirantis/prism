@@ -41,8 +41,8 @@ pub struct VoiceChatInstructionsInput {
     pub user_screen: bool,
     /// Whether the call continues a text conversation.
     pub conversation: bool,
-    /// Whether a summary of the call is added to that conversation when it ends.
-    pub summary: bool,
+    /// Whether what is said and done in the call is added to that conversation as it happens.
+    pub kept: bool,
 }
 
 fn listening(mode: ResponseMode, model_takes_turns: bool) -> String {
@@ -120,8 +120,8 @@ pub fn get_voice_chat_instructions(input: &VoiceChatInstructionsInput) -> String
     } else {
         ""
     };
-    let leaves = if input.summary {
-        "Only your voice leaves this chat while it runs. When it ends, a short summary of it is added to your text conversation, but no transcript is kept"
+    let leaves = if input.kept {
+        "What you both say and the tools you use are added to your text conversation with them as you go, so they can read it back, and a card a tool shows them appears there. A message they type there reaches you here, and you answer it by voice. Only your voice leaves this chat"
     } else {
         "Only your voice leaves this chat. No transcript is written"
     };
@@ -156,14 +156,10 @@ Voice is a channel, not an identity. You are the {agent_name} that your Soul, Ag
     text.trim().to_string()
 }
 
-/// The whole answer the summary request gives when the call holds nothing worth keeping.
-pub const NO_CALL_SUMMARY: &str = "NOTHING";
-
-/// Asked of the call's own session once the user hangs up; the answer is stored in the text conversation.
-pub const VOICE_CALL_SUMMARY_INSTRUCTIONS: &str = r#"The voice call has ended. Write a short summary of it for your text conversation with the user, as yourself and addressed to them ("You asked…", "I checked…").
-Cover what they asked, what you found or did, any decision, and anything left open.
-Use at most five short sentences or bullets, in plain text, and write the summary alone.
-If nothing of substance was said, answer exactly NOTHING."#;
+/// How a message the user typed into the conversation reaches the call.
+pub fn typed_during_call(text: &str) -> String {
+    format!("Your user typed this in your text conversation during the call: {text}")
+}
 
 #[cfg(test)]
 mod tests {
@@ -178,20 +174,12 @@ mod tests {
             computer: None,
             user_screen: false,
             conversation: false,
-            summary: false,
+            kept: false,
         };
         let gated = listening_note(ResponseMode::Addressed);
         assert!(get_voice_chat_instructions(&input(false)).contains(&gated));
         let own = get_voice_chat_instructions(&input(true));
         assert!(own.contains(OWN_TURNS));
         assert!(!own.contains(&gated));
-    }
-
-    #[test]
-    fn names_the_no_summary_answer_in_the_summary_request() {
-        assert!(
-            VOICE_CALL_SUMMARY_INSTRUCTIONS
-                .ends_with(&format!("answer exactly {NO_CALL_SUMMARY}."))
-        );
     }
 }

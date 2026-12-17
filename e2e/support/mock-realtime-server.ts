@@ -4,10 +4,9 @@
  *
  * The runtime discovers its managed Azure endpoint from environment variables. It speaks only the part of the protocol the runtime uses: the session is
  * created, the audio the runtime appends is counted, a turn boundary is announced
- * once enough of it has arrived, and a requested response answers with a steady
- * tone. A text request that names no items asks about the whole call, which is how
- * the runtime asks for a call's summary, and it answers with a fixed summary. Nothing
- * here is a model — the words are never read.
+ * once enough of it has arrived, with a fixed transcript, and a requested response
+ * answers with a steady tone and a fixed transcript of it. Nothing here is a model —
+ * the words are never read.
  *
  * A session configured with no turn detection is a dictation. It announces no turns, and
  * a commit answers with a transcript that states how much speech the buffer held, so a
@@ -27,7 +26,7 @@ import http from 'http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { MOCK_REALTIME_PORT } from './mock-realtime-port';
 import { MANAGED_VOICE_KEY, MANAGED_VOICE_PATH } from './managed-voice';
-import { MOCK_CALL_SUMMARY } from './mock-call-summary';
+import { MOCK_SPOKEN_ANSWER, MOCK_SPOKEN_QUESTION } from './mock-call-words';
 
 /** pcm16 mono at the rate the Realtime API speaks, in both directions. */
 const SAMPLE_RATE = 24_000;
@@ -54,8 +53,6 @@ const state = {
   recordingAudioMs: 0,
   /** Dictation buffers committed and answered with a transcript. */
   dictationsTranscribed: 0,
-  /** Requests for a written answer about the whole call, which is the call's summary. */
-  summariesRequested: 0,
   /** The text-only items the newest session was given, joined by newlines. */
   contextText: '',
   /** The voice the newest session asked to speak with, or empty when it named none. */
@@ -106,7 +103,6 @@ wss.on('connection', (ws: WebSocket) => {
       audio?: string;
       event_id?: string;
       item?: unknown;
-      response?: { output_modalities?: string[]; input?: unknown; metadata?: Record<string, unknown> };
       session?: { audio?: { input?: { turn_detection?: unknown }; output?: { voice?: string } } };
     };
     try {
@@ -146,12 +142,6 @@ wss.on('connection', (ws: WebSocket) => {
         announcedMs = heardMs;
         announceTurn(ws, `item_mock_${++turns}`, heardMs);
       }
-      return;
-    }
-
-    if (event.type === 'response.create' && event.response?.output_modalities?.includes('text') && !event.response.input) {
-      state.summariesRequested += 1;
-      answerWithText(ws, `resp_mock_${++responses}`, event.response.metadata, MOCK_CALL_SUMMARY);
       return;
     }
 
@@ -220,6 +210,11 @@ function announceTurn(ws: WebSocket, itemId: string, heardMs: number): void {
       content: [{ type: 'input_audio' }],
     },
   });
+  send(ws, {
+    type: 'conversation.item.input_audio_transcription.completed',
+    item_id: itemId,
+    transcript: MOCK_SPOKEN_QUESTION,
+  });
   log(`turn ${itemId} committed after ${Math.round(heardMs)}ms of speech on this session`);
 }
 
@@ -233,13 +228,17 @@ function transcribe(ws: WebSocket, itemId: string, heardMs: number): void {
   log(`dictation ${itemId} transcribed after ${Math.round(heardMs)}ms of speech`);
 }
 
-/** Answer a `response.create` with a tone, streamed as the real API streams audio. */
+/**
+ * Answer a `response.create` with a tone, streamed as the real API streams audio, and a
+ * word of its transcript beside each of the first deltas.
+ */
 function answerWithTone(ws: WebSocket, responseId: string): void {
   send(ws, { type: 'response.created', response: { id: responseId } });
 
   const itemId = `${responseId}_item`;
   const chunkSamples = (SAMPLE_RATE * DELTA_MS) / 1000;
   const totalChunks = TONE_MS / DELTA_MS;
+  const words = MOCK_SPOKEN_ANSWER.split(' ');
   for (let chunk = 0; chunk < totalChunks; chunk += 1) {
     send(ws, {
       type: 'response.output_audio.delta',
@@ -247,22 +246,20 @@ function answerWithTone(ws: WebSocket, responseId: string): void {
       item_id: itemId,
       delta: tone(chunk * chunkSamples, chunkSamples).toString('base64'),
     });
+    if (chunk < words.length) {
+      send(ws, {
+        type: 'response.output_audio_transcript.delta',
+        response_id: responseId,
+        item_id: itemId,
+        delta: chunk === 0 ? words[chunk] : ` ${words[chunk]}`,
+      });
+    }
     state.deltasSent += 1;
   }
 
   send(ws, { type: 'response.output_audio.done', response_id: responseId, item_id: itemId });
   send(ws, { type: 'response.done', response: { id: responseId, status: 'completed' } });
   log(`answered ${responseId} with ${TONE_MS}ms of tone`);
-}
-
-/** Answer an out-of-band text request, echoing its metadata as the real API does. */
-function answerWithText(ws: WebSocket, responseId: string, metadata: Record<string, unknown> | undefined, text: string): void {
-  send(ws, { type: 'response.created', response: { id: responseId, metadata } });
-  send(ws, {
-    type: 'response.done',
-    response: { id: responseId, status: 'completed', metadata, output: [{ content: [{ text }] }] },
-  });
-  log(`answered ${responseId} with text`);
 }
 
 /** `sampleCount` samples of a continuous sine, starting at sample `from`. */

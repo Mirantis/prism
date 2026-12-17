@@ -60,9 +60,6 @@ const VOICE_USD_PER_MINUTE: f64 = 0.05;
 /// The size of each `session.input_audio.append` a replay sends: 100 ms at 24 kHz.
 const REPLAY_CHUNK_BYTES: usize = 4_800;
 
-/// The event id prefix of a text request's `response.create`.
-const TEXT_REQUEST_PREFIX: &str = "prism-text-";
-
 /// The backend's input limit for one session: "Backend response input history is limited
 /// to 128 items and 4194304 UTF-8 bytes per session."
 const BACKEND_INPUT_BYTES: usize = 4 * 1024 * 1024;
@@ -105,10 +102,18 @@ pub struct LiveSessionOptions {
 pub enum LiveSessionEvent {
     /// Model speech, pcm16 mono at 24 kHz.
     Audio(Bytes),
-    /// A piece of what the call said, as the model heard it.
-    Heard(String),
-    /// A piece of what the agent said.
-    Said(String),
+    /// A piece of what the call said, as the model heard it, and where it starts on the
+    /// session's audio clock in ms.
+    Heard {
+        text: String,
+        start_ms: f64,
+    },
+    /// A piece of what the agent said, and where it starts on the same clock. It arrives
+    /// after its audio.
+    Said {
+        text: String,
+        start_ms: f64,
+    },
     FunctionCall(RealtimeFunctionCall),
     /// A backend response ended with nothing left to run.
     ResponseDone,
@@ -134,14 +139,6 @@ struct Delegation {
     completed: bool,
 }
 
-/// A text answer `request_text` waits for.
-struct TextRequest {
-    event_id: String,
-    delegation_id: Option<String>,
-    text: String,
-    settle: oneshot::Sender<Option<String>>,
-}
-
 struct SessionState {
     outbound: Option<mpsc::UnboundedSender<Message>>,
     /// Aborted when the server leaves a close unanswered.
@@ -159,8 +156,6 @@ struct SessionState {
     /// The UTF-8 bytes of the backend's input so far: each item sent, and each item the
     /// backend's responses added.
     input_bytes: Cell<usize>,
-    text_request: Option<TextRequest>,
-    counter: u64,
     tools: Vec<RealtimeFunctionTool>,
     /// The session's billed seconds so far.
     seconds: i64,
@@ -190,11 +185,6 @@ impl SessionState {
             self.frames_sent
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
-    }
-
-    fn next_event_id(&mut self, prefix: &str) -> String {
-        self.counter += 1;
-        format!("{prefix}{}", self.counter)
     }
 
     /// Continue the backend response that waits on `delegation_id` once every call it made
@@ -245,8 +235,6 @@ impl LiveSession {
                 call_delegations: HashMap::new(),
                 held_items: Vec::new(),
                 input_bytes: Cell::new(0),
-                text_request: None,
-                counter: 0,
                 tools,
                 seconds: 0,
                 #[cfg(test)]
@@ -446,19 +434,25 @@ impl LiveSession {
                 })
                 .unwrap_or_default(),
             "session.input_transcript.delta" => str_field(event, "delta")
-                .map(|delta| vec![LiveSessionEvent::Heard(delta.to_string())])
+                .map(|delta| {
+                    vec![LiveSessionEvent::Heard {
+                        text: delta.to_string(),
+                        start_ms: start_ms(event),
+                    }]
+                })
                 .unwrap_or_default(),
             "session.output_transcript.delta" => str_field(event, "delta")
-                .map(|delta| vec![LiveSessionEvent::Said(delta.to_string())])
+                .map(|delta| {
+                    vec![LiveSessionEvent::Said {
+                        text: delta.to_string(),
+                        start_ms: start_ms(event),
+                    }]
+                })
                 .unwrap_or_default(),
             "session.started" => {
                 if let Some(started) = self.state.lock().started.take() {
                     let _ = started.send(Ok(()));
                 }
-                Vec::new()
-            }
-            "session.delegation.created" => {
-                self.note_delegation(event);
                 Vec::new()
             }
             "response.event" => self.apply_response_event(event),
@@ -516,24 +510,6 @@ impl LiveSession {
             .set(state.input_bytes.get() + item.to_string().len());
     }
 
-    /// Tie a text request to the delegation its `response.create` opened.
-    fn note_delegation(&self, event: &Value) {
-        let (Some(client_event_id), Some(delegation_id)) = (
-            str_field(event, "client_event_id"),
-            event.pointer("/delegation/id").and_then(Value::as_str),
-        ) else {
-            return;
-        };
-        let mut state = self.state.lock();
-        if let Some(request) = state
-            .text_request
-            .as_mut()
-            .filter(|r| r.event_id == client_event_id)
-        {
-            request.delegation_id = Some(delegation_id.to_string());
-        }
-    }
-
     fn apply_response_event(&self, event: &Value) -> Vec<LiveSessionEvent> {
         let delegation_id = str_field(event, "delegation_id")
             .unwrap_or_default()
@@ -547,10 +523,6 @@ impl LiveSession {
                 self.note_backend_item(item);
                 match str_field(item, "type").unwrap_or_default() {
                     "function_call" => self.note_function_call(&delegation_id, item),
-                    "message" => {
-                        self.note_message(&delegation_id, item);
-                        Vec::new()
-                    }
                     _ => Vec::new(),
                 }
             }
@@ -600,37 +572,8 @@ impl LiveSession {
         })]
     }
 
-    fn note_message(&self, delegation_id: &str, item: &Value) {
-        let mut state = self.state.lock();
-        let Some(request) = state
-            .text_request
-            .as_mut()
-            .filter(|r| r.delegation_id.as_deref() == Some(delegation_id))
-        else {
-            return;
-        };
-        for part in item
-            .get("content")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(text) = str_field(part, "text") {
-                request.text.push_str(text);
-            }
-        }
-    }
-
     fn response_ended(&self, delegation_id: &str) -> Vec<LiveSessionEvent> {
         let mut state = self.state.lock();
-        if state
-            .text_request
-            .as_ref()
-            .is_some_and(|r| r.delegation_id.as_deref() == Some(delegation_id))
-            && let Some(request) = state.text_request.take()
-        {
-            let _ = request.settle.send(Some(request.text));
-        }
         let Some(delegation) = state.delegations.get_mut(delegation_id) else {
             return vec![LiveSessionEvent::ResponseDone];
         };
@@ -737,62 +680,6 @@ impl LiveSession {
         state.continue_when_answered(&delegation_id, held);
     }
 
-    /// Ask the backend one last text question about the call. `None` when the session is
-    /// closed or the answer does not arrive by the deadline.
-    ///
-    /// Each call still running gets `unanswered` as its output and the held items follow,
-    /// since the question cannot sit between a call and its output. The backend then loses
-    /// its tools, so the answer is text: `response.create` takes no per-response settings.
-    pub async fn request_text(
-        &self,
-        instructions: &str,
-        unanswered: &str,
-        deadline_ms: u64,
-    ) -> Option<String> {
-        let (settle, answer) = oneshot::channel();
-        {
-            let mut state = self.state.lock();
-            if !state.open || state.closed {
-                return None;
-            }
-            let pending: Vec<String> = state.call_delegations.drain().map(|(id, _)| id).collect();
-            for call_id in pending {
-                state.send(json!({
-                    "type": "response.item.create",
-                    "item": { "type": "function_call_output", "call_id": call_id, "output": unanswered },
-                }));
-            }
-            state.delegations.clear();
-            for item in std::mem::take(&mut state.held_items) {
-                state.send(json!({ "type": "response.item.create", "item": item }));
-            }
-            state.send(json!({
-                "type": "session.update",
-                "session": { "delegation": { "type": "responses", "responses": { "tools": [] } } },
-            }));
-            state.tools.clear();
-            let event_id = state.next_event_id(TEXT_REQUEST_PREFIX);
-            state.send(json!({
-                "type": "response.item.create",
-                "item": {
-                    "type": "message",
-                    "role": "user",
-                    "content": [{ "type": "input_text", "text": instructions }],
-                },
-            }));
-            state.send(json!({ "type": "response.create", "event_id": event_id }));
-            state.text_request = Some(TextRequest {
-                event_id,
-                delegation_id: None,
-                text: String::new(),
-                settle,
-            });
-        }
-        let answer = tokio::time::timeout(Duration::from_millis(deadline_ms), answer).await;
-        self.state.lock().text_request = None;
-        answer.ok().and_then(Result::ok).flatten()
-    }
-
     /// The seconds the voice model has been billed for so far.
     pub fn seconds(&self) -> i64 {
         self.state.lock().seconds
@@ -859,7 +746,6 @@ impl LiveSession {
             if let Some(started) = state.started.take() {
                 let _ = started.send(Err(format!("the socket closed (code {code})")));
             }
-            state.text_request = None;
             state.seconds
         };
         log_info!("[Meeting] Live session closed after {}s of voice", seconds);
@@ -927,6 +813,11 @@ fn tools_config(tools: &[RealtimeFunctionTool]) -> Value {
             })
             .collect(),
     )
+}
+
+/// A transcript piece's `start_ms`, or 0 when it has none.
+fn start_ms(event: &Value) -> f64 {
+    event.get("start_ms").and_then(Value::as_f64).unwrap_or(0.0)
 }
 
 fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

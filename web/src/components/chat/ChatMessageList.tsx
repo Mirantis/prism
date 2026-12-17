@@ -6,6 +6,8 @@ import { ChatComputerCard } from '@/components/computer/chat-computer-card';
 import { useOwnedComputer } from '@/hooks/use-owned-computer';
 import ChatTypingIndicator from './ChatTypingIndicator';
 import ChatWelcome from './ChatWelcome';
+import VoiceCaptions from './voice-captions';
+import type { VoiceCaptions as Captions } from '@/hooks/use-voice-call';
 import DayDivider from './day-divider';
 import { isSameDay } from '@/lib/day-label';
 import type { TurnState } from '@/lib/chat-socket/protocol';
@@ -79,6 +81,8 @@ interface ChatMessageListProps {
   helpPanelOpen: boolean;
   onRetry: (id: string) => void;
   onEdit: (id: string) => void;
+  /** The words in progress of a call on this conversation. */
+  captions?: Captions;
 }
 
 export default function ChatMessageList({
@@ -99,6 +103,7 @@ export default function ChatMessageList({
   helpPanelOpen,
   onRetry,
   onEdit,
+  captions,
 }: ChatMessageListProps) {
   const ownedComputer = useOwnedComputer(threadId);
   const isWorking = turnState !== 'idle';
@@ -172,9 +177,11 @@ export default function ChatMessageList({
   // message they just sent. Somebody reading further up keeps their place, and so does
   // somebody reading older messages as they load.
   const sentByMe = last?.role === 'USER' && last.triggeredBy !== 'AGENT_MESSAGE';
+  // A caption that grows is followed the same way.
+  const captionLength = (captions?.user?.text.length ?? 0) + (captions?.agent?.text.length ?? 0);
   useEffect(() => {
     if (atBottomRef.current || sentByMe) revealEnd('smooth');
-  }, [last?.id, turnState, sentByMe, ownedComputer?.id]);
+  }, [last?.id, turnState, sentByMe, ownedComputer?.id, captionLength]);
 
   // A conversation opens at its end, whatever the last one was scrolled to. Keyed on the
   // conversation itself: two cached threads can hold the same number of messages, and a
@@ -255,6 +262,7 @@ export default function ChatMessageList({
                 onOpen={onOpenComputer}
               />
             )}
+            {captions && <VoiceCaptions captions={captions} agentName={agentName} />}
             {isWorking && <ChatTypingIndicator queued={turnState === 'queued'} />}
             <div ref={endRef} />
           </div>

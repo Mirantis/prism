@@ -72,8 +72,22 @@ pub struct PendingMessage {
     pub task_notification: Option<TaskNotificationOrigin>,
 }
 
-/// One claim's messages, oldest first. Compared by identity (`Arc::ptr_eq`).
-type Inbox = Arc<Mutex<Vec<PendingMessage>>>;
+/// One claim's messages, oldest first, and the signal that one arrived. Compared by
+/// identity (`Arc::ptr_eq`).
+type Inbox = Arc<InboxCell>;
+
+#[derive(Default)]
+struct InboxCell {
+    messages: Mutex<Vec<PendingMessage>>,
+    /// Woken by each hand-over, for an owner that waits for messages between steps.
+    arrived: tokio::sync::Notify,
+}
+
+impl InboxCell {
+    fn lock(&self) -> parking_lot::MutexGuard<'_, Vec<PendingMessage>> {
+        self.messages.lock()
+    }
+}
 
 /// The request a claim's turn spends on, shared by the claim and its thread's entry.
 type Request = Arc<Mutex<String>>;
@@ -284,6 +298,12 @@ impl ThreadClaim {
         self.inner.close_locked(&mut threads);
     }
 
+    /// Wait until a message is handed over, for an owner that drains between steps of its
+    /// own, such as a voice call. A hand-over made before the wait wakes it at once.
+    pub async fn handed_over(&self) {
+        self.inner.inbox.arrived.notified().await;
+    }
+
     /// Record the request the turn spends on now, for a follow-up turn that
     /// answers another message than the first.
     pub fn record_request(&self, request_id: &str) {
@@ -302,7 +322,7 @@ fn claim_for(
     state: &mut ThreadState,
     request_id: String,
 ) -> ThreadClaim {
-    let inbox: Inbox = Arc::new(Mutex::new(Vec::new()));
+    let inbox: Inbox = Arc::new(InboxCell::default());
     let request: Request = Arc::new(Mutex::new(request_id));
     state.accepting = Some(Arc::clone(&inbox));
     state.request = Some(Arc::clone(&request));
@@ -411,6 +431,49 @@ impl ThreadTurnService {
         }
     }
 
+    /// `claim_when_free`, given up when `stop` completes first. Returns the claim when the
+    /// thread passed to this caller before it gave up, so the caller ends it.
+    pub async fn claim_when_free_unless(
+        &self,
+        thread_id: &str,
+        request_id: &str,
+        stop: impl Future<Output = ()>,
+    ) -> Option<ThreadClaim> {
+        tokio::pin!(stop);
+        loop {
+            let mut waiting = {
+                let mut threads = self.threads.lock();
+                let state = state_for(&mut threads, thread_id);
+                if state.accepting.is_none() {
+                    return Some(claim_for(
+                        &self.threads,
+                        thread_id,
+                        state,
+                        request_id.to_string(),
+                    ));
+                }
+                let (sender, receiver) = oneshot::channel();
+                state.queued.push_back((sender, request_id.to_string()));
+                receiver
+            };
+            tokio::select! {
+                biased;
+                claim = &mut waiting => match claim {
+                    Ok(claim) => return Some(claim),
+                    Err(_) => continue,
+                },
+                _ = &mut stop => {
+                    // A claim is passed with the threads locked, so under the same lock it is
+                    // either in the channel already or never sent: `close_locked` takes the
+                    // closed channel's claim back.
+                    let _threads = self.threads.lock();
+                    waiting.close();
+                    return waiting.try_recv().ok();
+                }
+            }
+        }
+    }
+
     /// Hand `message` to the turn that owns `thread_id`, without ever taking the
     /// thread.
     ///
@@ -505,6 +568,7 @@ impl ThreadTurnService {
             inbox.push(message);
             inbox.len()
         };
+        inbox.arrived.notify_one();
         if waiting == PENDING_WARN_THRESHOLD {
             log_warn!(
                 "Thread {} has {} messages waiting on the turn that owns it — the turn may be stuck",
@@ -721,6 +785,32 @@ mod tests {
         assert!(taken.drain_or_release().unwrap().is_empty());
     }
 
+    #[tokio::test]
+    async fn wakes_an_owner_waiting_for_a_hand_over_and_one_that_waits_after_it() {
+        let thread = next_thread();
+        let taken = claim(&thread);
+        // Handed over before the wait: the wait ends at once.
+        assert!(service().offer(&thread, msg("before")));
+        tokio::time::timeout(std::time::Duration::from_secs(1), taken.handed_over())
+            .await
+            .expect("woken by the earlier hand-over");
+        let waiting = tokio::spawn({
+            let taken = taken.clone();
+            async move { taken.handed_over().await }
+        });
+        tokio::task::yield_now().await;
+        assert!(service().offer(&thread, msg("during")));
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .expect("woken by the hand-over")
+            .unwrap();
+        assert_eq!(
+            taken.drain(None).unwrap(),
+            vec![msg("before"), msg("during")]
+        );
+        taken.end();
+    }
+
     #[test]
     fn takes_the_thread_again_once_the_claim_ended() {
         let thread = next_thread();
@@ -763,6 +853,52 @@ mod tests {
         assert!(service().is_claimed(&thread));
         taken.end();
         assert!(!service().is_tracked(&thread));
+    }
+
+    #[tokio::test]
+    async fn a_wait_given_up_leaves_the_thread_free_for_the_next_message() {
+        let thread = next_thread();
+        let owner = claim(&thread);
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let waiting = tokio::spawn({
+            let thread = thread.clone();
+            async move {
+                service()
+                    .claim_when_free_unless(&thread, "call", async {
+                        let _ = stopped.await;
+                    })
+                    .await
+            }
+        });
+        settle().await;
+        stop.send(()).unwrap();
+        assert!(waiting.await.unwrap().is_none());
+
+        owner.end();
+        assert!(!service().is_claimed(&thread));
+        let next = service()
+            .claim_or_offer(&thread, msg("after the call"))
+            .expect("the thread is free");
+        next.end();
+    }
+
+    #[tokio::test]
+    async fn a_wait_given_up_after_the_thread_passed_returns_the_claim() {
+        let thread = next_thread();
+        let owner = claim(&thread);
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let waiting = service().claim_when_free_unless(&thread, "call", async {
+            let _ = stopped.await;
+        });
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+        // The thread passes to the waiter, and the wait is given up before it is polled.
+        owner.end();
+        stop.send(()).unwrap();
+        let passed = waiting.await.expect("the claim that was passed");
+        assert!(service().is_claimed(&thread));
+        passed.end();
+        assert!(!service().is_claimed(&thread));
     }
 
     #[tokio::test]

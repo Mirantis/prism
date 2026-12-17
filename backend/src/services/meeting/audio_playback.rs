@@ -153,6 +153,16 @@ impl PlaybackState {
         }
     }
 
+    /// How much of an item handed to the sink has been heard. Only the item still being
+    /// written can have audio outstanding; everything before it has gone out.
+    fn played_ms(&self, item_id: &str, sent_ms: f64, outstanding_ms: f64) -> f64 {
+        if self.writing_item.as_deref() == Some(item_id) {
+            (sent_ms - outstanding_ms).max(0.0)
+        } else {
+            sent_ms
+        }
+    }
+
     fn stop_timer(&mut self) {
         if let Some(timer) = self.timer.take() {
             timer.abort();
@@ -262,13 +272,7 @@ impl AudioPlayback {
             let outstanding = state.outstanding_ms();
             let mut items: Vec<PlaybackSnapshot> = Vec::new();
             for (item_id, sent_ms) in &state.written_ms_by_item {
-                // Only the item still being written can have audio outstanding; everything
-                // before it has already gone out and been heard.
-                let played_ms = if state.writing_item.as_deref() == Some(item_id.as_str()) {
-                    (sent_ms - outstanding).max(0.0)
-                } else {
-                    *sent_ms
-                };
+                let played_ms = state.played_ms(item_id, *sent_ms, outstanding);
                 items.push(PlaybackSnapshot {
                     item_id: item_id.clone(),
                     played_ms,
@@ -318,6 +322,15 @@ impl AudioPlayback {
     ///
     /// Measured from the clock rather than inferred from a fixed buffer depth, so it
     /// is what `conversation.item.truncate` should be told.
+    /// How much of `item_id` has been heard, 0 before any of it reached the sink.
+    pub fn item_played_ms(&self, item_id: &str) -> f64 {
+        let state = self.inner.state.lock();
+        let Some(sent_ms) = state.written_ms_by_item.get(item_id).copied() else {
+            return 0.0;
+        };
+        state.played_ms(item_id, sent_ms, state.outstanding_ms())
+    }
+
     pub fn current_played_ms(&self) -> f64 {
         let state = self.inner.state.lock();
         let Some(item) = state.writing_item.as_ref() else {
@@ -630,6 +643,20 @@ mod tests {
         // Nothing further reaches the meeting — barge-in has to actually stop it.
         assert_eq!(s.total_ms(), written);
         assert!(!playback.is_speaking());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reports_how_much_of_each_item_has_been_heard() {
+        let (_s, playback) = playback();
+        playback.enqueue(audio(400.0), "item-1");
+        playback.enqueue(audio(3000.0), "item-2");
+        assert_eq!(playback.item_played_ms("item-2"), 0.0);
+        advance(1400).await;
+
+        assert!((playback.item_played_ms("item-1") - 400.0).abs() < 0.5);
+        let second = playback.item_played_ms("item-2");
+        assert!(second > 700.0 && second < 1100.0, "{second}");
+        assert_eq!(playback.item_played_ms("item-3"), 0.0);
     }
 
     #[tokio::test(start_paused = true)]

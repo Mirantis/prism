@@ -1,17 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { startVoiceAudio, VOICE_SAMPLE_RATE, type VoiceAudio } from '@/lib/voice-audio';
-import type { VoiceEvent, VoiceFormat, VoiceStartOptions } from '@/lib/chat-socket/protocol';
+import type { VoiceCaption, VoiceEvent, VoiceFormat, VoiceStartOptions } from '@/lib/chat-socket/protocol';
 
 /**
  * A voice call with the agent: the microphone, the playback, and the call's state.
  *
  * Takes the three senders from the chat socket and returns what a control renders —
  * whether a call is running, whether the microphone is muted, whether the agent is
- * speaking, and the last refusal in words. The state is held here only; a call writes
- * nothing to the thread.
+ * speaking, the words in progress, and the last refusal in words. The runtime stores
+ * what is said in the thread and empties a side's caption as it does.
  */
 
 export type VoiceCallStatus = 'idle' | 'starting' | 'live';
+
+/** The words in progress of each side of the call. */
+export interface VoiceCaptions {
+  user?: VoiceCaption;
+  agent?: VoiceCaption;
+}
 
 export interface UseVoiceCallOptions {
   /** Asks the runtime for a session. False when the socket is not open. */
@@ -46,6 +52,10 @@ export interface VoiceCall {
   isMuted: boolean;
   /** Why the last call could not start, or could not continue. Cleared by the next one. */
   error: string | null;
+  /** Each side's words not stored in the thread yet; empty once they are. */
+  captions: VoiceCaptions;
+  /** The thread the call was started from, which keeps its words. */
+  callThreadId?: string;
   start: () => void;
   stop: () => void;
   /** Mute the microphone, or open it again. The session and the playback are untouched. */
@@ -99,6 +109,8 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
   const [isMuted, setIsMuted] = useState(startMuted);
   const [hasDesktop, setHasDesktop] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [captions, setCaptions] = useState<VoiceCaptions>({});
+  const [callThreadId, setCallThreadId] = useState<string | undefined>(undefined);
   // Read inside callbacks that are built once, like the senders below it.
   const requestRef = useRef(request);
   requestRef.current = request;
@@ -132,6 +144,7 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
     audioRef.current = null;
     setIsSpeaking(false);
     setHasDesktop(false);
+    setCaptions({});
     // Nothing about a mute outlives the call it was made in; a surface that starts muted
     // starts its next call muted too.
     setMuted(startMuted);
@@ -173,6 +186,7 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
           return;
         }
         audioRef.current = audio;
+        setCallThreadId(threadId);
         if (sendVoiceStart({ threadId, ...requestRef.current })) return;
         // The socket went away between the click and the permission.
         releaseAudio();
@@ -227,6 +241,13 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
           audioRef.current?.clear();
           setIsSpeaking(false);
           break;
+        case 'transcript':
+          if (statusRef.current === 'idle') break;
+          setCaptions((current) => ({
+            ...current,
+            [event.role]: { role: event.role, text: event.text, heard: event.heard },
+          }));
+          break;
         case 'error':
           // A refusal arrives on its own, with no `ended` behind it, so this is the
           // whole of the answer: say why and give the control back.
@@ -280,6 +301,8 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
     isSpeaking,
     isMuted,
     error,
+    captions,
+    callThreadId,
     start,
     stop,
     toggleMute,

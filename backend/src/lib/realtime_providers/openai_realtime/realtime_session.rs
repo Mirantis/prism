@@ -303,6 +303,15 @@ pub struct RealtimeSessionOptions {
     pub endpoint_override: Option<RealtimeEndpoint>,
     /// Where the session's tokens are spent.
     pub spend: RealtimeSpend,
+    /// Transcribe what the call says even when the log does not keep it, because the
+    /// conversation does.
+    pub transcribe: bool,
+}
+
+impl RealtimeSessionOptions {
+    fn transcribes(&self) -> bool {
+        self.transcribe || transcript_log::full()
+    }
 }
 
 /// Emitted when the model calls one of the agent's tools.
@@ -334,10 +343,16 @@ pub enum RealtimeSessionEvent {
     UtteranceCommitted {
         item_id: String,
     },
-    /// A participant's finished utterance, transcribed.
+    /// A participant's finished utterance, transcribed. Empty when the transcription
+    /// failed or heard no words.
     Transcript {
         item_id: String,
         text: String,
+    },
+    /// A piece of what the agent says in an audio item. It arrives ahead of the audio.
+    AgentTranscript {
+        item_id: String,
+        delta: String,
     },
     FunctionCall(RealtimeFunctionCall),
     ResponseDone,
@@ -712,7 +727,7 @@ impl RealtimeSession {
         // `gpt-live-transcribe` accepts `keywords`, which is how the agent's name and the
         // room's roster are given to it. The transcriber detects the language, because a
         // call can be in any language.
-        if transcript_log::full() {
+        if self.options.transcribes() {
             let mut transcription = Map::new();
             transcription.insert(
                 "model".into(),
@@ -899,6 +914,10 @@ impl RealtimeSession {
                     },
                     message.map(|m| format!(": {m}")).unwrap_or_default()
                 );
+                followup.events.push(RealtimeSessionEvent::Transcript {
+                    item_id: item_id.to_string(),
+                    text: String::new(),
+                });
             }
 
             "conversation.item.input_audio_transcription.completed" => {
@@ -926,6 +945,10 @@ impl RealtimeSession {
                         item_id
                     }
                 );
+                followup.events.push(RealtimeSessionEvent::Transcript {
+                    item_id: item_id.to_string(),
+                    text: String::new(),
+                });
             }
 
             "response.created" => {
@@ -995,6 +1018,23 @@ impl RealtimeSession {
                         name: name.to_string(),
                         arguments_json: arguments_json.to_string(),
                     }));
+            }
+
+            // The words of the audio the conversation speaks, ahead of that audio.
+            "response.output_audio_transcript.delta" | "response.audio_transcript.delta" => {
+                let item_id = str_field(event, "item_id").unwrap_or("");
+                let response_id = str_field(event, "response_id").unwrap_or("");
+                let state = self.state.lock();
+                if !item_id.is_empty()
+                    && !Self::is_probe_response(&state, response_id)
+                    && !state.abandoned_response_ids.contains(response_id)
+                    && let Some(delta) = str_field(event, "delta").filter(|d| !d.is_empty())
+                {
+                    followup.events.push(RealtimeSessionEvent::AgentTranscript {
+                        item_id: item_id.to_string(),
+                        delta: delta.to_string(),
+                    });
+                }
             }
 
             // GA streams a text-only response as `response.output_text.*`; the older
@@ -1801,7 +1841,7 @@ impl RealtimeSession {
         if !self.is_open() || keywords.is_empty() {
             return;
         }
-        if !transcript_log::full() {
+        if !self.options.transcribes() {
             return;
         }
         self.send(json!({
@@ -1848,6 +1888,18 @@ impl RealtimeSession {
     pub fn is_open(&self) -> bool {
         let state = self.state.lock();
         state.open && !state.closed
+    }
+
+    /// Whether a response of the conversation's has been asked for and has not ended,
+    /// including one whose request is on the wire after the runtime stopped waiting for it.
+    pub fn response_open(&self) -> bool {
+        let state = self.state.lock();
+        let now = clock_ms();
+        state.response_active
+            || state
+                .pending_creates
+                .iter()
+                .any(|create| create.probe_send_id.is_none() && create.expires_at >= now)
     }
 
     /// Close the socket with 1000 (normal closure) and give up on waiting probes.

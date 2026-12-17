@@ -20,7 +20,7 @@ use crate::services::extensions::extension_service::EXTENSION_SERVICE;
 use crate::services::extensions::realtime_adapter::ExtensionRealtimeProvider;
 use crate::services::meeting::audio_playback::PlaybackSink;
 use crate::services::meeting::realtime_usage::{RealtimePurpose, RealtimeSpend};
-use crate::services::voice::realtime_tools::PreparedTools;
+use crate::services::voice::realtime_tools::{PreparedTools, ToolRun};
 
 const PROVIDER: &str = "openai-realtime-extension";
 
@@ -151,7 +151,7 @@ async fn an_extension_voice_session_plays_speech_and_runs_a_function() {
             count: 0,
             execute: Arc::new(move |name, arguments, _channel| {
                 calls.lock().push((name, arguments));
-                Box::pin(async { "42".to_string() })
+                Box::pin(async { ToolRun::succeeded("42".to_string()) })
             }),
             catalog: None,
         }
@@ -171,6 +171,7 @@ async fn an_extension_voice_session_plays_speech_and_runs_a_function() {
         voice: None,
         spend: RealtimeSpend::new(RealtimePurpose::VoiceChat, None),
         on_session_lost: None,
+        transcript: None,
     };
     let session = provider.open_voice(options).unwrap();
     session.start().await.unwrap();

@@ -224,7 +224,7 @@ fn prompt_texts_match_the_typescript() {
     );
 
     use voice_chat_prompt::*;
-    let voice = |response_mode, computer, user_screen, conversation, summary| {
+    let voice = |response_mode, computer, user_screen, conversation, kept| {
         s(get_voice_chat_instructions(&VoiceChatInstructionsInput {
             agent_name: "Prism".into(),
             response_mode,
@@ -232,7 +232,7 @@ fn prompt_texts_match_the_typescript() {
             computer,
             user_screen,
             conversation,
-            summary,
+            kept,
         }))
     };
     check(
@@ -268,7 +268,7 @@ fn prompt_texts_match_the_typescript() {
         "voiceChatConversation",
         voice(ResponseMode::Addressed, None, false, true, false),
     );
-    check("voiceSummary", s(VOICE_CALL_SUMMARY_INSTRUCTIONS));
+    check("voiceTyped", s(typed_during_call("TEXT")));
     check("notForYou", s(voice_delivery_prompt::NOT_FOR_YOU));
     check(
         "speaking",

@@ -10,9 +10,9 @@
 //! because it also carries a computer's screen, and asks for that computer here.
 //!
 //! A call continues the text conversation it was started from: the session opens with
-//! the end of that conversation, and when the user hangs up, the model writes a short
-//! summary of the call into it. Nothing else is persisted: no transcript and no tool-call
-//! row.
+//! the end of that conversation, what is said and every tool call are stored in it as
+//! they happen (`voice_turns`), and the call holds the thread's turn, so a message sent
+//! there during the call is answered by voice.
 //!
 //! Signalling is somebody else's job. This service is handed a `VoiceChatSignal` to talk
 //! back through, so the socket the client is on stays somebody else's to own.
@@ -31,15 +31,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::{CONFIG, ThreadMode};
-use crate::db::models::{MessageTrigger, ThreadSource};
+use crate::db::models::ThreadSource;
 use crate::lib::log_redaction::err_json;
 use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
 use crate::lib::realtime_providers::voice_session::{
-    ResponseMode, StopWithTextRequest, VoiceSession, VoiceSessionOptions, mean_gate_latency_ms,
+    ResponseMode, VoiceSession, VoiceSessionOptions, mean_gate_latency_ms,
 };
+use crate::lib::realtime_providers::voice_transcript::VoiceTranscript;
 use crate::lib::telemetry::track_event;
-use crate::prompts::voice_chat_prompt::NO_CALL_SUMMARY;
-use crate::services::channel_adapter_interface::{ChannelContext, ChannelName};
 use crate::services::computer::agent_computer::{AgentComputer, ModelChannel};
 use crate::services::computer::computer_access::{ComputerCaller, ComputerUse};
 use crate::services::computer::computer_help_service::COMPUTER_HELP_SERVICE;
@@ -53,7 +52,6 @@ use crate::services::meeting::realtime_usage::{RealtimePurpose, RealtimeSpend};
 use crate::services::meeting::tool_bridge::{
     MeetingToolBridgeInput, prepare_meeting_tools, voice_hook_run,
 };
-use crate::services::message_delivery_service::{MESSAGE_DELIVERY_SERVICE, PublishOptions};
 use crate::services::voice::agent_voice::voice_for_agent;
 use crate::services::voice::realtime_tools::{RealtimeToolsOptions, prepare_realtime_tools};
 use crate::services::voice::screen_recording::{
@@ -70,6 +68,9 @@ use crate::services::voice::voice_instructions::{
     DesktopSize, VoiceCall, VoiceCallComputer, VoiceInstructionsInput, build_voice_instructions,
 };
 use crate::services::voice::voice_session_lock::{VOICE_SESSION_LOCK, VoiceSessionKind};
+use crate::services::voice::voice_turns::{
+    ConversationTurns, ThreadHold, VoiceCaption, VoiceTurns,
+};
 use crate::tools::computer::{VoiceChannel, get_computer_tools};
 use crate::{log_error, log_info, log_warn};
 
@@ -206,6 +207,8 @@ pub trait VoiceChatSignal: SocketAudioChannel {
     fn state(&self, state: VoiceChatState, info: Option<VoiceChatLiveInfo>);
     /// Why the session could not start, or could not continue.
     fn error(&self, message: &str);
+    /// The words of an utterance in progress, for the client to show until its row arrives.
+    fn caption(&self, caption: &VoiceCaption);
 }
 
 /// Where the agent's screen and the sound of its desktop go.
@@ -317,43 +320,6 @@ impl VoiceChatEndStatus {
     }
 }
 
-/// The first line of the message a call's summary is stored as.
-pub const VOICE_CALL_SUMMARY_HEADING: &str = "Voice call summary:";
-
-/// How long the session may take to write the summary. The client is told the call ended
-/// before this starts, and the voice stays taken until it is over.
-const SUMMARY_DEADLINE_MS: u64 = 15_000;
-
-/// Whether a call's summary reached its conversation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SummaryOutcome {
-    Stored,
-    Skipped,
-    Failed,
-}
-
-impl SummaryOutcome {
-    fn as_str(self) -> &'static str {
-        match self {
-            SummaryOutcome::Stored => "stored",
-            SummaryOutcome::Skipped => "skipped",
-            SummaryOutcome::Failed => "failed",
-        }
-    }
-}
-
-/// The question the session answers with the call's summary.
-fn summary_request() -> StopWithTextRequest {
-    StopWithTextRequest {
-        instructions: crate::prompts::voice_chat_prompt::VOICE_CALL_SUMMARY_INSTRUCTIONS
-            .to_string(),
-        deadline_ms: SUMMARY_DEADLINE_MS,
-        // A few sentences, with room for the reasoning before them.
-        max_output_tokens: Some(1_000),
-        reasoning_effort: Some("low".to_string()),
-    }
-}
-
 /// The service's lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ServiceState {
@@ -378,8 +344,10 @@ struct VoiceChatServiceState {
     recording_client: Option<String>,
     signal: Option<Arc<dyn VoiceChatSignal>>,
     user_id: Option<String>,
-    /// The stored conversation the call continues, which its summary is written to.
-    summary_thread_id: Option<String>,
+    /// Where the call's turns are stored, for a call that continues a stored conversation.
+    turns: Option<Arc<VoiceTurns>>,
+    /// The call's turn on that conversation.
+    hold: Option<ThreadHold>,
     /// Epoch ms.
     started_at: Option<i64>,
     /// Held for the ending event: the gate numbers below mean nothing without it.
@@ -414,7 +382,8 @@ impl VoiceChatService {
                 recording_client: None,
                 signal: None,
                 user_id: None,
-                summary_thread_id: None,
+                turns: None,
+                hold: None,
                 started_at: None,
                 mode: VoiceListeningMode::Open,
                 started_from: VoiceChatSurface::Chat,
@@ -581,15 +550,30 @@ impl VoiceChatService {
         }
 
         let thread_id = conversation_for(input).await?;
-        let summary_thread_id = match &thread_id {
+        let kept_thread_id = match &thread_id {
             Some(thread_id)
-                if CONVERSATION_SERVICE.get_thread_source(thread_id).await?
-                    == Some(ThreadSource::Database) =>
+                if get_realtime_provider().transcribes()
+                    && CONVERSATION_SERVICE.get_thread_source(thread_id).await?
+                        == Some(ThreadSource::Database) =>
             {
                 Some(thread_id.clone())
             }
             _ => None,
         };
+        // The request the call's turn on its thread spends on.
+        let call_request_id = uuid::Uuid::new_v4().to_string();
+        let turns = kept_thread_id.as_ref().map(|thread_id| {
+            let signal = input.signal.clone();
+            VoiceTurns::new(
+                Arc::new(ConversationTurns {
+                    agent_id: input.agent_id.clone(),
+                    user_id: input.user_id.clone(),
+                    thread_id: thread_id.clone(),
+                    request_id: call_request_id.clone(),
+                }),
+                Arc::new(move |caption: VoiceCaption| signal.caption(&caption)),
+            )
+        });
         let computer = locals.computer.clone();
         let voice = build_voice_instructions(VoiceInstructionsInput {
             user_id: input.user_id.clone(),
@@ -597,7 +581,7 @@ impl VoiceChatService {
             response_mode: mode.response_mode(),
             call: VoiceCall::VoiceChat {
                 thread_id: thread_id.clone(),
-                summarized: summary_thread_id.is_some(),
+                kept: turns.is_some(),
                 computer: computer.as_ref().map(|computer| VoiceCallComputer {
                     desktop: computer.has_desktop().then(|| DesktopSize {
                         width: computer.width(),
@@ -639,7 +623,11 @@ impl VoiceChatService {
                 },
             )
         });
-        let tools = prepare_voice_chat_tools(agent_tools, computer_tools);
+        let tools = prepare_voice_chat_tools(
+            agent_tools,
+            computer_tools,
+            turns.as_ref().map(|turns| turns.recorder()),
+        );
 
         let channel: Arc<dyn SocketAudioChannel> = input.signal.clone();
         let transport = Arc::new(SocketAudio::new(
@@ -666,8 +654,7 @@ impl VoiceChatService {
             spend: RealtimeSpend::new(RealtimePurpose::VoiceChat, thread_id.clone()),
             on_session_lost: Some(Arc::new(move |reason: String| {
                 tokio::spawn(async move {
-                    self.end(epoch, VoiceChatEndStatus::Error, &reason, None)
-                        .await;
+                    self.end(epoch, VoiceChatEndStatus::Error, &reason).await;
                 });
             })),
             on_response_finished: Some(Arc::new(move || {
@@ -675,6 +662,7 @@ impl VoiceChatService {
                     COMPUTER_SERVICE.yield_use(computer_use);
                 }
             })),
+            transcript: turns.clone().map(|turns| turns as Arc<dyn VoiceTranscript>),
         })?;
         *locals.conversation_cell.lock() = Some(conversation.clone());
         locals.conversation = Some(conversation.clone());
@@ -704,7 +692,28 @@ impl VoiceChatService {
                 });
                 state.signal = Some(input.signal.clone());
                 state.user_id = Some(input.user_id.clone());
-                state.summary_thread_id = summary_thread_id;
+                state.turns = turns.clone();
+                state.hold = kept_thread_id
+                    .zip(turns.as_ref())
+                    .map(|(thread_id, turns)| {
+                        let session = conversation.clone();
+                        ThreadHold::take(
+                            thread_id,
+                            call_request_id.clone(),
+                            Arc::new(move |messages: &[String], mark: u64| {
+                                if !session.is_open() {
+                                    return false;
+                                }
+                                for message in messages {
+                                    session.notify(message);
+                                }
+                                session.told(mark);
+                                session.speak_now();
+                                true
+                            }),
+                            turns.answered(),
+                        )
+                    });
                 state.started_at = Some(clock_ms());
                 state.mode = mode;
                 state.started_from = surface;
@@ -726,7 +735,6 @@ impl VoiceChatService {
                         epoch,
                         VoiceChatEndStatus::Completed,
                         "Computer task stopped",
-                        None,
                     )
                     .await;
                 }
@@ -950,7 +958,6 @@ impl VoiceChatService {
             epoch,
             status.unwrap_or(VoiceChatEndStatus::Completed),
             reason.unwrap_or("the client ended the session"),
-            None,
         )
         .await;
         Ok(())
@@ -979,8 +986,7 @@ impl VoiceChatService {
 
     /// Called from the process shutdown path so a container exit ends the call.
     ///
-    /// No summary: it would hold the exit for as long as the model takes to write it. Logs
-    /// `[VoiceChat] Shutting down — ending the live session`.
+    /// Logs `[VoiceChat] Shutting down — ending the live session`.
     pub async fn shutdown(&self) -> anyhow::Result<()> {
         let epoch = {
             let state = self.state.lock();
@@ -994,7 +1000,6 @@ impl VoiceChatService {
             epoch,
             VoiceChatEndStatus::Completed,
             "the runtime is shutting down",
-            Some(false),
         )
         .await;
         Ok(())
@@ -1003,20 +1008,11 @@ impl VoiceChatService {
     /// The one ending, used by the client's stop, a client that went away, a Realtime session
     /// that died and process shutdown alike.
     ///
-    /// Only an ending the user chose leaves a summary: a session that died or a client that
-    /// dropped has no open session to ask, or no user who decided the call was over. The
-    /// client is told why before it is told it is over, so a failure reads as a failure
+    /// The client is told why before it is told it is over, so a failure reads as a failure
     /// rather than as an ending it asked for. Logs `[VoiceChat] Session ended` with `status`
     /// and `reason`, and emits `voice chat ended`. The voice comes back whatever happens on
     /// the way out.
-    async fn end(
-        &self,
-        epoch: u64,
-        status: VoiceChatEndStatus,
-        reason: &str,
-        summarize: Option<bool>,
-    ) {
-        let summarize = summarize.unwrap_or(status == VoiceChatEndStatus::Completed);
+    async fn end(&self, epoch: u64, status: VoiceChatEndStatus, reason: &str) {
         // Everything after this belongs to a session that is over: `Ending` and the bumped
         // epoch together stop a teardown-triggered event, and a second `stop()` arriving
         // while the transport closes, from becoming a second ending.
@@ -1037,7 +1033,8 @@ impl VoiceChatService {
                 computer_use: state.computer_use.clone(),
                 signal: state.signal.clone(),
                 user_id: state.user_id.clone(),
-                summary_thread_id: state.summary_thread_id.clone(),
+                turns: state.turns.clone(),
+                hold: state.hold.take(),
                 started_at: state.started_at,
                 mode: state.mode,
                 started_from: state.started_from,
@@ -1051,7 +1048,7 @@ impl VoiceChatService {
             "[VoiceChat] Session ended"
         );
 
-        self.finish_ending(ended, status, reason, summarize).await;
+        self.finish_ending(ended, status, reason).await;
 
         // The voice comes back whatever the steps above did. The session is over by the
         // time they run — the state and the epoch say so — and a voice left held would
@@ -1059,44 +1056,30 @@ impl VoiceChatService {
         Self::mark_idle(&mut self.state.lock());
     }
 
-    /// The steps of an ending after the service has let go of the session: the summary, the
-    /// transport, the computer, the client, and the event.
+    /// The steps of an ending after the service has let go of the session: the session and
+    /// the turns it still holds, the transport, the computer, the client, the thread, and
+    /// the event.
     async fn finish_ending(
         &self,
-        ended: EndedSession,
+        mut ended: EndedSession,
         status: VoiceChatEndStatus,
         reason: &str,
-        summarize: bool,
     ) {
         let stats = ended
             .conversation
             .as_ref()
             .map(|conversation| conversation.statistics());
-        // Only an ending the user chose leaves a summary: a session that died or a client
-        // that dropped has no open session to ask, or no user who decided the call was over.
-        let summary = match (
-            summarize,
-            &ended.conversation,
-            &ended.user_id,
-            &ended.summary_thread_id,
-        ) {
-            (true, Some(conversation), Some(user_id), Some(thread_id))
-                if stats.map(|s| s.utterances).unwrap_or(0) > 0 =>
-            {
-                // Started at once: the transport and the computer close before it is awaited.
-                let conversation = conversation.clone();
-                let text =
-                    tokio::spawn(
-                        async move { conversation.stop_with_text(summary_request()).await },
-                    );
-                Some((text, user_id.clone(), thread_id.clone()))
-            }
-            _ => None,
-        };
-        if summary.is_none()
-            && let Some(conversation) = &ended.conversation
-        {
+        // A message sent from here on gets a text turn, since the session no longer
+        // answers. Stopping hands the transcript what it still holds, so the last turns
+        // are stored before the thread is given back.
+        if let Some(hold) = &ended.hold {
+            hold.close().await;
+        }
+        if let Some(conversation) = &ended.conversation {
             conversation.stop();
+        }
+        if let Some(turns) = &ended.turns {
+            turns.finish().await;
         }
         if let Some(transport) = &ended.transport
             && let Err(err) = transport.close().await
@@ -1130,23 +1113,10 @@ impl VoiceChatService {
             signal.state(VoiceChatState::Ended, None);
         }
 
-        let summary_outcome = match summary {
-            Some((text, user_id, thread_id)) => {
-                let text = match text.await {
-                    Ok(text) => text,
-                    Err(err) => {
-                        let err = anyhow::Error::new(err);
-                        log_warn!(
-                            json!({ "err": err_json(&err) }),
-                            "[VoiceChat] The call summary request failed"
-                        );
-                        None
-                    }
-                };
-                store_summary(text, &user_id, &thread_id).await
-            }
-            None => SummaryOutcome::Skipped,
-        };
+        // A message that arrived as the call ended gets a text turn from here.
+        if let Some(hold) = ended.hold.take() {
+            hold.release().await;
+        }
 
         let (Some(user_id), Some(started_at)) = (&ended.user_id, ended.started_at) else {
             return;
@@ -1184,7 +1154,7 @@ impl VoiceChatService {
             "gate_latency_ms",
             mean_gate_latency_ms(Some(&stats)).to_string(),
         );
-        put("summary", summary_outcome.as_str().to_string());
+        put("kept", ended.turns.is_some().to_string());
         track_event("voice chat ended", Some(user_id), Some(props));
     }
 
@@ -1198,7 +1168,8 @@ impl VoiceChatService {
         state.recording_client = None;
         state.signal = None;
         state.user_id = None;
-        state.summary_thread_id = None;
+        state.turns = None;
+        state.hold = None;
         state.started_at = None;
     }
 
@@ -1246,7 +1217,8 @@ struct EndedSession {
     computer_use: Option<Arc<ComputerUse>>,
     signal: Option<Arc<dyn VoiceChatSignal>>,
     user_id: Option<String>,
-    summary_thread_id: Option<String>,
+    turns: Option<Arc<VoiceTurns>>,
+    hold: Option<ThreadHold>,
     started_at: Option<i64>,
     mode: VoiceListeningMode,
     started_from: VoiceChatSurface,
@@ -1294,54 +1266,6 @@ fn js_number(value: &Value) -> f64 {
             }
         }
         _ => f64::NAN,
-    }
-}
-
-/// Store the call's summary in the conversation it continues, and show it to web clients.
-///
-/// Published as `{VOICE_CALL_SUMMARY_HEADING}\n\n{summary}` with trigger `USER_INPUT` on the
-/// WebSocket channel of that thread. A summary that did not arrive logs
-/// `[VoiceChat] The call summary did not arrive`, `NO_CALL_SUMMARY` stores nothing, and a
-/// failure to store logs `[VoiceChat] Could not store the call summary`.
-async fn store_summary(text: Option<String>, user_id: &str, thread_id: &str) -> SummaryOutcome {
-    let summary = text
-        .as_deref()
-        .map(crate::support::js::trim)
-        .filter(|summary| !summary.is_empty());
-    let Some(summary) = summary else {
-        log_warn!("[VoiceChat] The call summary did not arrive");
-        return SummaryOutcome::Failed;
-    };
-    if summary == NO_CALL_SUMMARY {
-        return SummaryOutcome::Skipped;
-    }
-    let published = MESSAGE_DELIVERY_SERVICE
-        .publish(
-            user_id,
-            thread_id,
-            &format!("{VOICE_CALL_SUMMARY_HEADING}\n\n{summary}"),
-            MessageTrigger::UserInput,
-            PublishOptions {
-                channel_context: Some(ChannelContext {
-                    channel: ChannelName::Websocket,
-                    channel_id: None,
-                    channel_thread_id: None,
-                    thread_id: thread_id.to_string(),
-                    include_feedback: None,
-                }),
-                ..Default::default()
-            },
-        )
-        .await;
-    match published {
-        Ok(_) => SummaryOutcome::Stored,
-        Err(err) => {
-            log_warn!(
-                json!({ "err": err_json(&err) }),
-                "[VoiceChat] Could not store the call summary"
-            );
-            SummaryOutcome::Failed
-        }
     }
 }
 

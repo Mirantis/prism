@@ -436,6 +436,21 @@ describe('ChatConnection', () => {
     expect(seen).toEqual(['audio', 'clear', 'audio']);
   });
 
+  it('reads a caption and drops one it cannot read', async () => {
+    const voice = vi.fn();
+    connection.listen({ voice });
+    const ws = await connect();
+
+    ws.deliver({ type: 'voice_transcript', payload: { role: 'agent', text: 'It is two.', heard: 3 } });
+    ws.deliver({ type: 'voice_transcript', payload: { role: 'user', text: 'What time' } });
+    ws.deliver({ type: 'voice_transcript', payload: { role: 'room', text: 'x' } });
+
+    expect(voice.mock.calls.map(([event]) => event)).toEqual([
+      { type: 'transcript', role: 'agent', text: 'It is two.', heard: 3 },
+      { type: 'transcript', role: 'user', text: 'What time', heard: undefined },
+    ]);
+  });
+
   it('normalizes voice and dictation frames the way the runtime sends them', async () => {
     const voice = vi.fn();
     const dictation = vi.fn();

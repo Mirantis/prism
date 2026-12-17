@@ -98,7 +98,19 @@ export type VoiceEvent =
   /** `desktop` comes with `live` on a session that has a computer the client may drive. */
   | { type: 'state'; state: 'live' | 'ended'; desktop?: boolean }
   | { type: 'clear' }
-  | { type: 'error'; error: string };
+  | { type: 'error'; error: string }
+  | ({ type: 'transcript' } & VoiceCaption);
+
+/**
+ * The words in progress of a call that continues a stored conversation, shown until the
+ * message that stores them arrives. For the agent, `heard` counts the characters (code
+ * points) of `text` the person has heard.
+ */
+export interface VoiceCaption {
+  role: 'user' | 'agent';
+  text: string;
+  heard?: number;
+}
 
 /**
  * A dictation control frame, normalized. The microphone goes up as binary frames.

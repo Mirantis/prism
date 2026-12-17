@@ -74,8 +74,9 @@ The main conversation surface.
 - **The computer.** Press the monitor at the top right to see the agent's
   computer beside the chat — see **[The agent's computer](computer.md)**.
 - **Voice calls.** Press the phone at the top right to talk to the agent out
-  loud. A bar above the conversation shows the call, with mute and hang-up, and
-  the call adds no message to the thread — see **[Voice chat](voice-chat.md)**.
+  loud. A bar above the conversation shows the call, with mute and hang-up. What
+  you both say appears in the thread as you speak, and a message you type during
+  the call is answered by voice — see **[Voice chat](voice-chat.md)**.
 - **Voice messages.** Press the microphone beside the send button and speak; the
   browser asks for the microphone the first time. Press send, and your words
   arrive in the thread as your message. ✕ discards the recording — see

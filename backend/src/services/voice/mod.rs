@@ -7,4 +7,5 @@ pub mod voice_chat_service;
 pub mod voice_chat_tools;
 pub mod voice_instructions;
 pub mod voice_session_lock;
+pub mod voice_turns;
 // @generated-modules-end

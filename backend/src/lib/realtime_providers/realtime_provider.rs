@@ -23,6 +23,9 @@ pub trait RealtimeProvider: Send + Sync {
     fn name_voices(&self) -> NameVoices;
     /// The images a tool can show a voice session.
     fn image_limit(&self) -> ImageLimit;
+    /// Whether a voice session tells its transcript what each side says, which is what
+    /// keeps a voice chat in its conversation.
+    fn transcribes(&self) -> bool;
     /// Build a voice session; `VoiceSession::start` opens it.
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>>;
     /// Build a dictation; `Dictation::start` opens it.

@@ -36,8 +36,6 @@ export interface MockState {
   recordingImages: number;
   recordingAudioMs: number;
   dictationsTranscribed: number;
-  /** Requests for the summary of a call. */
-  summariesRequested: number;
   /** The text-only items the newest session was given, joined by newlines. */
   contextText: string;
   /** The voice the newest session asked to speak with, or empty when it named none. */
@@ -57,7 +55,6 @@ let baseline: MockState = {
   recordingImages: 0,
   recordingAudioMs: 0,
   dictationsTranscribed: 0,
-  summariesRequested: 0,
   contextText: '',
   voice: '',
 };

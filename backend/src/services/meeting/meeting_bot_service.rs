@@ -1104,6 +1104,7 @@ impl MeetingBotService {
             voice: Some(agent_voice.voice.clone()),
             spend: RealtimeSpend::new(RealtimePurpose::Meeting, None),
             on_session_lost: Some(Arc::new(move |reason| self.on_session_lost(epoch, reason))),
+            transcript: None,
         })?;
         locals.conversation = Some(conversation.clone());
         conversation.start().await?;

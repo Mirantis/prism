@@ -1049,6 +1049,16 @@ in one synchronous act:
    `invoke_stream` appends the prompt when history ends on an agent row stored
    after it.
 
+A voice chat on a stored thread is a turn of that thread too. Its `ThreadHold`
+(`services/voice/voice_turns.rs`) waits with `claim_when_free_unless`, then
+holds the claim and the mutex for the whole call. It waits on
+`claim.handed_over()` instead of a step boundary and tells each message to the
+voice session, so no text turn starts. Hang-up runs `close()` before the
+session stops, so a later message gets a text turn, and `release()` after the
+call's last rows are stored, which is when that turn runs. A message counts as
+answered when the agent's reply is stored after the point the session was given
+it; one the call did not answer gets a text turn after the call.
+
 A hand-over whose row is in the history a turn read (`on_history_read`, called
 with the row ids after `get_agent_context`) is answered from history and never
 injected by steering, even when it is offered after the read. Slack-sourced

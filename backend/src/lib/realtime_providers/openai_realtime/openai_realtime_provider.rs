@@ -40,6 +40,10 @@ impl RealtimeProvider for OpenAiRealtimeProvider {
         ImageLimit::UploadCap
     }
 
+    fn transcribes(&self) -> bool {
+        true
+    }
+
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>> {
         Ok(VoiceConversation::new(options, None)?)
     }

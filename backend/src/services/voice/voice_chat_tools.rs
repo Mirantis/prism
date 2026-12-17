@@ -6,9 +6,15 @@ use std::sync::Arc;
 use futures::FutureExt;
 use parking_lot::Mutex;
 
+use crate::ai::json::js_stringify;
 use crate::lib::realtime_providers::voice_session::RealtimeFunctionTool;
-use crate::services::voice::realtime_tools::PreparedTools;
+use crate::services::voice::realtime_tools::{PreparedTools, ToolRun};
+use crate::support::now_iso;
 use crate::tools::meeting::MEETING_TOOL_NAMES;
+use crate::types::ToolCallRecord;
+
+/// Takes each call the voice chat ran, as a chat turn records it.
+pub type CallRecorder = Arc<dyn Fn(ToolCallRecord) + Send + Sync>;
 
 /// What a truncated result tells the model in a voice chat. Speech is the only thing that
 /// leaves this call, so there is nowhere to hand the rest of a large result.
@@ -33,9 +39,12 @@ fn base_names(
 }
 
 /// Remove call-specific tools and route each declaration to its session's executor.
+/// `record` gets every call the model made, a refused one included, so the calls it
+/// stores pair one to one with the calls the session started.
 pub fn prepare_voice_chat_tools(
     base: PreparedTools,
     computer: Option<PreparedTools>,
+    record: Option<CallRecorder>,
 ) -> PreparedTools {
     let meeting_names: HashSet<String> = MEETING_TOOL_NAMES
         .iter()
@@ -91,19 +100,26 @@ pub fn prepare_voice_chat_tools(
         let base = base.clone();
         let computer = computer.clone();
         Arc::new(move |name: String, arguments_json: String, channel| {
-            if computer_names.contains(&name)
-                && let Some(computer) = computer.clone()
-            {
-                return async move { computer.execute(&name, &arguments_json, channel).await }
-                    .boxed();
-            }
+            let record = record.clone();
             if meeting_names.contains(&name) {
-                let error =
-                    serde_json::json!({ "error": format!("Unknown tool: {name}") }).to_string();
-                return async move { error }.boxed();
+                let refused = ToolRun::failed(format!("Unknown tool: {name}"));
+                if let Some(record) = record {
+                    record(call_record(&name, &arguments_json, &refused));
+                }
+                return async move { refused }.boxed();
             }
-            let base = base.clone();
-            async move { base.execute(&name, &arguments_json, channel).await }.boxed()
+            let tools = match computer.clone() {
+                Some(computer) if computer_names.contains(&name) => computer,
+                _ => base.clone(),
+            };
+            async move {
+                let run = tools.execute(&name, &arguments_json, channel).await;
+                if let Some(record) = record {
+                    record(call_record(&name, &arguments_json, &run));
+                }
+                run
+            }
+            .boxed()
         })
     };
 
@@ -112,6 +128,23 @@ pub fn prepare_voice_chat_tools(
         count,
         execute,
         catalog: base.catalog.clone().filter(|catalog| !catalog.is_empty()),
+    }
+}
+
+/// A call as a chat turn stores it: its input as JSON text, and the text the model read.
+fn call_record(name: &str, arguments_json: &str, run: &ToolRun) -> ToolCallRecord {
+    let input = serde_json::from_str(arguments_json)
+        .map(|input| js_stringify(&input))
+        .unwrap_or_else(|_| "{}".to_string());
+    ToolCallRecord {
+        tool: name.to_string(),
+        input,
+        output: run.output.clone(),
+        success: run.success,
+        timestamp: now_iso(),
+        // A failure's output is an error the runtime wrote, not a rendered result.
+        rendered: run.success,
+        truncated: run.truncation.clone(),
     }
 }
 
@@ -140,7 +173,7 @@ mod tests {
             count: names.len(),
             execute: Arc::new(move |name: String, _arguments: String, _channel| {
                 record.lock().push(name.clone());
-                async move { name }.boxed()
+                async move { ToolRun::succeeded(name) }.boxed()
             }),
             catalog: None,
         };
@@ -171,11 +204,16 @@ mod tests {
     #[tokio::test]
     async fn omits_call_specific_tools_and_refuses_to_execute_them() {
         let (base, ran) = set(&with_meeting_tools("memory_search"));
-        let tools = prepare_voice_chat_tools(base, None);
+        let tools = prepare_voice_chat_tools(base, None, None);
         assert_eq!(names(&tools), vec!["memory_search"]);
         assert_eq!(tools.count, 1);
         let refused = tools.execute(MEETING_TOOL_NAMES[0], "{}", None).await;
-        assert!(refused.contains("Unknown tool"), "{refused}");
+        assert!(
+            refused.output.contains("Unknown tool"),
+            "{}",
+            refused.output
+        );
+        assert!(!refused.success);
         assert!(ran.lock().is_empty());
     }
 
@@ -191,12 +229,12 @@ mod tests {
             declarations: Arc::new(move || source.lock().clone()),
             count: 2,
             execute: Arc::new(|_name: String, _arguments: String, _channel| {
-                async { String::new() }.boxed()
+                async { ToolRun::default() }.boxed()
             }),
             catalog: None,
         };
         let (computer, _) = set(&["computer_screen"]);
-        let tools = prepare_voice_chat_tools(base, Some(computer));
+        let tools = prepare_voice_chat_tools(base, Some(computer), None);
         let before = tools.declarations();
         assert!(Arc::ptr_eq(&tools.declarations(), &before));
         // The base counts its deferred tool, as the meeting path does.
@@ -224,7 +262,7 @@ mod tests {
     async fn adds_the_computer_declarations_after_the_agents_own() {
         let (base, _) = set(&with_meeting_tools("memory_search"));
         let (computer, _) = set(&COMPUTER_NAMES);
-        let tools = prepare_voice_chat_tools(base, Some(computer));
+        let tools = prepare_voice_chat_tools(base, Some(computer), None);
         let mut expected = vec!["memory_search".to_string()];
         expected.extend(COMPUTER_NAMES.iter().map(|n| n.to_string()));
         assert_eq!(names(&tools), expected);
@@ -234,7 +272,7 @@ mod tests {
     async fn routes_each_computer_declaration_to_the_computer_executor() {
         let (base, base_ran) = set(&with_meeting_tools("memory_search"));
         let (computer, computer_ran) = set(&COMPUTER_NAMES);
-        let tools = prepare_voice_chat_tools(base, Some(computer));
+        let tools = prepare_voice_chat_tools(base, Some(computer), None);
         tools.execute("memory_search", "{}", None).await;
         for name in COMPUTER_NAMES {
             tools.execute(name, "{}", None).await;
@@ -246,7 +284,7 @@ mod tests {
     #[tokio::test]
     async fn keeps_unrelated_tools_whose_names_start_with_computer() {
         let (base, ran) = set(&["computer_inventory"]);
-        let tools = prepare_voice_chat_tools(base, None);
+        let tools = prepare_voice_chat_tools(base, None, None);
         assert_eq!(names(&tools), vec!["computer_inventory"]);
         tools.execute("computer_inventory", "{}", None).await;
         assert_eq!(*ran.lock(), vec!["computer_inventory"]);
@@ -256,10 +294,67 @@ mod tests {
     async fn declares_a_duplicate_name_once_and_uses_its_replacement_executor() {
         let (base, base_ran) = set(&["computer_browse"]);
         let (computer, computer_ran) = set(&["computer_browse"]);
-        let tools = prepare_voice_chat_tools(base, Some(computer));
+        let tools = prepare_voice_chat_tools(base, Some(computer), None);
         assert_eq!(names(&tools), vec!["computer_browse"]);
         tools.execute("computer_browse", "{}", None).await;
         assert!(base_ran.lock().is_empty());
         assert_eq!(*computer_ran.lock(), vec!["computer_browse"]);
+    }
+
+    fn recorder() -> (CallRecorder, Arc<Mutex<Vec<ToolCallRecord>>>) {
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let into = records.clone();
+        (Arc::new(move |record| into.lock().push(record)), records)
+    }
+
+    #[tokio::test]
+    async fn records_each_call_as_a_chat_turn_stores_it() {
+        let (base, _) = set(&["memory_search"]);
+        let (computer, _) = set(&["computer_screen"]);
+        let (record, records) = recorder();
+        let tools = prepare_voice_chat_tools(base, Some(computer), Some(record));
+        tools
+            .execute("memory_search", r#"{ "query": "release" }"#, None)
+            .await;
+        tools.execute("computer_screen", "", None).await;
+        let records = records.lock();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].tool, "memory_search");
+        assert_eq!(records[0].input, r#"{"query":"release"}"#);
+        assert_eq!(records[0].output, "memory_search");
+        assert!(records[0].success && records[0].rendered);
+        assert_eq!(records[1].tool, "computer_screen");
+        assert_eq!(records[1].input, "{}");
+    }
+
+    #[tokio::test]
+    async fn records_a_failure_with_its_error_and_no_rendered_mark() {
+        let base = PreparedTools {
+            declarations: Arc::new(|| Arc::new(Vec::new())),
+            count: 1,
+            execute: Arc::new(|_name: String, _arguments: String, _channel| {
+                async { ToolRun::failed("no such page") }.boxed()
+            }),
+            catalog: None,
+        };
+        let (record, records) = recorder();
+        let tools = prepare_voice_chat_tools(base, None, Some(record));
+        tools.execute("web_fetch", "{}", None).await;
+        let records = records.lock();
+        assert_eq!(records[0].output, r#"{"error":"no such page"}"#);
+        assert!(!records[0].success && !records[0].rendered);
+    }
+
+    #[tokio::test]
+    async fn records_a_tool_load_and_a_refused_call() {
+        let (base, _) = set(&with_meeting_tools("load_tools"));
+        let (record, records) = recorder();
+        let tools = prepare_voice_chat_tools(base, None, Some(record));
+        tools.execute("load_tools", "{}", None).await;
+        tools.execute(MEETING_TOOL_NAMES[0], "{}", None).await;
+        let records = records.lock();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].tool, "load_tools");
+        assert!(!records[1].success);
     }
 }

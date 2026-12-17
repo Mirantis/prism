@@ -21,10 +21,10 @@ use crate::lib::realtime_providers::openai_realtime::openai_endpoint::RealtimeEn
 use crate::lib::realtime_providers::openai_realtime::realtime_session::RealtimeFunctionCall;
 use crate::lib::realtime_providers::room_readings::RoomReadings;
 use crate::lib::realtime_providers::voice_session::{
-    EffectiveMode, RecordingSegment, StopWithTextRequest, VoiceSession, VoiceSessionOptions,
-    VoiceSessionStats,
+    EffectiveMode, RecordingSegment, VoiceSession, VoiceSessionOptions, VoiceSessionStats,
 };
 use crate::lib::realtime_providers::voice_tools::{CallOutcome, VoiceTools};
+use crate::lib::realtime_providers::voice_transcript::{Spoken, TimedTranscript};
 use crate::services::computer::agent_computer::ModelChannel;
 use crate::services::meeting::audio_playback::AudioPlayback;
 use crate::services::meeting::meeting_provider_interface::SpeakerReading;
@@ -37,9 +37,6 @@ const SPEECH_ITEM: &str = "live";
 
 /// What `speak_now` tells the model.
 const SPEAK_NOW: &str = "Act on what you were just told, out loud, now.";
-
-/// The output of a call still running when the call ends.
-const CALL_ENDED: &str = "The call ended before this finished.";
 
 /// What the voice model is told before it hears a recording's narration.
 const NARRATION_NOTE: &str = "What follows is what your user said while they recorded their screen, played back now. Your backend has the pictures.";
@@ -59,6 +56,10 @@ const SPEECH_WINDOWS: usize = 10;
 /// How many quiet windows a stretch of speech can hold and still be one stretch: 40 ms, the
 /// dip between two syllables, shorter than the time between two keystrokes.
 const SPEECH_GAP_WINDOWS: usize = 2;
+
+/// Bytes of the model's pcm16 at 24 kHz in one ms, which turns its audio into the clock
+/// its transcripts are stamped on.
+const MODEL_BYTES_PER_MS: f64 = 48.0;
 
 /// What `stop_speaking` tells the model.
 const STOP_SPEAKING: &str =
@@ -90,6 +91,13 @@ struct ConversationState {
     answering: Option<SpeakerReading>,
     room: RoomReadings,
     stopped: bool,
+    /// The call's audio clock in ms: the model's audio streams in real time, silence
+    /// included, so what has arrived measures how long the call has run.
+    clock_ms: f64,
+    /// The call's words in spoken order, for a session that keeps them.
+    timed: TimedTranscript,
+    /// The captions last sent, the person's and the agent's.
+    captions: (String, String),
     /// The `[Meeting:Heard]` sentences written so far.
     #[cfg(test)]
     heard_lines: Vec<String>,
@@ -146,9 +154,16 @@ impl LiveConversation {
             LiveSessionEvent::Audio(pcm) => {
                 self.playback
                     .enqueue(Bytes::from(self.audio.from_model(pcm)), SPEECH_ITEM);
+                self.advance_clock(pcm.len());
             }
-            LiveSessionEvent::Heard(text) => self.on_heard(text),
-            LiveSessionEvent::Said(_) => self.on_said(),
+            LiveSessionEvent::Heard { text, start_ms } => {
+                self.on_heard(text);
+                self.transcribe(Floor::Room, text, *start_ms);
+            }
+            LiveSessionEvent::Said { text, start_ms } => {
+                self.on_said();
+                self.transcribe(Floor::Agent, text, *start_ms);
+            }
             LiveSessionEvent::FunctionCall(call) => self.on_function_call(call),
             LiveSessionEvent::ResponseDone => {
                 self.state.lock().responses += 1;
@@ -193,6 +208,43 @@ impl LiveConversation {
         self.take_turn();
     }
 
+    /// Put a transcript piece in order and caption it.
+    fn transcribe(&self, speaker: Floor, text: &str, start_ms: f64) {
+        let Some(transcript) = self.options.transcript.clone() else {
+            return;
+        };
+        // Under the lock, as `advance_clock` sends, so captions arrive in the order made.
+        let mut state = self.state.lock();
+        if state.stopped {
+            return;
+        }
+        let clock = state.clock_ms;
+        match speaker {
+            Floor::Agent => state.timed.agent(text, start_ms, clock),
+            _ => state.timed.person(text, start_ms, clock),
+        }
+        let captions = changed_captions(&mut state);
+        send_captions(&*transcript, captions);
+    }
+
+    /// Move the audio clock on by `bytes` of the model's audio, and release what settled.
+    fn advance_clock(&self, bytes: usize) {
+        let Some(transcript) = self.options.transcript.clone() else {
+            return;
+        };
+        // Told under the lock, so what this releases comes before what `silence` releases.
+        let mut state = self.state.lock();
+        if state.stopped {
+            return;
+        }
+        state.clock_ms += bytes as f64 / MODEL_BYTES_PER_MS;
+        let clock = state.clock_ms;
+        let released = state.timed.release(clock);
+        let captions = changed_captions(&mut state);
+        tell(&*transcript, released);
+        send_captions(&*transcript, captions);
+    }
+
     /// The agent takes its turn, by speaking or by a call its backend makes, whichever comes
     /// first. That pins who it is answering, so a tool such as `meeting_speaker` reads the
     /// speaker of this turn, and closes the room's utterance for the log.
@@ -229,10 +281,19 @@ impl LiveConversation {
             return;
         }
         self.take_turn();
-        self.state.lock().tool_calls += 1;
+        // Read once: a call the gate refuses runs no tool, so it is no step of the turn.
+        let held = INFERENCE_GATE.held();
+        {
+            let mut state = self.state.lock();
+            state.tool_calls += 1;
+            if !held && self.options.transcript.is_some() {
+                state.timed.tool();
+            }
+        }
         let call_id = call.call_id.clone();
         let channel: Arc<dyn ModelChannel> = this.clone();
-        self.tools.start(
+        self.tools.start_unless_held(
+            held,
             call.name.clone(),
             call.arguments_json.clone(),
             Some(channel),
@@ -270,15 +331,63 @@ impl LiveConversation {
     }
 
     /// Stop the call's audio. The room's words since the agent last spoke go to the log,
-    /// since no turn of the agent's follows to write them.
+    /// since no turn of the agent's follows to write them, and the transcript hands over
+    /// what it still holds.
     fn silence(&self) {
         let heard = {
             let mut state = self.state.lock();
             state.stopped = true;
+            let rest = state.timed.finish();
+            if let Some(transcript) = &self.options.transcript {
+                tell(&**transcript, rest);
+            }
             std::mem::take(&mut state.heard)
         };
         self.log_heard(&heard);
         self.playback.dispose();
+    }
+}
+
+/// The captions that changed since they were last sent: each side's words not stored yet.
+fn changed_captions(state: &mut ConversationState) -> Vec<(bool, String)> {
+    let mut changed = Vec::new();
+    for agent in [false, true] {
+        let caption = state.timed.caption(agent);
+        let sent = if agent {
+            &mut state.captions.1
+        } else {
+            &mut state.captions.0
+        };
+        if *sent != caption {
+            sent.clone_from(&caption);
+            changed.push((agent, caption));
+        }
+    }
+    changed
+}
+
+/// Send captions. The agent's words arrive after their audio, so all of a caption of its
+/// speech has been heard.
+fn send_captions(
+    transcript: &dyn crate::lib::realtime_providers::voice_transcript::VoiceTranscript,
+    captions: Vec<(bool, String)>,
+) {
+    for (agent, caption) in captions {
+        if agent {
+            transcript.speaking(&caption, caption.chars().count());
+        } else {
+            transcript.listening(&caption);
+        }
+    }
+}
+
+/// Hand released parts of the call to the transcript.
+fn tell(
+    transcript: &dyn crate::lib::realtime_providers::voice_transcript::VoiceTranscript,
+    spoken: Vec<Spoken>,
+) {
+    for part in spoken {
+        part.tell(transcript);
     }
 }
 
@@ -424,6 +533,18 @@ impl VoiceSession for LiveConversation {
         None
     }
 
+    fn is_open(&self) -> bool {
+        self.is_live()
+    }
+
+    fn told(&self, mark: u64) {
+        if self.options.transcript.is_some() {
+            let mut state = self.state.lock();
+            let clock_ms = state.clock_ms;
+            state.timed.told(mark, clock_ms);
+        }
+    }
+
     fn statistics(&self) -> VoiceSessionStats {
         let state = self.state.lock();
         VoiceSessionStats {
@@ -446,22 +567,6 @@ impl VoiceSession for LiveConversation {
         }
         self.silence();
         self.session.close();
-    }
-
-    /// Silence the call, ask the backend one text question about it, then close. The
-    /// answer's own speech goes nowhere, because playback is already gone. The API takes no
-    /// per-response settings, so the request's effort and token limit are not sent.
-    async fn stop_with_text(&self, request: StopWithTextRequest) -> Option<String> {
-        if self.state.lock().stopped {
-            return None;
-        }
-        self.silence();
-        let answer = self
-            .session
-            .request_text(&request.instructions, CALL_ENDED, request.deadline_ms)
-            .await;
-        self.session.close();
-        answer
     }
 }
 

@@ -43,6 +43,10 @@ impl RealtimeProvider for OpenAiLiveProvider {
         ImageLimit::Base64Bytes(MAX_IMAGE_BASE64_BYTES as i64)
     }
 
+    fn transcribes(&self) -> bool {
+        true
+    }
+
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>> {
         Ok(LiveConversation::new(options, None)?)
     }
