@@ -51,6 +51,7 @@
 .pt .code { color: var(--code); }
 .pt .dim { color: var(--dim); }
 .pt .faint { color: var(--faint); }
+.pt .it { font-style: italic; }
 .pt .shine { color: var(--accent); font-weight: 700; }
 .pt-live { height: 20px; white-space: pre; }
 .pt-rule { width: calc((var(--cols) - 1) * 1ch); height: 20px; white-space: pre; overflow: hidden; color: var(--faint); }
