@@ -38,6 +38,8 @@ pub struct DesktopSize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VoiceCallComputer {
     pub desktop: Option<DesktopSize>,
+    /// Whether the call is in the chat, where the computer opens on first use.
+    pub in_chat: bool,
 }
 
 /// Which call the prompt describes.
@@ -139,6 +141,7 @@ pub async fn build_voice_instructions(
                     width: desktop.width,
                     height: desktop.height,
                 }),
+                in_chat: computer.in_chat,
             }),
             user_screen: *user_screen,
             conversation: thread_id.is_some(),

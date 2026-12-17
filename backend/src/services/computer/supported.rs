@@ -56,8 +56,8 @@ pub fn has_computer() -> bool {
 }
 
 /// Whether a run may use a remote computer: one a person started in a conversation.
-/// Heartbeats, scheduled tasks and webhooks use only the runtime's own computer, and so
-/// does a voice call, which is held on that computer's page.
+/// Heartbeats, scheduled tasks, webhooks and voice calls use only the runtime's own
+/// computer.
 pub fn uses_remote_computers(mode: &str) -> bool {
     mode == "chat" || mode == "goal"
 }

@@ -1,7 +1,7 @@
 //! `coding_agent_sign_in`: the agent asking the person to sign a coding agent in
 //! to their own Claude or ChatGPT subscription.
 //!
-//! Chat only: a person is there to answer. Offered for the coding agents whose
+//! Chat, and a voice call in a stored conversation: a person is there to answer. Offered for the coding agents whose
 //! CLI runs here. The sign-in itself happens where the card opens it, so no code
 //! passes through the conversation.
 
@@ -52,13 +52,9 @@ pub fn get_coding_agent_sign_in_tools(
     origin_channel_id: Option<&str>,
     agents: &[CodingAgentName],
 ) -> ToolSet {
-    let mut tools = ToolSet::new();
     let Some(thread_id) = thread_id else {
-        return tools;
+        return ToolSet::new();
     };
-    if agents.is_empty() {
-        return tools;
-    }
     let caller = SignInCaller {
         agent_id: agent_id.to_string(),
         user_id: user_id.to_string(),
@@ -66,6 +62,56 @@ pub fn get_coding_agent_sign_in_tools(
         origin_channel: Some(origin_channel),
         origin_channel_id: origin_channel_id.map(str::to_string),
     };
+    sign_in_tools(caller, agents, |provider, repeated| {
+        if repeated {
+            format!(
+                "A sign-in card for {provider} is already waiting in this conversation, so nothing new was sent. Finish this turn."
+            )
+        } else {
+            format!("The user was asked to sign in to {provider}. Finish this turn.")
+        }
+    })
+}
+
+/// The tool in a voice call that continues stored conversation `thread_id`: the card goes
+/// to that conversation, and the agent says it is there. Empty without an agent to offer.
+pub fn get_call_sign_in_tools(
+    user_id: &str,
+    agent_id: &str,
+    thread_id: &str,
+    agents: &[CodingAgentName],
+) -> ToolSet {
+    let caller = SignInCaller {
+        agent_id: agent_id.to_string(),
+        user_id: user_id.to_string(),
+        thread_id: thread_id.to_string(),
+        origin_channel: Some(ChannelName::Websocket),
+        origin_channel_id: None,
+    };
+    sign_in_tools(caller, agents, |provider, repeated| {
+        if repeated {
+            format!(
+                "A sign-in card for {provider} is already waiting in the conversation. Tell the user it is there."
+            )
+        } else {
+            format!(
+                "A sign-in card for {provider} is now in the conversation. Tell the user to sign in from it; you hear when they have."
+            )
+        }
+    })
+}
+
+/// The tool for `caller`, answering what `answer` says for the provider and whether a card
+/// already waited.
+fn sign_in_tools(
+    caller: SignInCaller,
+    agents: &[CodingAgentName],
+    answer: fn(&str, bool) -> String,
+) -> ToolSet {
+    let mut tools = ToolSet::new();
+    if agents.is_empty() {
+        return tools;
+    }
     tools.insert(
         CODING_AGENT_SIGN_IN_TOOL_NAME.to_string(),
         tool(Tool {
@@ -75,16 +121,10 @@ pub fn get_coding_agent_sign_in_tools(
                 let caller = caller.clone();
                 async move {
                     let CodingAgentSignInInput { agent } = serde_json::from_value(input)?;
-                    let RequestedSignIn { repeated, .. } =
-                        CODING_AGENT_SIGN_IN_REQUEST_SERVICE.request(&caller, agent).await?;
-                    let provider = PROVIDERS.get(agent);
-                    let message = if repeated {
-                        format!(
-                            "A sign-in card for {provider} is already waiting in this conversation, so nothing new was sent. Finish this turn."
-                        )
-                    } else {
-                        format!("The user was asked to sign in to {provider}. Finish this turn.")
-                    };
+                    let RequestedSignIn { repeated, .. } = CODING_AGENT_SIGN_IN_REQUEST_SERVICE
+                        .request(&caller, agent)
+                        .await?;
+                    let message = answer(PROVIDERS.get(agent), repeated);
                     Ok(json!({ "success": true, "message": message }))
                 }
             })),
@@ -143,5 +183,21 @@ mod tests {
             coding_agent_sign_in_input_schema(&[CodingAgentName::Codex])["properties"]["agent"]["enum"],
             json!(["codex"])
         );
+    }
+
+    #[test]
+    fn offers_a_call_the_same_tool_for_the_agents_installed() {
+        let tools = get_call_sign_in_tools(
+            "user-1",
+            "agent-1",
+            "thread-1",
+            &[CodingAgentName::ClaudeCode],
+        );
+        let tool = &tools[CODING_AGENT_SIGN_IN_TOOL_NAME];
+        assert_eq!(
+            tool.description.as_deref(),
+            Some(CODING_AGENT_SIGN_IN_DESCRIPTION)
+        );
+        assert!(get_call_sign_in_tools("user-1", "agent-1", "thread-1", &[]).is_empty());
     }
 }

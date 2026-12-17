@@ -244,3 +244,21 @@ fn takes_no_answer_for_a_run_that_does_not_wait() {
         );
     });
 }
+
+#[tokio::test]
+async fn answers_a_calls_request_in_the_call_even_with_a_conversation() {
+    let service = ComputerHelpService::new();
+    let mut help = card("help-voice", HelpStatus::Waiting);
+    help.thread_id = Some("thread-1".to_string());
+    service
+        .voice
+        .lock()
+        .insert("use-1/help-voice".to_string(), help);
+    let resolved = service
+        .resolve("agent-1", "user-1", "help-voice", HelpStatus::Continued)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(resolved.voice);
+    assert_eq!(resolved.help.thread_id.as_deref(), Some("thread-1"));
+}

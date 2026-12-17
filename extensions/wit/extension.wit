@@ -426,7 +426,7 @@ interface realtime {
         function-call(function-call),
         /// A person started speaking. Prism stops the speech it has queued.
         speech-started,
-        /// The model finished one answer.
+        /// The model finished one answer, including one that ends in a function call.
         response-done(usage),
     }
 

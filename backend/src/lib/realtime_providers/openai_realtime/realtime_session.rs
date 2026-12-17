@@ -355,7 +355,11 @@ pub enum RealtimeSessionEvent {
         delta: String,
     },
     FunctionCall(RealtimeFunctionCall),
-    ResponseDone,
+    /// A conversation response ended. `called_tool` says whether it called a function,
+    /// whose result the next response answers with.
+    ResponseDone {
+        called_tool: bool,
+    },
     /// A conversation response ended without producing anything.
     ///
     /// The agent decided to speak and the room heard silence — a rate limit, a server
@@ -1209,7 +1213,17 @@ impl RealtimeSession {
                         );
                     }
                 }
-                followup.events.push(RealtimeSessionEvent::ResponseDone);
+                let called_tool = done
+                    .and_then(|d| d.get("output"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|output| {
+                        output
+                            .iter()
+                            .any(|item| str_field(item, "type") == Some("function_call"))
+                    });
+                followup
+                    .events
+                    .push(RealtimeSessionEvent::ResponseDone { called_tool });
                 // Release a response that was requested while this one was still open.
                 if state.response_pending {
                     state.response_pending = false;

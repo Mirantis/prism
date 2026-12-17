@@ -1075,6 +1075,7 @@ impl MeetingBotService {
             thread_id: input.thread_id.clone(),
             locked_in: instructions.locked_in,
             voice_chat: false,
+            sign_in_thread_id: None,
         })
         .await?;
 

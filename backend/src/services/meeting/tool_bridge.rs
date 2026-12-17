@@ -25,16 +25,19 @@
 use std::sync::Arc;
 
 use crate::ai::ToolSet;
+use crate::lib::execution_environments::get_execution_environment::get_execution_environment;
 use crate::lib::llm_providers::deferred_tools::REALTIME_DEFERRED_TOOLS;
 use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
 use crate::lib::tool_collection::{CollectToolsInput, collect_tools};
 use crate::lib::tool_search::plan::{PlanToolSearchInput, ToolSearchTelemetry, plan_tool_search};
 use crate::log_info;
+use crate::services::coding_agent_sign_in::coding_agent_account::installed_clis;
 use crate::services::conversation_search_service::SearchScope;
 use crate::services::extensions::tool_hooks::{ToolHookRun, with_extension_hooks};
 use crate::services::voice::realtime_tools::{
     PreparedTools, RealtimeToolsOptions, prepare_realtime_tools,
 };
+use crate::tools::coding_agent_sign_in::get_call_sign_in_tools;
 use crate::types::PromptSource;
 
 /// The one part of the truncation notice that belongs to this channel: the call's chat
@@ -62,6 +65,9 @@ pub struct MeetingToolBridgeInput {
     /// does. Otherwise a meeting, where anyone with the link can speak, so the search
     /// reaches only the meeting's own conversation.
     pub voice_chat: bool,
+    /// The stored conversation a voice chat continues, where the call can post a coding
+    /// agent sign-in card.
+    pub sign_in_thread_id: Option<String>,
 }
 
 /// Collect the agent's tools in `meeting` mode and adapt them for the Realtime API.
@@ -107,7 +113,17 @@ pub async fn prepare_meeting_tools(input: MeetingToolBridgeInput) -> anyhow::Res
         locked_in: input.locked_in,
     })
     .await?;
-    let tools = with_extension_hooks(collected.tools, voice_hook_run(input.thread_id.clone()));
+    let mut tools = collected.tools;
+    if let Some(thread_id) = &input.sign_in_thread_id {
+        let agents = installed_clis(get_execution_environment().as_ref()).await;
+        tools.extend(get_call_sign_in_tools(
+            &input.user_id,
+            &input.agent_id,
+            thread_id,
+            &agents,
+        ));
+    }
+    let tools = with_extension_hooks(tools, voice_hook_run(input.thread_id.clone()));
     Ok(prepare_collected_tools(tools, collected.deferrable, &input).await)
 }
 
@@ -187,6 +203,7 @@ mod tests {
             thread_id: None,
             locked_in: false,
             voice_chat: false,
+            sign_in_thread_id: None,
         }
     }
 
