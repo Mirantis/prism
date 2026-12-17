@@ -139,11 +139,12 @@ export class WebUI {
   }
 
   // An agent reply: html is the bubble's content; tools is a list of [name, args, state].
-  agentMessage(html, time, tools) {
+  // `thinking` is the number of steps whose thinking the reply shows, folded above it.
+  agentMessage(html, time, tools, thinking = 0) {
     this.col.querySelector('.pw-typing')?.remove();
     const m = el(`<div class="pw-m pw-m-agent">${tile(28, 16).replace('pw-tile', 'pw-tile pw-av')}<div class="pw-ab">
       <div class="pw-an"><span class="n">Atlas</span><span class="pw-time">${time}</span></div>
-      ${html ? `<div class="pw-bub">${html}</div>` : ''}${tools ? toolsHtml(tools) : ''}</div></div>`);
+      ${thinking ? thinkingHtml(thinking) : ''}${html ? `<div class="pw-bub">${html}</div>` : ''}${tools ? toolsHtml(tools) : ''}</div></div>`);
     this.col.append(m);
     this.scrollEnd();
     return m;
@@ -185,6 +186,11 @@ export class WebUI {
     this.view.innerHTML = `<div class="pw-page">${html}</div>`;
     return this.view.firstElementChild;
   }
+}
+
+// The closed Thinking chip (web/src/components/chat/chat-reasoning.tsx).
+export function thinkingHtml(steps) {
+  return `<span class="pw-pill">${icon('chevron-right', 14, 'chev')}${icon('brain', 14)}<span>${steps === 1 ? 'Thinking' : `Thinking · ${steps} steps`}</span></span>`;
 }
 
 export function toolsHtml(tools, open = false) {

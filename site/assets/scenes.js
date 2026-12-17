@@ -57,7 +57,7 @@ export async function heroWeb(host, p) {
   ui.addRecent('Retry test failures');
   ui.crumbs(['Atlas', 'Chat', 'Retry test failures'], PHONE());
   await p.wait(3200);
-  const msg = ui.agentMessage(`<p>${md(RETRY_TEXT)}</p>${codeBlock('diff', RETRY_DIFF)}`, '09:41 AM', RETRY_TOOLS);
+  const msg = ui.agentMessage(`<p>${md(RETRY_TEXT)}</p>${codeBlock('diff', RETRY_DIFF)}`, '09:41 AM', RETRY_TOOLS, 4);
   ui.status = 'idle';
   ui.meter('3% context used');
   await p.wait(1600);
@@ -71,7 +71,8 @@ export async function heroWeb(host, p) {
 export async function heroTuiStill(host) {
   const t = new TUI(host, new Player({ instant: true }), { cols: 148, rows: 38 });
   t.prompt(RETRY_PROMPT);
-  await t.say(RETRY_TEXT);
+  t.thinking(4);
+  await t.say(RETRY_TEXT, { first: false });
   t.blank();
   await t.code(RETRY_DIFF);
   t.tool('Ran', 'cat -n payments/retry.py; cat -n tests/test_retry.py; python -m pytest tests/test_retry.py -q', 'exit 0 · 30 lines');
@@ -92,7 +93,8 @@ export async function heroTui(host, p) {
     await p.wait(950);
   }
   w.stop();
-  await t.say(RETRY_TEXT);
+  t.thinking(4);
+  await t.say(RETRY_TEXT, { first: false });
   t.blank();
   await t.code(RETRY_DIFF);
   t.tool('Ran', 'pwd; ls; git status 2>&1 | head; grep -ril retry --include=*.* . 2>/dev/null', 'exit 0 · 8 lines');
@@ -132,7 +134,7 @@ export async function computer(host, p) {
   ui.addRecent('November invoice');
   ui.crumbs(['Atlas', 'Chat', 'November invoice'], PHONE());
   await p.wait(1800);
-  ui.agentMessage(`<p>I'm signing in to the billing portal in my browser now. You can watch on the Computer page.</p>`, '11:02 AM', [['Computer Browse', 'https://billing.example.com', 'run']]);
+  ui.agentMessage(`<p>I'm signing in to the billing portal in my browser now. You can watch on the Computer page.</p>`, '11:02 AM', [['Computer Browse', 'https://billing.example.com', 'run']], 1);
   await p.wait(1200);
   await ui.point(ui.root.querySelector('[data-nav="computer"]'));
   const page = ui.page('computer', 'Computer', `
@@ -186,13 +188,13 @@ export async function computer(host, p) {
   ui.hidePointer();
   ui.chat({ crumbs: ['November invoice'], recents: ['November invoice', ...RECENTS], active: 'November invoice' });
   ui.col.append(el(`<div class="pw-m pw-m-user"><div class="pw-mu"><div class="pw-ub"><p>Download the November invoice from the billing portal and attach it here.</p></div><span class="pw-time">11:02 AM</span></div></div>`));
-  ui.agentMessage(`<p>I'm signing in to the billing portal in my browser now. You can watch on the Computer page.</p>`, '11:02 AM', [['Computer Browse', 'https://billing.example.com']]);
+  ui.agentMessage(`<p>I'm signing in to the billing portal in my browser now. You can watch on the Computer page.</p>`, '11:02 AM', [['Computer Browse', 'https://billing.example.com']], 1);
   ui.status = 'working';
   await p.wait(900);
   ui.typing();
   await p.wait(1500);
   ui.agentMessage(`<p>Here is the November invoice, <strong>INV-2026-11</strong>, for €1,240.00. It is marked paid on 3 December.</p>
-    <p><a>invoice-2026-11.pdf</a> (182 KB)</p>`, '11:04 AM', [['Computer Click', 'Download · INV-2026-11'], ['Share File', 'invoice-2026-11.pdf']]);
+    <p><a>invoice-2026-11.pdf</a> (182 KB)</p>`, '11:04 AM', [['Computer Click', 'Download · INV-2026-11'], ['Share File', 'invoice-2026-11.pdf']], 2);
   ui.status = 'idle';
   await p.wait(5000);
 }
@@ -288,7 +290,7 @@ export async function schedule(host, p) {
   ui.addRecent('Stale PR summary');
   ui.crumbs(['Atlas', 'Chat', 'Stale PR summary'], PHONE());
   await p.wait(2600);
-  ui.agentMessage(`<p>Scheduled. <strong>Stale PR summary</strong> runs on weekdays at 09:00 and posts to <code>#eng-payments</code> in Slack. The first run is tomorrow morning, and I'll skip the post on days with nothing to report.</p>`, '04:12 PM', [['Schedule Task', 'Stale PR summary · 0 9 * * 1-5']]);
+  ui.agentMessage(`<p>Scheduled. <strong>Stale PR summary</strong> runs on weekdays at 09:00 and posts to <code>#eng-payments</code> in Slack. The first run is tomorrow morning, and I'll skip the post on days with nothing to report.</p>`, '04:12 PM', [['Schedule Task', 'Stale PR summary · 0 9 * * 1-5']], 1);
   ui.status = 'idle';
   await p.wait(2200);
   await ui.point(ui.root.querySelector('[data-nav="cron"]'));
@@ -320,7 +322,8 @@ export async function coding(host, p) {
   w.tool = 'coding_agent';
   await p.wait(1500);
   w.stop();
-  await t.say('Claude Code is working on it in its own worktree. I will tell you when the PR is up.');
+  t.thinking();
+  await t.say('Claude Code is working on it in its own worktree. I will tell you when the PR is up.', { first: false });
   t.tool('Delegated', 'Add rate limiting to POST /login: 5 attempts per minute per IP, 429 with Retry-After …', 'running · claude-code');
   t.turnEnd('Worked 3s · 1 tool call · Opus 5.5');
   await p.wait(1600);
@@ -332,7 +335,8 @@ export async function coding(host, p) {
   w.tool = 'shell_exec';
   await p.wait(1700);
   w.stop();
-  await t.say('p95 on `/login` is **182 ms** over the last hour, with no errors.');
+  t.thinking();
+  await t.say('p95 on `/login` is **182 ms** over the last hour, with no errors.', { first: false });
   t.tool('Ran', "curl -s localhost:9090/api/v1/query --data-urlencode 'query=histogram_quantile(0.95, …)'", 'exit 0 · 1 line');
   t.turnEnd('Worked 5s · 1 tool call · Opus 5.5');
   t.setMeter(4);
@@ -344,6 +348,7 @@ export async function coding(host, p) {
   w.tool = 'shell_exec';
   await p.wait(1600);
   w.stop();
+  t.thinking(1, { first: false });
   await t.say('Claude Code finished, and **PR #214** is up. It adds a sliding-window limiter to `POST /login` (5 per minute per IP, 429 with `Retry-After`) and six tests. CI is green.', { first: false });
   t.tool('Ran', 'gh pr view 214 --json url,statusCheckRollup', 'exit 0 · 4 lines');
   t.turnEnd('Worked 4s · 1 tool call · Opus 5.5');

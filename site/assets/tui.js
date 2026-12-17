@@ -92,7 +92,7 @@ export class TUI {
       <div class="pt-input"><span class="accent b"> › </span><span class="txt"></span><span class="pt-cur"></span></div>
       <div class="pt-rule"></div>
       <div class="pt-popup"></div>
-      <div class="pt-status"><span><span class="b">ctrl+o</span><span class="dim"> tool details</span></span><span class="meter"></span></div>`;
+      <div class="pt-status"><span><span class="b">ctrl+o</span><span class="dim"> details</span></span><span class="meter"></span></div>`;
     host.replaceChildren(root);
     this.root = root;
     this.lines = root.querySelector('.pt-lines');
@@ -153,6 +153,12 @@ export class TUI {
       this.line(lead + segs.map(([s, c]) => span(s, c)).join(''), 'pt-band');
     });
     this.blank();
+  }
+
+  // The model's thinking, folded to one row above the reply (cli/src/ui/reasoning.rs).
+  thinking(steps = 1, { first = true } = {}) {
+    const label = steps === 1 ? '✻ Thinking' : `✻ Thinking · ${steps} steps`;
+    this.line((first ? span(' ◆ ', 'accent') : '   ') + span(label, 'faint it'));
   }
 
   // Agent prose, revealed a line at a time.
