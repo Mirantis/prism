@@ -122,7 +122,9 @@ export default function ChatMessageList({
 
   const first = messages[0];
   const last = messages[messages.length - 1];
-  const isEmpty = messages.length === 0 && !isLoading;
+  const captionLength = (captions?.user?.text.length ?? 0) + (captions?.agent?.text.length ?? 0);
+  // A call's first words show as captions before any message is stored.
+  const isEmpty = messages.length === 0 && !isLoading && captionLength === 0;
   const endsOnWaitingCard = last?.role === 'AGENT' && questionCardBlocks(last).some((card) => card.status === 'waiting');
 
   /** The row of a waiting card that ends the list. A tall card is read from its top. */
@@ -177,11 +179,13 @@ export default function ChatMessageList({
   // message they just sent. Somebody reading further up keeps their place, and so does
   // somebody reading older messages as they load.
   const sentByMe = last?.role === 'USER' && last.triggeredBy !== 'AGENT_MESSAGE';
-  // A caption that grows is followed the same way.
-  const captionLength = (captions?.user?.text.length ?? 0) + (captions?.agent?.text.length ?? 0);
   useEffect(() => {
     if (atBottomRef.current || sentByMe) revealEnd('smooth');
-  }, [last?.id, turnState, sentByMe, ownedComputer?.id, captionLength]);
+  }, [last?.id, turnState, sentByMe, ownedComputer?.id]);
+  // A caption that grows is followed only by a reader at the end.
+  useEffect(() => {
+    if (atBottomRef.current) revealEnd('smooth');
+  }, [captionLength]);
 
   // A conversation opens at its end, whatever the last one was scrolled to. Keyed on the
   // conversation itself: two cached threads can hold the same number of messages, and a

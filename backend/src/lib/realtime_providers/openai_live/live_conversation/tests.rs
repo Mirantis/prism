@@ -584,3 +584,30 @@ async fn pins_who_the_agent_answers_when_its_backend_calls_a_tool_first() {
     h.handled(4).await;
     assert_eq!(h.conversation.answering_speaker(), Some(reading("Sam")));
 }
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn keeps_the_persons_last_words_that_arrive_after_the_hang_up() {
+    let told = Arc::new(Told::default());
+    let h = harness_keeping(None, Some(told.clone())).await;
+    h.conversation.push_audio(&tone(100, 4_000));
+    let conversation = h.conversation.clone();
+    let hanging_up = tokio::spawn(async move { conversation.hang_up().await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    h.server
+        .emit(json!({ "type": "session.input_transcript.delta", "delta": " And the date?", "start_ms": 0, "end_ms": 400 }));
+    // Nobody hears what the agent says after the hang-up, and no tool acts for them.
+    h.server
+        .emit(json!({ "type": "session.output_transcript.delta", "delta": " Tomorrow.", "start_ms": 500, "end_ms": 900 }));
+    call(&h.server, "d1", "call_a");
+    hanging_up.await.unwrap();
+    assert!(h.calls.lock().is_empty());
+    let told: Vec<String> = told
+        .0
+        .lock()
+        .iter()
+        .filter(|line| !line.starts_with("listening") && !line.starts_with("speaking"))
+        .cloned()
+        .collect();
+    assert_eq!(told, ["heard And the date?"]);
+}

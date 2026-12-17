@@ -318,10 +318,6 @@ impl AudioPlayback {
         state.queued_bytes > 0 || state.outstanding_ms() > TICK_MS as f64
     }
 
-    /// Milliseconds of the audible item the room has actually heard.
-    ///
-    /// Measured from the clock rather than inferred from a fixed buffer depth, so it
-    /// is what `conversation.item.truncate` should be told.
     /// How much of `item_id` has been heard, 0 before any of it reached the sink.
     pub fn item_played_ms(&self, item_id: &str) -> f64 {
         let state = self.inner.state.lock();
@@ -331,6 +327,10 @@ impl AudioPlayback {
         state.played_ms(item_id, sent_ms, state.outstanding_ms())
     }
 
+    /// Milliseconds of the audible item the room has actually heard.
+    ///
+    /// Measured from the clock rather than inferred from a fixed buffer depth, so it
+    /// is what `conversation.item.truncate` should be told.
     pub fn current_played_ms(&self) -> f64 {
         let state = self.inner.state.lock();
         let Some(item) = state.writing_item.as_ref() else {

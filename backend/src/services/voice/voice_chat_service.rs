@@ -1076,7 +1076,7 @@ impl VoiceChatService {
             hold.close().await;
         }
         if let Some(conversation) = &ended.conversation {
-            conversation.stop();
+            conversation.hang_up().await;
         }
         if let Some(turns) = &ended.turns {
             turns.finish().await;

@@ -937,14 +937,18 @@ impl RealtimeSession {
                         return followup;
                     }
                 }
-                log_warn!(
-                    "[Meeting] Transcription came back empty for {} — it will not appear in the log",
-                    if item_id.is_empty() {
-                        "an utterance"
-                    } else {
-                        item_id
-                    }
-                );
+                // Noise is transcribed as nothing, so this is worth a warning only to
+                // someone reading the transcript log.
+                let which = if item_id.is_empty() {
+                    "an utterance"
+                } else {
+                    item_id
+                };
+                if transcript_log::full() {
+                    log_warn!("[Realtime] Transcription came back empty for {which}");
+                } else {
+                    log_debug!("[Realtime] Transcription came back empty for {which}");
+                }
                 followup.events.push(RealtimeSessionEvent::Transcript {
                     item_id: item_id.to_string(),
                     text: String::new(),
@@ -1858,6 +1862,11 @@ impl RealtimeSession {
                 },
             },
         }));
+    }
+
+    /// Close the person's utterance now, for speech the turn detector has not closed.
+    pub fn commit_input(&self) {
+        self.send(json!({ "type": "input_audio_buffer.commit" }));
     }
 
     /// Write one frame to the socket, when it is open.

@@ -58,6 +58,11 @@ pub trait VoiceSession: ModelChannel {
     fn told(&self, mark: u64);
     /// End the session.
     fn stop(&self);
+    /// End the session once the transcript of what the person said last has arrived, for
+    /// at most a few seconds.
+    async fn hang_up(&self) {
+        self.stop();
+    }
 }
 
 #[derive(Clone)]

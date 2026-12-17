@@ -824,3 +824,54 @@ async fn keeps_only_the_heard_words_of_an_answer_cut_by_other_means_than_speech(
     assert_ne!(answer, "said It is two o'clock in the afternoon.");
     h.conversation.stop();
 }
+
+#[tokio::test]
+async fn keeps_the_persons_last_words_transcribed_after_the_hang_up() {
+    let told = Arc::new(Told::default());
+    let transcript: Arc<dyn VoiceTranscript> = told.clone();
+    let h = harness_with(MEETING_SAMPLE_RATE, |o| {
+        o.response_mode = ResponseMode::Open;
+        o.transcript = Some(transcript);
+    })
+    .await;
+    h.commit("u1");
+    h.settle().await;
+    let conversation = h.conversation.clone();
+    let hanging_up = tokio::spawn(async move { conversation.hang_up().await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    h.server.emit(json!({
+        "type": "conversation.item.input_audio_transcription.completed",
+        "item_id": "u1",
+        "transcript": "And the date?",
+    }));
+    hanging_up.await.unwrap();
+    assert_eq!(*told.0.lock(), ["heard And the date?"]);
+}
+
+#[tokio::test]
+async fn closes_and_keeps_an_utterance_the_turn_detector_had_not_closed_at_the_hang_up() {
+    let told = Arc::new(Told::default());
+    let transcript: Arc<dyn VoiceTranscript> = told.clone();
+    let h = harness_with(MEETING_SAMPLE_RATE, |o| {
+        o.response_mode = ResponseMode::Open;
+        o.transcript = Some(transcript);
+    })
+    .await;
+    h.server
+        .emit(json!({ "type": "input_audio_buffer.speech_started" }));
+    h.settle().await;
+    let conversation = h.conversation.clone();
+    let hanging_up = tokio::spawn(async move { conversation.hang_up().await });
+    eventually("the commit", || {
+        !h.of_type("input_audio_buffer.commit").is_empty()
+    })
+    .await;
+    h.commit("u1");
+    h.server.emit(json!({
+        "type": "conversation.item.input_audio_transcription.completed",
+        "item_id": "u1",
+        "transcript": "Yes, do that. Bye.",
+    }));
+    hanging_up.await.unwrap();
+    assert_eq!(*told.0.lock(), ["heard Yes, do that. Bye."]);
+}

@@ -48,6 +48,16 @@ impl Spoken {
     }
 }
 
+/// Hand each part, in order, to the listener.
+pub fn tell(transcript: &dyn VoiceTranscript, spoken: Vec<Spoken>) {
+    for part in spoken {
+        part.tell(transcript);
+    }
+}
+
+/// Bytes of the model's pcm16 at 24 kHz in one ms.
+pub const MODEL_BYTES_PER_MS: f64 = 48.0;
+
 /// How long a timed piece waits after it arrives before it is released, in ms of the
 /// call's audio clock. The two speakers' transcripts arrive with lags that differ by less
 /// than this, so a piece this old has every piece that began before it in front of it.
@@ -77,12 +87,7 @@ enum Speaker {
 #[derive(Debug, Clone)]
 enum PieceKind {
     Words(Speaker, String),
-    Mark(Mark),
-}
-
-/// A point in the call with no words of its own.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Mark {
+    /// A tool call, which has no words of its own.
     Tool,
 }
 
@@ -101,8 +106,8 @@ struct Piece {
 #[derive(Debug, Default)]
 pub struct TimedTranscript {
     pending: Vec<Piece>,
-    /// Marks not placed yet, each with the latest start of the words received before it.
-    marks: Vec<(f64, Mark)>,
+    /// Tool calls not placed yet, each as the latest start of the words received before it.
+    tools: Vec<f64>,
     utterance: Option<(Speaker, String)>,
     /// Where the last piece released began.
     last_ms: f64,
@@ -135,7 +140,7 @@ impl TimedTranscript {
     /// The agent started a tool call. It goes after the words received so far, at the next
     /// pause in the agent's speech or before the person's next words.
     pub fn tool(&mut self) {
-        self.marks.push((self.latest_ms, Mark::Tool));
+        self.tools.push(self.latest_ms);
     }
 
     /// The call was given message `mark` at `clock_ms`. The agent answers it with an
@@ -191,7 +196,7 @@ impl TimedTranscript {
     pub fn release(&mut self, clock_ms: f64) -> Vec<Spoken> {
         let mut spoken = self.take(|piece| piece.arrived_ms + SETTLE_MS <= clock_ms);
         if self.pending.is_empty() && self.arrived_ms + QUIET_MS <= clock_ms {
-            spoken.extend(self.close_with_marks());
+            spoken.extend(self.close_with_tools());
         }
         spoken
     }
@@ -199,7 +204,7 @@ impl TimedTranscript {
     /// Everything, for a call that ended.
     pub fn finish(&mut self) -> Vec<Spoken> {
         let mut spoken = self.take(|_| true);
-        spoken.extend(self.close_with_marks());
+        spoken.extend(self.close_with_tools());
         spoken
     }
 
@@ -218,9 +223,9 @@ impl TimedTranscript {
         for piece in self.pending.drain(..count).collect::<Vec<_>>() {
             self.last_ms = piece.start_ms;
             match piece.kind {
-                PieceKind::Mark(mark) => {
+                PieceKind::Tool => {
                     spoken.extend(self.close());
-                    spoken.push(mark_spoken(mark));
+                    spoken.push(Spoken::ToolStarted);
                 }
                 PieceKind::Words(speaker, text) => {
                     if speaker == Speaker::Agent {
@@ -244,7 +249,7 @@ impl TimedTranscript {
     /// is the person's or follows a pause in the agent's speech. A call with no such piece
     /// yet waits for one.
     fn place_tools(&mut self) {
-        while let Some(&(after_ms, mark)) = self.marks.first() {
+        while let Some(&after_ms) = self.tools.first() {
             let mut previous_agent = self.last_agent;
             let mut at = None;
             for (index, piece) in self.pending.iter().enumerate() {
@@ -269,21 +274,21 @@ impl TimedTranscript {
             let Some(at) = at else {
                 return;
             };
-            self.marks.remove(0);
+            self.tools.remove(0);
             let placed = Piece {
                 start_ms: self.pending[at].start_ms,
                 arrived_ms: self.pending[at].arrived_ms,
-                kind: PieceKind::Mark(mark),
+                kind: PieceKind::Tool,
             };
             self.pending.insert(at, placed);
         }
     }
 
     /// Close the utterance, after the tool calls no pause came after, which ran during it.
-    fn close_with_marks(&mut self) -> Vec<Spoken> {
-        let mut spoken: Vec<Spoken> = std::mem::take(&mut self.marks)
+    fn close_with_tools(&mut self) -> Vec<Spoken> {
+        let mut spoken: Vec<Spoken> = std::mem::take(&mut self.tools)
             .into_iter()
-            .map(|(_, mark)| mark_spoken(mark))
+            .map(|_| Spoken::ToolStarted)
             .collect();
         spoken.extend(self.close());
         spoken
@@ -300,7 +305,7 @@ impl TimedTranscript {
         let mut index = 0;
         while index < self.pending.len() {
             match &self.pending[index].kind {
-                PieceKind::Mark(_) => previous = None,
+                PieceKind::Tool => previous = None,
                 PieceKind::Words(Speaker::Agent, _) => {}
                 PieceKind::Words(Speaker::Person, _) => {
                     let start_ms = self.pending[index].start_ms;
@@ -352,12 +357,6 @@ impl TimedTranscript {
     }
 }
 
-fn mark_spoken(mark: Mark) -> Spoken {
-    match mark {
-        Mark::Tool => Spoken::ToolStarted,
-    }
-}
-
 fn ends_a_sentence(text: &str) -> bool {
     text.trim_end().ends_with(['.', '?', '!'])
 }
@@ -389,10 +388,10 @@ enum Entry {
 #[derive(Debug, Default)]
 pub struct ItemTranscript {
     entries: VecDeque<Entry>,
-    /// The person's recent utterances, so one committed twice is kept once.
-    committed: VecDeque<String>,
     /// The agent's recent items released or cut, which take no more words.
     ended: VecDeque<String>,
+    /// The person's recent utterances, so one committed twice is kept once.
+    committed: VecDeque<String>,
 }
 
 /// How many recent item ids `ItemTranscript` remembers of each kind.
@@ -408,7 +407,8 @@ fn remember(ids: &mut VecDeque<String>, item_id: &str) {
 impl ItemTranscript {
     /// The person finished an utterance, which will be transcribed.
     pub fn person_committed(&mut self, item_id: &str) {
-        if self.committed.iter().any(|id| id == item_id) {
+        // An utterance with no id can never be given its words.
+        if item_id.is_empty() || self.committed.iter().any(|id| id == item_id) {
             return;
         }
         remember(&mut self.committed, item_id);
@@ -416,6 +416,13 @@ impl ItemTranscript {
             item_id: item_id.to_string(),
             text: None,
         });
+    }
+
+    /// Whether an utterance of the person's waits for its transcript.
+    pub fn awaiting_person(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Person { text: None, .. }))
     }
 
     /// An utterance's transcript; empty for one that has no words or is not kept.
@@ -578,21 +585,38 @@ impl ItemTranscript {
     }
 }
 
-/// The first `heard` characters of `text`, ending on the last whole word.
+/// The first `heard` characters of `text`, ending on the last whole word. In a script
+/// written without spaces between words, each character counts as a word.
 pub fn heard_part(text: &str, heard: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if heard >= chars.len() {
         return text.to_string();
     }
-    let cut: String = chars[..heard].iter().collect();
-    // The word under the cut was not finished, so it goes.
-    let whole = if chars[heard].is_whitespace() {
-        cut.as_str()
-    } else {
-        cut.rfind(char::is_whitespace)
-            .map_or("", |space| &cut[..space])
-    };
-    whole.trim_end().to_string()
+    // The word under the cut was not finished, so it goes. A word ends before a space, and
+    // before and after each character of an unspaced script.
+    let end = (1..=heard)
+        .rev()
+        .find(|&at| chars[at].is_whitespace() || unspaced(chars[at]) || unspaced(chars[at - 1]))
+        .unwrap_or(0);
+    chars[..end]
+        .iter()
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+/// Whether `c` belongs to a script written without spaces between words: Thai, and the
+/// Chinese and Japanese characters, kana and punctuation.
+fn unspaced(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0E00}'..='\u{0E7F}'
+            | '\u{3000}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF00}'..='\u{FFEF}'
+    )
 }
 
 /// How many characters of `text` were heard when `played_ms` of its `total_ms` of audio
@@ -945,6 +969,11 @@ mod tests {
         assert_eq!(heard_part("one two three", 8), "one two");
         assert_eq!(heard_part("one two three", 99), "one two three");
         assert_eq!(heard_part("one", 2), "");
+        assert_eq!(heard_part("今日は晴れです。", 4), "今日は晴");
+        assert_eq!(heard_part("It is 今日", 7), "It is 今");
+        assert_eq!(heard_part("今日は2025年です", 5), "今日は");
+        assert_eq!(heard_part("今日は2025年です", 7), "今日は2025");
+        assert_eq!(heard_part("Hello世界", 5), "Hello");
         assert_eq!(heard_chars("abcdefghij", 500.0, 1_000.0), 5);
         assert_eq!(heard_chars("abcdefghij", 2_000.0, 1_000.0), 10);
     }

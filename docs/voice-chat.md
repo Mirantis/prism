@@ -10,10 +10,13 @@ recent messages of that conversation, so you can pick up where you left off. In
 [one-conversation mode](web-ui.md#one-conversation) that is always the one conversation.
 
 **What is said is kept in that conversation, as it is said.** Your words and the
-agent's replies appear as messages, with its tool work shown as in a typed turn.
-An interrupted reply keeps the words you heard. A message you type during the
-call is answered by voice. With a voice service from an extension, the call keeps
-nothing. To speak a message into the thread instead, use
+agent's replies appear as messages, with its tool work shown as in a typed turn,
+and an interrupted reply keeps the words you heard. The agent answers a message
+you type during the call by voice. A message from another agent or a finished
+task gets its answer in a typed turn after the call.
+
+A voice service from an extension stores only the messages you type: the agent
+answers each with a text turn. To speak a message into the thread instead, use
 [dictation](dictation.md).
 
 ## What you need
