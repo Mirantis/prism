@@ -227,7 +227,8 @@ it reasoned toward the message, in plain text.
 
 - Blocks of type `reasoning` are in the order the model wrote them, after the
   message's other blocks. Show them before `content`, folded.
-- A concise reply holds the thinking of the hidden steps before it, then its own.
+- A concise reply, a question card or a generated UI holds the thinking of the
+  hidden steps before it, then its own.
 - `GET /messages` and `GET /agents/threads/:id` return the same blocks.
 
 ## Question cards
