@@ -404,6 +404,42 @@ async fn streams_the_new_primary_display_when_the_primary_display_changes() {
 }
 
 #[tokio::test]
+async fn asks_for_a_preview_and_keeps_it_when_the_stream_starts_over() {
+    let (computer, client, _) = connect(streaming(), all_capabilities()).await;
+    let (sink, _) = frames();
+    computer.start_screen_stream(sink, StreamQuality::Preview);
+    eventually(|| client.requests("stream.start").len() == 1).await;
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "method": "displays.changed",
+        "params": { "displays": [{ "id": "side", "width": 1920, "height": 1080, "primary": true }] },
+    }));
+    eventually(|| client.requests("stream.start").len() == 2).await;
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "method": "capabilities.changed",
+        "params": { "capabilities": ["screen", "input"], "problems": [] },
+    }));
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "method": "capabilities.changed",
+        "params": { "capabilities": ["screen", "input", "stream"], "problems": [] },
+    }));
+    eventually(|| client.requests("stream.start").len() == 3).await;
+    for request in client.requests("stream.start") {
+        assert_eq!(request["params"]["maxWidth"], json!(480));
+        assert_eq!(request["params"]["fps"], json!(2));
+    }
+
+    let (sink, _) = frames();
+    computer.start_screen_stream(sink, StreamQuality::Full);
+    eventually(|| client.requests("stream.start").len() == 4).await;
+    let full = &client.requests("stream.start")[3]["params"];
+    assert_eq!(full["maxWidth"], json!(MAX_SCREEN.width));
+    assert_eq!(full["fps"], json!(30));
+}
+
+#[tokio::test]
 async fn relays_a_viewers_pointer_in_display_pixels_and_its_command_key_as_super() {
     let (computer, client, _) = connect(
         FakeClient::answering(vec![

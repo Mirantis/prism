@@ -93,6 +93,9 @@ A newer link for the same computer replaces the older one.
 - `maxWidth` and `maxHeight` are hard bounds: scale the picture or the stream down until
   it fits both, keeping the display's shape, and never send it larger. Prism refuses a
   capture larger than it asked for. `quality` is the JPEG quality, from 1 to 100.
+- `fps` is the most frames a second to send. Prism sends `stream.start` again to change the
+  size or the rate of a running stream, for example `maxWidth: 480` and `fps: 2` while only
+  a small preview shows the screen.
 - `button` is `left`, `middle` or `right`. `count: 2` is a double-click.
 - `dy` is wheel notches. A positive `dy` scrolls down.
 - `elements.list` lists the controls a person can act on. The frontmost

@@ -38,6 +38,11 @@ pub enum StreamQuality {
     Preview,
 }
 
+/// A preview's rate and width: enough to follow what happens on the screen, for a small
+/// fraction of the full stream's encoding work.
+pub const PREVIEW_FRAMES_PER_SECOND: i64 = 2;
+pub const PREVIEW_WIDTH: i64 = 480;
+
 /// One frame from a source to the page.
 ///
 /// `Start` comes once before any picture and says how the ones after it are encoded, so the

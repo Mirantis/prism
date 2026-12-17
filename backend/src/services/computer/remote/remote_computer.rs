@@ -47,7 +47,7 @@ use crate::services::computer::desktop_input::{
 };
 use crate::services::computer::desktop_windows::find_windows;
 use crate::services::computer::picture_stream::{
-    FrameSink, ScreenFrame, StreamEncoding, StreamQuality,
+    FrameSink, PREVIEW_FRAMES_PER_SECOND, PREVIEW_WIDTH, ScreenFrame, StreamEncoding, StreamQuality,
 };
 use crate::services::computer::screen_elements::{ScreenElement, describe_elements, find_elements};
 use crate::services::computer::screen_size::{MAX_SCREEN, ScreenSize, bounded_picture_for};
@@ -163,6 +163,8 @@ struct RemoteState {
     seen: Option<ScreenSize>,
     /// The viewers' frame sink, kept while they watch, whether or not a stream runs.
     watcher: Option<FrameSink>,
+    /// The quality the viewers asked for, which a restarted stream keeps.
+    quality: StreamQuality,
 }
 
 pub struct RemoteComputer {
@@ -213,6 +215,7 @@ impl RemoteComputer {
                 next_stream: 1,
                 seen: None,
                 watcher: None,
+                quality: StreamQuality::Full,
             }),
             hello,
         });
@@ -296,10 +299,10 @@ impl RemoteComputer {
                 state
                     .stream
                     .as_ref()
-                    .map(|stream| Arc::clone(&stream.on_frame))
+                    .map(|stream| (Arc::clone(&stream.on_frame), state.quality))
             };
-            if let Some(on_frame) = restart {
-                self.start_screen_stream(on_frame, StreamQuality::Full);
+            if let Some((on_frame, quality)) = restart {
+                self.start_screen_stream(on_frame, quality);
             }
             (self.on_change)();
             return;
@@ -319,13 +322,16 @@ impl RemoteComputer {
                     state.stream = None;
                 }
                 if !could_stream && can_stream {
-                    state.watcher.clone()
+                    state
+                        .watcher
+                        .clone()
+                        .map(|watcher| (watcher, state.quality))
                 } else {
                     None
                 }
             };
-            if let Some(watcher) = restart {
-                self.start_screen_stream(watcher, StreamQuality::Full);
+            if let Some((watcher, quality)) = restart {
+                self.start_screen_stream(watcher, quality);
             }
             (self.on_change)();
         }
@@ -1183,11 +1189,12 @@ impl Computer for RemoteComputer {
         self.channels.run(channel, action).await
     }
 
-    fn start_screen_stream(&self, on_frame: FrameSink, _quality: StreamQuality) {
+    fn start_screen_stream(&self, on_frame: FrameSink, quality: StreamQuality) {
         let (id, display) = {
             let mut state = self.state.lock();
             // Kept even when the computer cannot stream yet, so the stream starts once it can.
             state.watcher = Some(Arc::clone(&on_frame));
+            state.quality = quality;
             if !state.capabilities.contains(&Capability::Stream) {
                 return;
             }
@@ -1239,13 +1246,17 @@ impl Computer for RemoteComputer {
                 },
             });
         });
+        let (max_width, fps) = match quality {
+            StreamQuality::Full => (MAX_SCREEN.width, 30),
+            StreamQuality::Preview => (PREVIEW_WIDTH, PREVIEW_FRAMES_PER_SECOND),
+        };
         let answer = self.link.request::<StreamStartResult>(
             "stream.start",
             Some(json!({
                 "display": display,
                 "encodings": ["h264", "jpeg"],
-                "maxWidth": MAX_SCREEN.width,
-                "fps": 30,
+                "maxWidth": max_width,
+                "fps": fps,
             })),
             READ_TIMEOUT_MS,
             Some(on_answer),

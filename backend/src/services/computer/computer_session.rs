@@ -143,16 +143,14 @@ fn wanted_quality<'a>(
     }
 }
 
-/// Whether a detach restarts the stream: when the last viewer of the whole screen leaves a
-/// computer that streams at the quality it is asked for, and previews remain.
+/// Whether a detach restarts the stream: when the last viewer of the whole screen leaves and
+/// previews remain.
 fn lowers_on_detach(
-    kind: ComputerKind,
     running: Option<StreamQuality>,
     viewers: &IndexMap<String, Arc<dyn ComputerViewer>>,
     previews: &HashSet<String>,
 ) -> bool {
-    kind == ComputerKind::Local
-        && !viewers.is_empty()
+    !viewers.is_empty()
         && running == Some(StreamQuality::Full)
         && wanted_quality(viewers.keys(), previews) == StreamQuality::Preview
 }
@@ -484,7 +482,7 @@ impl ComputerSession {
             let watched = state.viewers.shift_remove(id).is_some();
             state.ready.remove(id);
             state.previews.remove(id);
-            let lower = lowers_on_detach(self.kind, state.quality, &state.viewers, &state.previews);
+            let lower = lowers_on_detach(state.quality, &state.viewers, &state.previews);
             (watched, state.computer.clone(), lower)
         };
         self.access.disconnected(id);
@@ -734,43 +732,24 @@ mod tests {
     }
 
     #[test]
-    fn drops_to_a_preview_when_the_last_full_viewer_leaves_the_local_computer() {
+    fn drops_to_a_preview_when_the_last_full_viewer_leaves() {
         let previews: HashSet<String> = ids(&["card"]).into_iter().collect();
         let full = Some(StreamQuality::Full);
-        assert!(lowers_on_detach(
-            ComputerKind::Local,
-            full,
-            &viewers(&["card"]),
-            &previews
-        ));
+        assert!(lowers_on_detach(full, &viewers(&["card"]), &previews));
         // A full viewer remains.
         assert!(!lowers_on_detach(
-            ComputerKind::Local,
             full,
             &viewers(&["card", "page"]),
             &previews
         ));
         // The stream is a preview already.
         assert!(!lowers_on_detach(
-            ComputerKind::Local,
             Some(StreamQuality::Preview),
             &viewers(&["card"]),
             &previews
         ));
         // Nobody is left to stream to.
-        assert!(!lowers_on_detach(
-            ComputerKind::Local,
-            full,
-            &viewers(&[]),
-            &previews
-        ));
-        // A remote computer streams at its own quality.
-        assert!(!lowers_on_detach(
-            ComputerKind::Remote,
-            full,
-            &viewers(&["card"]),
-            &previews
-        ));
+        assert!(!lowers_on_detach(full, &viewers(&[]), &previews));
     }
 
     #[test]

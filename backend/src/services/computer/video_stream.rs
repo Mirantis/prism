@@ -19,14 +19,13 @@ use parking_lot::Mutex;
 
 use super::child_process::{ChildHandle, Pipes, StopSignal, on_chunks, spawn_child};
 use super::h264::{codec_from, is_keyframe, split_access_units};
-use super::picture_stream::{FrameSink, PictureStream, ScreenFrame, StreamEncoding, StreamQuality};
+use super::picture_stream::{
+    FrameSink, PREVIEW_FRAMES_PER_SECOND, PREVIEW_WIDTH, PictureStream, ScreenFrame,
+    StreamEncoding, StreamQuality,
+};
 use crate::{log_error, log_warn};
 
 const FRAMES_PER_SECOND: i64 = 30;
-/// A preview's rate and width: enough to follow what happens on the screen, for a small
-/// fraction of the full stream's encoding work.
-const PREVIEW_FRAMES_PER_SECOND: i64 = 2;
-const PREVIEW_WIDTH: i64 = 480;
 /// A preview's standalone pictures are small, so one comes every 10 seconds.
 const PREVIEW_KEYFRAME_INTERVAL: i64 = 20;
 /// How hard the encoder works and how much it keeps.
