@@ -19,10 +19,16 @@ use parking_lot::Mutex;
 
 use super::child_process::{ChildHandle, Pipes, StopSignal, on_chunks, spawn_child};
 use super::h264::{codec_from, is_keyframe, split_access_units};
-use super::picture_stream::{FrameSink, PictureStream, ScreenFrame, StreamEncoding};
+use super::picture_stream::{FrameSink, PictureStream, ScreenFrame, StreamEncoding, StreamQuality};
 use crate::{log_error, log_warn};
 
 const FRAMES_PER_SECOND: i64 = 30;
+/// A preview's rate and width: enough to follow what happens on the screen, for a small
+/// fraction of the full stream's encoding work.
+const PREVIEW_FRAMES_PER_SECOND: i64 = 2;
+const PREVIEW_WIDTH: i64 = 480;
+/// A preview's standalone pictures are small, so one comes every 10 seconds.
+const PREVIEW_KEYFRAME_INTERVAL: i64 = 20;
 /// How hard the encoder works and how much it keeps.
 ///
 /// `veryfast` costs less than encoding a JPEG of every frame did, and 23 keeps text on the
@@ -37,6 +43,61 @@ const QUALITY: i64 = 23;
 const KEYFRAME_INTERVAL: i64 = 150;
 /// A capture that has shown nothing by now is not going to; say so in the log.
 const FIRST_FRAME_TIMEOUT_MS: u64 = 5_000;
+
+/// The `ffmpeg` arguments that grab `display` at `size` and encode it at `quality`.
+fn encoder_args(display: &str, size: &str, quality: StreamQuality) -> Vec<String> {
+    let (rate, keyframes) = match quality {
+        StreamQuality::Full => (FRAMES_PER_SECOND, KEYFRAME_INTERVAL),
+        StreamQuality::Preview => (PREVIEW_FRAMES_PER_SECOND, PREVIEW_KEYFRAME_INTERVAL),
+    };
+    let input = [
+        "-loglevel",
+        "error",
+        "-f",
+        "x11grab",
+        "-framerate",
+        &rate.to_string(),
+        "-video_size",
+        size,
+        "-i",
+        display,
+    ];
+    // A preview is scaled on its way into the encoder, which is where the work is; -2 keeps
+    // the height even.
+    let scale = format!("scale={PREVIEW_WIDTH}:-2");
+    let filter: &[&str] = match quality {
+        StreamQuality::Full => &[],
+        StreamQuality::Preview => &["-vf", &scale],
+    };
+    let output = [
+        "-c:v",
+        "libx264",
+        "-preset",
+        PRESET,
+        // No frame waits for a later one, which is what a stream watched as it is made
+        // needs; it also turns off the lookahead that would hold pictures back.
+        "-tune",
+        "zerolatency",
+        "-crf",
+        &QUALITY.to_string(),
+        "-pix_fmt",
+        "yuv420p",
+        "-g",
+        &keyframes.to_string(),
+        // The delimiter in front of each picture, which is how they are told apart here.
+        "-x264-params",
+        "aud=1",
+        "-f",
+        "h264",
+        "-",
+    ];
+    input
+        .iter()
+        .chain(filter)
+        .chain(output.iter())
+        .map(|arg| arg.to_string())
+        .collect()
+}
 
 struct StreamState {
     /// The geometry being grabbed, e.g. `1280x720`.
@@ -60,16 +121,23 @@ pub struct VideoStream {
     me: Weak<VideoStream>,
     /// The X display, e.g. `:99`.
     display: String,
+    quality: StreamQuality,
     on_frame: FrameSink,
     state: Mutex<StreamState>,
 }
 
 impl VideoStream {
     /// `display` is the X display, e.g. `:99`, and `size` its geometry, e.g. `1280x720`.
-    pub fn new(display: String, size: String, on_frame: FrameSink) -> Arc<Self> {
+    pub fn new(
+        display: String,
+        size: String,
+        quality: StreamQuality,
+        on_frame: FrameSink,
+    ) -> Arc<Self> {
         Arc::new_cyclic(|me| VideoStream {
             me: me.clone(),
             display,
+            quality,
             on_frame,
             state: Mutex::new(StreamState {
                 size,
@@ -86,41 +154,7 @@ impl VideoStream {
 
     fn spawn(&self) {
         let size = self.state.lock().size.clone();
-        let args: Vec<String> = [
-            "-loglevel",
-            "error",
-            "-f",
-            "x11grab",
-            "-framerate",
-            &FRAMES_PER_SECOND.to_string(),
-            "-video_size",
-            &size,
-            "-i",
-            &self.display,
-            "-c:v",
-            "libx264",
-            "-preset",
-            PRESET,
-            // No frame waits for a later one, which is what a stream watched as it is made
-            // needs; it also turns off the lookahead that would hold pictures back.
-            "-tune",
-            "zerolatency",
-            "-crf",
-            &QUALITY.to_string(),
-            "-pix_fmt",
-            "yuv420p",
-            "-g",
-            &KEYFRAME_INTERVAL.to_string(),
-            // The delimiter in front of each picture, which is how they are told apart here.
-            "-x264-params",
-            "aud=1",
-            "-f",
-            "h264",
-            "-",
-        ]
-        .iter()
-        .map(|arg| arg.to_string())
-        .collect();
+        let args = encoder_args(&self.display, &size, self.quality);
         let env: IndexMap<String, String> = std::env::vars().collect();
         let spawned = spawn_child(
             "ffmpeg",
@@ -299,5 +333,37 @@ impl PictureStream for VideoStream {
         if let Some(proc) = proc {
             proc.kill(StopSignal::Term);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        let at = args.iter().position(|arg| arg == flag)?;
+        args.get(at + 1).map(String::as_str)
+    }
+
+    #[test]
+    fn encodes_the_whole_screen_at_thirty_frames_a_second() {
+        let args = encoder_args(":99", "1920x1080", StreamQuality::Full);
+        assert_eq!(value_after(&args, "-framerate"), Some("30"));
+        assert_eq!(value_after(&args, "-video_size"), Some("1920x1080"));
+        assert_eq!(value_after(&args, "-i"), Some(":99"));
+        assert_eq!(value_after(&args, "-g"), Some("150"));
+        assert_eq!(value_after(&args, "-vf"), None);
+    }
+
+    #[test]
+    fn encodes_a_preview_small_and_slow() {
+        let args = encoder_args(":99", "1920x1080", StreamQuality::Preview);
+        assert_eq!(value_after(&args, "-framerate"), Some("2"));
+        assert_eq!(value_after(&args, "-g"), Some("20"));
+        assert_eq!(value_after(&args, "-vf"), Some("scale=480:-2"));
+        // The picture is scaled on its way into the encoder.
+        let scale = args.iter().position(|arg| arg == "-vf").unwrap();
+        let codec = args.iter().position(|arg| arg == "-c:v").unwrap();
+        assert!(scale < codec);
     }
 }

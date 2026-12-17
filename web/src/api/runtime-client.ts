@@ -630,8 +630,12 @@ export function webSocketUrl(): string {
  */
 export const COMPUTER_SOCKET_PATH = '/api/computer';
 
-/** The socket for one computer: the runtime's own, `local`, unless another is named. */
-export function computerWebSocketUrl(computerId: string): string {
+/**
+ * The socket for one computer: the runtime's own, `local`, unless another is named. `preview`
+ * asks for a small picture a few times a second.
+ */
+export function computerWebSocketUrl(computerId: string, preview = false): string {
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  return `${proto}://${window.location.host}${COMPUTER_SOCKET_PATH}?computer=${encodeURIComponent(computerId)}`;
+  const quality = preview ? '&quality=preview' : '';
+  return `${proto}://${window.location.host}${COMPUTER_SOCKET_PATH}?computer=${encodeURIComponent(computerId)}${quality}`;
 }

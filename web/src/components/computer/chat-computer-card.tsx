@@ -23,7 +23,12 @@ export function ChatComputerCard({
   onOpen: (computerId: string) => void;
 }) {
   const ignoreAudio = useCallback(() => {}, []);
-  const screen = useComputerScreen({ enabled: beside === null, computerId: computer.id, onAudio: ignoreAudio });
+  const screen = useComputerScreen({
+    enabled: beside === null,
+    computerId: computer.id,
+    preview: true,
+    onAudio: ignoreAudio,
+  });
   const noScreen = noScreenNotice(screen.state);
   const besideText =
     beside === 'help' ? 'Computer help is open beside the chat' : beside === 'watch' ? 'Shown beside the chat' : null;

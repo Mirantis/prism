@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::agent_computer::ModelChannel;
 use super::computer_session::SignInOutcome;
 use super::computer_tools::{ComputerBrowser, ComputerDesktop, ComputerUserScreen};
-use super::picture_stream::FrameSink;
+use super::picture_stream::{FrameSink, StreamQuality};
 use super::sign_in_form::SignInCredentials;
 
 /// What a sign-in asks for: both fields, or the password alone (the second step of a
@@ -51,8 +51,9 @@ pub trait Computer: ComputerBrowser + ComputerDesktop + ComputerUserScreen + Sen
     /// Run `action` with pictures and narration going to `channel`. `with_model_channel`
     /// below is the form that hands back the action's value.
     async fn with_model_channel(&self, channel: Arc<dyn ModelChannel>, action: BoxFuture<'_, ()>);
-    /// Send the screen to `on_frame`, starting over when a stream already runs.
-    fn start_screen_stream(&self, on_frame: FrameSink);
+    /// Send the screen to `on_frame` at `quality`, starting over when a stream already runs.
+    /// A computer with one quality of its own sends that.
+    fn start_screen_stream(&self, on_frame: FrameSink, quality: StreamQuality);
     fn stop_screen_stream(&self);
     /// A text frame from a viewer: its pointer and keyboard while it holds the computer.
     fn handle_input(&self, text: &str);

@@ -79,9 +79,10 @@ Then("the chat shows the computer's live screen in a card", async ({ page }) => 
   const card = page.getByTestId('chat-computer-card');
   await expect(card).toBeVisible({ timeout: 120_000 });
   await expect(card).toContainText('is using its computer');
-  await expect(card.getByTestId('chat-computer-card-screen')).toHaveAttribute('data-has-screen', 'true', {
-    timeout: 60_000,
-  });
+  const screen = card.getByTestId('chat-computer-card-screen');
+  await expect(screen).toHaveAttribute('data-has-screen', 'true', { timeout: 60_000 });
+  // The card gets the preview stream: pictures 480 pixels wide.
+  await expect.poll(() => screen.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBe(480);
 });
 
 When('I open the computer from the card', async ({ page }) => {
@@ -121,6 +122,10 @@ Then('the computer and the chat sit side by side', async ({ page }) => {
   const panel = page.getByLabel('Computer panel', { exact: true });
   await expect(panel).toHaveAttribute('data-state', 'open');
   await expect(panel.getByLabel("The agent's screen")).toBeVisible({ timeout: 60_000 });
+  // The panel gets the whole screen.
+  await expect
+    .poll(() => panel.getByLabel("The agent's screen").evaluate((canvas: HTMLCanvasElement) => canvas.width))
+    .toBeGreaterThan(480);
   await expect
     .poll(async () => {
       const panelBox = await panel.boundingBox();

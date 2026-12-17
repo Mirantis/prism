@@ -46,7 +46,9 @@ use crate::services::computer::desktop_input::{
     input_frame, paste_text,
 };
 use crate::services::computer::desktop_windows::find_windows;
-use crate::services::computer::picture_stream::{FrameSink, ScreenFrame, StreamEncoding};
+use crate::services::computer::picture_stream::{
+    FrameSink, ScreenFrame, StreamEncoding, StreamQuality,
+};
 use crate::services::computer::screen_elements::{ScreenElement, describe_elements, find_elements};
 use crate::services::computer::screen_size::{MAX_SCREEN, ScreenSize, bounded_picture_for};
 use crate::services::computer::screen_text::{find_text, read_screen_words, upscale_for_ocr};
@@ -297,7 +299,7 @@ impl RemoteComputer {
                     .map(|stream| Arc::clone(&stream.on_frame))
             };
             if let Some(on_frame) = restart {
-                self.start_screen_stream(on_frame);
+                self.start_screen_stream(on_frame, StreamQuality::Full);
             }
             (self.on_change)();
             return;
@@ -323,7 +325,7 @@ impl RemoteComputer {
                 }
             };
             if let Some(watcher) = restart {
-                self.start_screen_stream(watcher);
+                self.start_screen_stream(watcher, StreamQuality::Full);
             }
             (self.on_change)();
         }
@@ -1181,7 +1183,7 @@ impl Computer for RemoteComputer {
         self.channels.run(channel, action).await
     }
 
-    fn start_screen_stream(&self, on_frame: FrameSink) {
+    fn start_screen_stream(&self, on_frame: FrameSink, _quality: StreamQuality) {
         let (id, display) = {
             let mut state = self.state.lock();
             // Kept even when the computer cannot stream yet, so the stream starts once it can.

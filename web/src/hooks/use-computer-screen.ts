@@ -94,6 +94,11 @@ export interface UseComputerScreenOptions {
   enabled: boolean;
   /** The computer to show; the runtime's own when left out. */
   computerId?: string;
+  /**
+   * Show a preview: a small picture a few times a second, which costs the computer a small
+   * fraction of the full screen's encoding work.
+   */
+  preview?: boolean;
   /** Playback for the desktop's sound. */
   onAudio: (pcm: ArrayBuffer) => void;
   /** Called when the runtime says it has begun recording the user's screen. */
@@ -116,7 +121,7 @@ export interface ComputerScreen {
 }
 
 export function useComputerScreen(options: UseComputerScreenOptions): ComputerScreen {
-  const { enabled, onAudio, computerId = LOCAL_COMPUTER_ID } = options;
+  const { enabled, onAudio, computerId = LOCAL_COMPUTER_ID, preview = false } = options;
 
   const [clientId, setClientId] = useState<string | null>(null);
   const [state, setState] = useState<ComputerStatus | null>(null);
@@ -146,7 +151,7 @@ export function useComputerScreen(options: UseComputerScreenOptions): ComputerSc
     let disposed = false;
     let reconnect: ReturnType<typeof setTimeout> | undefined;
     setMessage(null);
-    const ws = new WebSocket(computerWebSocketUrl(computerId));
+    const ws = new WebSocket(computerWebSocketUrl(computerId, preview));
     wsRef.current = ws;
     ws.onclose = () => {
       if (disposed) return;
@@ -229,7 +234,7 @@ export function useComputerScreen(options: UseComputerScreenOptions): ComputerSc
       setLastFrame(null);
       ws.close();
     };
-  }, [enabled, connection, computerId]);
+  }, [enabled, connection, computerId, preview]);
 
   const sendInput = useCallback((frame: PageFrame) => {
     const ws = wsRef.current;
