@@ -53,7 +53,7 @@ A blocked website can wait while Prism works elsewhere. When you hand back contr
 
 Computer requests take turns. A conversation waiting for the desktop shows **Waiting for the computer** and offers **Stop**. Other requests can continue using connectors or shell tools. Prism handles desktop steps in the main conversation and can delegate other work to subagents.
 
-In a call started from the chat, Prism uses its computer as in a typed turn, and the card shows it. Pressing **Stop** ends the computer task, not the call. Voice can discuss the screen and pass instructions to an active chat task. What is said in a call is kept in the conversation it continues, as [voice chat](voice-chat.md) describes.
+In a call started from the chat, Prism uses its computer as in a typed turn, and the card shows it. Pressing **Stop** ends the computer task, not the call. A help request from the call appears in the conversation, and the call hears your answer. Voice can discuss the screen and pass instructions to an active chat task. What is said in a call is kept in the conversation it continues, as [voice chat](voice-chat.md) describes.
 
 ## Remote computers
 

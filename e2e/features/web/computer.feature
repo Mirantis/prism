@@ -144,3 +144,16 @@ Feature: The agent's computer in the browser
     Then the card goes once the agent has answered
     When I end the voice chat
     Then the voice model has no session open
+
+  Scenario: A call from the chat asks for help in the chat and hears when I finish
+    Given the runtime can give the agent a computer
+    And I open a fresh chat
+    And the voice model has heard nothing yet
+    And the voice model's next answer asks me for help with the computer
+    When I start a voice chat from the chat header
+    Then the chat shows the call is live
+    And the chat shows the call's help request
+    When I finish helping from the chat
+    Then the call hears that I finished helping
+    When I end the voice chat
+    Then the voice model has no session open

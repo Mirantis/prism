@@ -21,6 +21,7 @@ fn card(id: &str, status: HelpStatus) -> ComputerHelp {
         origin_channel_id: None,
         broadcast: None,
         requester_waits: None,
+        asked_in_call: None,
     }
 }
 
@@ -246,10 +247,9 @@ fn takes_no_answer_for_a_run_that_does_not_wait() {
 }
 
 #[tokio::test]
-async fn answers_a_calls_request_in_the_call_even_with_a_conversation() {
+async fn answers_a_calls_request_in_the_call() {
     let service = ComputerHelpService::new();
-    let mut help = card("help-voice", HelpStatus::Waiting);
-    help.thread_id = Some("thread-1".to_string());
+    let help = card("help-voice", HelpStatus::Waiting);
     service
         .voice
         .lock()
@@ -260,5 +260,70 @@ async fn answers_a_calls_request_in_the_call_even_with_a_conversation() {
         .unwrap()
         .unwrap();
     assert!(resolved.voice);
-    assert_eq!(resolved.help.thread_id.as_deref(), Some("thread-1"));
+}
+
+#[tokio::test]
+async fn keeps_only_a_page_calls_requests_for_the_call() {
+    let caller = |mode: &str, thread_id: Option<&str>| ComputerCaller {
+        user_id: "user-1".to_string(),
+        agent_id: "agent-1".to_string(),
+        thread_id: thread_id.map(str::to_string),
+        mode: mode.to_string(),
+        origin_channel: None,
+        origin_channel_id: None,
+    };
+    let page = COMPUTER_SERVICE.create_use(caller("voice", None), None);
+    let chat_call = COMPUTER_SERVICE.create_use(caller("voice", Some("thread-1")), None);
+    let chat_turn = COMPUTER_SERVICE.create_use(caller("chat", Some("thread-1")), None);
+    assert!(kept_for_the_call(&page));
+    assert!(!kept_for_the_call(&chat_call));
+    assert!(!kept_for_the_call(&chat_turn));
+    for use_ in [page, chat_call, chat_turn] {
+        COMPUTER_SERVICE.finish(&use_);
+    }
+}
+
+#[tokio::test]
+async fn tells_no_call_when_none_holds_the_conversation() {
+    assert!(!VOICE_CHAT_SERVICE.continue_computer_in("thread-1", "Sign in"));
+}
+
+#[test]
+fn hands_a_calls_request_to_the_call_and_any_other_to_a_paused_goal_first() {
+    let mut help = card("help-1", HelpStatus::Waiting);
+    assert_eq!(
+        continuations(&help),
+        [Continuation::Goal, Continuation::Call]
+    );
+    help.asked_in_call = Some(true);
+    assert_eq!(
+        continuations(&help),
+        [Continuation::Call, Continuation::Goal]
+    );
+}
+
+#[tokio::test]
+async fn marks_only_a_chat_calls_request_as_asked_in_a_call() {
+    let caller = |mode: &str, thread_id: Option<&str>| ComputerCaller {
+        user_id: "user-1".to_string(),
+        agent_id: "agent-1".to_string(),
+        thread_id: thread_id.map(str::to_string),
+        mode: mode.to_string(),
+        origin_channel: None,
+        origin_channel_id: None,
+    };
+    let page = COMPUTER_SERVICE.create_use(caller("voice", None), None);
+    let chat_call = COMPUTER_SERVICE.create_use(caller("voice", Some("thread-1")), None);
+    let chat_turn = COMPUTER_SERVICE.create_use(caller("chat", Some("thread-1")), None);
+    assert!(!asked_in_call(&page));
+    assert!(asked_in_call(&chat_call));
+    assert!(!asked_in_call(&chat_turn));
+    for use_ in [page, chat_call, chat_turn] {
+        COMPUTER_SERVICE.finish(&use_);
+    }
+}
+
+#[tokio::test]
+async fn tells_no_call_of_a_dismissal_when_none_holds_the_conversation() {
+    assert!(!VOICE_CHAT_SERVICE.tell_call_in("thread-1", "Dismissed"));
 }

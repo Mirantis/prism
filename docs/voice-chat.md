@@ -73,7 +73,9 @@ To give every call one voice, set `OPENAI_REALTIME_VOICE`, for example to
 
 In a call started from the chat, the agent uses its computer when you ask, as in
 a typed turn. A card in the conversation shows the screen while it works. **Stop**
-on the computer ends that task, and the call goes on. Press **Talk** on the Web
+on the computer ends that task, and the call goes on. When the agent needs you
+for a step such as a sign-in, its help card appears in the conversation, and the
+call hears when you finish. Press **Talk** on the Web
 UI's **Computer** page to discuss the live desktop. Voice can pass your
 instructions to an active chat task. See **[The agent's computer](computer.md)**.
 
