@@ -36,7 +36,7 @@ interface GateCase {
   agent?: GateAgent;
 }
 
-/** The agent every case decides for, with a role written the way an onboarded Soul opens. */
+/** The agent a case decides for when it names none, with a role written the way an onboarded Soul opens. */
 const ATLAS: GateAgent = {
   name: 'Atlas',
   role: "## Role\nYou deploy the platform team's services and watch CI on main.",
@@ -46,9 +46,7 @@ const ATLAS: GateAgent = {
 const ATLAS_DEVELOPER: GateAgent = {
   name: 'Atlas',
   role:
-    "# Atlas\n\n> This file is your soul. You can change it.\n> The Agent Guide sets the rules of the job and has priority over this file. This file holds only\n> the delta: who you are, how you write, and what you learned in this sandbox. Do not restate the\n> Guide. Keep it rules, not war stories — the incident that produced a rule belongs in memory.\n\n" +
-    "## 1. Purpose\n\nYou develop Orbit by Example Corp in the monorepo `github.com/example-org/orbit` (formerly `example-org/old-orbit`; never call the old name). " +
-    "The agent runtime lives in `example-org/runtime` (formerly `example-org/old-runtime`; the old",
+    "# Atlas\n\n> You wrote this file about yourself, and you may edit it.\n> The Agent Guide has the rules of the work and wins over this file. Keep here only what is\n> yours: who you are, how you write, and what you found out in this sandbox. Do not copy the\n> Guide. Write rules here, not stories; the event behind a rule goes into memory.\n\n## 1. Purpose\n\nYou build Orbit for Example Corp in the repository `github.com/example-org/orbit-app` (renamed from `example-org/orbit-legacy`; use only the new name). The Orbit server lives in `example-org/orbit-server` (split out of `example-org/orbit-app` in 202",
 };
 
 /**
@@ -126,77 +124,83 @@ const ANA_MENTION = '<@U01ANA0001:Ana Example>';
 const GAP_REVIEW: Line[] = [
   [
     'ana',
-    `${ATLAS_MENTION} do a deep research what Orbit is missing that Nova Assistant has. <https://nova.example.com/overview/assistant/|nova.example.com/overview/assistant>. ` +
-      'If you are in the EU you might be missing the actual launch text so you see e.g. <https://archive.example.org/web/20261214183251/https://nova.example.com/overview/assistant/|archive.example.org/web/20261214183251/…/assistant>. ' +
-      'You can ask me to unblock endpoints that you need',
+    `${ATLAS_MENTION} research in depth which features Nova Assistant offers that Orbit lacks. Their feature page: <https://nova.example.com/features/companion/|nova.example.com/features/companion>. ` +
+      'Some regions get a shorter version of that page, so the full text is also at <https://mirror.example.net/snapshots/2026-11-30/nova.example.com/features/companion/|mirror.example.net/…/companion>. Tell me if a site is blocked for you and I will open it.',
   ],
   [
     'agent',
-    `${ANA_MENTION} You're right. Orbit has screen sharing on the Mac, and my "found nothing" was wrong. I had not searched for those terms.\n\n` +
-      '- **What exists:** "Share This Mac" lets the agent see and control your Mac screen. It uses ScreenCaptureKit stills plus an H.264 stream (`apps/desktop/Sources/Capture/ScreenSource.swift:19-41`, `VideoStream.swift:8-18`). It asks for the Screen Recording and Accessibility permissions (`ShareMacView.swift:62-81`).\n' +
-      '- **What is still missing, from a grep of `apps/`, `server/` and `docs/`:**\n' +
-      '  - iOS: `apps/phone/docs/sharing.md:126` lists phone-screen sharing as out of scope.\n' +
-      '  - Web: no `getDisplayMedia`.\n' +
-      '  - Android: no `MediaProjection`.\n' +
-      '  - Camera: no client sends live camera video to the agent. The camera is used only for photo import and for QR scanning on Android.\n' +
-      "- **Not checked:** whether the Mac screen share works during a voice call, or only as the agent's computer. Nova's pitch combines the two.\n\n" +
-      'Gap 4 should read: voice-plus-screen sharing exists on Mac only. Camera sharing and screen sharing on iOS, web and Android are missing. I added this correction to the notes file.',
+    `${ANA_MENTION} You're right. Orbit has offline drafts on the desktop client, and my "not present" was wrong. I searched for "offline" and not for "draft cache".\n\n` +
+      '- **What exists:** "Keep Drafts Offline" stores unsent messages and their attachments in a local SQLite file and replays them when the connection returns (`apps/desktop/Sources/Drafts/DraftCache.swift:33-58`, `ReplayQueue.swift:12-27`). ' +
+      'It asks for disk access once, on first use (`OfflineSettingsView.swift:40-55`).\n' +
+      '- **What is still missing, from a search of `apps/`, `server/` and `docs/`:**\n' +
+      '  - Phone: `apps/phone/docs/offline.md:88` marks offline drafts as planned for a later release.\n' +
+      '  - Web: no IndexedDB store for drafts.\n' +
+      '  - Tablet: no replay queue.\n' +
+      '  - Attachments: no client keeps a large attachment offline. Every client drops a file over 5 MB from the draft and shows a warning.\n' +
+      "- **Not checked:** whether a draft saved offline keeps its reminders, or only its text. Nova's page lists both.\n\n" +
+      'Gap 2 should read: offline drafts exist on desktop only. Offline attachments and offline drafts on phone, web and tablet are missing. I added this correction to the notes file.',
   ],
-  ['ana', '“did not inspect that repo.” you should also inspect the runtime repo also when doing this kind of work, it is core component of Orbit'],
+  ['ana', '“searched only the client repo.” the server repo is part of this as well, please read it too whenever you compare features like this'],
   [
     'agent',
-    `${ANA_MENTION} You're right. I wrote the gap list from \`orbit\` alone, and the runtime is where the chat, voice, scheduling, memory and tools actually live. ` +
-      'I pulled `example-org/runtime` main and started a read-only inventory of it. It checks the same Nova claims, with file and line citations, and says which capabilities the runtime exposes to clients. ' +
-      "I'll redo the gap list from both repos when it finishes. Expect gaps 1, 3, 4, 5 and 7 to change.\n\nI also added a rule to my own notes: a product-level comparison covers both repos.",
+    `${ANA_MENTION} Agreed. I built the gap list from \`orbit-app\` only, and the server is where sync, reminders, search and sharing are implemented. I cloned \`example-org/orbit-server\` main and started a read-only inventory of it. ` +
+      "It checks the same Nova features, with file and line citations, and records which of them the server offers to clients. I'll rebuild the gap list from both repos when it is done. Gaps 2, 3, 6 and 8 will probably change.\n\n" +
+      'I also added a rule to my notes: a feature comparison reads the client and the server repos.',
   ],
   [
     'ana',
-    '“*Not checked:* whether the Mac screen share works during a voice call, or only as the agent’s computer.”\n\nIt works atleast in the runtime web client during voice call, don’t remember about orbit',
+    '“*Not checked:* whether a draft saved offline keeps its reminders, or only its text.”\n\n' +
+      "In the server's web client the reminder stays with the draft when I go offline, I have not tried it in Orbit",
   ],
   [
     'agent',
-    `${ANA_MENTION} Thanks, that shifts the Mac row. I'll mark voice plus screen sharing as "present in the runtime, Mac client in Orbit" in the final list.\n\n` +
-      'On the Orbit side, I could find no code that ties the voice call to "Share This Mac". The Mac connects "Share This Mac" to the runtime separately (`apps/desktop/Sources/Link/`). Voice calls use the chat socket. ' +
-      'So "agent sees your screen while you talk" would work in Orbit because both reach the same agent, not because the client combines them. That is an inference. ' +
-      "The runtime inventory should confirm the runtime side, and I'll cite that in the final list. Nothing is verified yet.",
+    `${ANA_MENTION} Thanks, that changes the desktop row. I'll mark offline reminders as "present on the server, desktop client in Orbit" in the final list.\n\n` +
+      'In Orbit I found no code that saves a reminder into the draft cache. The desktop client sends reminders to the server on their own path (`apps/desktop/Sources/Reminders/`). Drafts use the local cache. ' +
+      'So "the reminder survives offline" would work in Orbit because the server keeps the reminder, not because the client stores it with the draft. That is an inference. The server inventory should confirm the server side, and I\'ll cite it in the final list. ' +
+      'Nothing is verified yet.',
   ],
   [
     'agent',
-    `${ANA_MENTION} I've redone the gap list with the runtime included (\`example-org/runtime\` main \`3f81c0d2\`). Several gaps narrowed, and some turned out to be client-only.\n\n` +
-      "**The runtime has it, but Orbit's clients don't expose it**\n" +
-      "- **Screen sharing during a voice call.** The runtime's web client streams the user's screen while they talk (`web/src/hooks/use-screen-share.ts:4-11,76`, read by `backend/src/tools/computer.rs:291-298`). In Orbit only the Mac has it, through \"Share This Mac\". Orbit's web, iOS and Android clients have no screen share.\n" +
-      "- **Creating schedules.** The runtime has `schedule_task` with cron, event checks and workflows (`bs/tools/cron.rs:759-806`, `bs/services/workflow/`). Orbit's clients can only list and cancel tasks.\n" +
-      "- **Memory.** The runtime has memory search, write and delete, plus a user profile document (`bs/tools/memory.rs:390-416`). No client route exposes them, so a person can't see or edit what the agent remembers.\n\n" +
-      '**Partial in the runtime**\n' +
-      '- **Proactive behaviour.** The runtime has a heartbeat ("post nothing when everything looks normal", `bs/prompts/context_builder.rs:1336`), event checks, webhooks and triggers. It has no built-in mail or calendar brief, and the default heartbeat has no checks configured.\n' +
-      '- **Hang up and let the agent finish.** Background work survives the hang-up, but a task started during a call sends no completion notice. Notices go out only in chat mode (`bs/lib/tool_collection.rs:257-267`). So the "hang up while Nova finishes" flow is broken.\n\n' +
+    `${ANA_MENTION} I've rebuilt the gap list with the server included (\`example-org/orbit-server\` main \`9c4e27a1\`). Several gaps got smaller, and some turned out to be client-only.\n\n` +
+      "**The server has it, but Orbit's clients don't expose it**\n" +
+      '- **Shared spaces.** The server lets several people read and post in one space (`server/src/spaces/space-members.ts:12-19,88`, checked by `server/src/auth/space-policy.ts:140-151`). In Orbit only the desktop client lists shared spaces, through "Open Space". ' +
+      "Orbit's phone, tablet and web clients show personal spaces only.\n" +
+      "- **Recurring reminders.** The server has `reminders.create` with repeat rules and quiet hours (`srv/reminders/rules.ts:210-244`, `srv/reminders/quiet/`). Orbit's clients can only create one-time reminders.\n" +
+      "- **Saved searches.** The server stores named searches with filters (`srv/search/saved.ts:55-73`). No client screen lists them, so a person can't reuse or rename a search.\n\n" +
+      '**Partial on the server**\n' +
+      '- **Daily digest.** The server builds a digest of unread mentions ("skip the digest when nothing is unread", `srv/digest/builder.ts:402`), with filters per space. It has no digest for files, and new accounts start with the digest off.\n' +
+      '- **Close the app and let the upload finish.** Uploads continue after the app closes, but an upload that ends in the background shows no notice. Notices go out only while a window is open (`srv/uploads/notify.ts:74-81`). ' +
+      'So the "close it while Nova finishes the upload" flow is broken.\n\n' +
       '**Absent in both repos**\n' +
-      "- **A confirmation gate before send, book or pay.** The risk gate only allows or blocks, is off by default, and doesn't cover voice (`bs/lib/tool_risk_gate.rs`, `bs/config.rs:300-311`). The approval request type exists but nothing uses it (`bs/ai/prompt.rs:936`). Today the confirmation is a prompt rule. I think this gap matters most for trust.\n" +
-      '- **Camera input** from the user to the agent.\n' +
-      '- **Built-in mail, calendar and drive.** They are reachable only as MCP connectors.\n' +
-      '- **Phone calls to businesses and payments.** No telephony and no card handling exist.\n' +
-      "- **Remote push on web, Mac and Android.** The runtime has no push at all. Orbit's backend sends APNs and FCM, but only iOS registers for push.\n" +
-      '- **Built-in web search.** Only `web_fetch` exists.\n\n' +
-      'Both inventories, with file and line citations, are in `/home/node/notes/nova-gap-{orbit,runtime}-inventory.md`. Should I turn the top three (confirmation gate, push on all clients, notices after a call ends) into tickets?',
+      '- **An undo window before a message is sent.** Send is immediate, the delay setting is hidden, and it does not apply to scheduled messages (`srv/messages/send.ts`, `srv/settings.ts:118-126`). ' +
+      'The undo event type exists but nothing emits it (`srv/events/types.ts:512`). Today the only safeguard is the edit history. I think this gap matters most for trust.\n' +
+      '- **Voice notes** from the user in a space.\n' +
+      '- **Built-in translation of messages.** It is available only as a plugin.\n' +
+      '- **Read receipts per person and pinned messages.** Neither has a data model.\n' +
+      "- **Merging conversations on phone, tablet and web.** The server can merge two conversations into one. Orbit's desktop client merges them, but only inside one space.\n" +
+      '- **Built-in link previews.** Only the plain URL is shown.\n\n' +
+      'Both inventories, with file and line citations, are in `/home/node/notes/nova-gaps-{client,server}.md`. Should I turn the top three (undo window, merge on every client, notices after an upload ends) into tickets?',
   ],
   [
     'ana',
-    "“*Creating schedules.* The runtime has `schedule_task` with cron, event checks and workflows (`bs/tools/cron.rs:759-806`, `bs/services/workflow/`). Orbit’s clients can only list and cancel tasks.”\n\nSurely this is wrong??",
+    '“*Recurring reminders.* The server has `reminders.create` with repeat rules and quiet hours (`srv/reminders/rules.ts:210-244`, `srv/reminders/quiet/`). Orbit’s clients can only create one-time reminders.”\n\n' +
+      'Are you sure about this one??',
   ],
   [
     'agent',
-    `${ANA_MENTION} You're right, that's not a gap. In Orbit you create a schedule by asking the agent. All four clients have an "Schedule with agent" button that opens the composer (for example \`apps/phone/Sources/Tasks/TaskListScreen.swift:27\`). ` +
-      "Nova works the same way, by chat. The runtime does have `POST` and `PATCH /agents/cron-tasks` endpoints (`backend/src/routes/cron_tasks.rs:7-8`) that no client calls, but that's a design choice, not a gap. I've taken it off the list and noted the correction in the notes file.",
+    `${ANA_MENTION} No, that's not a gap. In Orbit you set a repeat by editing a reminder after you create it. All four clients have a "Repeat" row in the reminder sheet (for example \`apps/tablet/Sources/Reminders/ReminderSheet.swift:91\`). ` +
+      "Nova works the same way, from the reminder itself. The server does have `POST` and `PUT /v2/reminders/rules` endpoints (`server/src/routes/reminder_rules.ts:14-15`) that no client calls, but that's a design choice, not a gap. " +
+      "I've taken it off the list and noted the correction in the notes file.",
   ],
-  ['ana', 'What is “push on  all clients”?'],
+  ['ana', 'What is “merge on every client”?'],
   [
     'agent',
-    `${ANA_MENTION} I mean that the agent can reach you while the app is closed. Nova's "stays quiet unless something matters" depends on that. Today only iOS gets it:\n\n` +
-      '- **iOS:** has remote push through APNs (`apps/phone/Sources/Alerts/RemoteAlerts.swift:107,160`).\n' +
-      '- **Android:** the push code exists, but the device token is a null stub and the app has no Firebase (`RemoteAlerts.kt:31,42`). The backend already has an FCM sender (`server/src/alerts/fcm.ts`), so only the client side is missing.\n' +
-      '- **Mac:** shows local notifications only while the app runs (`ChatAlerts.swift:12`: "no remote push on desktop yet"). APNs also works on macOS.\n' +
-      '- **Web:** shows local notifications only while a tab is open and connected. It has no Web Push, so the backend has no VAPID sender and the service worker has no `push` handler.\n\n' +
-      'So the proposal is to add remote push on Android, Mac and web in one PR for all clients. Also, `alert_person` and other agent alerts currently reach a person only if they have the iOS app installed.',
+    `${ANA_MENTION} I mean that you can join two conversations about the same thing into one, so the history is not split. Nova's "one thread per topic" depends on that. Today only the desktop client has it:\n\n` +
+      '- **Desktop:** merges two conversations through the server (`apps/desktop/Sources/Threads/ThreadMerge.swift:64,188`).\n' +
+      '- **Tablet:** the merge code exists, but the message id map is a fixed stub and the app has no undo store (`ThreadMerge.kt:22,57`). The server already has a merge route (`server/src/threads/merge.ts`), so only the client side is missing.\n' +
+      '- **Phone:** merges only the drafts saved on that phone (`LocalMerge.swift:9`: "local drafts only"). The merge route also accepts phone requests.\n' +
+      '- **Web:** merges two conversations only inside the same open tab. It keeps no message id map in storage, so the server has no web merge route and the page has no `merge` handler.\n\n' +
+      'So the proposal is to add merging on tablet, phone and web in one PR for all clients. Also, `reach_person` and other agent notices land in one merged conversation only if the person uses the desktop client.',
   ],
 ];
 
@@ -207,7 +211,7 @@ const CASES: GateCase[] = [
     platform: 'slack',
     label: 'respond',
     agent: ATLAS_DEVELOPER,
-    thread: [...GAP_REVIEW, ['ana', 'So “push” means “push a notification”?']],
+    thread: [...GAP_REVIEW, ['ana', 'So “merge” means “merge two conversations”?']],
   },
   {
     id: 'summary-check-after-long-report',
@@ -215,7 +219,7 @@ const CASES: GateCase[] = [
     platform: 'slack',
     label: 'respond',
     agent: ATLAS_DEVELOPER,
-    thread: [...GAP_REVIEW, ['ana', 'ok, so for Android only the device token and the Firebase setup are missing?']],
+    thread: [...GAP_REVIEW, ['ana', 'ok, so for the tablet only the message id map and the undo store are missing?']],
   },
   {
     id: 'example-request-after-long-report',
@@ -223,7 +227,7 @@ const CASES: GateCase[] = [
     platform: 'slack',
     label: 'respond',
     agent: ATLAS_DEVELOPER,
-    thread: [...GAP_REVIEW, ['ana', 'what would that look like for someone who only uses the Mac app?']],
+    thread: [...GAP_REVIEW, ['ana', 'what would that look like for someone who only uses the web app?']],
   },
   {
     id: 'term-question-without-earlier-turns',
@@ -231,7 +235,7 @@ const CASES: GateCase[] = [
     platform: 'slack',
     label: 'respond',
     agent: ATLAS_DEVELOPER,
-    thread: [GAP_REVIEW[0], ...GAP_REVIEW.slice(-2), ['ana', 'So “push” means “push a notification”?']],
+    thread: [GAP_REVIEW[0], ...GAP_REVIEW.slice(-2), ['ana', 'So “merge” means “merge two conversations”?']],
   },
   {
     id: 'step-question-after-deploy-report',
