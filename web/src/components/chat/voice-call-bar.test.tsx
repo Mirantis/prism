@@ -12,6 +12,7 @@ function fakeCall(overrides: Partial<VoiceCall> = {}): VoiceCall {
     isSpeaking: false,
     isMuted: false,
     error: null,
+    captions: {},
     start: vi.fn(),
     stop: vi.fn(),
     toggleMute: vi.fn(),

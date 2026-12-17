@@ -23,7 +23,7 @@ import { expect, type Page } from '@playwright/test';
 import * as dbHelper from '../support/db-helper';
 import { DEFAULT_AGENT_ID } from '../fixtures/test-data';
 import { HomePage } from '../pages/home.page';
-import { MOCK_CALL_SUMMARY } from '../support/mock-call-summary';
+import { MOCK_SPOKEN_ANSWER, MOCK_SPOKEN_QUESTION } from '../support/mock-call-words';
 import {
   EXCHANGE_TIMEOUT_MS,
   MICROPHONE_MS,
@@ -235,21 +235,42 @@ Then('the voice session opened with the conversation holding {string}', async ({
   );
 });
 
-Then('the conversation shows a summary of the call', async ({ page }) => {
-  // The voice model was asked for the summary after the call ended, from the call's own session.
-  await waitForModel(
-    'the voice model being asked for the summary of the call',
-    (state) => state.summariesRequested > getBaseline().summariesRequested,
-    describeScreen(page),
-  );
-  await expect(page.getByText(MOCK_CALL_SUMMARY)).toBeVisible({ timeout: EXCHANGE_TIMEOUT_MS });
-
-  // Stored in the conversation, so the next text turn reads it.
-  const thread = await latestThread();
-  const stored = await dbHelper.getPrisma().conversationMessage.findMany({
-    where: { threadId: thread.id, role: 'AGENT', content: { startsWith: 'Voice call summary:' } },
+Then("the conversation shows what I said and the agent's spoken answer", async ({ page }) => {
+  // Shown as the person's message and the agent's reply, as a typed turn shows them.
+  await expect(page.locator('[data-message-role="user"]').getByText(MOCK_SPOKEN_QUESTION, { exact: true }).first()).toBeVisible({
+    timeout: EXCHANGE_TIMEOUT_MS,
   });
-  expect(stored.map((m) => m.content)).toEqual([`Voice call summary:\n\n${MOCK_CALL_SUMMARY}`]);
-  // The summary is unmarked: a client shows it in place.
-  expect(stored.map((m) => m.step)).toEqual([false]);
+  await expect(page.locator('[data-message-role="agent"]').getByText(MOCK_SPOKEN_ANSWER, { exact: true }).first()).toBeVisible({
+    timeout: EXCHANGE_TIMEOUT_MS,
+  });
+
+  // Stored in the conversation, so the next text turn reads them.
+  const thread = await latestThread();
+  const prisma = dbHelper.getPrisma();
+  const spoken = await prisma.conversationMessage.findFirst({
+    where: { threadId: thread.id, role: 'USER', content: MOCK_SPOKEN_QUESTION },
+    orderBy: { createdAt: 'asc' },
+  });
+  const answer = await prisma.conversationMessage.findFirst({
+    where: { threadId: thread.id, role: 'AGENT', content: MOCK_SPOKEN_ANSWER },
+    orderBy: { createdAt: 'asc' },
+  });
+  expect(spoken, 'the spoken question was not stored').not.toBeNull();
+  expect(answer, 'the spoken answer was not stored').not.toBeNull();
+  expect(answer!.createdAt.getTime()).toBeGreaterThanOrEqual(spoken!.createdAt.getTime());
+});
+
+When('I type {string} into the conversation during the call', async ({ page }, text: string) => {
+  // Sent as any message. A call holds the conversation, so no text turn starts for it.
+  const home = new HomePage(page);
+  await home.typeMessage(text);
+  await home.sendButton.click();
+});
+
+Then('the conversation shows my message {string}', async ({ page }, text: string) => {
+  await expect(page.locator('[data-message-role="user"]').getByText(text, { exact: true })).toBeVisible({ timeout: EXCHANGE_TIMEOUT_MS });
+});
+
+Then('the voice model receives my typed message {string}', async ({ page }, text: string) => {
+  await waitForModel(`the typed message "${text}" reaching the voice session`, (state) => state.contextText.includes(text), describeScreen(page));
 });

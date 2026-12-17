@@ -72,6 +72,7 @@ use crate::services::voice::voice_chat_service::{
     ScreenRect, StartVoiceChatInput, VOICE_CHAT_SERVICE, VoiceChatEndStatus, VoiceChatLiveInfo,
     VoiceChatSignal, VoiceChatState, VoiceChatSurface, VoiceListeningMode,
 };
+use crate::services::voice::voice_turns::VoiceCaption;
 use crate::support::js;
 use crate::{log_error, log_info, log_warn};
 
@@ -307,6 +308,15 @@ impl VoiceChatSignal for SocketVoiceSignal {
             &self.ws,
             &DirectFrame::VoiceError {
                 payload: json!({ "error": message }),
+            },
+        );
+    }
+
+    fn caption(&self, caption: &VoiceCaption) {
+        WEB_SOCKET_GATEWAY_SERVICE.send_to(
+            &self.ws,
+            &DirectFrame::VoiceTranscript {
+                payload: json!(caption),
             },
         );
     }

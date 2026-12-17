@@ -1,8 +1,7 @@
 //! The conversation over a real local WebSocket server, so the frames that put the
 //! agent's voice in the room are checked as they go over the wire.
 
-use std::time::Duration;
-
+use base64::Engine;
 use futures::FutureExt;
 use serde_json::{Value, json};
 
@@ -12,12 +11,13 @@ use crate::lib::realtime_providers::openai_realtime::realtime_session::tests::{
 };
 use crate::lib::realtime_providers::voice_session::RealtimeFunctionTool;
 use crate::lib::realtime_providers::voice_session::ResponseMode;
+use crate::lib::realtime_providers::voice_transcript::VoiceTranscript;
 use crate::services::meeting::audio_playback::PlaybackSink;
 use crate::services::meeting::meeting_provider_interface::SpeakerDetails;
 use crate::services::meeting::realtime_usage::{RealtimePurpose, RealtimeSpend};
 use crate::services::meeting::resampler::{MEETING_SAMPLE_RATE, REALTIME_SAMPLE_RATE};
 use crate::services::meeting::transcript_log;
-use crate::services::voice::realtime_tools::PreparedTools;
+use crate::services::voice::realtime_tools::{PreparedTools, ToolRun};
 
 struct NullSink;
 
@@ -31,7 +31,9 @@ fn no_tools() -> PreparedTools {
     PreparedTools {
         declarations: Arc::new(|| Arc::new(Vec::new())),
         count: 0,
-        execute: Arc::new(|_name: String, _args: String, _channel| async { String::new() }.boxed()),
+        execute: Arc::new(|_name: String, _args: String, _channel| {
+            async { ToolRun::default() }.boxed()
+        }),
         catalog: None,
     }
 }
@@ -54,6 +56,7 @@ fn options(sample_rate: u32) -> VoiceSessionOptions {
             thread_id: None,
         },
         on_session_lost: None,
+        transcript: None,
     }
 }
 
@@ -559,7 +562,7 @@ async fn declares_what_a_load_tools_call_loaded_before_it_sends_the_calls_output
                 declaration("gh__create_issue"),
                 declaration("load_tools"),
             ]);
-            async { "Loaded gh__create_issue.".to_string() }.boxed()
+            async { ToolRun::succeeded("Loaded gh__create_issue.".to_string()) }.boxed()
         }),
     };
     let h = harness_with(MEETING_SAMPLE_RATE, |o| o.tools = tools).await;
@@ -601,64 +604,14 @@ async fn declares_what_a_load_tools_call_loaded_before_it_sends_the_calls_output
 }
 
 #[tokio::test]
-async fn asks_the_whole_call_then_closes_without_reporting_a_lost_session() {
+async fn closes_without_reporting_a_lost_session_and_answers_nothing_after() {
     let h = harness_with(MEETING_SAMPLE_RATE, |o| {
         o.response_mode = ResponseMode::Open
     })
     .await;
-    let conversation = h.conversation.clone();
-    let answer = tokio::spawn(async move {
-        conversation
-            .stop_with_text(StopWithTextRequest {
-                instructions: "Summarize the call.".into(),
-                deadline_ms: 1_000,
-                ..Default::default()
-            })
-            .await
-    });
-    h.settle().await;
-    let request = h.probes().pop().unwrap();
-    assert_eq!(request["response"]["instructions"], "Summarize the call.");
-    // No input, so the model reads every item of the call.
-    assert!(request["response"].get("input").is_none());
-    h.server.emit(json!({
-        "type": "response.done",
-        "response": { "id": "r-summary", "status": "completed", "metadata": request["response"]["metadata"], "output": [{ "content": [{ "text": "You asked about the deploy." }] }] },
-    }));
-    assert_eq!(
-        answer.await.unwrap().as_deref(),
-        Some("You asked about the deploy.")
-    );
+    h.conversation.stop();
     h.settle().await;
     assert!(h.lost.lock().is_empty());
-    let again = h
-        .conversation
-        .stop_with_text(StopWithTextRequest {
-            instructions: "again".into(),
-            deadline_ms: 100,
-            ..Default::default()
-        })
-        .await;
-    assert_eq!(again, None);
-}
-
-#[tokio::test]
-async fn answers_no_utterance_that_closes_while_it_writes() {
-    let h = harness_with(MEETING_SAMPLE_RATE, |o| {
-        o.response_mode = ResponseMode::Open
-    })
-    .await;
-    let conversation = h.conversation.clone();
-    tokio::spawn(async move {
-        conversation
-            .stop_with_text(StopWithTextRequest {
-                instructions: "Summarize the call.".into(),
-                deadline_ms: 1_000,
-                ..Default::default()
-            })
-            .await
-    });
-    tokio::time::sleep(Duration::from_millis(5)).await;
     h.commit("item-late");
     h.settle().await;
     assert!(h.spoken_requests().is_empty());
@@ -686,7 +639,7 @@ async fn runs_a_tool_inside_the_sessions_spend_context() {
             let record = record.clone();
             async move {
                 *record.lock() = Some(current_spend_context());
-                "done".to_string()
+                ToolRun::succeeded("done".to_string())
             }
             .boxed()
         }),
@@ -715,4 +668,159 @@ async fn runs_a_tool_inside_the_sessions_spend_context() {
             source: Some(SpendSource::of(SpendSourceKind::Meeting)),
         })
     );
+}
+
+/// What a transcript was told, in order, captions left out.
+#[derive(Default)]
+struct Told(Mutex<Vec<String>>);
+
+impl VoiceTranscript for Told {
+    fn listening(&self, _text: &str) {}
+    fn speaking(&self, _text: &str, _heard: usize) {}
+    fn heard(&self, text: &str) {
+        self.0.lock().push(format!("heard {text}"));
+    }
+    fn tool_started(&self) {
+        self.0.lock().push("tool".into());
+    }
+    fn said(&self, text: &str) {
+        self.0.lock().push(format!("said {text}"));
+    }
+    fn told(&self, mark: u64) {
+        self.0.lock().push(format!("told {mark}"));
+    }
+}
+
+#[tokio::test]
+async fn does_not_count_a_response_asked_for_before_a_message_as_its_answer() {
+    let told = Arc::new(Told::default());
+    let transcript: Arc<dyn VoiceTranscript> = told.clone();
+    let h = harness_with(MEETING_SAMPLE_RATE, |o| {
+        o.response_mode = ResponseMode::Open;
+        o.transcript = Some(transcript);
+    })
+    .await;
+    h.commit("u1");
+    h.server.emit(json!({
+        "type": "conversation.item.input_audio_transcription.completed",
+        "item_id": "u1",
+        "transcript": "What time is it?",
+    }));
+    h.settle().await;
+    // The answer to the question is asked for; a message arrives before it starts.
+    h.conversation.told(1);
+    h.server.emit(json!({
+        "type": "response.output_audio_transcript.delta",
+        "item_id": "a1",
+        "response_id": "r-1",
+        "delta": "It is two.",
+    }));
+    h.server.emit(json!({
+        "type": "response.done",
+        "response": { "id": "r-1", "status": "completed", "output": [] },
+    }));
+    h.settle().await;
+    assert_eq!(
+        *told.0.lock(),
+        ["heard What time is it?", "said It is two.", "told 1"]
+    );
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn transcribes_a_kept_call_and_tells_the_answer_after_the_question() {
+    let told = Arc::new(Told::default());
+    let transcript: Arc<dyn VoiceTranscript> = told.clone();
+    let h = harness_with(MEETING_SAMPLE_RATE, |o| {
+        o.response_mode = ResponseMode::Open;
+        o.transcript = Some(transcript);
+    })
+    .await;
+    let opening = h.of_type("session.update");
+    assert!(
+        !opening[0]["session"]["audio"]["input"]["transcription"].is_null(),
+        "a kept call asks for transcription"
+    );
+    h.commit("u1");
+    h.server.emit(json!({
+        "type": "response.output_audio_transcript.delta",
+        "item_id": "a1",
+        "response_id": "r-1",
+        "delta": "It is two.",
+    }));
+    h.server.emit(json!({
+        "type": "response.done",
+        "response": { "id": "r-1", "status": "completed", "output": [] },
+    }));
+    h.settle().await;
+    // The answer waits for the question's words.
+    assert!(told.0.lock().is_empty());
+    h.server.emit(json!({
+        "type": "conversation.item.input_audio_transcription.completed",
+        "item_id": "u1",
+        "transcript": "What time is it?",
+    }));
+    h.settle().await;
+    assert_eq!(
+        *told.0.lock(),
+        ["heard What time is it?", "said It is two."]
+    );
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn keeps_only_the_heard_words_of_an_answer_cut_by_other_means_than_speech() {
+    let told = Arc::new(Told::default());
+    let transcript: Arc<dyn VoiceTranscript> = told.clone();
+    let h = harness_with(MEETING_SAMPLE_RATE, |o| {
+        o.response_mode = ResponseMode::Open;
+        o.transcript = Some(transcript);
+    })
+    .await;
+    h.commit("u1");
+    h.server.emit(json!({
+        "type": "conversation.item.input_audio_transcription.completed",
+        "item_id": "u1",
+        "transcript": "What time is it?",
+    }));
+    h.server.emit(json!({
+        "type": "response.output_audio.delta",
+        "item_id": "a1",
+        "response_id": "r-1",
+        // Two seconds of audio, about half of which plays before the cut.
+        "delta": base64::engine::general_purpose::STANDARD.encode(vec![0u8; 96_000]),
+    }));
+    h.server.emit(json!({
+        "type": "response.output_audio_transcript.delta",
+        "item_id": "a1",
+        "response_id": "r-1",
+        "delta": "It is two o'clock in the afternoon.",
+    }));
+    h.settle().await;
+    tokio::time::sleep(std::time::Duration::from_millis(1_000)).await;
+    // A screen recording starting takes the floor before the answer is heard in full.
+    h.conversation.stop_speaking();
+    h.commit("u2");
+    h.server.emit(json!({
+        "type": "conversation.item.input_audio_transcription.completed",
+        "item_id": "u2",
+        "transcript": "Look at my screen.",
+    }));
+    h.settle().await;
+    let told = told.0.lock().clone();
+    assert_eq!(
+        told.first().map(String::as_str),
+        Some("heard What time is it?")
+    );
+    assert_eq!(
+        told.last().map(String::as_str),
+        Some("heard Look at my screen.")
+    );
+    // The answer keeps the words played before the cut, and is not held back for its end.
+    assert_eq!(told.len(), 3, "{told:?}");
+    let answer = told[1].as_str();
+    assert!(answer.starts_with("said It"), "{told:?}");
+    assert!("said It is two o'clock in the afternoon.".starts_with(answer));
+    assert_ne!(answer, "said It is two o'clock in the afternoon.");
+    h.conversation.stop();
 }

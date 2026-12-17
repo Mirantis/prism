@@ -12,6 +12,7 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::lib::realtime_providers::voice_transcript::VoiceTranscript;
 use crate::services::computer::agent_computer::ModelChannel;
 use crate::services::meeting::audio_playback::PlaybackSink;
 use crate::services::meeting::meeting_provider_interface::SpeakerReading;
@@ -51,11 +52,12 @@ pub trait VoiceSession: ModelChannel {
     /// own turns.
     fn response_mode(&self) -> Option<EffectiveMode>;
     fn statistics(&self) -> VoiceSessionStats;
+    /// Whether the session still reaches the model.
+    fn is_open(&self) -> bool;
+    /// Mark where in the call it was given message `mark`, for the transcript.
+    fn told(&self, mark: u64);
     /// End the session.
     fn stop(&self);
-    /// Stop the session, ask the model one text question about the whole call, then close.
-    /// `None` when the session is already stopped or does not answer by the deadline.
-    async fn stop_with_text(&self, request: StopWithTextRequest) -> Option<String>;
 }
 
 #[derive(Clone)]
@@ -90,6 +92,8 @@ pub struct VoiceSessionOptions {
     /// Fired only for a close that `stop()` did not cause. The owner is expected to end the call, because everything that makes the bot a
     /// participant is gone while the browser is still sitting in the room.
     pub on_session_lost: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    /// Told the words of the call in spoken order. Only a voice chat keeps them.
+    pub transcript: Option<Arc<dyn VoiceTranscript>>,
 }
 
 impl VoiceSessionOptions {
@@ -143,15 +147,6 @@ pub struct VoiceSessionStats {
     /// How many closed utterances had a speaker attached, and how many did not.
     pub attributed_utterances: i64,
     pub unattributed_utterances: i64,
-}
-
-/// What `stop_with_text` asks the model: the parts of an out-of-band request a caller sets.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StopWithTextRequest {
-    pub instructions: String,
-    pub deadline_ms: u64,
-    pub max_output_tokens: Option<u32>,
-    pub reasoning_effort: Option<String>,
 }
 
 /// A function tool offered to the model, already in JSON Schema form.

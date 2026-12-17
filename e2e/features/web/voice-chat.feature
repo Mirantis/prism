@@ -28,7 +28,7 @@ Feature: Voice chat in the browser
     And I start a voice chat from the chat header
     Then the chat shows the call is live
 
-  Scenario: A call continues the conversation it starts from and leaves a summary in it
+  Scenario: A call continues the conversation it starts from and keeps what is said in it
     Given I have a conversation with the following messages:
       | role  | content                                  |
       | USER  | The rollout codename is MAPLEKESTREL4    |
@@ -38,11 +38,15 @@ Feature: Voice chat in the browser
     And I start a voice chat from the chat header
     Then the chat shows the call is live
     And the voice session opened with the conversation holding "User: The rollout codename is MAPLEKESTREL4"
-    # The summary is written only for a call where the user spoke.
     And the agent's voice is playing in the browser
+    And the conversation shows what I said and the agent's spoken answer
+    When I type "Spell the codename, please." into the conversation during the call
+    Then the conversation shows my message "Spell the codename, please."
+    And the voice model receives my typed message "Spell the codename, please."
     When I end the voice chat
-    Then the conversation shows a summary of the call
-    And the voice model has no session open
+    Then the voice model has no session open
+    When I reload the chat page
+    Then the conversation shows what I said and the agent's spoken answer
 
   Scenario: The agent speaks with the voice its name gets
     Given the agent is called "Robert", a name read as a man

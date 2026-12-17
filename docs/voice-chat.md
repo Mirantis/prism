@@ -9,9 +9,12 @@ chat is a direct conversation between the agent and one client.
 recent messages of that conversation, so you can pick up where you left off. In
 [one-conversation mode](web-ui.md#one-conversation) that is always the one conversation.
 
-When you hang up after speaking, the agent adds a short **Voice call summary**
-to that conversation, so the chat knows what was said. There is no transcript.
-To speak a message into the thread instead, use [dictation](dictation.md).
+**What is said is kept in that conversation, as it is said.** Your words and the
+agent's replies appear as messages, with its tool work shown as in a typed turn.
+An interrupted reply keeps the words you heard. A message you type during the
+call is answered by voice. With a voice service from an extension, the call keeps
+nothing. To speak a message into the thread instead, use
+[dictation](dictation.md).
 
 ## What you need
 

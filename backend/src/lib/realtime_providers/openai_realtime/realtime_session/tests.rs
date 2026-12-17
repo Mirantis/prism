@@ -33,6 +33,7 @@ impl Default for RealtimeSessionOptions {
             agent_name: None,
             endpoint_override: None,
             spend: spend(),
+            transcribe: false,
         }
     }
 }
@@ -618,7 +619,7 @@ mod events {
     }
 
     #[tokio::test]
-    async fn emits_nothing_for_a_completed_transcription_with_no_text() {
+    async fn emits_an_empty_transcript_for_a_transcription_with_no_text_or_a_failed_one() {
         let h = harness().await;
         let events = h.record();
         h.emit(json!({
@@ -632,7 +633,23 @@ mod events {
             "error": { "message": "audio too short" },
         }));
         h.sync().await;
-        assert!(events.lock().is_empty());
+        let texts: Vec<(String, String)> = events
+            .lock()
+            .iter()
+            .filter_map(|event| match event {
+                RealtimeSessionEvent::Transcript { item_id, text } => {
+                    Some((item_id.clone(), text.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                ("item-6".to_string(), String::new()),
+                ("item-8".to_string(), String::new())
+            ]
+        );
         h.session.close();
     }
 

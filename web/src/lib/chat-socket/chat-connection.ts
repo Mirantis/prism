@@ -440,6 +440,15 @@ export class ChatConnection {
       case 'voice_clear':
         this.emit('voice', { type: 'clear' });
         return;
+      case 'voice_transcript':
+        if ((payload.role !== 'user' && payload.role !== 'agent') || typeof payload.text !== 'string') return;
+        this.emit('voice', {
+          type: 'transcript',
+          role: payload.role,
+          text: payload.text,
+          heard: typeof payload.heard === 'number' ? payload.heard : undefined,
+        });
+        return;
       case 'voice_error':
         // A refusal with no text still reaches the person as words.
         this.emit('voice', { type: 'error', error: textOr(payload.error, 'The voice chat could not run.') });

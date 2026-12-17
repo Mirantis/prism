@@ -1,0 +1,1038 @@
+//! A voice chat's words and tool calls, stored as turns of the conversation it continues.
+//!
+//! The person's utterances become USER rows. The agent's speech becomes AGENT replies,
+//! and each tool call becomes a hidden step of the reply that follows it, as a concise
+//! text turn stores it, so clients fold the call's work the same way and a later text
+//! turn replays it. Captions of the words in progress go to the calling client only.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::Serialize;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::ai::messages::{ModelMessage, UserContent, UserContentPart};
+use crate::db::models::{MessageRole, MessageTrigger};
+use crate::lib::realtime_providers::voice_transcript::VoiceTranscript;
+use crate::prompts::context_builder::{SteeringMessage, build_steering_message};
+use crate::prompts::voice_chat_prompt::typed_during_call;
+use crate::services::attachment_service::ATTACHMENT_SERVICE;
+use crate::services::channel_adapter_interface::{ChannelContext, ChannelName};
+use crate::services::compaction_service::COMPACTION_SERVICE;
+use crate::services::conversation_service::{CONVERSATION_SERVICE, MessageInput, hidden_step_id};
+use crate::services::inbound_message_service::{INBOUND_MESSAGE_SERVICE, find_message};
+use crate::services::message_delivery_service::{MESSAGE_DELIVERY_SERVICE, PublishOptions};
+use crate::services::pending_work_service::{PENDING_WORK_SERVICE, PendingWorkKind};
+use crate::services::thread_title_service::THREAD_TITLE_SERVICE;
+use crate::services::thread_turn_service::{PendingMessage, THREAD_TURN_SERVICE};
+use crate::services::voice::voice_chat_tools::CallRecorder;
+use crate::types::ToolCallRecord;
+use crate::{log_info, log_warn};
+
+/// Who a caption is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionRole {
+    User,
+    Agent,
+}
+
+/// The words of an utterance in progress. `heard` counts the characters (Unicode scalar
+/// values) of an agent caption the person has heard; the rest is still to be spoken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VoiceCaption {
+    pub role: CaptionRole,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heard: Option<usize>,
+}
+
+/// Where captions go.
+pub type CaptionSink = Arc<dyn Fn(VoiceCaption) + Send + Sync>;
+
+/// One row of the conversation, in the order it is stored.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TurnRow {
+    /// What the person said.
+    Person(String),
+    /// A tool call, a hidden step of the reply `reply`.
+    Step { reply: Uuid, call: ToolCallRecord },
+    /// The agent's words. `reply` is the id its steps were stored under; empty `text`
+    /// ends steps no words followed.
+    Reply { reply: Option<Uuid>, text: String },
+}
+
+/// Writes rows to the conversation.
+#[async_trait]
+pub trait TurnStore: Send + Sync {
+    async fn store(&self, row: TurnRow) -> anyhow::Result<()>;
+}
+
+/// Stores a call's rows in its thread, and shows them on the web chat channel only, as
+/// the reply to a message typed there would be.
+pub struct ConversationTurns {
+    pub agent_id: String,
+    pub user_id: String,
+    pub thread_id: String,
+    /// The request the call spends on, which names a thread the call starts.
+    pub request_id: String,
+}
+
+#[async_trait]
+impl TurnStore for ConversationTurns {
+    async fn store(&self, row: TurnRow) -> anyhow::Result<()> {
+        match row {
+            TurnRow::Person(text) => {
+                let input = MessageInput::new(&text, MessageRole::User, MessageTrigger::UserInput);
+                let added = CONVERSATION_SERVICE
+                    .add_message(&self.thread_id, input)
+                    .await?;
+                if let Some(title) = &added.title_set {
+                    THREAD_TITLE_SERVICE.on_first_message(
+                        &self.agent_id,
+                        &self.user_id,
+                        &self.thread_id,
+                        &self.request_id,
+                        &text,
+                        title,
+                    );
+                }
+                MESSAGE_DELIVERY_SERVICE
+                    .show_in_conversation(&self.user_id, &added.message)
+                    .await
+            }
+            TurnRow::Step { reply, call } => {
+                let mut input =
+                    MessageInput::new("", MessageRole::Agent, MessageTrigger::UserInput);
+                input.id = Some(hidden_step_id(reply));
+                input.tool_calls = Some(serde_json::to_value(vec![call])?);
+                input.internal_step = Some(true);
+                CONVERSATION_SERVICE
+                    .add_message(&self.thread_id, input)
+                    .await?;
+                Ok(())
+            }
+            TurnRow::Reply { reply, text } => {
+                MESSAGE_DELIVERY_SERVICE
+                    .publish(
+                        &self.user_id,
+                        &self.thread_id,
+                        &text,
+                        MessageTrigger::UserInput,
+                        PublishOptions {
+                            reply_id: reply,
+                            channel_context: Some(ChannelContext {
+                                channel: ChannelName::Websocket,
+                                channel_id: None,
+                                channel_thread_id: None,
+                                thread_id: self.thread_id.clone(),
+                                include_feedback: None,
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The rows the call's parts make. A call's record pairs with the start the transcript
+/// placed in spoken order, so a step is stored after the words said before it, even
+/// when the call finishes before those words are released.
+#[derive(Debug, Default)]
+struct TurnPlan {
+    /// The reply whose steps are stored and whose words are not.
+    reply: Option<Uuid>,
+    /// Calls the transcript has placed whose record has not arrived.
+    owed: usize,
+    /// Records that arrived before the transcript placed their call.
+    records: VecDeque<ToolCallRecord>,
+}
+
+impl TurnPlan {
+    fn heard(&mut self, text: String) -> Vec<TurnRow> {
+        let mut rows: Vec<TurnRow> = self.close().into_iter().collect();
+        rows.push(TurnRow::Person(text));
+        rows
+    }
+
+    fn tool_started(&mut self) -> Vec<TurnRow> {
+        self.owed += 1;
+        self.steps()
+    }
+
+    fn called(&mut self, record: ToolCallRecord) -> Vec<TurnRow> {
+        self.records.push_back(record);
+        self.steps()
+    }
+
+    fn said(&mut self, text: String) -> Vec<TurnRow> {
+        vec![TurnRow::Reply {
+            reply: self.reply.take(),
+            text,
+        }]
+    }
+
+    /// The call ended: every record left is a step, then the steps get their reply.
+    fn finish(&mut self) -> Vec<TurnRow> {
+        self.owed = self.records.len();
+        let mut rows = self.steps();
+        rows.extend(self.close());
+        rows
+    }
+
+    fn steps(&mut self) -> Vec<TurnRow> {
+        let mut rows = Vec::new();
+        while self.owed > 0
+            && let Some(call) = self.records.pop_front()
+        {
+            self.owed -= 1;
+            let reply = *self.reply.get_or_insert_with(Uuid::new_v4);
+            rows.push(TurnRow::Step { reply, call });
+        }
+        rows
+    }
+
+    fn close(&mut self) -> Option<TurnRow> {
+        self.reply.take().map(|reply| TurnRow::Reply {
+            reply: Some(reply),
+            text: String::new(),
+        })
+    }
+}
+
+enum Part {
+    Heard(String),
+    ToolStarted,
+    Said(String),
+    Told(u64),
+    Called(ToolCallRecord),
+    Finish(oneshot::Sender<()>),
+}
+
+/// The transcript and the call recorder of one voice chat. Parts are stored one at a
+/// time, in the order they arrive.
+pub struct VoiceTurns {
+    parts: mpsc::UnboundedSender<Part>,
+    captions: CaptionSink,
+    /// The last message mark the agent has answered.
+    answered: watch::Receiver<u64>,
+}
+
+impl VoiceTurns {
+    pub fn new(store: Arc<dyn TurnStore>, captions: CaptionSink) -> Arc<Self> {
+        let (parts, mut arriving) = mpsc::unbounded_channel::<Part>();
+        let (answers, answered) = watch::channel(0u64);
+        tokio::spawn(async move {
+            let mut plan = TurnPlan::default();
+            let mut finished = false;
+            // The last message mark told, until a reply of the agent's is stored after it.
+            let mut told = None;
+            while let Some(part) = arriving.recv().await {
+                let answering = matches!(part, Part::Said(_));
+                let rows = match part {
+                    // A call that ran past the end of the call is a step of its own reply.
+                    Part::Called(record) if finished => {
+                        plan.called(record);
+                        plan.finish()
+                    }
+                    _ if finished => continue,
+                    Part::Heard(text) => plan.heard(text),
+                    Part::ToolStarted => plan.tool_started(),
+                    Part::Said(text) => plan.said(text),
+                    Part::Called(record) => plan.called(record),
+                    Part::Told(mark) => {
+                        told = Some(told.map_or(mark, |last: u64| last.max(mark)));
+                        continue;
+                    }
+                    Part::Finish(done) => {
+                        store_all(&*store, plan.finish()).await;
+                        let _ = done.send(());
+                        finished = true;
+                        continue;
+                    }
+                };
+                let replied = store_all(&*store, rows).await;
+                if answering
+                    && replied
+                    && let Some(mark) = told.take()
+                {
+                    answers.send_if_modified(|answered| {
+                        let later = mark > *answered;
+                        *answered = (*answered).max(mark);
+                        later
+                    });
+                }
+            }
+        });
+        Arc::new(VoiceTurns {
+            parts,
+            captions,
+            answered,
+        })
+    }
+
+    /// The last message mark the agent has answered, by a reply stored after it.
+    pub fn answered(&self) -> watch::Receiver<u64> {
+        self.answered.clone()
+    }
+
+    /// The recorder the voice chat's tools report each call to.
+    pub fn recorder(self: &Arc<Self>) -> CallRecorder {
+        let parts = self.parts.clone();
+        Arc::new(move |record| {
+            let _ = parts.send(Part::Called(record));
+        })
+    }
+
+    /// Store what is left, once the session has stopped and told the transcript the rest.
+    pub async fn finish(&self) {
+        let (done, stored) = oneshot::channel();
+        if self.parts.send(Part::Finish(done)).is_ok() {
+            let _ = stored.await;
+        }
+    }
+
+    fn send(&self, part: Part) {
+        let _ = self.parts.send(part);
+    }
+}
+
+/// A row that fails to store is logged and skipped, so the rows after it still land.
+/// Answers whether a reply with words was stored.
+async fn store_all(store: &dyn TurnStore, rows: Vec<TurnRow>) -> bool {
+    let mut replied = false;
+    for row in rows {
+        let reply = matches!(&row, TurnRow::Reply { text, .. } if !text.is_empty());
+        match store.store(row).await {
+            Ok(()) => replied |= reply,
+            Err(error) => log_warn!("[VoiceChat] Could not store a turn of the call: {error:#}"),
+        }
+    }
+    replied
+}
+
+impl VoiceTranscript for VoiceTurns {
+    fn listening(&self, text: &str) {
+        (self.captions)(VoiceCaption {
+            role: CaptionRole::User,
+            text: text.to_string(),
+            heard: None,
+        });
+    }
+
+    fn speaking(&self, text: &str, heard: usize) {
+        (self.captions)(VoiceCaption {
+            role: CaptionRole::Agent,
+            text: text.to_string(),
+            heard: Some(heard),
+        });
+    }
+
+    fn heard(&self, text: &str) {
+        self.send(Part::Heard(text.to_string()));
+    }
+
+    fn tool_started(&self) {
+        self.send(Part::ToolStarted);
+    }
+
+    fn said(&self, text: &str) {
+        self.send(Part::Said(text.to_string()));
+    }
+
+    fn told(&self, mark: u64) {
+        self.send(Part::Told(mark));
+    }
+}
+
+/// Gives messages to the call, as the model reads them, marks where in the call they were
+/// given, and asks it to answer them. Answers false when the session has ended and took none.
+pub type CallInbox = Arc<dyn Fn(&[String], u64) -> bool + Send + Sync>;
+
+/// The call's turn on its thread. It holds the thread's claim, so a message sent to the
+/// thread while the call runs, typed or from a task or another agent, is handed to the
+/// call and answered by voice instead of by a text turn. It holds the thread's mutex
+/// until the call ends, so a turn that waits for the thread reads the call's last words.
+pub struct ThreadHold {
+    closing: CancellationToken,
+    releasing: CancellationToken,
+    closed: CancellationToken,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl ThreadHold {
+    /// Claim `thread_id` for `request_id` once no other turn holds it, and give each
+    /// message to `inbox`. A message counts as answered once `answered` reaches its mark.
+    pub fn take(
+        thread_id: String,
+        request_id: String,
+        inbox: CallInbox,
+        answered: watch::Receiver<u64>,
+    ) -> Self {
+        let closing = CancellationToken::new();
+        let releasing = CancellationToken::new();
+        let closed = CancellationToken::new();
+        let task = tokio::spawn(hold(
+            thread_id,
+            request_id,
+            inbox,
+            answered,
+            closing.clone(),
+            releasing.clone(),
+            closed.clone(),
+        ));
+        ThreadHold {
+            closing,
+            releasing,
+            closed,
+            task: Some(task),
+        }
+    }
+
+    /// Stop giving messages to the call, before its session stops. A message sent after
+    /// this gets a text turn once the hold is released.
+    pub async fn close(&self) {
+        self.closing.cancel();
+        self.closed.cancelled().await;
+    }
+
+    /// Give the thread back. A message the call did not take gets a text turn.
+    pub async fn release(mut self) {
+        self.closing.cancel();
+        self.releasing.cancel();
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for ThreadHold {
+    fn drop(&mut self) {
+        self.closing.cancel();
+        self.releasing.cancel();
+    }
+}
+
+/// The hold's task. The hand-overs are told while the claim waits for the thread's mutex
+/// too, since another turn can still be leaving it.
+async fn hold(
+    thread_id: String,
+    request_id: String,
+    inbox: CallInbox,
+    mut answered: watch::Receiver<u64>,
+    closing: CancellationToken,
+    releasing: CancellationToken,
+    closed: CancellationToken,
+) {
+    let closed = closed.drop_guard();
+    let Some(claim) = THREAD_TURN_SERVICE
+        .claim_when_free_unless(&thread_id, &request_id, closing.cancelled())
+        .await
+    else {
+        return;
+    };
+    // The call is the thread's turn, so an idle compaction waits for the next idle time.
+    COMPACTION_SERVICE.cancel_idle(&thread_id);
+    let mut held = Box::pin(claim.run(async {
+        releasing.cancelled().await;
+        Ok(())
+    }));
+    let mut done = false;
+    let mut untold = Vec::new();
+    // Messages the session took, by the mark they were given at.
+    let mut told: Vec<(u64, Vec<PendingMessage>)> = Vec::new();
+    let mut marks = 0;
+    loop {
+        tokio::select! {
+            biased;
+            _ = closing.cancelled() => break,
+            _ = claim.handed_over() => {
+                let messages = claim.drain(None).unwrap_or_default();
+                marks += 1;
+                let (taken, refused) = tell(&inbox, messages, marks).await;
+                untold.extend(refused);
+                if !taken.is_empty() {
+                    told.push((marks, taken));
+                }
+                settle_answered(&mut told, *answered.borrow_and_update());
+            }
+            Ok(()) = answered.changed(), if !told.is_empty() => {
+                settle_answered(&mut told, *answered.borrow_and_update());
+            }
+            result = &mut held, if !done => {
+                done = true;
+                if let Err(error) = result {
+                    log_warn!("[VoiceChat] The call's turn on its thread failed: {error:#}");
+                }
+            }
+        }
+    }
+    // A message sent from now on takes the thread for a turn of its own, which runs once
+    // this hold leaves the mutex.
+    claim.close();
+    untold.extend(claim.drain(None).unwrap_or_default());
+    drop(closed);
+    tokio::select! {
+        biased;
+        _ = &mut held, if !done => {}
+        // Still waiting for the mutex: nothing of the call needs it any more.
+        _ = releasing.cancelled() => {}
+    }
+    drop(held);
+    untold.extend(claim.end());
+    // The call stored its last rows before the release, so nothing more is answered.
+    settle_answered(&mut told, *answered.borrow());
+    untold.extend(told.into_iter().flat_map(|(_, messages)| messages));
+    tokio::spawn(answer_after_call(untold));
+}
+
+/// End the record of each told message the agent has answered.
+fn settle_answered(told: &mut Vec<(u64, Vec<PendingMessage>)>, answered: u64) {
+    told.retain_mut(|(mark, messages)| {
+        if *mark > answered {
+            return true;
+        }
+        tokio::spawn(settle_told(
+            std::mem::take(messages)
+                .into_iter()
+                .map(|message| message.id)
+                .collect(),
+        ));
+        false
+    });
+}
+
+/// Give messages to the call. Answers the messages the session took, then those it did not.
+async fn tell(
+    inbox: &CallInbox,
+    messages: Vec<PendingMessage>,
+    mark: u64,
+) -> (Vec<PendingMessage>, Vec<PendingMessage>) {
+    if messages.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut spoken = Vec::with_capacity(messages.len());
+    for message in &messages {
+        spoken.push(spoken_form(message).await);
+    }
+    if !inbox(&spoken, mark) {
+        return (Vec::new(), messages);
+    }
+    log_info!(
+        "[VoiceChat] Handed {} message(s) to the call",
+        messages.len()
+    );
+    (messages, Vec::new())
+}
+
+/// The call answered these messages, so none is owed after a restart. The sender records a
+/// message as owed before it stores its row, so the record is ended once the row exists.
+async fn settle_told(ids: Vec<String>) {
+    let mut stored = Vec::new();
+    for id in ids {
+        if stored_row(&id).await.is_some() {
+            stored.push(id);
+        }
+    }
+    if !stored.is_empty() {
+        PENDING_WORK_SERVICE.finish(PendingWorkKind::Chat, stored);
+    }
+}
+
+/// A handed-over message's row, once its sender has stored it, which happens after the
+/// hand-over. `None` when it is not stored within two seconds.
+async fn stored_row(id: &str) -> Option<crate::db::models::ConversationMessage> {
+    for _ in 0..20 {
+        match find_message(id).await {
+            Ok(Some(row)) => return Some(row),
+            Ok(None) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            Err(error) => {
+                log_warn!("[VoiceChat] Could not read message {id}: {error:#}");
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// A message as the call reads it: as history shows it, with a stub per file it carries,
+/// and marked as typed when the user typed it.
+async fn spoken_form(message: &PendingMessage) -> String {
+    let attachments = match ATTACHMENT_SERVICE
+        .get_meta_by_ids(&message.attachment_ids)
+        .await
+    {
+        Ok(attachments) => (!attachments.is_empty()).then_some(attachments),
+        Err(error) => {
+            log_warn!(
+                "[VoiceChat] Could not read the files of message {}: {error:#}",
+                message.id
+            );
+            None
+        }
+    };
+    let rendered = build_steering_message(&SteeringMessage {
+        id: message.id.clone(),
+        text: message.text.clone(),
+        attachments,
+        agent_message: message.agent_message.clone(),
+    });
+    let text = match rendered {
+        ModelMessage::User(user) => match user.content {
+            UserContent::Text(text) => text,
+            UserContent::Parts(parts) => parts
+                .iter()
+                .filter_map(|part| match part {
+                    UserContentPart::Text(part) => Some(part.text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        },
+        _ => message.text.clone(),
+    };
+    if message.agent_message.is_some() || message.task_notification.is_some() {
+        text
+    } else {
+        typed_during_call(&text)
+    }
+}
+
+/// Messages handed over as the call ended get a turn of their own, once their row is
+/// stored.
+async fn answer_after_call(messages: Vec<PendingMessage>) {
+    for message in messages {
+        match stored_row(&message.id).await {
+            Some(row) => INBOUND_MESSAGE_SERVICE.answer_stored(&row),
+            None => log_warn!(
+                "[VoiceChat] Message {} arrived as the call ended and was not stored",
+                message.id
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lib::realtime_providers::openai_realtime::realtime_session::tests::eventually;
+    use parking_lot::Mutex;
+
+    fn call(tool: &str) -> ToolCallRecord {
+        ToolCallRecord {
+            tool: tool.to_string(),
+            input: "{}".to_string(),
+            output: "ok".to_string(),
+            success: true,
+            timestamp: "2026-12-16T00:00:00.000Z".to_string(),
+            rendered: true,
+            truncated: None,
+        }
+    }
+
+    fn step_reply(row: &TurnRow) -> Uuid {
+        match row {
+            TurnRow::Step { reply, .. } => *reply,
+            other => panic!("expected a step, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stores_steps_under_the_reply_that_follows_them() {
+        let mut plan = TurnPlan::default();
+        assert_eq!(
+            plan.heard("Are the PRs merged?".into()),
+            vec![TurnRow::Person("Are the PRs merged?".into())]
+        );
+        assert_eq!(
+            plan.said("Let me look.".into()),
+            vec![TurnRow::Reply {
+                reply: None,
+                text: "Let me look.".into()
+            }]
+        );
+        plan.tool_started();
+        let step = plan.called(call("github_search"));
+        let reply = step_reply(&step[0]);
+        assert_eq!(
+            plan.said("All merged.".into()),
+            vec![TurnRow::Reply {
+                reply: Some(reply),
+                text: "All merged.".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn holds_a_record_until_the_words_before_its_call_are_stored() {
+        let mut plan = TurnPlan::default();
+        // The call finished before the transcript released the words said before it.
+        assert_eq!(plan.called(call("memory_search")), vec![]);
+        assert_eq!(
+            plan.said("Checking.".into()),
+            vec![TurnRow::Reply {
+                reply: None,
+                text: "Checking.".into()
+            }]
+        );
+        let rows = plan.tool_started();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0],
+            TurnRow::Step {
+                reply: step_reply(&rows[0]),
+                call: call("memory_search")
+            }
+        );
+    }
+
+    #[test]
+    fn ends_steps_no_words_followed() {
+        let mut plan = TurnPlan::default();
+        plan.tool_started();
+        let reply = step_reply(&plan.called(call("web_fetch"))[0]);
+        assert_eq!(
+            plan.heard("Never mind.".into()),
+            vec![
+                TurnRow::Reply {
+                    reply: Some(reply),
+                    text: String::new()
+                },
+                TurnRow::Person("Never mind.".into()),
+            ]
+        );
+        // A record that arrives before the call ends is stored with its own empty reply.
+        plan.tool_started();
+        assert_eq!(plan.finish(), vec![]);
+        plan.called(call("web_fetch"));
+        let rows = plan.finish();
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(rows[1], TurnRow::Reply { reply: Some(_), .. }));
+    }
+
+    struct Rows(Mutex<Vec<TurnRow>>);
+
+    #[async_trait]
+    impl TurnStore for Rows {
+        async fn store(&self, row: TurnRow) -> anyhow::Result<()> {
+            self.0.lock().push(row);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn stores_parts_in_arrival_order_and_captions_directly() {
+        let rows = Arc::new(Rows(Mutex::new(Vec::new())));
+        let captions = Arc::new(Mutex::new(Vec::new()));
+        let into = captions.clone();
+        let turns = VoiceTurns::new(rows.clone(), Arc::new(move |c| into.lock().push(c)));
+        turns.listening("What time");
+        turns.heard("What time is it?");
+        turns.speaking("It is two.", 3);
+        turns.said("It is two.");
+        turns.finish().await;
+        assert_eq!(
+            *rows.0.lock(),
+            vec![
+                TurnRow::Person("What time is it?".into()),
+                TurnRow::Reply {
+                    reply: None,
+                    text: "It is two.".into()
+                },
+            ]
+        );
+        assert_eq!(
+            captions.lock()[1],
+            VoiceCaption {
+                role: CaptionRole::Agent,
+                text: "It is two.".into(),
+                heard: Some(3)
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn counts_a_message_answered_by_what_the_agent_says_after_it() {
+        let rows = Arc::new(Rows(Mutex::new(Vec::new())));
+        let turns = VoiceTurns::new(rows.clone(), Arc::new(|_| {}));
+        let mut answered = turns.answered();
+        // A reply said before the message was given does not answer it.
+        turns.said("It is two.");
+        turns.told(1);
+        // Nor does a tool call, whose result may never be said.
+        turns.tool_started();
+        turns.heard("Thanks.");
+        eventually("the rows", || rows.0.lock().len() == 2).await;
+        assert_eq!(*answered.borrow_and_update(), 0);
+        turns.said("You're welcome.");
+        tokio::time::timeout(std::time::Duration::from_secs(2), answered.changed())
+            .await
+            .expect("the answer")
+            .unwrap();
+        assert_eq!(*answered.borrow(), 1);
+        turns.finish().await;
+    }
+
+    const AGENT: &str = "agent-voice";
+    const USER: &str = "user-voice";
+
+    async fn seed_thread(id: &str) {
+        use crate::db::models::{NewAgentWorkspace, NewConversationThread};
+        use crate::db::schema::{agent_workspaces, conversation_threads};
+        use diesel::prelude::*;
+        let id = id.to_string();
+        crate::db::run(move |conn| {
+            let mut agent = NewAgentWorkspace::new(USER, "", "", "", "", "");
+            agent.id = AGENT.into();
+            diesel::insert_into(agent_workspaces::table)
+                .values(&agent)
+                .execute(conn)?;
+            let mut thread = NewConversationThread::new(AGENT, USER);
+            thread.id = id;
+            thread.title = Some("Releases".into());
+            diesel::insert_into(conversation_threads::table)
+                .values(&thread)
+                .execute(conn)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn stores_a_call_that_a_client_reads_as_a_text_turn() {
+        let _db = crate::db::testing::test_db();
+        seed_thread("t-voice").await;
+        let store = ConversationTurns {
+            agent_id: AGENT.into(),
+            user_id: USER.into(),
+            thread_id: "t-voice".into(),
+            request_id: "call-1".into(),
+        };
+        let reply = Uuid::new_v4();
+        for row in [
+            TurnRow::Person("Are the PRs merged?".into()),
+            TurnRow::Step {
+                reply,
+                call: call("github_search"),
+            },
+            TurnRow::Reply {
+                reply: Some(reply),
+                text: "All merged.".into(),
+            },
+        ] {
+            store.store(row).await.unwrap();
+        }
+        let thread = CONVERSATION_SERVICE
+            .get_thread(USER, AGENT, "t-voice", None)
+            .await
+            .unwrap()
+            .unwrap();
+        let messages = serde_json::to_value(&thread.messages).unwrap();
+        let messages = messages.as_array().unwrap();
+        assert_eq!(messages.len(), 2, "{messages:#?}");
+        assert_eq!(messages[0]["role"], "USER");
+        assert_eq!(messages[0]["content"], "Are the PRs merged?");
+        assert_eq!(messages[1]["role"], "AGENT");
+        assert_eq!(messages[1]["content"], "All merged.");
+        assert_eq!(messages[1]["toolCalls"][0]["tool"], "github_search");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn gives_a_message_sent_during_the_call_to_the_call() {
+        let _db = crate::db::testing::test_db();
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let hold = ThreadHold::take(
+            "t-hold".into(),
+            "call-2".into(),
+            told_into(&heard),
+            watch::channel(0).1,
+        );
+        eventually("the claim", || THREAD_TURN_SERVICE.is_claimed("t-hold")).await;
+        let typed = PendingMessage {
+            id: "m-typed".into(),
+            text: "Use the staging cluster.".into(),
+            attachment_ids: Vec::new(),
+            agent_message: None,
+            task_notification: None,
+        };
+        // Handed to the call, so no turn of its own starts.
+        assert!(
+            THREAD_TURN_SERVICE
+                .claim_or_offer("t-hold", typed)
+                .is_none()
+        );
+        eventually("the hand-over", || !heard.lock().is_empty()).await;
+        assert_eq!(
+            *heard.lock(),
+            [typed_during_call("Use the staging cluster.")]
+        );
+        hold.release().await;
+        assert!(!THREAD_TURN_SERVICE.is_claimed("t-hold"));
+    }
+
+    fn typed(id: &str) -> PendingMessage {
+        PendingMessage {
+            id: id.into(),
+            text: "Use the staging cluster.".into(),
+            attachment_ids: Vec::new(),
+            agent_message: None,
+            task_notification: None,
+        }
+    }
+
+    fn told_into(heard: &Arc<Mutex<Vec<String>>>) -> CallInbox {
+        let into = heard.clone();
+        Arc::new(move |messages: &[String], _mark: u64| {
+            into.lock().extend(messages.iter().cloned());
+            true
+        })
+    }
+
+    #[tokio::test]
+    async fn tells_messages_while_another_turn_leaves_the_thread_and_ends_without_it() {
+        let (leave, left) = oneshot::channel::<()>();
+        // A goal turn holds the thread's mutex for as long as this test wants.
+        let goal = tokio::spawn(THREAD_TURN_SERVICE.run("t-busy", async {
+            let _ = left.await;
+        }));
+        eventually("the goal turn", || THREAD_TURN_SERVICE.is_tracked("t-busy")).await;
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let hold = ThreadHold::take(
+            "t-busy".into(),
+            "call-3".into(),
+            told_into(&heard),
+            watch::channel(0).1,
+        );
+        eventually("the claim", || THREAD_TURN_SERVICE.is_claimed("t-busy")).await;
+        assert!(
+            THREAD_TURN_SERVICE
+                .claim_or_offer("t-busy", typed("m-busy"))
+                .is_none()
+        );
+        eventually("the hand-over", || !heard.lock().is_empty()).await;
+
+        // Hang-up does not wait for the goal turn.
+        tokio::time::timeout(std::time::Duration::from_secs(2), hold.release())
+            .await
+            .expect("the hold let go while the mutex was held");
+        assert!(!THREAD_TURN_SERVICE.is_claimed("t-busy"));
+        let _ = leave.send(());
+        goal.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_once_the_call_ends_takes_a_turn_of_its_own() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let hold = ThreadHold::take(
+            "t-ending".into(),
+            "call-4".into(),
+            told_into(&heard),
+            watch::channel(0).1,
+        );
+        eventually("the claim", || THREAD_TURN_SERVICE.is_claimed("t-ending")).await;
+        hold.close().await;
+
+        let own = THREAD_TURN_SERVICE
+            .claim_or_offer("t-ending", typed("m-late"))
+            .expect("a turn of its own");
+        assert!(heard.lock().is_empty());
+        // That turn runs once the call has given the thread back.
+        let ran = tokio::spawn({
+            let own = own.clone();
+            async move { own.run(async { Ok(()) }).await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!ran.is_finished());
+        hold.release().await;
+        ran.await.unwrap().unwrap();
+        own.end();
+    }
+
+    #[test]
+    fn keeps_the_messages_not_answered_yet_for_a_turn_after_the_call() {
+        let mut told = vec![(1, vec![typed("m-1")]), (2, vec![typed("m-2")])];
+        // Called outside a runtime, so the answered batch's record is left to the test.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        settle_answered(&mut told, 1);
+        assert_eq!(told, vec![(2, vec![typed("m-2")])]);
+    }
+
+    #[tokio::test]
+    async fn hands_back_the_messages_a_stopped_session_did_not_take() {
+        let refused: CallInbox = Arc::new(|_: &[String], _: u64| false);
+        let (taken, untold) = tell(&refused, vec![typed("m-refused")], 1).await;
+        assert!(taken.is_empty());
+        assert_eq!(untold, vec![typed("m-refused")]);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn ends_the_record_of_a_told_message_during_the_call() {
+        let _db = crate::db::testing::test_db();
+        seed_thread("t-told").await;
+        let added = CONVERSATION_SERVICE
+            .add_message(
+                "t-told",
+                MessageInput::new(
+                    "Use the staging cluster.",
+                    MessageRole::User,
+                    MessageTrigger::UserInput,
+                ),
+            )
+            .await
+            .unwrap();
+        let id = added.message.id.clone();
+        PENDING_WORK_SERVICE
+            .begin(PendingWorkKind::Chat, &id, serde_json::json!({}))
+            .await
+            .unwrap();
+        let owed = || async {
+            PENDING_WORK_SERVICE
+                .rows(PendingWorkKind::Chat)
+                .await
+                .unwrap()
+                .len()
+        };
+        assert_eq!(owed().await, 1);
+
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let (answered, answers) = watch::channel(0);
+        let hold = ThreadHold::take("t-told".into(), "call-5".into(), told_into(&heard), answers);
+        eventually("the claim", || THREAD_TURN_SERVICE.is_claimed("t-told")).await;
+        assert!(
+            THREAD_TURN_SERVICE
+                .claim_or_offer("t-told", typed(&id))
+                .is_none()
+        );
+        eventually("the hand-over", || !heard.lock().is_empty()).await;
+        // Owed until the agent answers, so a restart before then answers it as text.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        PENDING_WORK_SERVICE.flush().await;
+        assert_eq!(owed().await, 1);
+
+        // The agent's answer ends the record while the call still runs, so a restart
+        // mid-call does not answer it again.
+        answered.send_replace(1);
+        for _ in 0..50 {
+            PENDING_WORK_SERVICE.flush().await;
+            if owed().await == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(owed().await, 0);
+        hold.release().await;
+    }
+}

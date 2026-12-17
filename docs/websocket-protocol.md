@@ -205,6 +205,12 @@ pings, and a phone can keep a socket that is dead without noticing.
   payloads that [voice chat](voice-chat.md) and [dictation](dictation.md)
   describe, inside the envelope above.
 - Their answers are `voice_*` and `dictation_*` frames for your socket only.
+- `voice_transcript` captions the words in progress of a call that continues a
+  stored conversation: `{ "role": "user" | "agent", "text": "…", "heard": 12 }`.
+  Each frame replaces the caption of its role. For the agent, `heard` counts the
+  characters (Unicode scalar values) of `text` the person has heard; the rest is
+  still to be spoken. A caption holds the words of its role not stored yet, and
+  becomes empty when the runtime stores them as a message.
 - Audio is binary frames, both ways.
 - An agent has one voice call at a time.
 

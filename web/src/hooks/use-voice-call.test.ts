@@ -113,6 +113,25 @@ describe('useVoiceCall', () => {
     expect(result.current.status).toBe('live');
   });
 
+  it('holds the words in progress of each side until the runtime empties them or the call ends', async () => {
+    const { result } = await renderLive();
+
+    act(() => result.current.handleEvent({ type: 'transcript', role: 'user', text: 'What time' }));
+    act(() => result.current.handleEvent({ type: 'transcript', role: 'agent', text: 'It is two.', heard: 3 }));
+    expect(result.current.captions).toEqual({
+      user: { role: 'user', text: 'What time', heard: undefined },
+      agent: { role: 'agent', text: 'It is two.', heard: 3 },
+    });
+
+    // The runtime empties a side's caption once its words are stored.
+    act(() => result.current.handleEvent({ type: 'transcript', role: 'user', text: '' }));
+    expect(result.current.captions.user?.text).toBe('');
+    expect(result.current.captions.agent?.text).toBe('It is two.');
+
+    act(() => result.current.stop());
+    expect(result.current.captions).toEqual({});
+  });
+
   it('releases the microphone when the user ends the call', async () => {
     const { result } = await renderLive();
 

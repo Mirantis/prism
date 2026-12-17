@@ -8,4 +8,5 @@ pub mod realtime_provider;
 pub mod room_readings;
 pub mod voice_session;
 pub mod voice_tools;
+pub mod voice_transcript;
 // @generated-modules-end

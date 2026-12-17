@@ -37,6 +37,7 @@
 //! spliced into one garbled utterance. Hence `commit_if_pending()` ahead of the
 //! enqueue rather than after.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
@@ -44,6 +45,7 @@ use bytes::Bytes;
 use parking_lot::Mutex;
 
 use crate::config::CONFIG;
+use crate::lib::inference_gate::INFERENCE_GATE;
 use crate::lib::realtime_providers::model_audio::ModelAudio;
 use crate::lib::realtime_providers::openai_realtime::addressed_audio_gate::{
     ADDRESSED_DEADLINE_MS, JudgeAddressedInput, judge_addressed,
@@ -51,20 +53,19 @@ use crate::lib::realtime_providers::openai_realtime::addressed_audio_gate::{
 use crate::lib::realtime_providers::openai_realtime::barge_in::{BargeInHandlers, BargeInPolicy};
 use crate::lib::realtime_providers::openai_realtime::openai_endpoint::RealtimeEndpoint;
 use crate::lib::realtime_providers::openai_realtime::realtime_session::{
-    OutOfBandRequest, RealtimeFunctionCall, RealtimeSession, RealtimeSessionEvent,
-    RealtimeSessionOptions,
+    RealtimeFunctionCall, RealtimeSession, RealtimeSessionEvent, RealtimeSessionOptions,
 };
 use crate::lib::realtime_providers::openai_realtime::response_policy::{
     ResponsePolicy, ResponsePolicyOptions, TurnDecision,
 };
 use crate::lib::realtime_providers::room_readings::RoomReadings;
 use crate::lib::realtime_providers::voice_session::{
-    EffectiveMode, RecordingSegment, StopWithTextRequest, VoiceSession, VoiceSessionOptions,
-    VoiceSessionStats,
+    EffectiveMode, RecordingSegment, VoiceSession, VoiceSessionOptions, VoiceSessionStats,
 };
 use crate::lib::realtime_providers::voice_tools::{CallOutcome, VoiceTools};
+use crate::lib::realtime_providers::voice_transcript::{ItemTranscript, Spoken, heard_chars};
 use crate::services::computer::agent_computer::ModelChannel;
-use crate::services::meeting::audio_playback::{AudioPlayback, clock_ms};
+use crate::services::meeting::audio_playback::{AudioPlayback, PlaybackSnapshot, clock_ms};
 use crate::services::meeting::meeting_provider_interface::SpeakerReading;
 use crate::services::meeting::transcript_log::format_transcript;
 use crate::support::js::round as js_round;
@@ -109,7 +110,29 @@ struct ConversationState {
     /// call?" from the same list the gate is judged against.
     room: RoomReadings,
     stopped: bool,
+    /// The call's words in item order, for a session that keeps them.
+    items: ItemTranscript,
+    /// The ms of audio each of the agent's items has had, to place a cut in its text.
+    audio_ms_by_item: HashMap<String, f64>,
+    /// The agent's item the captions follow, its text so far, and how many characters of it
+    /// were last said to be heard.
+    captioned: Option<(String, String, usize)>,
+    /// Set from before the playback is flushed until the cut is placed, so no answer is
+    /// stored whole in between.
+    cutting: bool,
+    /// Messages given while a response was open, marked once it ends: that response was
+    /// asked for before them, so it does not answer them.
+    told_later: Vec<u64>,
 }
+
+/// How often the captions say how far the agent's speech has played.
+const CAPTION_TICK_MS: u64 = 250;
+
+/// How far short of an item's audio the playback may count it as played, for rounding.
+const PLAYED_SLACK_MS: f64 = 50.0;
+
+/// Bytes of the model's pcm16 at 24 kHz in one ms.
+const MODEL_BYTES_PER_MS: f64 = 48.0;
 
 pub struct VoiceConversation {
     options: VoiceSessionOptions,
@@ -120,6 +143,8 @@ pub struct VoiceConversation {
     response_policy: Mutex<ResponsePolicy>,
     audio: ModelAudio,
     state: Mutex<ConversationState>,
+    /// Held through a cut, so two cuts never place their words against each other's flush.
+    cuts: Mutex<()>,
     this: Weak<VoiceConversation>,
 }
 
@@ -142,6 +167,7 @@ impl VoiceConversation {
             agent_name: Some(options.agent_name.clone()),
             endpoint_override,
             spend: options.spend.clone(),
+            transcribe: options.transcript.is_some(),
         });
         let response_policy = ResponsePolicy::new(ResponsePolicyOptions {
             mode: options.response_mode,
@@ -179,12 +205,143 @@ impl VoiceConversation {
                 barge_in,
                 response_policy: Mutex::new(response_policy),
                 state: Mutex::new(ConversationState::default()),
+                cuts: Mutex::new(()),
                 this: this.clone(),
                 options,
             }
         });
         conversation.wire_session();
+        conversation.follow_playback();
         Ok(conversation)
+    }
+
+    /// Caption how far the agent's speech has played, for a session that keeps its words.
+    /// The text arrives ahead of the audio, so the part not heard yet shows as such.
+    fn follow_playback(&self) {
+        if self.options.transcript.is_none() {
+            return;
+        }
+        let weak = self.this.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(CAPTION_TICK_MS));
+            loop {
+                tick.tick().await;
+                let Some(conversation) = weak.upgrade() else {
+                    return;
+                };
+                if conversation.state.lock().stopped {
+                    return;
+                }
+                if conversation.playback.is_speaking() {
+                    conversation.caption_speech();
+                }
+                // An answer is stored once the person has heard it.
+                conversation.release();
+            }
+        });
+    }
+
+    fn caption_speech(&self) {
+        let Some(transcript) = &self.options.transcript else {
+            return;
+        };
+        let Some(item_id) = self
+            .state
+            .lock()
+            .captioned
+            .as_ref()
+            .map(|(id, _, _)| id.clone())
+        else {
+            return;
+        };
+        let played_ms = self.playback.item_played_ms(&item_id);
+        // Sent under the state lock, so a cut that clears the caption comes after it.
+        let mut state = self.state.lock();
+        let total = state.audio_ms_by_item.get(&item_id).copied().unwrap_or(0.0);
+        if let Some((id, text, heard)) = state.captioned.as_mut()
+            && *id == item_id
+        {
+            // Words once heard stay heard, though more audio arriving lowers the estimate.
+            *heard = (*heard).max(heard_chars(text, played_ms, total));
+            let text = text.trim();
+            transcript.speaking(text, (*heard).min(text.chars().count()));
+        }
+    }
+
+    /// Hand what the item order has released to the transcript. The transcript is told
+    /// under the state lock, so parts released by two callers keep their order.
+    fn release(&self) {
+        let Some(transcript) = &self.options.transcript else {
+            return;
+        };
+        let waiting: Vec<(String, f64)> = {
+            let state = self.state.lock();
+            state
+                .items
+                .awaiting_playback()
+                .into_iter()
+                .map(|id| {
+                    let total = state.audio_ms_by_item.get(&id).copied().unwrap_or(0.0);
+                    (id, total)
+                })
+                .collect()
+        };
+        // Read outside the state lock, so the two locks are never held together.
+        let speaking = self.playback.is_speaking();
+        let played: Vec<String> = waiting
+            .into_iter()
+            .filter(|(id, total)| {
+                !speaking || self.playback.item_played_ms(id) + PLAYED_SLACK_MS >= *total
+            })
+            .map(|(id, _)| id)
+            .collect();
+        let mut state = self.state.lock();
+        if state.stopped || state.cutting {
+            return;
+        }
+        for id in &played {
+            state.items.played(id);
+            state.audio_ms_by_item.remove(id);
+        }
+        let released = state.items.release();
+        // A caption gives way to the message that stores its words.
+        if state
+            .captioned
+            .as_ref()
+            .is_some_and(|(id, _, _)| !state.items.holds(id))
+        {
+            state.captioned = None;
+            transcript.speaking("", 0);
+        }
+        if released.iter().any(|part| matches!(part, Spoken::Heard(_))) {
+            transcript.listening("");
+        }
+        tell(&**transcript, released);
+    }
+
+    /// Drop the audio not played yet, tell the model how far each item got, and keep in the
+    /// transcript only the words the person heard. The share of the text kept is the share
+    /// of the audio played. The text runs ahead of the audio, so a cut can keep a word or
+    /// two the person did not hear.
+    fn cut_speech(&self) -> Vec<PlaybackSnapshot> {
+        let cut = self.cuts.lock();
+        self.state.lock().cutting = true;
+        let items = self.playback.flush();
+        self.session.interrupt(&items);
+        {
+            let mut state = self.state.lock();
+            state.cutting = false;
+            cut_items(&mut state, &items);
+            mark_told_later(&mut state);
+            if state.captioned.take().is_some()
+                && let Some(transcript) = &self.options.transcript
+            {
+                transcript.speaking("", 0);
+            }
+        }
+        drop(cut);
+        self.release();
+        items
     }
 
     /// Drop what hasn't been heard, then tell the model exactly how far each item
@@ -192,8 +349,7 @@ impl VoiceConversation {
     /// hold several audio items (a native preamble, then the answer), so every one of them
     /// is reported.
     fn commit_interrupt(&self) {
-        let items = self.playback.flush();
-        self.session.interrupt(&items);
+        let items = self.cut_speech();
         self.state.lock().interruptions += 1;
         let heard: f64 = items.iter().map(|i| i.played_ms).sum();
         log_info!(
@@ -238,6 +394,12 @@ impl VoiceConversation {
                 if let Some(finished) = self.options.on_response_finished.clone() {
                     self.tools.after_running(finished);
                 }
+                {
+                    let mut state = self.state.lock();
+                    state.items.response_done();
+                    mark_told_later(&mut state);
+                }
+                self.release();
             }
             RealtimeSessionEvent::ResponseFailed { .. } => {
                 self.state.lock().responses_failed += 1;
@@ -250,7 +412,27 @@ impl VoiceConversation {
             // nothing back for a later boundary, and cannot produce two verdicts for one
             // sentence.
             RealtimeSessionEvent::UtteranceCommitted { item_id } => {
+                if self.options.transcript.is_some() {
+                    self.state.lock().items.person_committed(item_id);
+                }
                 self.on_utterance_committed(item_id)
+            }
+            RealtimeSessionEvent::AgentTranscript { item_id, delta } => {
+                if self.options.transcript.is_none() {
+                    return;
+                }
+                {
+                    let mut state = self.state.lock();
+                    if state.stopped {
+                        return;
+                    }
+                    let text = state.items.agent_text(item_id, delta);
+                    match &mut state.captioned {
+                        Some((id, words, _)) if id == item_id => *words = text,
+                        captioned => *captioned = Some((item_id.clone(), text, 0)),
+                    }
+                }
+                self.caption_speech();
             }
             // Nothing decides anything from these words — the gate hears the audio. What a
             // transcript is still worth is being able to read back what a call actually
@@ -258,6 +440,19 @@ impl VoiceConversation {
             // transcription takes, so it is written as its own line and paired with the
             // verdict by `item=` rather than folded into one.
             RealtimeSessionEvent::Transcript { item_id, text } => {
+                if let Some(transcript) = &self.options.transcript {
+                    {
+                        // Under the lock, so the caption comes before the row that clears it.
+                        let mut state = self.state.lock();
+                        if !state.stopped {
+                            if !text.trim().is_empty() {
+                                transcript.listening(text.trim());
+                            }
+                            state.items.person_text(item_id, text);
+                        }
+                    }
+                    self.release();
+                }
                 let sentence = format_transcript(text);
                 if sentence.is_empty() {
                     return;
@@ -320,6 +515,14 @@ impl VoiceConversation {
             );
         }
 
+        if !item_id.is_empty() && self.options.transcript.is_some() {
+            *self
+                .state
+                .lock()
+                .audio_ms_by_item
+                .entry(item_id.to_string())
+                .or_default() += pcm24k.len() as f64 / MODEL_BYTES_PER_MS;
+        }
         if is_new_item {
             // A new utterance begins: settle any undecided pause first so stale audio can't
             // be spliced onto the front of the new one.
@@ -336,16 +539,23 @@ impl VoiceConversation {
         let Some(this) = self.this.upgrade() else {
             return;
         };
+        // Read once: a call the gate refuses runs no tool, so it is no step of the turn.
+        let held = INFERENCE_GATE.held();
         {
             let mut state = self.state.lock();
             if state.stopped {
                 return;
             }
             state.tool_calls += 1;
+            if self.options.transcript.is_some() && !held {
+                state.items.tool();
+            }
         }
+        self.release();
         let call_id = call.call_id.clone();
         let channel: Arc<dyn ModelChannel> = this.clone();
-        self.tools.start(
+        self.tools.start_unless_held(
+            held,
             call.name.clone(),
             call.arguments_json.clone(),
             Some(channel),
@@ -508,10 +718,58 @@ impl VoiceConversation {
         self.session.send_function_output(call_id, &outcome.output);
     }
 
+    /// Stop the call's audio, and hand the transcript what it still holds. Speech the
+    /// person had not heard by the hang-up is cut as an interruption cuts it.
     fn silence(&self) {
-        self.state.lock().stopped = true;
+        let _cut = self.cuts.lock();
+        let unplayed = if self.options.transcript.is_some() {
+            self.state.lock().cutting = true;
+            self.playback.flush()
+        } else {
+            Vec::new()
+        };
+        {
+            let mut state = self.state.lock();
+            state.stopped = true;
+            cut_items(&mut state, &unplayed);
+            let rest = state.items.finish();
+            if let Some(transcript) = &self.options.transcript {
+                tell(&**transcript, rest);
+            }
+        }
         self.barge_in.dispose();
         self.playback.dispose();
+    }
+}
+
+/// Mark the messages given while the response that ended was open.
+fn mark_told_later(state: &mut ConversationState) {
+    for mark in std::mem::take(&mut state.told_later) {
+        state.items.told(mark);
+    }
+}
+
+/// Keep of each flushed item the words played, and none of an item not played at all. An
+/// item played to within `PLAYED_SLACK_MS` of its end keeps all its words.
+fn cut_items(state: &mut ConversationState, items: &[PlaybackSnapshot]) {
+    for item in items {
+        let total = state.audio_ms_by_item.remove(&item.item_id).unwrap_or(0.0);
+        let played = if item.played_ms + PLAYED_SLACK_MS >= total {
+            total
+        } else {
+            item.played_ms
+        };
+        state.items.agent_cut(&item.item_id, played, total);
+    }
+    state.items.cut_unplayed();
+}
+
+fn tell(
+    transcript: &dyn crate::lib::realtime_providers::voice_transcript::VoiceTranscript,
+    spoken: Vec<Spoken>,
+) {
+    for part in spoken {
+        part.tell(transcript);
     }
 }
 
@@ -564,8 +822,7 @@ impl VoiceSession for VoiceConversation {
         if self.state.lock().stopped || !self.session.is_open() {
             return;
         }
-        let items = self.playback.flush();
-        self.session.interrupt(&items);
+        let items = self.cut_speech();
         if items.is_empty() {
             return;
         }
@@ -678,6 +935,26 @@ impl VoiceSession for VoiceConversation {
         Some(self.response_policy.lock().effective_mode())
     }
 
+    fn is_open(&self) -> bool {
+        !self.state.lock().stopped && self.session.is_open()
+    }
+
+    fn told(&self, mark: u64) {
+        if self.options.transcript.is_none() {
+            return;
+        }
+        {
+            // Read with the state locked, so a response that ends in between finds the mark.
+            let mut state = self.state.lock();
+            if self.session.response_open() {
+                state.told_later.push(mark);
+            } else {
+                state.items.told(mark);
+            }
+        }
+        self.release();
+    }
+
     fn statistics(&self) -> VoiceSessionStats {
         let policy = self.response_policy.lock().statistics();
         let state = self.state.lock();
@@ -709,34 +986,6 @@ impl VoiceSession for VoiceConversation {
         }
         self.silence();
         self.session.close();
-    }
-
-    /// Stop the conversation, ask the model one text question about it, then close.
-    ///
-    /// The agent is cut off and its tools and answers end before the question is asked, so
-    /// the user hears nothing more while the answer is written. Answers `None` when the
-    /// session is already stopped or does not answer by the deadline. The question carries
-    /// no `input`, so the answer reads the whole call.
-    async fn stop_with_text(&self, request: StopWithTextRequest) -> Option<String> {
-        if self.state.lock().stopped {
-            return None;
-        }
-        self.stop_speaking();
-        self.silence();
-        // No `input`, so the answer reads the whole call.
-        let answer = self
-            .session
-            .request_out_of_band_text(OutOfBandRequest {
-                instructions: request.instructions,
-                input: None,
-                metadata: None,
-                deadline_ms: request.deadline_ms,
-                max_output_tokens: request.max_output_tokens,
-                reasoning_effort: request.reasoning_effort,
-            })
-            .await;
-        self.session.close();
-        answer
     }
 }
 

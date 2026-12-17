@@ -56,8 +56,8 @@ pub enum VoiceCall {
         user_screen: bool,
         /// The conversation the call continues, already resolved for the thread mode.
         thread_id: Option<String>,
-        /// Whether the call's summary is stored in that conversation when it ends.
-        summarized: bool,
+        /// Whether what is said and done in the call is stored in that conversation.
+        kept: bool,
     },
 }
 
@@ -123,7 +123,7 @@ pub async fn build_voice_instructions(
             computer,
             user_screen,
             thread_id,
-            summarized,
+            kept,
         } => get_voice_chat_instructions(&VoiceChatInstructionsInput {
             agent_name: context.agent_name.clone(),
             // A voice chat is never `auto`: that mode resolves from a participant count,
@@ -142,7 +142,7 @@ pub async fn build_voice_instructions(
             }),
             user_screen: *user_screen,
             conversation: thread_id.is_some(),
-            summary: *summarized,
+            kept: *kept,
         }),
     };
     let history = match &input.call {

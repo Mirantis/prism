@@ -523,6 +523,7 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
         helpPanelOpen={computerPanelWidth !== null}
         onRetry={connection.retry}
         onEdit={handleEditFailed}
+        captions={voice.status === 'live' && voice.callThreadId === activeThreadId ? voice.captions : undefined}
       />
       {desktopHelp.length > 0 && (
         <ChatComputerPanel

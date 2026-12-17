@@ -249,7 +249,7 @@ mod tests {
             ),
         );
         let prepared = prepare(tools).await;
-        let output = prepared.execute("dump", "{}", None).await;
+        let output = prepared.execute("dump", "{}", None).await.output;
         assert!(output.len() < 40_000);
         assert!(output.starts_with(&"x".repeat(1000)));
         assert!(output.ends_with("TAIL"));
@@ -271,7 +271,7 @@ mod tests {
         );
         let prepared = prepare(tools).await;
         assert_eq!(
-            prepared.execute("issue", "{}", None).await,
+            prepared.execute("issue", "{}", None).await.output,
             "y".repeat(8_000)
         );
     }
@@ -289,7 +289,7 @@ mod tests {
         );
         let prepared = prepare(tools).await;
         assert_eq!(
-            prepared.execute("listing", "{}", None).await,
+            prepared.execute("listing", "{}", None).await.output,
             "w".repeat(12_200)
         );
     }

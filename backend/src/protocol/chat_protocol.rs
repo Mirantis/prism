@@ -1293,6 +1293,9 @@ pub enum DirectFrame {
         payload: Value,
     },
     VoiceClear,
+    VoiceTranscript {
+        payload: Value,
+    },
     DictationHello {
         payload: Value,
     },

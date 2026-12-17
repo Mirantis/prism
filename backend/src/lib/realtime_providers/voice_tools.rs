@@ -93,7 +93,8 @@ impl VoiceTools {
                 this.spend.context(),
                 this.tools.execute(&name, &arguments_json, channel),
             )
-            .await;
+            .await
+            .output;
             answer(CallOutcome {
                 output,
                 changed_tools: this.take_changed_declarations(),

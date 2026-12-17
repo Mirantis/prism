@@ -13,11 +13,12 @@ use crate::lib::realtime_providers::openai_realtime::realtime_session::tests::{
 };
 use crate::lib::realtime_providers::voice_session::{RealtimeFunctionTool, ResponseMode};
 use crate::lib::realtime_providers::voice_tools::HELD_FOR_SIGN_IN;
+use crate::lib::realtime_providers::voice_transcript::VoiceTranscript;
 use crate::services::meeting::audio_playback::PlaybackSink;
 use crate::services::meeting::meeting_provider_interface::SpeakerDetails;
 use crate::services::meeting::resampler::REALTIME_SAMPLE_RATE;
 use crate::services::meeting::transcript_log;
-use crate::services::voice::realtime_tools::PreparedTools;
+use crate::services::voice::realtime_tools::{PreparedTools, ToolRun};
 
 struct NullSink;
 
@@ -48,7 +49,7 @@ fn clock_tool(
                 if let Some(release) = release {
                     release.notified().await;
                 }
-                "14:05".to_string()
+                ToolRun::succeeded("14:05".to_string())
             }
             .boxed()
         }),
@@ -85,6 +86,13 @@ async fn harness() -> Harness {
 }
 
 async fn harness_with(release: Option<Arc<tokio::sync::Notify>>) -> Harness {
+    harness_keeping(release, None).await
+}
+
+async fn harness_keeping(
+    release: Option<Arc<tokio::sync::Notify>>,
+    transcript: Option<Arc<dyn VoiceTranscript>>,
+) -> Harness {
     let server = MockServer::start().await;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let lost = Arc::new(Mutex::new(Vec::new()));
@@ -102,6 +110,7 @@ async fn harness_with(release: Option<Arc<tokio::sync::Notify>>) -> Harness {
             voice: None,
             spend: spend(),
             on_session_lost: Some(Arc::new(move |reason: String| record.lock().push(reason))),
+            transcript,
         },
         Some(server.endpoint()),
     )
@@ -315,45 +324,94 @@ async fn tells_the_model_who_is_in_the_call() {
 }
 
 #[tokio::test]
-async fn ends_with_the_backends_summary_without_reporting_the_session_lost() {
+async fn ends_without_reporting_the_session_lost() {
     let h = harness().await;
-    let ending = {
-        let conversation = h.conversation.clone();
-        tokio::spawn(async move {
-            conversation
-                .stop_with_text(StopWithTextRequest {
-                    instructions: "Summarize the call.".into(),
-                    deadline_ms: 5_000,
-                    ..StopWithTextRequest::default()
-                })
-                .await
-        })
-    };
-    eventually("the request", || !h.of_type("response.create").is_empty()).await;
-    let event_id = h.of_type("response.create")[0]["event_id"].clone();
-    h.server.emit(json!({
-        "type": "session.delegation.created",
-        "client_event_id": event_id,
-        "delegation": { "id": "d-text", "type": "delegation", "target": "responses" },
-    }));
-    h.server.emit(json!({
-        "type": "response.event",
-        "delegation_id": "d-text",
-        "event": { "type": "response.output_item.done", "item": { "type": "message", "content": [{ "type": "output_text", "text": "We checked the time." }] } },
-    }));
-    h.server.emit(json!({
-        "type": "response.event",
-        "delegation_id": "d-text",
-        "event": { "type": "response.completed", "response": { "status": "completed" } },
-    }));
-    assert_eq!(
-        ending.await.unwrap().as_deref(),
-        Some("We checked the time.")
-    );
+    h.conversation.stop();
     eventually("session.close", || !h.of_type("session.close").is_empty()).await;
     h.server.drop_from_server();
     eventually("the socket to close", || !h.conversation.session.is_open()).await;
     assert!(h.lost.lock().is_empty());
+}
+
+/// What a transcript was told, in order.
+#[derive(Default)]
+struct Told(Mutex<Vec<String>>);
+
+impl VoiceTranscript for Told {
+    fn listening(&self, text: &str) {
+        self.0.lock().push(format!("listening {text}"));
+    }
+    fn speaking(&self, text: &str, heard: usize) {
+        self.0.lock().push(format!("speaking {text} {heard}"));
+    }
+    fn heard(&self, text: &str) {
+        self.0.lock().push(format!("heard {text}"));
+    }
+    fn tool_started(&self) {
+        self.0.lock().push("tool".into());
+    }
+    fn said(&self, text: &str) {
+        self.0.lock().push(format!("said {text}"));
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn tells_the_transcript_the_call_in_spoken_order() {
+    let told = Arc::new(Told::default());
+    let h = harness_keeping(None, Some(told.clone())).await;
+    let audio = |ms: usize| {
+        json!({
+            "type": "session.output_audio.delta",
+            "delta": base64::engine::general_purpose::STANDARD.encode(tone(ms, 0)),
+        })
+    };
+    h.server
+        .emit(json!({ "type": "session.input_transcript.delta", "delta": " What time", "start_ms": 0, "end_ms": 400 }));
+    h.server.emit(audio(1_200));
+    h.server
+        .emit(json!({ "type": "session.output_transcript.delta", "delta": " One sec.", "start_ms": 1_000, "end_ms": 1_200 }));
+    // The rest of the person's words arrive after the agent began.
+    h.server
+        .emit(json!({ "type": "session.input_transcript.delta", "delta": " is it?", "start_ms": 400, "end_ms": 800 }));
+    h.server.emit(audio(300));
+    call(&h.server, "d1", "call_a");
+    h.server.emit(audio(1_000));
+    h.server
+        .emit(json!({ "type": "session.output_transcript.delta", "delta": " It is five past two.", "start_ms": 2_000, "end_ms": 2_600 }));
+    h.handled(9).await;
+    h.conversation.stop();
+    let captions: Vec<String> = told
+        .0
+        .lock()
+        .iter()
+        .filter(|line| line.starts_with("speaking"))
+        .cloned()
+        .collect();
+    // A caption holds the side's words not stored yet; nothing settled before the call ended.
+    assert_eq!(
+        captions,
+        [
+            "speaking One sec. 8",
+            "speaking One sec. It is five past two. 29"
+        ]
+    );
+    let told: Vec<String> = told
+        .0
+        .lock()
+        .iter()
+        .filter(|line| !line.starts_with("listening") && !line.starts_with("speaking"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        told,
+        [
+            "heard What time is it?",
+            "said One sec.",
+            "tool",
+            "said It is five past two."
+        ]
+    );
 }
 
 #[tokio::test]
@@ -525,54 +583,4 @@ async fn pins_who_the_agent_answers_when_its_backend_calls_a_tool_first() {
         .emit(json!({ "type": "session.output_transcript.delta", "delta": " You are", "start_ms": 900, "end_ms": 1100 }));
     h.handled(4).await;
     assert_eq!(h.conversation.answering_speaker(), Some(reading("Sam")));
-}
-
-#[tokio::test]
-#[serial_test::serial(inference_gate)]
-async fn ends_a_running_call_before_asking_for_the_summary() {
-    let release = Arc::new(tokio::sync::Notify::new());
-    let h = harness_with(Some(release.clone())).await;
-    call(&h.server, "d1", "call_a");
-    h.handled(2).await;
-    eventually("the call to run", || h.calls.lock().len() == 1).await;
-    let ending = {
-        let conversation = h.conversation.clone();
-        tokio::spawn(async move {
-            conversation
-                .stop_with_text(StopWithTextRequest {
-                    instructions: "Summarize the call.".into(),
-                    deadline_ms: 5_000,
-                    ..StopWithTextRequest::default()
-                })
-                .await
-        })
-    };
-    eventually("the request", || !h.of_type("response.create").is_empty()).await;
-    assert_eq!(
-        h.of_type("response.item.create")[0]["item"],
-        json!({ "type": "function_call_output", "call_id": "call_a", "output": CALL_ENDED })
-    );
-    assert_eq!(
-        h.of_type("session.update")[0]["session"]["delegation"]["responses"]["tools"],
-        json!([])
-    );
-    // The tool finishing late sends nothing.
-    release.notify_one();
-    let event_id = h.of_type("response.create")[0]["event_id"].clone();
-    h.server.emit(json!({
-        "type": "session.delegation.created",
-        "client_event_id": event_id,
-        "delegation": { "id": "d-text", "type": "delegation", "target": "responses" },
-    }));
-    h.server.emit(json!({
-        "type": "response.event",
-        "delegation_id": "d-text",
-        "event": { "type": "response.output_item.done", "item": { "type": "message", "content": [{ "type": "output_text", "text": "We checked the time." }] } },
-    }));
-    complete(&h.server, "d-text");
-    assert_eq!(
-        ending.await.unwrap().as_deref(),
-        Some("We checked the time.")
-    );
-    assert_eq!(h.of_type("response.item.create").len(), 2);
 }
