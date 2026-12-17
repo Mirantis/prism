@@ -47,11 +47,13 @@ pub fn get_ask_questions_tools(
         tool(Tool {
             description: Some(ASK_QUESTIONS_DESCRIPTION.to_string()),
             input_schema: ask_questions_input_schema(),
-            execute: Some(execute_fn(move |input, _| {
+            execute: Some(execute_fn(move |input, options| {
                 let caller = caller.clone();
                 async move {
                     let input: AskQuestionsInput = serde_json::from_value(input)?;
-                    QUESTION_CARD_SERVICE.reserve(&caller, input).await?;
+                    QUESTION_CARD_SERVICE
+                        .reserve(&caller, input, &options.tool_call_id)
+                        .await?;
                     Ok(ask_questions_result())
                 }
             })),

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use diesel::prelude::*;
 use futures::StreamExt;
 use serde_json::{Value, json};
 
@@ -13,11 +14,13 @@ use super::question_card_service::tests::{
     watch_socket,
 };
 use crate::config::CodingAgentName;
-use crate::db::models::{MessageRole, MessageTrigger};
+use crate::db::models::{MessageRole, MessageTrigger, NewMessageAttachment};
+use crate::db::schema::{message_attachments, message_model_messages};
 use crate::protocol::chat_protocol::AgentMessageKind;
+use crate::services::channel_adapter_interface::ChannelName;
 use crate::services::coding_agent_sign_in::coding_agent_sign_in_request_service::CODING_AGENT_SIGN_IN_REQUEST_SERVICE;
 use crate::services::conversation_engine_service::{
-    CONVERSATION_ENGINE_SERVICE, ChatInput, UserMessageInput,
+    CONVERSATION_ENGINE_SERVICE, ChatInput, ChatMetadata, ChatResponse, UserMessageInput,
 };
 use crate::services::conversation_service::{CONVERSATION_SERVICE, MessageInput};
 use crate::services::inbound_message_service::{INBOUND_MESSAGE_SERVICE, InboundMessage};
@@ -64,15 +67,23 @@ fn step(text: &str, tool_calls: Vec<ToolCallRecord>) -> InvokeStep {
 }
 
 async fn chat() -> anyhow::Result<()> {
+    chat_turn().await.map(|_| ())
+}
+
+/// A turn on the person's message from the web chat.
+async fn chat_turn() -> anyhow::Result<ChatResponse> {
     Box::pin(CONVERSATION_ENGINE_SERVICE.chat(ChatInput {
         agent_id: agent_id(),
         user_id: USER.into(),
         message: "Budget first.".into(),
         thread_id: Some(THREAD.into()),
+        metadata: Some(ChatMetadata {
+            channel: Some(ChannelName::Websocket),
+            ..ChatMetadata::default()
+        }),
         ..ChatInput::default()
     }))
     .await
-    .map(|_| ())
 }
 
 #[tokio::test]
@@ -425,7 +436,7 @@ fn model_asks_after_reasoning() {
             );
             let asked = futures::stream::once(async {
                 QUESTION_CARD_SERVICE
-                    .reserve(&caller(), input(None))
+                    .reserve(&caller(), input(None), "c1")
                     .await
                     .unwrap();
                 Ok(reasoned(
@@ -507,7 +518,7 @@ fn model_asks_after_text_and_two_looks() {
             );
             let asked = futures::stream::once(async {
                 QUESTION_CARD_SERVICE
-                    .reserve(&caller(), input(None))
+                    .reserve(&caller(), input(None), "c1")
                     .await
                     .unwrap();
                 Ok(reasoned(
@@ -562,7 +573,7 @@ async fn a_turn_that_ends_drops_the_card_it_did_not_post() {
         Some(Arc::new(move |_: InvokeRequest| {
             futures::stream::once(async {
                 QUESTION_CARD_SERVICE
-                    .reserve(&caller(), input(None))
+                    .reserve(&caller(), input(None), "c1")
                     .await
                     .unwrap();
                 Ok(reasoned("", "Ask.", called("shell_exec", json!({}))))
@@ -606,4 +617,152 @@ async fn a_turn_resumed_after_its_card_takes_a_reply_id_of_its_own() {
         .await
         .unwrap();
     assert_eq!(resumed, None, "the card holds {card_reply}");
+}
+
+/// The model answers with these steps. A step with a call id accepts the card under
+/// that id while it runs, as the `ask_questions` tool does.
+fn model_reserving(steps: Vec<(Option<&'static str>, InvokeStep)>) {
+    *crate::services::conversation_engine_service::testing::INVOKE.write() =
+        Some(Arc::new(move |_: InvokeRequest| {
+            futures::stream::iter(steps.clone())
+                .then(|(call_id, step)| async move {
+                    if let Some(call_id) = call_id {
+                        QUESTION_CARD_SERVICE
+                            .reserve(&caller(), input(None), call_id)
+                            .await
+                            .unwrap();
+                    }
+                    Ok(step)
+                })
+                .boxed()
+        }));
+}
+
+/// A textless step whose `ask_questions` call `call_id` the model reads as failed.
+fn failed_ask(call_id: &str) -> InvokeStep {
+    let stored = json!({ "messages": [
+        { "role": "assistant", "content": [{
+            "type": "tool-call", "toolCallId": call_id,
+            "toolName": ASK_QUESTIONS_TOOL_NAME, "input": {},
+        }] },
+        { "role": "tool", "content": [{
+            "type": "tool-result", "toolCallId": call_id, "toolName": ASK_QUESTIONS_TOOL_NAME,
+            "output": { "type": "error-text", "value": "withheld" },
+        }] },
+    ] });
+    InvokeStep {
+        stored: Some(serde_json::from_value(stored).unwrap()),
+        ..step("", vec![asked(false)])
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_file_shared_before_a_card_goes_out_to_the_person() {
+    let _db = agent().await;
+    let mut file = NewMessageAttachment::new("export.csv", "text/csv", 3, "text", "agent");
+    file.id = "att-export".into();
+    file.thread_id = Some(THREAD.into());
+    file.data = Some(b"a,b".to_vec());
+    crate::db::run(move |conn| {
+        diesel::insert_into(message_attachments::table)
+            .values(&file)
+            .execute(conn)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    model_reserving(vec![
+        (
+            None,
+            InvokeStep {
+                attachment_ids: Some(vec!["att-export".into()]),
+                ..step(
+                    "Here is the export.",
+                    vec![called("share_file", json!({ "path": "export.csv" }))],
+                )
+            },
+        ),
+        (Some("c1"), step("", vec![asked(true)])),
+    ]);
+    chat().await.unwrap();
+
+    let linked: Option<String> = crate::db::run(|conn| {
+        Ok(message_attachments::table
+            .find("att-export")
+            .select(message_attachments::message_id)
+            .first::<Option<String>>(conn)?)
+    })
+    .await
+    .unwrap();
+    let all = rows(THREAD).await;
+    let holder = all
+        .iter()
+        .find(|row| Some(&row.id) == linked.as_ref())
+        .expect("the file is linked to a message");
+    assert!(!holder.internal_step, "the person sees the file");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_turn_that_ends_on_a_card_after_its_text_answers_the_card_id() {
+    let _db = agent().await;
+    model_reserving(vec![
+        (
+            None,
+            step("Checking the plan.", vec![called("shell_exec", json!({}))]),
+        ),
+        (Some("c1"), step("", vec![asked(true)])),
+    ]);
+    let response = chat_turn().await.unwrap();
+
+    assert_eq!(response.message_id, Some(card_id().await));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_card_whose_result_a_hook_withheld_lets_a_later_step_ask() {
+    let _db = agent().await;
+    model_reserving(vec![
+        (Some("ask-1"), failed_ask("ask-1")),
+        (Some("ask-2"), step("", vec![asked(true)])),
+    ]);
+    chat().await.unwrap();
+
+    card_id().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_card_that_could_not_post_reads_as_a_failed_call_in_history() {
+    let _db = agent().await;
+    let mut row = MessageInput::new("", MessageRole::Agent, MessageTrigger::UserInput);
+    let asked_step = reasoned("", "Ask.", called(ASK_QUESTIONS_TOOL_NAME, json!({})));
+    row.id = Some("step-asked".into());
+    row.internal_step = Some(true);
+    row.tool_calls = Some(serde_json::to_value(&asked_step.tool_calls).unwrap());
+    row.model_messages = asked_step.stored;
+    CONVERSATION_SERVICE.add_message(THREAD, row).await.unwrap();
+
+    CONVERSATION_SERVICE
+        .fail_tool_calls("step-asked", ASK_QUESTIONS_TOOL_NAME, "not posted")
+        .await
+        .unwrap();
+
+    let stored = rows(THREAD).await;
+    let calls = stored[0].tool_calls.as_ref().unwrap();
+    assert_eq!(calls[0]["success"], false);
+    assert_eq!(calls[0]["output"], "not posted");
+    let messages: Value = crate::db::run(|conn| {
+        Ok(message_model_messages::table
+            .find("step-asked")
+            .select(message_model_messages::messages)
+            .first::<Value>(conn)?)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        messages[1]["content"][0]["output"],
+        json!({ "type": "error-text", "value": "not posted" })
+    );
 }
