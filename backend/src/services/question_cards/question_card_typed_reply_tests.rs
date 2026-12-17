@@ -6,8 +6,10 @@ use std::sync::Arc;
 use futures::StreamExt;
 use serde_json::{Value, json};
 
+use super::question_card_service::QUESTION_CARD_SERVICE;
 use super::question_card_service::tests::{
-    THREAD, USER, agent, agent_id, card, chat_work, rows, seed, settle, stored,
+    THREAD, USER, agent, agent_id, called, caller, card, chat_work, input, reasoned,
+    reasoning_sent, reasoning_texts, rows, seed, settle, stored, watch_socket,
 };
 use crate::config::CodingAgentName;
 use crate::db::models::{MessageRole, MessageTrigger};
@@ -408,4 +410,105 @@ async fn a_sign_in_continuation_leaves_a_question_card_waiting() {
         .find(|row| row.id == "sign-in-1")
         .unwrap();
     assert_eq!(continuation.content, "I signed in to Claude.");
+}
+
+/// The model looks at the plan, then asks with no text: the card is posted during the
+/// second step, as the tool posts it.
+fn model_asks_after_reasoning() {
+    *crate::services::conversation_engine_service::testing::INVOKE.write() =
+        Some(Arc::new(move |_: InvokeRequest| {
+            let looked = reasoned(
+                "",
+                "Look at the plan first.",
+                called("shell_exec", json!({})),
+            );
+            let asked = futures::stream::once(async {
+                QUESTION_CARD_SERVICE
+                    .post(&caller(), input(None))
+                    .await
+                    .unwrap();
+                Ok(reasoned(
+                    "",
+                    "Two choices remain, so ask.",
+                    called(ASK_QUESTIONS_TOOL_NAME, json!({})),
+                ))
+            });
+            futures::stream::iter([Ok(looked)]).chain(asked).boxed()
+        }));
+}
+
+/// The id of the turn's question card.
+async fn card_id() -> String {
+    rows(THREAD)
+        .await
+        .into_iter()
+        .find(|row| {
+            row.blocks
+                .as_ref()
+                .is_some_and(|b| b.to_string().contains("question_card"))
+        })
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_card_that_ends_a_textless_turn_shows_its_thinking_after_a_reload() {
+    let _db = agent().await;
+    model_asks_after_reasoning();
+    chat().await.unwrap();
+    let id = card_id().await;
+
+    let thread = CONVERSATION_SERVICE
+        .get_thread(USER, &agent_id(), THREAD, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let shown = thread.messages.iter().find(|m| m.id == id).unwrap();
+    assert_eq!(
+        reasoning_texts(shown.blocks.as_ref().unwrap()),
+        ["Look at the plan first.", "Two choices remain, so ask."]
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_card_that_ends_a_textless_turn_shows_its_thinking_live() {
+    let _db = agent().await;
+    let seq = watch_socket();
+    model_asks_after_reasoning();
+    chat().await.unwrap();
+
+    assert_eq!(
+        reasoning_sent(seq, &card_id().await),
+        ["Look at the plan first.", "Two choices remain, so ask."]
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_turn_resumed_after_its_card_takes_a_reply_id_of_its_own() {
+    let _db = agent().await;
+    let card_reply = uuid::Uuid::new_v4();
+    let rows = [
+        ("asked-1".to_string(), MessageRole::User, false),
+        (card_reply.to_string(), MessageRole::Agent, false),
+        (
+            format!("step-{card_reply}-0123456789ab"),
+            MessageRole::Agent,
+            true,
+        ),
+    ];
+    for (id, role, hidden) in rows {
+        let mut row = MessageInput::new("", role, MessageTrigger::UserInput);
+        row.id = Some(id);
+        row.internal_step = Some(hidden);
+        CONVERSATION_SERVICE.add_message(THREAD, row).await.unwrap();
+    }
+
+    let resumed = CONVERSATION_SERVICE
+        .pending_reply_id(THREAD, "asked-1")
+        .await
+        .unwrap();
+    assert_eq!(resumed, None, "the card holds {card_reply}");
 }

@@ -157,7 +157,7 @@ pub(crate) async fn settle() {
     panic!("the turn did not end");
 }
 
-fn caller() -> QuestionCardCaller {
+pub(crate) fn caller() -> QuestionCardCaller {
     QuestionCardCaller {
         agent_id: agent_id(),
         user_id: USER.into(),
@@ -167,7 +167,7 @@ fn caller() -> QuestionCardCaller {
     }
 }
 
-fn input(intro: Option<&str>) -> AskQuestionsInput {
+pub(crate) fn input(intro: Option<&str>) -> AskQuestionsInput {
     serde_json::from_value(json!({ "intro": intro, "questions": questions() })).unwrap()
 }
 
@@ -720,4 +720,78 @@ fn counts_answers_in_telemetry_and_never_names_their_text() {
         serde_json::to_value(&props).unwrap(),
         json!({ "answered": "1", "blank": "1", "other": "1" })
     );
+}
+
+/// A step of a turn that stored its reasoning, its text and its one call.
+pub(crate) fn reasoned(
+    text: &str,
+    reasoning: &str,
+    call: crate::types::ToolCallRecord,
+) -> crate::types::InvokeStep {
+    let tool = call.tool.clone();
+    let mut content = vec![json!({ "type": "reasoning", "text": reasoning })];
+    if !text.is_empty() {
+        content.push(json!({ "type": "text", "text": text }));
+    }
+    content.push(json!({ "type": "tool-call", "toolCallId": "c1", "toolName": tool, "input": {} }));
+    let stored = json!({ "messages": [
+        { "role": "assistant", "content": content },
+        { "role": "tool", "content": [{
+            "type": "tool-result", "toolCallId": "c1", "toolName": tool,
+            "output": { "type": "text", "value": "ok" },
+        }] },
+    ] });
+    crate::types::InvokeStep {
+        text: text.into(),
+        tool_calls: vec![call],
+        stored: Some(serde_json::from_value(stored).unwrap()),
+        ..crate::types::InvokeStep::default()
+    }
+}
+
+/// A call record of `tool` that succeeded.
+pub(crate) fn called(tool: &str, input: Value) -> crate::types::ToolCallRecord {
+    serde_json::from_value(json!({
+        "tool": tool,
+        "input": input.to_string(),
+        "output": "",
+        "success": true,
+        "timestamp": "2025-01-01"
+    }))
+    .unwrap()
+}
+
+/// Registers the chat socket once, and returns the stream position to read from.
+pub(crate) fn watch_socket() -> i64 {
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| {
+        crate::services::message_delivery_service::MESSAGE_DELIVERY_SERVICE.register(Arc::new(
+            crate::services::websocket_adapter_service::WebSocketAdapterService::new(),
+        ));
+    });
+    crate::services::event_stream_service::EVENT_STREAM_SERVICE.seq()
+}
+
+/// The reasoning texts of the last `message` frame the socket sent for `id` after `seq`.
+pub(crate) fn reasoning_sent(seq: i64, id: &str) -> Vec<String> {
+    use crate::services::event_stream_service::EVENT_STREAM_SERVICE;
+    let frame = EVENT_STREAM_SERVICE
+        .replay_after(&EVENT_STREAM_SERVICE.stream_id(), seq)
+        .unwrap()
+        .iter()
+        .map(|entry| serde_json::from_str::<Value>(&entry.frame).unwrap())
+        .rfind(|frame| frame["type"] == "message" && frame["payload"]["id"] == id)
+        .unwrap_or_else(|| panic!("no frame for {id}"));
+    reasoning_texts(&frame["payload"]["blocks"])
+}
+
+/// The texts of the `reasoning` blocks in `blocks`.
+pub(crate) fn reasoning_texts(blocks: &Value) -> Vec<String> {
+    blocks
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "reasoning")
+        .filter_map(|block| block["text"].as_str().map(str::to_string))
+        .collect()
 }

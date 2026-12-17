@@ -4,7 +4,7 @@
 //! The card is stored on the message. Every lookup reads the first block, so a
 //! card is the only block on its message.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use chrono::Utc;
@@ -256,16 +256,47 @@ impl Drop for Posting<'_> {
     }
 }
 
+/// The reply id a thread's running turn offers its next card, and the one a card took.
+#[derive(Default)]
+struct ReplyOffer {
+    offered: Option<uuid::Uuid>,
+    taken: Option<uuid::Uuid>,
+}
+
 pub struct QuestionCardService {
     /// Threads with a post under way. Taken with the check, so two calls in one step cannot both pass it.
     posting: Mutex<HashSet<String>>,
+    /// Each running chat turn's offer. A card that takes the turn's reply id shows the
+    /// hidden steps stored under that id, as the turn's reply would.
+    replies: Mutex<HashMap<String, ReplyOffer>>,
 }
 
 impl QuestionCardService {
     pub fn new() -> Self {
         QuestionCardService {
             posting: Mutex::new(HashSet::new()),
+            replies: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Offers the next card posted in the thread the reply id `reply`, or withdraws
+    /// the offer with `None`.
+    pub fn offer_reply(&self, thread_id: &str, reply: Option<uuid::Uuid>) {
+        self.replies
+            .lock()
+            .entry(thread_id.to_string())
+            .or_default()
+            .offered = reply;
+    }
+
+    /// The reply id a card took since the last call.
+    pub fn take_card_reply(&self, thread_id: &str) -> Option<uuid::Uuid> {
+        self.replies.lock().get_mut(thread_id)?.taken.take()
+    }
+
+    /// Removes the thread's offer when its turn ends.
+    pub fn end_offers(&self, thread_id: &str) {
+        self.replies.lock().remove(thread_id);
     }
 
     /// Posts the card. Fails with [`QuestionCardWaitingError`] while another waits in the thread.
@@ -306,6 +337,11 @@ impl QuestionCardService {
             .await?
             .context;
         let channel = channel_context.channel;
+        let reply_id = self
+            .replies
+            .lock()
+            .get_mut(&thread_id)
+            .and_then(|offer| offer.offered.take());
         MESSAGE_DELIVERY_SERVICE
             .publish(
                 &caller.user_id,
@@ -313,12 +349,16 @@ impl QuestionCardService {
                 &question_card_text(&card.questions, intro.as_deref()),
                 MessageTrigger::UserInput,
                 PublishOptions {
+                    reply_id,
                     blocks: Some(vec![serde_json::to_value(&card)?]),
                     channel_context: Some(channel_context),
                     ..Default::default()
                 },
             )
             .await?;
+        if let Some(offer) = self.replies.lock().get_mut(&thread_id) {
+            offer.taken = reply_id;
+        }
         track_event(
             "question card posted",
             Some(&caller.user_id),

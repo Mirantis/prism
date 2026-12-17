@@ -67,7 +67,7 @@ async fn posts_the_ui_as_the_only_block_with_the_plain_text_as_the_message() {
         .await
         .unwrap();
     GENERATED_UI_SERVICE
-        .publish(&agent_id(), USER, THREAD, None, spec)
+        .publish(&agent_id(), USER, THREAD, None, spec, None)
         .await
         .unwrap();
     let rows = rows(THREAD).await;
