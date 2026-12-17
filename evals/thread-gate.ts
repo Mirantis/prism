@@ -46,7 +46,7 @@ const ATLAS: GateAgent = {
 const ATLAS_DEVELOPER: GateAgent = {
   name: 'Atlas',
   role:
-    "# Atlas\n\n> You wrote this file about yourself, and you may edit it.\n> The Agent Guide has the rules of the work and wins over this file. Keep here only what is\n> yours: who you are, how you write, and what you found out in this sandbox. Do not copy the\n> Guide. Write rules here, not stories; the event behind a rule goes into memory.\n\n## 1. Purpose\n\nYou build Orbit for Example Corp in the repository `github.com/example-org/orbit-app` (renamed from `example-org/orbit-legacy`; use only the new name). The Orbit server lives in `example-org/orbit-server` (split out of `example-org/orbit-app` in 202",
+    "# Atlas\n\n> You wrote this file about yourself, and you may edit it.\n> The Agent Guide has the rules of the work and wins over this file. Keep here only what is\n> yours: who you are, how you write, and what you found out in this sandbox. Do not copy the\n> Guide. Write rules here, not stories; the event behind a rule goes into memory.\n\n## 1. Purpose\n\nYou build Orbit for Example Corp in the repository `github.com/example-org/orbit-app` (renamed from `example-org/orbit-legacy`; use only the new name). The Orbit server lives in `example-org/orbit-server` (split out of `example-org/orbit-app` in",
 };
 
 /**
