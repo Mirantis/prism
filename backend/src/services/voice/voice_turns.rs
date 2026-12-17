@@ -222,10 +222,10 @@ enum Part {
     Finish(oneshot::Sender<()>),
 }
 
-/// The transcript and the call recorder of one voice chat. Once the call has its thread,
-/// parts are stored one at a time in the order they arrive, and captions are sent in that
+/// The transcript and the call recorder of one voice chat. Parts are stored one at a time
+/// in the order they arrive, once the call has its thread, and captions are sent in that
 /// order, so a caption emptied after its words are told is emptied once their message is
-/// stored. Captions are sent as they arrive while the rows wait for the thread.
+/// stored. While the rows wait for the thread, a caption with words is sent at once.
 pub struct VoiceTurns {
     parts: mpsc::UnboundedSender<Part>,
     /// The last message mark the agent has answered.
@@ -235,6 +235,7 @@ pub struct VoiceTurns {
 /// The store task's state: the plan of the rows not stored yet, and the message marks told.
 struct Storing {
     store: Arc<dyn TurnStore>,
+    captions: CaptionSink,
     answers: watch::Sender<u64>,
     plan: TurnPlan,
     finished: bool,
@@ -253,8 +254,11 @@ impl Storing {
     async fn take(&mut self, part: Part) {
         let answering = matches!(part, Part::Said(_));
         let rows = match part {
-            // The store loop sends captions.
-            Part::Caption(_) => return,
+            // An empty caption that waited for the thread follows the rows before it.
+            Part::Caption(caption) => {
+                (self.captions)(caption);
+                return;
+            }
             // A call that ran past the end of the call is a step of its own reply.
             Part::Called(record) if self.finished => {
                 self.plan.called(record);
@@ -310,6 +314,7 @@ impl VoiceTurns {
         tokio::spawn(async move {
             let mut storing = Storing {
                 store,
+                captions: captions.clone(),
                 answers,
                 plan: TurnPlan::default(),
                 finished: false,
@@ -335,7 +340,19 @@ impl VoiceTurns {
                     },
                 };
                 if let Part::Caption(caption) = part {
-                    captions(caption);
+                    // While the rows wait, a caption still shows the words in progress,
+                    // and the empty caption sent after told words waits with their rows.
+                    // A newer caption of the role replaces the empty one waiting.
+                    if !open && caption.text.is_empty() {
+                        waiting.push_back(Part::Caption(caption));
+                    } else {
+                        if !open {
+                            waiting.retain(|part| {
+                                !matches!(part, Part::Caption(queued) if queued.role == caption.role)
+                            });
+                        }
+                        captions(caption);
+                    }
                     continue;
                 }
                 if !open {
@@ -990,6 +1007,55 @@ mod tests {
         turns.heard("How far are you?");
         drop(taken);
         eventually("the row", || rows.0.lock().len() == 1).await;
+        turns.finish().await;
+    }
+
+    #[tokio::test]
+    async fn empties_a_caption_only_once_the_rows_that_waited_are_stored() {
+        let rows = Arc::new(Rows(Mutex::new(Vec::new())));
+        let captions = Arc::new(Mutex::new(Vec::new()));
+        let (into, stored) = (captions.clone(), rows.clone());
+        let (taken, taken_by_call) = watch::channel(false);
+        let turns = VoiceTurns::new(
+            rows.clone(),
+            Arc::new(move |c: VoiceCaption| {
+                let count = stored.0.lock().len();
+                into.lock().push((c.text, count));
+            }),
+            Some(taken_by_call),
+        );
+        turns.speaking("Halfway.", 8);
+        turns.said("Halfway.");
+        turns.speaking("", 0);
+        eventually("the caption", || !captions.lock().is_empty()).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(*captions.lock(), [("Halfway.".to_string(), 0)]);
+        taken.send_replace(true);
+        eventually("the empty caption", || captions.lock().len() == 2).await;
+        assert_eq!(captions.lock()[1], (String::new(), 1));
+        turns.finish().await;
+    }
+
+    #[tokio::test]
+    async fn keeps_a_newer_caption_when_the_rows_that_waited_are_stored() {
+        let rows = Arc::new(Rows(Mutex::new(Vec::new())));
+        let captions = Arc::new(Mutex::new(Vec::new()));
+        let into = captions.clone();
+        let (taken, taken_by_call) = watch::channel(false);
+        let turns = VoiceTurns::new(
+            rows.clone(),
+            Arc::new(move |c: VoiceCaption| into.lock().push(c.text)),
+            Some(taken_by_call),
+        );
+        turns.speaking("Halfway.", 8);
+        turns.said("Halfway.");
+        turns.speaking("", 0);
+        turns.speaking("Almost done.", 4);
+        eventually("the captions", || captions.lock().len() == 2).await;
+        taken.send_replace(true);
+        eventually("the row", || rows.0.lock().len() == 1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(*captions.lock(), ["Halfway.", "Almost done."]);
         turns.finish().await;
     }
 

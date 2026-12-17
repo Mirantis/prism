@@ -103,8 +103,9 @@ export type VoiceEvent =
 
 /**
  * The words in progress of a call that continues a stored conversation, shown until the
- * message that stores them arrives. For the agent, `heard` counts the characters (code
- * points) of `text` the person has heard.
+ * message that stores them arrives, or until the next utterance's caption replaces them
+ * while the call waits for the agent's work to end. For the agent, `heard` counts the
+ * characters (code points) of `text` the person has heard.
  */
 export interface VoiceCaption {
   role: 'user' | 'agent';

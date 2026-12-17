@@ -126,12 +126,22 @@ pub struct TimedTranscript {
     agent_lag_ms: Option<(f64, f64)>,
     /// Set at the hang-up: the last stamp of the agent's words whose audio had played.
     agent_heard_until: Option<f64>,
+    /// The sound tags in the person's words.
+    person_tags: SoundTags,
 }
 
 impl TimedTranscript {
-    /// The person's words that begin at `start_ms`, arriving at `clock_ms`.
+    /// The person's words that begin at `start_ms`, arriving at `clock_ms`. A piece left
+    /// with no letter or digit once its sound tags are removed is dropped.
     pub fn person(&mut self, text: &str, start_ms: f64, clock_ms: f64) {
-        self.push(Speaker::Person, text, start_ms, clock_ms);
+        let after_space = self.person_tags.after_space;
+        let words = self.person_tags.strip(text);
+        if words != text && !words.chars().any(char::is_alphanumeric) {
+            // Its whitespace was never given out.
+            self.person_tags.after_space = after_space;
+            return;
+        }
+        self.push(Speaker::Person, &words, start_ms, clock_ms);
     }
 
     /// The agent's words that begin at `start_ms`, arriving at `clock_ms`.
@@ -227,6 +237,11 @@ impl TimedTranscript {
 
     /// Everything, for a call that ended.
     pub fn finish(&mut self) -> Vec<Spoken> {
+        let held = self.person_tags.finish();
+        if held.chars().any(char::is_alphanumeric) {
+            let (start_ms, clock_ms) = (self.latest_ms, self.arrived_ms);
+            self.push(Speaker::Person, &held, start_ms, clock_ms);
+        }
         let mut spoken = self.take(|_| true);
         spoken.extend(self.close_with_tools());
         spoken
@@ -381,6 +396,81 @@ impl TimedTranscript {
     }
 }
 
+/// The longest sound tag, such as `[clears throat]`. A `[` with no `]` within this many
+/// characters opens no tag, and its text is kept as words.
+const TAG_CHARS: usize = 40;
+
+/// Removes the sound tags a transcription writes, such as `[laugh]`, from one speaker's
+/// words. A tag can span pieces, so the state is kept from one piece to the next.
+#[derive(Debug, Default)]
+pub struct SoundTags {
+    /// The text of an open tag after its `[`.
+    tag: Option<String>,
+    /// Whether the words given out so far end with whitespace.
+    after_space: bool,
+    /// Whether a tag closed since the last word, so whitespace that follows is kept once.
+    after_tag: bool,
+}
+
+impl SoundTags {
+    /// The words of one transcript in full, without its tags.
+    pub fn strip_all(text: &str) -> String {
+        let mut tags = SoundTags::default();
+        let mut words = tags.strip(text);
+        words.push_str(&tags.finish());
+        words
+    }
+
+    /// The words of `piece` without its tags. A tag still open holds its text back.
+    pub fn strip(&mut self, piece: &str) -> String {
+        let mut words = String::with_capacity(piece.len());
+        for c in piece.chars() {
+            match (&mut self.tag, c) {
+                (None, '[') => self.tag = Some(String::new()),
+                // A stray `]` is part of no word.
+                (None, ']') => {}
+                (Some(_), ']') => {
+                    self.tag = None;
+                    self.after_tag = true;
+                }
+                (Some(tag), c) => {
+                    tag.push(c);
+                    if tag.chars().count() > TAG_CHARS || matches!(c, '.' | '?' | '!') {
+                        let text = self.tag.take().unwrap_or_default();
+                        for c in text.chars() {
+                            self.give(&mut words, c);
+                        }
+                    }
+                }
+                (None, c) => self.give(&mut words, c),
+            }
+        }
+        words
+    }
+
+    /// The text of a tag still open when the words end, which was no tag.
+    pub fn finish(&mut self) -> String {
+        let mut words = String::new();
+        for c in self.tag.take().unwrap_or_default().chars() {
+            self.give(&mut words, c);
+        }
+        words
+    }
+
+    fn give(&mut self, words: &mut String, c: char) {
+        if c.is_whitespace() {
+            if self.after_tag && self.after_space {
+                return;
+            }
+            self.after_space = true;
+        } else {
+            self.after_space = false;
+            self.after_tag = false;
+        }
+        words.push(c);
+    }
+}
+
 fn ends_a_sentence(text: &str) -> bool {
     text.trim_end().ends_with(['.', '?', '!'])
 }
@@ -451,6 +541,7 @@ impl ItemTranscript {
 
     /// An utterance's transcript; empty for one that has no words or is not kept.
     pub fn person_text(&mut self, item_id: &str, text: &str) {
+        let text = SoundTags::strip_all(text);
         for entry in &mut self.entries {
             if let Entry::Person {
                 item_id: id,
@@ -458,7 +549,7 @@ impl ItemTranscript {
             } = entry
                 && id == item_id
             {
-                *slot = Some(text.to_string());
+                *slot = Some(text.clone());
             }
         }
     }
@@ -1031,6 +1122,68 @@ mod tests {
                 Spoken::Said("All merged.".into())
             ]
         );
+    }
+
+    #[test]
+    fn keeps_no_sound_tags_and_lets_none_split_the_agents_words() {
+        let mut transcript = TimedTranscript::default();
+        transcript.person(" [clear throat", 0.0, 400.0);
+        transcript.person("] Uh-huh", 300.0, 700.0);
+        transcript.agent(" I heard you imitating", 1_000.0, 1_600.0);
+        transcript.person(" [exhale", 1_500.0, 1_700.0);
+        transcript.person("]", 1_600.0, 1_800.0);
+        transcript.agent(" a pig?", 1_700.0, 2_300.0);
+        transcript.person(" [laugh] Yeah, that's funny", 3_000.0, 3_500.0);
+        assert_eq!(
+            transcript.finish(),
+            vec![
+                Spoken::Heard("Uh-huh".into()),
+                Spoken::Said("I heard you imitating a pig?".into()),
+                Spoken::Heard("Yeah, that's funny".into()),
+            ]
+        );
+        let mut items = ItemTranscript::default();
+        items.person_committed("p1");
+        items.person_text("p1", "[cough]");
+        assert_eq!(items.release(), vec![]);
+        assert_eq!(SoundTags::strip_all("Hi [laugh] there"), "Hi there");
+    }
+
+    #[test]
+    fn keeps_the_words_after_a_bracket_that_opens_no_tag() {
+        let mut transcript = TimedTranscript::default();
+        transcript.person(" Use option [b", 0.0, 400.0);
+        transcript.person(" for staging, please.", 300.0, 700.0);
+        transcript.person(" Thanks.", 600.0, 900.0);
+        assert_eq!(
+            transcript.finish(),
+            vec![Spoken::Heard(
+                "Use option b for staging, please. Thanks.".into()
+            )]
+        );
+        assert_eq!(SoundTags::strip_all("Pick [a or b"), "Pick a or b");
+    }
+
+    #[test]
+    fn drops_a_tag_with_only_a_mark_after_it_and_keeps_spaces_without_tags() {
+        let mut transcript = TimedTranscript::default();
+        transcript.agent(" It is", 0.0, 600.0);
+        transcript.person(" [laugh].", 100.0, 700.0);
+        transcript.agent(" two.", 300.0, 900.0);
+        assert_eq!(transcript.finish(), vec![Spoken::Said("It is two.".into())]);
+        let mut transcript = TimedTranscript::default();
+        transcript.person(" Yeah", 0.0, 300.0);
+        transcript.person(" [laugh", 200.0, 500.0);
+        transcript.person("] that's funny", 400.0, 700.0);
+        transcript.person(" Pick [b", 600.0, 900.0);
+        assert_eq!(
+            transcript.finish(),
+            vec![Spoken::Heard("Yeah that's funny Pick b".into())]
+        );
+        let mut tags = SoundTags::default();
+        assert_eq!(tags.strip("Hello [laugh"), "Hello ");
+        assert_eq!(tags.strip("] there"), "there");
+        assert_eq!(SoundTags::strip_all("a  b"), "a  b");
     }
 
     #[test]

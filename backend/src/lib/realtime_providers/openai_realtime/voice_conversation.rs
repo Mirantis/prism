@@ -64,7 +64,7 @@ use crate::lib::realtime_providers::voice_session::{
 };
 use crate::lib::realtime_providers::voice_tools::{CallOutcome, VoiceTools};
 use crate::lib::realtime_providers::voice_transcript::{
-    ItemTranscript, MODEL_BYTES_PER_MS, Spoken, heard_chars, tell,
+    ItemTranscript, MODEL_BYTES_PER_MS, SoundTags, Spoken, heard_chars, tell,
 };
 use crate::services::computer::agent_computer::ModelChannel;
 use crate::services::meeting::audio_playback::{AudioPlayback, PlaybackSnapshot, clock_ms};
@@ -468,8 +468,9 @@ impl VoiceConversation {
                         // Under the lock, so the caption comes before the row that clears it.
                         // Taken after the stop as well: the call waits for these words.
                         let mut state = self.state.lock();
-                        if !state.stopped && !text.trim().is_empty() {
-                            transcript.listening(text.trim());
+                        let words = SoundTags::strip_all(text);
+                        if !state.stopped && !words.trim().is_empty() {
+                            transcript.listening(words.trim());
                         }
                         state.items.person_text(item_id, text);
                     }

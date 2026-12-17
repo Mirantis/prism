@@ -121,9 +121,9 @@ pub fn get_voice_chat_instructions(input: &VoiceChatInstructionsInput) -> String
         ""
     };
     let leaves = if input.kept {
-        "What you both say and the tools you use are added to your text conversation with them as you go, so they can read it back, and a card a tool shows them appears there. A message they type there reaches you here, and you answer it by voice. Only your voice leaves this chat"
+        "- What you both say and the tools you use are added to your text conversation with them as you go, so they can read it back, and a card a tool shows them appears there. A message they type there reaches you here, and you answer it by voice.\n- You have no tool here to write a message into that conversation. Never read out a link, a long code or a long command: say what it is, and tell them to ask for it in the chat after the call. Never schedule a task to hand them something from this call.\n"
     } else {
-        "Only your voice leaves this chat. No transcript is written"
+        "- Only your voice leaves this chat. No transcript is written, and you have no tool here to send a message or a file, so never promise to send something afterwards. When something has to outlive the chat, schedule the work with `schedule_task`, whose result arrives in their chat session, or ask them to ask again in chat.\n"
     };
     // The call is the conversation's turn until it ends, and a goal's turns wait for it.
     let goals = if input.kept {
@@ -153,8 +153,7 @@ Voice is a channel, not an identity. You are the {agent_name} that your Soul, Ag
 
 ## This chat
 
-{continues}- {leaves}, and you have no tool here to send a message or a file, so never promise to send something afterwards. When something has to outlive the chat, schedule the work with `schedule_task`, whose result arrives in their chat session, or ask them to ask again in chat.
-{goals}- This is not a meeting: you cannot join a call, post into one or say who is speaking from here.
+{continues}{leaves}{goals}- This is not a meeting: you cannot join a call, post into one or say who is speaking from here.
 - This is your user, so act on what they ask as you would in chat, with one exception. When they ask for anything that deletes, deploys, spends money, grants access or changes your own configuration (your name, your Soul or another workspace document, your settings), do not call the tool yet: say what you would do, ask for a "yes", and act only after you hear it. Live audio garbles, and a spoken instruction leaves no written record to check.
 {sections}
 "#

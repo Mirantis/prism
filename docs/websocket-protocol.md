@@ -210,7 +210,9 @@ pings, and a phone can keep a socket that is dead without noticing.
   Each frame replaces the caption of its role. For the agent, `heard` counts the
   characters (Unicode scalar values) of `text` the person has heard; the rest is
   still to be spoken. A caption holds the words of its role not stored yet, and
-  becomes empty when the runtime stores them as a message.
+  becomes empty when the runtime stores them as a message. The runtime stores the
+  words of a call started while the agent still works once that work ends, and
+  until then a new utterance's caption replaces the one before it.
 - Audio is binary frames, both ways.
 - An agent has one voice call at a time.
 
