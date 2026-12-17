@@ -378,6 +378,7 @@ async fn answers_a_typed_request_whose_call_finished_under_a_held_computer() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn leaves_a_typed_request_to_the_response_whose_calls_are_answered() {
     let h = harness().await;
     h.server.emit(json!({
@@ -410,6 +411,58 @@ async fn leaves_a_typed_request_to_the_response_whose_calls_are_answered() {
     .await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(h.of_type("response.create").len(), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn hands_typed_requests_to_the_backend_in_the_order_typed() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let h = harness_with(Some(release.clone())).await;
+    h.server.emit(json!({
+        "type": "response.event",
+        "delegation_id": "d1",
+        "event": {
+            "type": "response.output_item.done",
+            "item": { "type": "function_call", "call_id": "call_a", "name": "get_time", "arguments": "{}" },
+        },
+    }));
+    eventually("the call", || h.calls.lock().len() == 1).await;
+    assert!(h.conversation.ask(&["Run date.".to_string()], None));
+    release.notify_one();
+    eventually("the output", || {
+        h.of_type("response.item.create").len() == 1
+    })
+    .await;
+    assert!(h.conversation.ask(&["Then uptime.".to_string()], None));
+    h.server.emit(json!({
+        "type": "response.event",
+        "delegation_id": "d1",
+        "event": { "type": "response.completed", "response": { "status": "completed" } },
+    }));
+    eventually("the continuation", || {
+        !h.of_type("response.create").is_empty()
+    })
+    .await;
+    let texts: Vec<Value> = h
+        .of_type("response.item.create")
+        .iter()
+        .skip(1)
+        .map(|frame| frame["item"]["content"][0]["text"].clone())
+        .collect();
+    assert_eq!(texts, [json!("Run date."), json!("Then uptime.")]);
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn asks_for_no_answer_after_the_call_is_hung_up() {
+    let h = harness().await;
+    INFERENCE_GATE.hold();
+    assert!(h.conversation.ask(&["Run date.".to_string()], None));
+    h.conversation.session.close();
+    INFERENCE_GATE.free();
+    eventually("the close", || !h.of_type("session.close").is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(h.of_type("response.create").is_empty());
 }
 
 #[tokio::test]
