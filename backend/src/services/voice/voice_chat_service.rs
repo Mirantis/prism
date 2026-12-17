@@ -1117,7 +1117,9 @@ impl VoiceChatService {
         }
         let asked = conversation.ask(&[text.to_string()], None);
         if !asked {
-            log_warn!("[VoiceChat] The call ended before it could continue after the help request");
+            log_warn!(
+                "[VoiceChat] The call could not take the request to continue after the help request"
+            );
         }
         asked
     }

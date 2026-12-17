@@ -89,9 +89,6 @@ struct ConversationState {
     answering: Option<SpeakerReading>,
     room: RoomReadings,
     stopped: bool,
-    /// Whether a task waits for the inference gate to open to ask for the answer to a
-    /// typed request.
-    answer_after_gate: bool,
     /// The call's audio clock in ms: the model's audio streams in real time, silence
     /// included, so what has arrived measures how long the call has run.
     clock_ms: f64,
@@ -359,13 +356,21 @@ impl LiveConversation {
         !self.state.lock().stopped && self.session.is_open()
     }
 
-    /// `ask`, with the gate read by the caller. The voice model gets the messages as
-    /// context, and the backend, which holds the tools, gets them as one request and
-    /// answers it. A request sent while a backend response runs joins that response. While
-    /// a secure takeover holds the inference gate (`held`), the answer waits for the gate to
-    /// open. Refused once the session is closed.
+    /// `ask`, with the gate read by the caller. The backend, which holds the tools, gets the
+    /// messages as one request and answers it, and the voice model gets them as context. A
+    /// request sent while a backend response runs joins that response. While a secure
+    /// takeover holds the inference gate (`held`), the answer waits for the gate to open.
+    /// Refused once the session is closed, or when the request does not fit in the
+    /// backend's input.
     pub(crate) fn ask_with_gate(&self, messages: &[String], mark: Option<u64>, held: bool) -> bool {
         if !self.is_live() {
+            return false;
+        }
+        let content = messages
+            .iter()
+            .map(|message| json!({ "type": "input_text", "text": message }))
+            .collect();
+        if !self.session.ask_backend(content, held) {
             return false;
         }
         for message in messages {
@@ -374,31 +379,6 @@ impl LiveConversation {
         if let Some(mark) = mark {
             self.told(mark);
         }
-        let content = messages
-            .iter()
-            .map(|message| json!({ "type": "input_text", "text": message }))
-            .collect();
-        let sent = self.session.send_backend_message(content);
-        if !held {
-            if sent {
-                self.session.request_response();
-            }
-            return true;
-        }
-        if std::mem::replace(&mut self.state.lock().answer_after_gate, true) {
-            return true;
-        }
-        let this = self.this.clone();
-        tokio::spawn(async move {
-            let _ = INFERENCE_GATE.wait(None).await;
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            this.state.lock().answer_after_gate = false;
-            if this.is_live() {
-                this.session.request_response_when_answered();
-            }
-        });
         true
     }
 

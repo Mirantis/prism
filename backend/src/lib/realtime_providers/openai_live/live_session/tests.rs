@@ -250,12 +250,14 @@ async fn continues_the_backend_once_every_call_of_its_response_has_an_output() {
 }
 
 #[tokio::test]
-async fn does_not_continue_the_backend_while_the_computer_is_held_for_a_sign_in() {
+#[serial_test::serial(inference_gate)]
+async fn continues_the_backend_once_the_computer_held_for_a_sign_in_is_released() {
     let h = harness().await;
     h.call("d1", "call_a", "get_time");
     h.complete("d1");
     h.handled(3).await;
 
+    INFERENCE_GATE.hold();
     h.session
         .send_function_output_unless_held("call_a", "14:05", true);
     // A frame sent after the output arrives after anything the output sent.
@@ -264,8 +266,16 @@ async fn does_not_continue_the_backend_while_the_computer_is_held_for_a_sign_in(
         !h.of_type("session.thinking.append").is_empty()
     })
     .await;
+    let held_creates = h.of_type("response.create").len();
+    INFERENCE_GATE.free();
+    eventually("the continuation", || {
+        !h.of_type("response.create").is_empty()
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(held_creates, 0);
+    assert_eq!(h.of_type("response.create").len(), 1);
     assert_eq!(h.of_type("response.item.create").len(), 1);
-    assert!(h.of_type("response.create").is_empty());
 }
 
 #[tokio::test]

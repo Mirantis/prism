@@ -444,7 +444,8 @@ impl VoiceTranscript for VoiceTurns {
 }
 
 /// Gives messages to the call, as the model reads them, marks where in the call they were
-/// given, and asks it to answer them. Answers false when the session has ended and took none.
+/// given, and asks it to answer them. Answers false when the call took none: the session has
+/// ended, or the messages do not fit in what the call can take.
 pub type CallInbox = Arc<dyn Fn(&[String], u64) -> bool + Send + Sync>;
 
 /// The call's turn on its thread. It holds the thread's claim, so a message a person sends

@@ -156,6 +156,10 @@ struct SessionState {
     /// The UTF-8 bytes of the backend's input so far: each item sent, and each item the
     /// backend's responses added.
     input_bytes: Cell<usize>,
+    /// A backend response the inference gate held back, asked for once the gate opens.
+    answer_owed: bool,
+    /// Whether a task waits for the gate to open to ask for `answer_owed`.
+    gate_waiter: bool,
     tools: Vec<RealtimeFunctionTool>,
     /// The session's billed seconds so far.
     seconds: i64,
@@ -189,7 +193,8 @@ impl SessionState {
 
     /// Continue the backend response that waits on `delegation_id` once every call it made
     /// has its output, handing over the items held until then. While a secure takeover of
-    /// the computer holds the inference gate (`held`), the backend runs no further turn.
+    /// the computer holds the inference gate (`held`), the response continues once the gate
+    /// opens.
     fn continue_when_answered(&mut self, delegation_id: &str, held: bool) {
         let answered = self
             .delegations
@@ -205,10 +210,24 @@ impl SessionState {
             }
         }
         if held {
-            log_info!("[Meeting:Resp] Not continuing — the computer is held for a secure sign-in");
+            log_info!("[Meeting:Resp] Continuing once the secure sign-in on the computer ends");
+            self.answer_owed = true;
             return;
         }
+        self.request();
+    }
+
+    /// Start a backend response, which also answers one the gate held back.
+    fn request(&mut self) {
+        self.answer_owed = false;
         self.send(json!({ "type": "response.create" }));
+    }
+
+    /// Whether `item` fits in the backend's input with what the session already gave it.
+    fn fits(&self, item: &Value) -> bool {
+        let held: usize = self.held_items.iter().map(|i| i.to_string().len()).sum();
+        let total = self.input_bytes.get() + held + item.to_string().len();
+        total + UNSEEN_INPUT_BYTES <= BACKEND_INPUT_BYTES
     }
 }
 
@@ -235,6 +254,8 @@ impl LiveSession {
                 call_delegations: HashMap::new(),
                 held_items: Vec::new(),
                 input_bytes: Cell::new(0),
+                answer_owed: false,
+                gate_waiter: false,
                 tools,
                 seconds: 0,
                 #[cfg(test)]
@@ -579,6 +600,7 @@ impl LiveSession {
         };
         delegation.completed = true;
         state.continue_when_answered(delegation_id, INFERENCE_GATE.held());
+        self.answer_after_gate(&mut state);
         Vec::new()
     }
 
@@ -624,13 +646,61 @@ impl LiveSession {
     pub fn offer_backend_message(&self, content: Vec<Value>) -> bool {
         let item = json!({ "type": "message", "role": "user", "content": content });
         let mut state = self.state.lock();
-        let held: usize = state.held_items.iter().map(|i| i.to_string().len()).sum();
-        let total = state.input_bytes.get() + held + item.to_string().len();
-        if total + UNSEEN_INPUT_BYTES > BACKEND_INPUT_BYTES {
+        if !state.fits(&item) {
             return false;
         }
         Self::add_backend_item(&mut state, item);
         true
+    }
+
+    /// Give the backend a user message as a request and ask it to answer. Answers false, and
+    /// sends nothing, when the message does not fit in the backend's input. While a backend
+    /// response that called a function waits to continue, its continuation answers the
+    /// message. While a secure takeover holds the inference gate (`held`), the answer waits
+    /// for the gate to open.
+    pub fn ask_backend(&self, content: Vec<Value>, held: bool) -> bool {
+        let item = json!({ "type": "message", "role": "user", "content": content });
+        let mut state = self.state.lock();
+        if !state.fits(&item) {
+            return false;
+        }
+        Self::add_backend_item(&mut state, item);
+        if held || !state.delegations.is_empty() {
+            state.answer_owed = true;
+            if held {
+                self.answer_after_gate(&mut state);
+            }
+        } else {
+            state.request();
+        }
+        true
+    }
+
+    /// Ask for the response the gate held back once the gate opens and no backend response
+    /// that called a function waits to continue. One task waits at a time.
+    fn answer_after_gate(&self, state: &mut SessionState) {
+        if !state.answer_owed || state.gate_waiter {
+            return;
+        }
+        state.gate_waiter = true;
+        let this = self.this.clone();
+        tokio::spawn(async move {
+            loop {
+                let _ = INFERENCE_GATE.wait(None).await;
+                let Some(this) = this.upgrade() else {
+                    return;
+                };
+                let mut state = this.state.lock();
+                if INFERENCE_GATE.held() {
+                    continue;
+                }
+                state.gate_waiter = false;
+                if state.answer_owed && state.delegations.is_empty() {
+                    state.request();
+                }
+                return;
+            }
+        });
     }
 
     fn add_backend_item(state: &mut SessionState, item: Value) -> bool {
@@ -655,16 +725,7 @@ impl LiveSession {
 
     /// Start a backend response on what it has been given.
     pub fn request_response(&self) {
-        self.state.lock().send(json!({ "type": "response.create" }));
-    }
-
-    /// `request_response`, unless a function call still waits for its output. The output
-    /// continues the response then, with the items held meanwhile.
-    pub fn request_response_when_answered(&self) {
-        let state = self.state.lock();
-        if state.call_delegations.is_empty() {
-            state.send(json!({ "type": "response.create" }));
-        }
+        self.state.lock().request();
     }
 
     /// Hand a function call's output back; the backend continues once its response's
@@ -687,6 +748,7 @@ impl LiveSession {
             delegation.pending.remove(call_id);
         }
         state.continue_when_answered(&delegation_id, held);
+        self.answer_after_gate(&mut state);
     }
 
     /// The seconds the voice model has been billed for so far.

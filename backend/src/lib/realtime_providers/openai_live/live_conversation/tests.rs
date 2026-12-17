@@ -337,6 +337,90 @@ async fn leaves_a_typed_request_held_under_a_released_computer_to_the_running_ca
     let items = h.of_type("response.item.create");
     assert_eq!(items[0]["item"]["type"], "function_call_output");
     assert_eq!(items[1]["item"]["type"], "message");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(h.of_type("response.create").len(), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn answers_a_typed_request_whose_call_finished_under_a_held_computer() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let h = harness_with(Some(release.clone())).await;
+    h.server.emit(json!({
+        "type": "response.event",
+        "delegation_id": "d1",
+        "event": {
+            "type": "response.output_item.done",
+            "item": { "type": "function_call", "call_id": "call_a", "name": "get_time", "arguments": "{}" },
+        },
+    }));
+    eventually("the call", || h.calls.lock().len() == 1).await;
+    assert!(h.conversation.ask(&["Run date.".to_string()], None));
+    INFERENCE_GATE.hold();
+    release.notify_one();
+    h.server.emit(json!({
+        "type": "response.event",
+        "delegation_id": "d1",
+        "event": { "type": "response.completed", "response": { "status": "completed" } },
+    }));
+    eventually("the held items", || {
+        h.of_type("response.item.create").len() == 2
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let held_creates = h.of_type("response.create").len();
+    INFERENCE_GATE.free();
+    eventually("the answer", || !h.of_type("response.create").is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    assert_eq!(held_creates, 0);
+    assert_eq!(h.of_type("response.create").len(), 1);
+}
+
+#[tokio::test]
+async fn leaves_a_typed_request_to_the_response_whose_calls_are_answered() {
+    let h = harness().await;
+    h.server.emit(json!({
+        "type": "response.event",
+        "delegation_id": "d1",
+        "event": {
+            "type": "response.output_item.done",
+            "item": { "type": "function_call", "call_id": "call_a", "name": "get_time", "arguments": "{}" },
+        },
+    }));
+    eventually("the output", || {
+        h.of_type("response.item.create").len() == 1
+    })
+    .await;
+    assert!(h.conversation.ask(&["Run date.".to_string()], None));
+    eventually("the request", || {
+        h.of_type("response.item.create").len() == 2
+    })
+    .await;
+    assert!(h.of_type("response.create").is_empty());
+
+    h.server.emit(json!({
+        "type": "response.event",
+        "delegation_id": "d1",
+        "event": { "type": "response.completed", "response": { "status": "completed" } },
+    }));
+    eventually("the continuation", || {
+        !h.of_type("response.create").is_empty()
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(h.of_type("response.create").len(), 1);
+}
+
+#[tokio::test]
+async fn refuses_a_typed_request_that_does_not_fit_the_backends_input() {
+    let h = harness().await;
+    let long = "a".repeat(4 * 1024 * 1024);
+    assert!(!h.conversation.ask_with_gate(&[long], None, false));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(h.of_type("session.thinking.append").is_empty());
+    assert!(h.of_type("response.item.create").is_empty());
+    assert!(h.of_type("response.create").is_empty());
 }
 
 #[tokio::test]
