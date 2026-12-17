@@ -413,11 +413,15 @@ pub struct SoundTags {
 }
 
 impl SoundTags {
-    /// The words of one transcript in full, without its tags.
+    /// The words of one transcript in full, without its tags. A transcript left with no
+    /// letter or digit once its tags are removed gives an empty string.
     pub fn strip_all(text: &str) -> String {
         let mut tags = SoundTags::default();
         let mut words = tags.strip(text);
         words.push_str(&tags.finish());
+        if words != text && !words.chars().any(char::is_alphanumeric) {
+            words.clear();
+        }
         words
     }
 
@@ -1146,6 +1150,12 @@ mod tests {
         items.person_committed("p1");
         items.person_text("p1", "[cough]");
         assert_eq!(items.release(), vec![]);
+        let mut items = ItemTranscript::default();
+        items.person_committed("p1");
+        items.person_text("p1", "[laugh].");
+        assert_eq!(items.release(), vec![]);
+        assert_eq!(SoundTags::strip_all("[laugh]."), "");
+        assert_eq!(SoundTags::strip_all("..."), "...");
         assert_eq!(SoundTags::strip_all("Hi [laugh] there"), "Hi there");
     }
 
