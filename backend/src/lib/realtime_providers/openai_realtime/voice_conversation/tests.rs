@@ -875,3 +875,27 @@ async fn closes_and_keeps_an_utterance_the_turn_detector_had_not_closed_at_the_h
     hanging_up.await.unwrap();
     assert_eq!(*told.0.lock(), ["heard Yes, do that. Bye."]);
 }
+
+#[tokio::test]
+async fn hands_the_computer_back_after_the_answer_not_after_a_tool_call() {
+    let finished = Arc::new(Mutex::new(0));
+    let counted = finished.clone();
+    let h = harness_with(MEETING_SAMPLE_RATE, move |o| {
+        o.response_mode = ResponseMode::Open;
+        o.on_response_finished = Some(Arc::new(move || *counted.lock() += 1));
+    })
+    .await;
+    h.server.emit(json!({
+        "type": "response.done",
+        "response": { "id": "r-1", "status": "completed", "output": [{ "type": "function_call", "call_id": "c-1" }] },
+    }));
+    h.settle().await;
+    assert_eq!(*finished.lock(), 0);
+    h.server.emit(json!({
+        "type": "response.done",
+        "response": { "id": "r-2", "status": "completed", "output": [{ "type": "message" }] },
+    }));
+    h.settle().await;
+    eventually("the answer finished", || *finished.lock() == 1).await;
+    h.conversation.stop();
+}

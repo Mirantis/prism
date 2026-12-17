@@ -244,6 +244,7 @@ fn prompt_texts_match_the_typescript() {
                     width: 1280,
                     height: 800,
                 }),
+                in_chat: false,
             }),
             true,
             true,
@@ -258,9 +259,28 @@ fn prompt_texts_match_the_typescript() {
         "voiceChatScreenOnly",
         voice(
             ResponseMode::Open,
-            Some(VoiceComputer { desktop: None }),
+            Some(VoiceComputer {
+                desktop: None,
+                in_chat: false,
+            }),
             true,
             false,
+            true,
+        ),
+    );
+    check(
+        "voiceChatInChat",
+        voice(
+            ResponseMode::Open,
+            Some(VoiceComputer {
+                desktop: Some(DesktopSize {
+                    width: 1280,
+                    height: 720,
+                }),
+                in_chat: true,
+            }),
+            false,
+            true,
             true,
         ),
     );

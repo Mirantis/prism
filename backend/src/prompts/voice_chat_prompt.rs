@@ -24,6 +24,9 @@ pub struct VoiceComputer {
     /// display, so the `computer_*` tools exist. Coordinates are read off that
     /// picture, not off the screen.
     pub desktop: Option<DesktopSize>,
+    /// Whether the user follows the computer in a card in the conversation, and the
+    /// browser opens the first time the agent uses it.
+    pub in_chat: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,8 +78,13 @@ fn user_screen_section(computer: bool) -> String {
 }
 
 /// The agent's own browser, and the desktop around it where the runtime owns the display.
-fn computer_section(desktop: Option<DesktopSize>) -> String {
-    let desktop_rule = match desktop {
+fn computer_section(computer: VoiceComputer) -> String {
+    let browser = if computer.in_chat {
+        "A web browser, which opens the first time you use it. Your user sees its screen in a card in this conversation while you work."
+    } else {
+        "A web browser opened beside this chat."
+    };
+    let desktop_rule = match computer.desktop {
         Some(desktop) => format!(
             "\n- You have a desktop too. `computer_screen` shows the whole screen as a {} by {} picture. Act on a control by its name, and check the picture each action answers with before the next one; use coordinates only for a target with no name and no words. Use `computer_browse` to act in a web page, because it reads the text back to you, and the desktop tools for everything else, such as a terminal or a dialog. Out loud, talk about the desktop as a person at it would: \"I'll open the mail reader\", \"closing that window\".",
             desktop.width, desktop.height
@@ -87,7 +95,7 @@ fn computer_section(desktop: Option<DesktopSize>) -> String {
         r#"
 ## Your computer
 
-- A web browser opened beside this chat. Read a page you already have the address of with `web_fetch`, which is faster. Use the browser to look something up, check a dashboard or fill a form. Read the page to yourself, not aloud, and tell them the one thing they asked for.{desktop_rule}
+- {browser} Read a page you already have the address of with `web_fetch`, which is faster. Use the browser to look something up, check a dashboard or fill a form. Read the page to yourself, not aloud, and tell them the one thing they asked for.{desktop_rule}
 - When a chat turn is already using the computer, let it work: talk about its screen with `computer_screen`, and pass your user's instructions on with `computer_instruct`."#
     )
 }
@@ -103,7 +111,7 @@ pub fn get_voice_chat_instructions(input: &VoiceChatInstructionsInput) -> String
             String::new()
         },
         match input.computer {
-            Some(computer) => computer_section(computer.desktop),
+            Some(computer) => computer_section(computer),
             None => String::new(),
         },
     ]

@@ -46,6 +46,7 @@ use crate::services::computer::computer_help_service::COMPUTER_HELP_SERVICE;
 use crate::services::computer::computer_service::COMPUTER_SERVICE;
 use crate::services::computer::computer_tools::ComputerDesktop;
 use crate::services::computer::picture_stream::ScreenFrame;
+use crate::services::computer::supported::has_computer;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::extensions::tool_hooks::with_extension_hooks;
 use crate::services::meeting::audio_playback::clock_ms;
@@ -54,6 +55,7 @@ use crate::services::meeting::tool_bridge::{
     MeetingToolBridgeInput, prepare_meeting_tools, voice_hook_run,
 };
 use crate::services::voice::agent_voice::voice_for_agent;
+use crate::services::voice::call_computer::{CallComputer, desktop_size};
 use crate::services::voice::realtime_tools::{RealtimeToolsOptions, prepare_realtime_tools};
 use crate::services::voice::screen_recording::{
     RecordingEndReason, RecordingResult, ScreenRecording, ScreenRecordingOptions, format_offset,
@@ -418,8 +420,8 @@ impl VoiceChatService {
     /// `[VoiceChat] Failed to start the session`, emits `voice chat start failed` with the
     /// stage (`computer` or `session`), and answers
     /// `Could not start the voice chat: {message}`. A live session logs
-    /// `[VoiceChat] Session is live` with `tools`, `mode`, `surface` and `computer`, and emits
-    /// `voice chat started`.
+    /// `[VoiceChat] Session is live` with `tools`, `mode`, `surface`, `computer` and
+    /// `computer_tools`, and emits `voice chat started`.
     pub async fn start(&'static self, input: StartVoiceChatInput) -> bool {
         if !VOICE_SESSION_LOCK.try_acquire(VoiceSessionKind::VoiceChat) {
             let ending = self.state.lock().state == ServiceState::Ending;
@@ -553,6 +555,30 @@ impl VoiceChatService {
         }
 
         let thread_id = conversation_for(input).await?;
+        let conversation_cell = locals.conversation_cell.clone();
+        let voice_channel: VoiceChannel = Arc::new(move || {
+            conversation_cell
+                .lock()
+                .clone()
+                .map(|conversation| conversation as Arc<dyn ModelChannel>)
+        });
+        // A call from the chat works on the runtime's computer the way a typed turn does,
+        // in the conversation the call continues, so that conversation shows the computer.
+        if surface == VoiceChatSurface::Chat && !input.computer && has_computer() {
+            let call_computer = CallComputer::new(
+                ComputerCaller {
+                    user_id: input.user_id.clone(),
+                    agent_id: input.agent_id.clone(),
+                    thread_id: thread_id.clone(),
+                    mode: "voice".to_string(),
+                    origin_channel: None,
+                    origin_channel_id: None,
+                },
+                voice_channel.clone(),
+            );
+            locals.computer_use = Some(call_computer.current());
+            locals.call_computer = Some(call_computer);
+        }
         let kept_thread_id = match &thread_id {
             Some(thread_id)
                 if get_realtime_provider().transcribes()
@@ -590,12 +616,20 @@ impl VoiceChatService {
             call: VoiceCall::VoiceChat {
                 thread_id: thread_id.clone(),
                 kept: turns.is_some(),
-                computer: computer.as_ref().map(|computer| VoiceCallComputer {
-                    desktop: computer.has_desktop().then(|| DesktopSize {
-                        width: computer.width(),
-                        height: computer.height(),
+                computer: match (&computer, &locals.call_computer) {
+                    (Some(computer), _) => Some(VoiceCallComputer {
+                        desktop: computer.has_desktop().then(|| DesktopSize {
+                            width: computer.width(),
+                            height: computer.height(),
+                        }),
+                        in_chat: false,
                     }),
-                }),
+                    (None, Some(_)) => Some(VoiceCallComputer {
+                        desktop: desktop_size(),
+                        in_chat: true,
+                    }),
+                    (None, None) => None,
+                },
                 // Only a client that sends pictures of the user's screen can be asked to
                 // share one, and that is the same client that shows the computer.
                 user_screen: computer.is_some(),
@@ -609,16 +643,11 @@ impl VoiceChatService {
             thread_id: thread_id.clone(),
             locked_in: voice.locked_in,
             voice_chat: true,
+            // Only a call whose words are kept shows cards in its conversation.
+            sign_in_thread_id: kept_thread_id.clone(),
         })
         .await?;
-        let conversation_cell = locals.conversation_cell.clone();
-        let voice_channel: VoiceChannel = Arc::new(move || {
-            conversation_cell
-                .lock()
-                .clone()
-                .map(|conversation| conversation as Arc<dyn ModelChannel>)
-        });
-        let computer_tools = computer.as_ref().map(|_| {
+        let page_computer_tools = computer.as_ref().map(|_| {
             prepare_realtime_tools(
                 &with_extension_hooks(
                     get_computer_tools(locals.computer_use.clone(), Some(voice_channel), None),
@@ -630,6 +659,12 @@ impl VoiceChatService {
                     ..Default::default()
                 },
             )
+        });
+        let computer_tools = page_computer_tools.or_else(|| {
+            locals
+                .call_computer
+                .as_ref()
+                .map(|call_computer| call_computer.tools())
         });
         let tools = prepare_voice_chat_tools(
             agent_tools,
@@ -649,6 +684,8 @@ impl VoiceChatService {
         locals.transport = Some(transport.clone());
 
         let computer_use = locals.computer_use.clone();
+        let has_computer_tools = computer.is_some() || locals.call_computer.is_some();
+        let call_computer = locals.call_computer.clone();
         let agent_voice = voice_for_agent(&voice.agent_name).await;
         let conversation = get_realtime_provider().open_voice(VoiceSessionOptions {
             instructions: voice.instructions.clone(),
@@ -666,8 +703,12 @@ impl VoiceChatService {
                 });
             })),
             on_response_finished: Some(Arc::new(move || {
-                if let Some(computer_use) = &computer_use {
-                    COMPUTER_SERVICE.yield_use(computer_use);
+                let current = match &call_computer {
+                    Some(call_computer) => Some(call_computer.current()),
+                    None => computer_use.clone(),
+                };
+                if let Some(computer_use) = current {
+                    COMPUTER_SERVICE.yield_use(&computer_use);
                 }
             })),
             transcript: turns.clone().map(|turns| turns as Arc<dyn VoiceTranscript>),
@@ -735,7 +776,9 @@ impl VoiceChatService {
             self.release_locals(locals).await;
             return Ok(false);
         }
-        if let Some(computer_use) = &locals.computer_use {
+        if let Some(call_computer) = locals.call_computer.clone() {
+            tokio::spawn(self.keep_computer_after_stops(epoch, call_computer));
+        } else if let Some(computer_use) = &locals.computer_use {
             let signal = computer_use.signal.clone();
             tokio::spawn(async move {
                 signal.cancelled().await;
@@ -771,6 +814,7 @@ impl VoiceChatService {
                 "mode": mode.as_str(),
                 "surface": surface.as_str(),
                 "computer": computer.is_some(),
+                "computer_tools": has_computer_tools,
             }),
             "[VoiceChat] Session is live"
         );
@@ -785,6 +829,8 @@ impl VoiceChatService {
         props.insert("response_mode".to_string(), mode.as_str().to_string());
         props.insert("surface".to_string(), surface.as_str().to_string());
         props.insert("computer".to_string(), computer.is_some().to_string());
+        // True also for a call from the chat, which uses the runtime's computer.
+        props.insert("computer_tools".to_string(), has_computer_tools.to_string());
         props.insert("voice".to_string(), agent_voice.voice.clone());
         props.insert(
             "voice_source".to_string(),
@@ -973,6 +1019,41 @@ impl VoiceChatService {
         Ok(())
     }
 
+    /// A Stop in a call from the chat ends the agent's computer task, not the call: the call
+    /// goes on with a new use of the computer, and the model hears that the task was stopped.
+    async fn keep_computer_after_stops(
+        &'static self,
+        epoch: u64,
+        call_computer: Arc<CallComputer>,
+    ) {
+        loop {
+            let signal = call_computer.current().signal.clone();
+            signal.cancelled().await;
+            if self.state.lock().epoch != epoch {
+                return;
+            }
+            let (ended, next) = call_computer.renew();
+            COMPUTER_HELP_SERVICE.end_voice(&ended);
+            COMPUTER_SERVICE.finish(&ended);
+            let conversation = {
+                let mut state = self.state.lock();
+                // An ending that ran meanwhile finished the use it found, not this one.
+                if state.epoch != epoch {
+                    drop(state);
+                    COMPUTER_SERVICE.finish(&next);
+                    return;
+                }
+                state.computer_use = Some(next);
+                state.conversation.clone()
+            };
+            if let Some(conversation) = conversation {
+                conversation.notify(
+                    "Your user stopped your computer task. Leave the computer alone until they ask you to use it again.",
+                );
+            }
+        }
+    }
+
     /// The user finished helping on the computer: tell the model what the help request was,
     /// as `Your user finished helping. The help request was: {reason as JSON}\n\nInspect the
     /// current screen and continue their request.`, and have it speak.
@@ -1040,6 +1121,7 @@ impl VoiceChatService {
                 conversation: state.conversation.clone(),
                 transport: state.transport.clone(),
                 computer: state.computer.is_some(),
+                computer_tools: state.computer_use.is_some(),
                 computer_use: state.computer_use.clone(),
                 signal: state.signal.clone(),
                 user_id: state.user_id.clone(),
@@ -1144,6 +1226,7 @@ impl VoiceChatService {
         put("status", status.as_str().to_string());
         put("surface", ended.started_from.as_str().to_string());
         put("computer", ended.computer.to_string());
+        put("computer_tools", ended.computer_tools.to_string());
         put("response_mode", ended.mode.as_str().to_string());
         put("duration_ms", (clock_ms() - started_at).to_string());
         put("responses", stats.responses.to_string());
@@ -1217,6 +1300,8 @@ struct StartLocals {
     conversation_cell: Arc<Mutex<Option<Arc<dyn VoiceSession>>>>,
     computer: Option<Arc<AgentComputer>>,
     computer_use: Option<Arc<ComputerUse>>,
+    /// The computer of a call from the chat, which opens on the first tool that needs it.
+    call_computer: Option<Arc<CallComputer>>,
 }
 
 /// What an ending took from the service, to finish without holding its state.
@@ -1224,6 +1309,7 @@ struct EndedSession {
     conversation: Option<Arc<dyn VoiceSession>>,
     transport: Option<Arc<SocketAudio>>,
     computer: bool,
+    computer_tools: bool,
     computer_use: Option<Arc<ComputerUse>>,
     signal: Option<Arc<dyn VoiceChatSignal>>,
     user_id: Option<String>,

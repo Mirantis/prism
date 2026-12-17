@@ -1356,7 +1356,7 @@ mod probes {
             !events
                 .lock()
                 .iter()
-                .any(|e| matches!(e, RealtimeSessionEvent::ResponseDone))
+                .any(|e| matches!(e, RealtimeSessionEvent::ResponseDone { .. }))
         );
         h.session.close();
     }

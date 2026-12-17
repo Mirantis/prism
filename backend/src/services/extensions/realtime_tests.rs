@@ -178,7 +178,7 @@ async fn an_extension_voice_session_plays_speech_and_runs_a_function() {
     session.push_audio(&[0u8; 480]);
 
     assert!(
-        eventually(|| *finished.lock() == 1).await,
+        eventually(|| session.statistics().responses == 1).await,
         "the response finished"
     );
     assert_eq!(
@@ -197,6 +197,8 @@ async fn an_extension_voice_session_plays_speech_and_runs_a_function() {
             .any(|e| e["item"]["type"] == "function_call_output" && e["item"]["output"] == "42"),
         "the function's result reached the API"
     );
+    // The response called a tool, and its result goes to the next response.
+    assert_eq!(*finished.lock(), 0);
 
     session.stop();
     EXTENSION_SERVICE

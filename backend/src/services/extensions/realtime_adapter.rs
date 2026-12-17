@@ -150,6 +150,8 @@ struct VoiceShared {
     stopped: AtomicBool,
     /// The response whose speech is playing, for the playback queue's item ids.
     response: AtomicU64,
+    /// Whether the answer in progress called a function.
+    called_tool: AtomicBool,
     tools: Arc<VoiceTools>,
 }
 
@@ -178,6 +180,7 @@ impl ExtensionVoiceSession {
                 stats: Mutex::new(VoiceSessionStats::default()),
                 stopped: AtomicBool::new(false),
                 response: AtomicU64::new(0),
+                called_tool: AtomicBool::new(false),
                 tools,
             }),
         }
@@ -456,6 +459,7 @@ async fn run_voice(
             }
             realtime::VoiceEvent::FunctionCall(call) => {
                 shared.stats.lock().tool_calls += 1;
+                shared.called_tool.store(true, Ordering::SeqCst);
                 let controls = shared.controls.clone();
                 let call_id = call.call_id;
                 shared
@@ -486,9 +490,12 @@ async fn run_voice(
                 shared.response.fetch_add(1, Ordering::SeqCst);
                 shared.stats.lock().responses += 1;
                 record_realtime_usage(&shared.options.spend, &model, Some(&usage_json(&usage)));
-                // The response's function calls can still be running, and one may be
-                // using the computer this hands back.
-                if let Some(finished) = shared.options.on_response_finished.clone() {
+                // An answer that called a function hands its result to the next answer, so
+                // the agent is still at work. Otherwise the answer's function calls can
+                // still be running, and one may be using the computer this hands back.
+                let called_tool = shared.called_tool.swap(false, Ordering::SeqCst);
+                if !called_tool && let Some(finished) = shared.options.on_response_finished.clone()
+                {
                     shared.tools.after_running(finished);
                 }
             }

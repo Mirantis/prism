@@ -141,6 +141,8 @@ pub struct ComputerHelpRequest {
 pub struct ResolvedHelp {
     pub help: ComputerHelp,
     pub answered_runs: usize,
+    /// Whether a voice call asked, which hears the answer rather than a new turn.
+    pub voice: bool,
 }
 
 /// A run waiting for an answer, as the Computer status lists it.
@@ -655,6 +657,7 @@ impl ComputerHelpService {
             return Ok(Some(ResolvedHelp {
                 help,
                 answered_runs: 0,
+                voice: true,
             }));
         }
         let (agent, user, help_id) = (agent_id.to_string(), user_id.to_string(), id.to_string());
@@ -711,6 +714,7 @@ impl ComputerHelpService {
         Ok(Some(ResolvedHelp {
             help: updated,
             answered_runs,
+            voice: false,
         }))
     }
 
@@ -785,6 +789,11 @@ impl ComputerHelpService {
             return Ok(());
         }
         let help = resolved.help;
+        // A call in a conversation holds that conversation, so the call hears the answer.
+        if resolved.voice {
+            VOICE_CHAT_SERVICE.continue_computer(&help.reason);
+            return Ok(());
+        }
         let Some(thread_id) = help.thread_id.clone() else {
             VOICE_CHAT_SERVICE.continue_computer(&help.reason);
             return Ok(());

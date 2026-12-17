@@ -1,5 +1,6 @@
 // @generated-modules-start
 pub mod agent_voice;
+pub mod call_computer;
 pub mod realtime_tools;
 pub mod screen_recording;
 pub mod socket_audio;

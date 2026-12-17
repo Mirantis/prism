@@ -400,7 +400,7 @@ impl VoiceConversation {
                 self.state.lock().silence_since = Some(clock_ms());
                 self.barge_in.on_speech_stopped();
             }
-            RealtimeSessionEvent::ResponseDone => {
+            RealtimeSessionEvent::ResponseDone { called_tool } => {
                 {
                     let mut state = self.state.lock();
                     state.responses += 1;
@@ -410,7 +410,9 @@ impl VoiceConversation {
                     // the greeting, which deliberately measures nothing.
                     state.pending_answer = None;
                 }
-                if let Some(finished) = self.options.on_response_finished.clone() {
+                // A response that called a tool hands its result to the next one, so the
+                // agent is still at work.
+                if !called_tool && let Some(finished) = self.options.on_response_finished.clone() {
                     self.tools.after_running(finished);
                 }
                 {
