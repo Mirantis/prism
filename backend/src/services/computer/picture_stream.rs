@@ -28,6 +28,16 @@ impl StreamEncoding {
     }
 }
 
+/// How much of the screen a stream sends: every picture at full size, or a small picture a
+/// few times a second for a preview, which costs the computer a small fraction of the
+/// encoding work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StreamQuality {
+    #[default]
+    Full,
+    Preview,
+}
+
 /// One frame from a source to the page.
 ///
 /// `Start` comes once before any picture and says how the ones after it are encoded, so the

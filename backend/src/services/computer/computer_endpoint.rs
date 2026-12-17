@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::computer_service::{COMPUTER_SERVICE, ComputerConnection, LOCAL_COMPUTER_ID};
 use super::computer_session::{ComputerSession, ComputerViewer, SessionStatus};
-use super::picture_stream::{ScreenFrame, StreamEncoding};
+use super::picture_stream::{ScreenFrame, StreamEncoding, StreamQuality};
 use crate::lib::origin_guard::is_allowed_origin;
 use crate::services::voice::voice_chat_service::{
     RecordingFrame, VOICE_CHAT_SERVICE, is_recording_frame,
@@ -206,17 +206,28 @@ impl ComputerViewer for SocketViewer {
     }
 }
 
+/// The value of the query parameter `key`, when the upgrade has one.
+fn query_param(req: &Request, key: &str) -> Option<String> {
+    req.uri().query().and_then(|query| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.into_owned())
+    })
+}
+
 /// `searchParams.get('computer') || LOCAL_COMPUTER_ID`.
 fn computer_param(req: &Request) -> String {
-    req.uri()
-        .query()
-        .and_then(|query| {
-            url::form_urlencoded::parse(query.as_bytes())
-                .find(|(key, _)| key == "computer")
-                .map(|(_, value)| value.into_owned())
-        })
+    query_param(req, "computer")
         .filter(|id| !id.is_empty())
         .unwrap_or_else(|| LOCAL_COMPUTER_ID.to_string())
+}
+
+/// `quality=preview` asks for a preview of the screen; any other value, or none, for all of it.
+fn quality_param(req: &Request) -> StreamQuality {
+    match query_param(req, "quality").as_deref() {
+        Some("preview") => StreamQuality::Preview,
+        _ => StreamQuality::Full,
+    }
 }
 
 pub struct ComputerEndpoint {
@@ -289,6 +300,7 @@ impl ComputerEndpoint {
             return refuse(StatusCode::FORBIDDEN);
         }
         let computer_id = computer_param(&req);
+        let quality = quality_param(&req);
         let Some(session) = COMPUTER_SERVICE.session(&computer_id) else {
             return refuse(StatusCode::NOT_FOUND);
         };
@@ -296,12 +308,17 @@ impl ComputerEndpoint {
             Ok(upgrade) => upgrade,
             Err(refusal) => return refusal,
         };
-        upgrade.on_upgrade(move |ws| self.serve(ws, session))
+        upgrade.on_upgrade(move |ws| self.serve(ws, session, quality))
     }
 
     /// Serve one viewer of `session`: its state on every change, its frames to the session
-    /// or to the voice call's recording, and the screen while it is attached.
-    async fn serve(&'static self, ws: WebSocket, session: Arc<ComputerSession>) {
+    /// or to the voice call's recording, and the screen at `quality` while it is attached.
+    async fn serve(
+        &'static self,
+        ws: WebSocket,
+        session: Arc<ComputerSession>,
+        quality: StreamQuality,
+    ) {
         let id = uuid::Uuid::new_v4().to_string();
         let (mut sink, mut stream) = ws.split();
         let (outgoing, mut queue) = mpsc::unbounded_channel::<Message>();
@@ -373,7 +390,7 @@ impl ComputerEndpoint {
             let (session, socket, state, id) =
                 (session.clone(), socket.clone(), state.clone(), id.clone());
             tokio::spawn(async move {
-                match session.attach(&id, viewer).await {
+                match session.attach(&id, viewer, quality).await {
                     Ok(detach) => {
                         if !socket.open.load(Ordering::SeqCst) {
                             detach();
@@ -469,6 +486,27 @@ fn send(socket: &ViewerSocket, frame: &ComputerFrame) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn upgrade_to(uri: &str) -> Request {
+        Request::builder()
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    #[test]
+    fn reads_the_computer_and_the_quality_off_the_upgrade() {
+        let preview = upgrade_to("/api/computer?computer=laptop&quality=preview");
+        assert_eq!(computer_param(&preview), "laptop");
+        assert_eq!(quality_param(&preview), StreamQuality::Preview);
+        let plain = upgrade_to("/api/computer");
+        assert_eq!(computer_param(&plain), LOCAL_COMPUTER_ID);
+        assert_eq!(quality_param(&plain), StreamQuality::Full);
+        assert_eq!(
+            quality_param(&upgrade_to("/api/computer?quality=best")),
+            StreamQuality::Full
+        );
+    }
 
     #[test]
     fn tags_a_binary_frame_with_its_kind_and_whether_it_stands_alone() {

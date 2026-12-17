@@ -48,7 +48,9 @@ describe('chat computer card', () => {
     render(<ChatComputerCard computer={computer()} agentName="Prism" beside={null} onOpen={onOpen} />);
 
     expect(screen.getByText('Prism is using its computer')).toBeTruthy();
-    expect(useComputerScreen).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true, computerId: 'local' }));
+    expect(useComputerScreen).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: true, computerId: 'local', preview: true }),
+    );
     expect(screen.getByTestId('chat-computer-card-screen').getAttribute('data-has-screen')).toBe('true');
 
     fireEvent.click(screen.getByRole('button', { name: 'Open computer' }));

@@ -288,7 +288,7 @@ async fn gets_the_stream_once_the_computer_can_stream() {
     let (computer, client, _) =
         connect(streaming(), hello(&["screen", "input"], laptop_display())).await;
     let (sink, _) = frames();
-    computer.start_screen_stream(sink);
+    computer.start_screen_stream(sink, StreamQuality::Full);
     assert!(client.requests("stream.start").is_empty());
     client.send(json!({
         "jsonrpc": "2.0",
@@ -302,7 +302,7 @@ async fn gets_the_stream_once_the_computer_can_stream() {
 async fn passes_on_no_picture_once_the_computer_cannot_stream_and_streams_again_when_it_can() {
     let (computer, client, _) = connect(streaming(), all_capabilities()).await;
     let (sink, kept) = frames();
-    computer.start_screen_stream(sink);
+    computer.start_screen_stream(sink, StreamQuality::Full);
     eventually(|| kept.lock().len() == 1).await;
     let capabilities = |list: Value| {
         client.send(json!({
@@ -341,7 +341,7 @@ async fn drops_the_old_streams_frames_when_the_stream_starts_over() {
     });
     let (computer, client, _) = connect(handler, all_capabilities()).await;
     let (sink, kept) = frames();
-    computer.start_screen_stream(sink);
+    computer.start_screen_stream(sink, StreamQuality::Full);
     eventually(|| kept.lock().len() == 1).await;
     // The handler sends through a second client handle on the same socket.
     *early.lock() = Some(client.clone());
@@ -389,7 +389,7 @@ async fn tells_the_list_when_what_the_computer_can_do_changes() {
 async fn streams_the_new_primary_display_when_the_primary_display_changes() {
     let (computer, client, _) = connect(streaming(), all_capabilities()).await;
     let (sink, _) = frames();
-    computer.start_screen_stream(sink);
+    computer.start_screen_stream(sink, StreamQuality::Full);
     eventually(|| client.requests("stream.start").len() == 1).await;
     client.send(json!({
         "jsonrpc": "2.0",
@@ -417,7 +417,7 @@ async fn relays_a_viewers_pointer_in_display_pixels_and_its_command_key_as_super
     )
     .await;
     let (sink, kept) = frames();
-    computer.start_screen_stream(sink);
+    computer.start_screen_stream(sink, StreamQuality::Full);
     eventually(|| kept.lock().len() == 1).await;
     assert_eq!(
         kept.lock()[0],

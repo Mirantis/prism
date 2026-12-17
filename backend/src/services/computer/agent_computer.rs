@@ -32,7 +32,7 @@ use super::desktop_windows::{
     FocusedWindow, WindowAction, act_on_window, active_window_id, find_windows, focused_window,
     focused_window_title, list_windows,
 };
-use super::picture_stream::{FrameSink, PictureStream};
+use super::picture_stream::{FrameSink, PictureStream, StreamQuality};
 use super::screen_elements::{describe_elements, find_elements, read_screen_elements};
 use super::screen_size::{DEFAULT_SCREEN, OCR_SCALE, ScreenSize, clamp_screen, size_text};
 use super::screen_text::{find_text, read_lines, read_screen_words, upscale_for_ocr};
@@ -1547,7 +1547,7 @@ impl Computer for AgentComputer {
     }
 
     /// Start sending the screen to the page as video; `open_browser()` has to have run.
-    fn start_screen_stream(&self, on_frame: FrameSink) {
+    fn start_screen_stream(&self, on_frame: FrameSink, quality: StreamQuality) {
         let (display, size) = {
             let state = self.state.lock();
             let display = state
@@ -1560,7 +1560,8 @@ impl Computer for AgentComputer {
             return;
         };
         self.stop_screen_stream();
-        let screen: Arc<dyn PictureStream> = VideoStream::new(display, size_text(size), on_frame);
+        let screen: Arc<dyn PictureStream> =
+            VideoStream::new(display, size_text(size), quality, on_frame);
         self.state.lock().screen = Some(screen.clone());
         screen.start();
     }

@@ -83,15 +83,20 @@ describe('computer viewing', () => {
     expect(result.current.state).toBeNull();
   });
 
+  it('asks for a preview of the screen when it shows one', () => {
+    renderHook(() => useComputerScreen({ enabled: true, computerId: 'local', preview: true, onAudio: vi.fn() }));
+    expect(socketUrl).toHaveBeenLastCalledWith('local', true);
+  });
+
   it('opens the socket of the computer it shows, and a new one when that changes', () => {
     const { rerender } = renderHook(
       ({ computerId }) => useComputerScreen({ enabled: true, computerId, onAudio: vi.fn() }),
       { initialProps: { computerId: undefined as string | undefined } },
     );
-    expect(socketUrl).toHaveBeenLastCalledWith('local');
+    expect(socketUrl).toHaveBeenLastCalledWith('local', false);
     const first = socket;
     rerender({ computerId: 'laptop' });
-    expect(socketUrl).toHaveBeenLastCalledWith('laptop');
+    expect(socketUrl).toHaveBeenLastCalledWith('laptop', false);
     expect(first.close).toHaveBeenCalled();
     expect(socket).not.toBe(first);
   });

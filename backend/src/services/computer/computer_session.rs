@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::agent_computer::ModelChannel;
 use super::computer::{Computer, SignInFormInfo, with_model_channel};
 use super::computer_access::{ComputerAccess, ComputerKind, ComputerUse};
-use super::picture_stream::ScreenFrame;
+use super::picture_stream::{FrameSink, ScreenFrame, StreamQuality};
 use super::sign_in_form::SignInCredentials;
 use super::supported::has_computer;
 use crate::lib::log_redaction::err_json;
@@ -122,8 +122,39 @@ struct SessionState {
     viewers: IndexMap<String, Arc<dyn ComputerViewer>>,
     /// The viewers that have had a keyframe of the stream running now.
     ready: HashSet<String>,
+    /// The viewers that show a preview of the screen.
+    previews: HashSet<String>,
+    /// The quality of the stream running now.
+    quality: Option<StreamQuality>,
     /// Whether the person at a remote computer holds it.
     held_locally: bool,
+}
+
+/// The quality the viewers need: full while any viewer shows the whole screen, and a preview
+/// while every viewer shows a preview.
+fn wanted_quality<'a>(
+    viewers: impl IntoIterator<Item = &'a String>,
+    previews: &HashSet<String>,
+) -> StreamQuality {
+    if viewers.into_iter().all(|id| previews.contains(id)) {
+        StreamQuality::Preview
+    } else {
+        StreamQuality::Full
+    }
+}
+
+/// Whether a detach restarts the stream: when the last viewer of the whole screen leaves a
+/// computer that streams at the quality it is asked for, and previews remain.
+fn lowers_on_detach(
+    kind: ComputerKind,
+    running: Option<StreamQuality>,
+    viewers: &IndexMap<String, Arc<dyn ComputerViewer>>,
+    previews: &HashSet<String>,
+) -> bool {
+    kind == ComputerKind::Local
+        && !viewers.is_empty()
+        && running == Some(StreamQuality::Full)
+        && wanted_quality(viewers.keys(), previews) == StreamQuality::Preview
 }
 
 /// Whether two handles are on the same computer.
@@ -150,6 +181,9 @@ pub struct ComputerSession {
     me: Weak<ComputerSession>,
     start: ComputerOpener,
     state: Mutex<SessionState>,
+    /// Held while the stream starts or stops, so the stream running is the one the viewers
+    /// need when the last change was made.
+    stream: Mutex<()>,
 }
 
 impl ComputerSession {
@@ -177,8 +211,11 @@ impl ComputerSession {
                     opening: None,
                     viewers: IndexMap::new(),
                     ready: HashSet::new(),
+                    previews: HashSet::new(),
+                    quality: None,
                     held_locally: false,
                 }),
+                stream: Mutex::new(()),
             }
         })
     }
@@ -348,15 +385,22 @@ impl ComputerSession {
             .await
     }
 
-    /// Show a viewer the screen. The runtime's own desktop comes up for it; a remote
-    /// computer that is not connected is shown once it connects. Answers what detaches the
-    /// viewer.
+    /// Show a viewer the screen at `quality`. The runtime's own desktop comes up for it; a
+    /// remote computer that is not connected is shown once it connects. Answers what detaches
+    /// the viewer.
     pub async fn attach(
         self: &Arc<Self>,
         id: &str,
         viewer: Arc<dyn ComputerViewer>,
+        quality: StreamQuality,
     ) -> anyhow::Result<Box<dyn FnOnce() + Send>> {
-        self.state.lock().viewers.insert(id.to_string(), viewer);
+        {
+            let mut state = self.state.lock();
+            state.viewers.insert(id.to_string(), viewer);
+            if quality == StreamQuality::Preview {
+                state.previews.insert(id.to_string());
+            }
+        }
         let detach: Box<dyn FnOnce() + Send> = {
             let session = self.clone();
             let id = id.to_string();
@@ -383,11 +427,23 @@ impl ComputerSession {
         }
     }
 
-    /// Restart the stream so every viewer receives a decoder configuration and keyframe.
+    /// Restart the stream at the quality the viewers need, so every viewer receives a decoder
+    /// configuration and keyframe.
     fn start_stream(&self, computer: &Arc<dyn Computer>) {
-        self.state.lock().ready.clear();
+        let _stream = self.stream.lock();
+        let quality = {
+            let mut state = self.state.lock();
+            // Every viewer left while this start waited.
+            if state.viewers.is_empty() {
+                return;
+            }
+            state.ready.clear();
+            let quality = wanted_quality(state.viewers.keys(), &state.previews);
+            state.quality = Some(quality);
+            quality
+        };
         let me = self.me.clone();
-        computer.start_screen_stream(Arc::new(move |frame: ScreenFrame| {
+        let on_frame: FrameSink = Arc::new(move |frame: ScreenFrame| {
             let Some(session) = me.upgrade() else {
                 return;
             };
@@ -416,19 +472,35 @@ impl ComputerSession {
             for client in receivers {
                 client.screen(frame.clone());
             }
-        }));
+        });
+        computer.start_screen_stream(on_frame, quality);
     }
 
+    /// Stop showing a viewer the screen. The stream stops with the last viewer, and drops to
+    /// a preview when only previews are left.
     pub fn detach(&self, id: &str) {
-        let (watched, computer, empty) = {
+        let (watched, computer, lower) = {
             let mut state = self.state.lock();
             let watched = state.viewers.shift_remove(id).is_some();
             state.ready.remove(id);
-            (watched, state.computer.clone(), state.viewers.is_empty())
+            state.previews.remove(id);
+            let lower = lowers_on_detach(self.kind, state.quality, &state.viewers, &state.previews);
+            (watched, state.computer.clone(), lower)
         };
         self.access.disconnected(id);
-        if empty && let Some(computer) = computer {
-            computer.stop_screen_stream();
+        if let Some(computer) = computer {
+            if lower {
+                self.start_stream(&computer);
+            } else {
+                let _stream = self.stream.lock();
+                // A viewer that attached since keeps the stream.
+                let mut state = self.state.lock();
+                if state.viewers.is_empty() {
+                    state.quality = None;
+                    drop(state);
+                    computer.stop_screen_stream();
+                }
+            }
         }
         if watched && self.kind == ComputerKind::Remote {
             self.access.emit_change();
@@ -625,6 +697,8 @@ impl ComputerSession {
         let computer = {
             let mut state = self.state.lock();
             state.viewers.clear();
+            state.previews.clear();
+            state.quality = None;
             state.computer.take()
         };
         if let Some(computer) = computer
@@ -635,5 +709,84 @@ impl ComputerSession {
                 "[Computer] Shutdown failed"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|id| id.to_string()).collect()
+    }
+
+    struct Quiet;
+
+    impl ComputerViewer for Quiet {
+        fn screen(&self, _frame: ScreenFrame) {}
+        fn audio(&self, _pcm: Bytes) {}
+    }
+
+    fn viewers(list: &[&str]) -> IndexMap<String, Arc<dyn ComputerViewer>> {
+        list.iter()
+            .map(|id| (id.to_string(), Arc::new(Quiet) as Arc<dyn ComputerViewer>))
+            .collect()
+    }
+
+    #[test]
+    fn drops_to_a_preview_when_the_last_full_viewer_leaves_the_local_computer() {
+        let previews: HashSet<String> = ids(&["card"]).into_iter().collect();
+        let full = Some(StreamQuality::Full);
+        assert!(lowers_on_detach(
+            ComputerKind::Local,
+            full,
+            &viewers(&["card"]),
+            &previews
+        ));
+        // A full viewer remains.
+        assert!(!lowers_on_detach(
+            ComputerKind::Local,
+            full,
+            &viewers(&["card", "page"]),
+            &previews
+        ));
+        // The stream is a preview already.
+        assert!(!lowers_on_detach(
+            ComputerKind::Local,
+            Some(StreamQuality::Preview),
+            &viewers(&["card"]),
+            &previews
+        ));
+        // Nobody is left to stream to.
+        assert!(!lowers_on_detach(
+            ComputerKind::Local,
+            full,
+            &viewers(&[]),
+            &previews
+        ));
+        // A remote computer streams at its own quality.
+        assert!(!lowers_on_detach(
+            ComputerKind::Remote,
+            full,
+            &viewers(&["card"]),
+            &previews
+        ));
+    }
+
+    #[test]
+    fn streams_a_preview_only_while_every_viewer_shows_one() {
+        let previews: HashSet<String> = ids(&["card"]).into_iter().collect();
+        assert_eq!(
+            wanted_quality(&ids(&["card"]), &previews),
+            StreamQuality::Preview
+        );
+        assert_eq!(
+            wanted_quality(&ids(&["card", "panel"]), &previews),
+            StreamQuality::Full
+        );
+        assert_eq!(
+            wanted_quality(&ids(&["panel"]), &previews),
+            StreamQuality::Full
+        );
     }
 }
