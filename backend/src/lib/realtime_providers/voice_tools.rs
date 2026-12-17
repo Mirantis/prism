@@ -116,8 +116,13 @@ impl VoiceTools {
         });
     }
 
+    /// Whether a call is still running.
+    pub fn running(&self) -> bool {
+        !self.runs.lock().running.is_empty()
+    }
+
     /// Call `finished` once every call started so far has ended.
-    pub fn after_running(&self, finished: Arc<dyn Fn() + Send + Sync>) {
+    pub fn after_running(&self, finished: Box<dyn FnOnce() + Send>) {
         let running: Vec<Shared<BoxFuture<'static, ()>>> =
             self.runs.lock().running.values().cloned().collect();
         tokio::spawn(async move {

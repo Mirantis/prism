@@ -882,7 +882,10 @@ async fn hands_the_computer_back_after_the_answer_not_after_a_tool_call() {
     let counted = finished.clone();
     let h = harness_with(MEETING_SAMPLE_RATE, move |o| {
         o.response_mode = ResponseMode::Open;
-        o.on_response_finished = Some(Arc::new(move || *counted.lock() += 1));
+        o.on_response_finished = Some(Arc::new(move || {
+            let counted = counted.clone();
+            Box::new(move || *counted.lock() += 1) as Box<dyn FnOnce() + Send>
+        }));
     })
     .await;
     h.server.emit(json!({
@@ -906,7 +909,10 @@ async fn hands_the_computer_back_after_a_cancelled_tool_call() {
     let counted = finished.clone();
     let h = harness_with(MEETING_SAMPLE_RATE, move |o| {
         o.response_mode = ResponseMode::Open;
-        o.on_response_finished = Some(Arc::new(move || *counted.lock() += 1));
+        o.on_response_finished = Some(Arc::new(move || {
+            let counted = counted.clone();
+            Box::new(move || *counted.lock() += 1) as Box<dyn FnOnce() + Send>
+        }));
     })
     .await;
     // A cancelled response ends the chain, so no answer to the call follows it.
@@ -916,5 +922,140 @@ async fn hands_the_computer_back_after_a_cancelled_tool_call() {
     }));
     h.settle().await;
     eventually("the cancelled answer finished", || *finished.lock() == 1).await;
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn hands_the_computer_back_when_the_api_refuses_the_answer_to_a_tool_call() {
+    let finished = Arc::new(Mutex::new(0));
+    let counted = finished.clone();
+    let h = harness_with(MEETING_SAMPLE_RATE, move |o| {
+        o.response_mode = ResponseMode::Open;
+        o.on_response_finished = Some(Arc::new(move || {
+            let counted = counted.clone();
+            Box::new(move || *counted.lock() += 1) as Box<dyn FnOnce() + Send>
+        }));
+    })
+    .await;
+    h.server.emit(json!({
+        "type": "response.function_call_arguments.done",
+        "call_id": "c-1",
+        "name": "computer_move",
+        "arguments": "{}",
+    }));
+    h.server.emit(json!({
+        "type": "response.done",
+        "response": { "id": "r-1", "status": "completed", "output": [{ "type": "function_call", "call_id": "c-1" }] },
+    }));
+    eventually("the follow-up request", || {
+        h.sent().iter().any(|f| f["type"] == "response.create")
+    })
+    .await;
+    let follow_up = h
+        .sent()
+        .iter()
+        .rev()
+        .find(|f| f["type"] == "response.create")
+        .and_then(|f| f["event_id"].as_str().map(str::to_string))
+        .expect("the follow-up has an event id");
+    h.server.emit(json!({
+        "type": "error",
+        "error": { "type": "server_error", "message": "Something else failed." },
+    }));
+    h.settle().await;
+    assert_eq!(*finished.lock(), 0);
+    h.server.emit(json!({
+        "type": "error",
+        "error": { "type": "server_error", "message": "The server had an error.", "event_id": follow_up },
+    }));
+    eventually("the computer given back", || *finished.lock() == 1).await;
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn hands_the_computer_back_when_someone_talks_over_the_answer_to_a_tool_call() {
+    let finished = Arc::new(Mutex::new(0));
+    let counted = finished.clone();
+    let h = harness_with(MEETING_SAMPLE_RATE, move |o| {
+        o.response_mode = ResponseMode::Open;
+        o.on_response_finished = Some(Arc::new(move || {
+            let counted = counted.clone();
+            Box::new(move || *counted.lock() += 1) as Box<dyn FnOnce() + Send>
+        }));
+    })
+    .await;
+    h.server.emit(json!({
+        "type": "response.done",
+        "response": { "id": "r-1", "status": "completed", "output": [{ "type": "function_call", "call_id": "c-1" }] },
+    }));
+    h.server
+        .emit(json!({ "type": "response.created", "response": { "id": "r-2" } }));
+    h.server.emit(json!({
+        "type": "response.output_audio.delta",
+        "response_id": "r-2",
+        "item_id": "a-2",
+        "delta": base64::engine::general_purpose::STANDARD.encode(vec![0u8; 96_000]),
+    }));
+    h.settle().await;
+    assert_eq!(*finished.lock(), 0);
+    h.server
+        .emit(json!({ "type": "input_audio_buffer.speech_started" }));
+    eventually("the interrupted answer finished", || *finished.lock() == 1).await;
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn keeps_the_computer_when_someone_talks_over_an_answer_whose_call_still_runs() {
+    let finished = Arc::new(Mutex::new(0));
+    let counted = finished.clone();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let waits = release.clone();
+    let h = harness_with(MEETING_SAMPLE_RATE, move |o| {
+        o.response_mode = ResponseMode::Open;
+        o.tools.execute = Arc::new(move |_name: String, _args: String, _channel| {
+            let waits = waits.clone();
+            async move {
+                waits.notified().await;
+                ToolRun::succeeded("Clicked.".to_string())
+            }
+            .boxed()
+        });
+        o.on_response_finished = Some(Arc::new(move || {
+            let counted = counted.clone();
+            Box::new(move || *counted.lock() += 1) as Box<dyn FnOnce() + Send>
+        }));
+    })
+    .await;
+    h.server
+        .emit(json!({ "type": "response.created", "response": { "id": "r-1" } }));
+    h.server.emit(json!({
+        "type": "response.output_audio.delta",
+        "response_id": "r-1",
+        "item_id": "a-1",
+        "delta": base64::engine::general_purpose::STANDARD.encode(vec![0u8; 96_000]),
+    }));
+    h.server.emit(json!({
+        "type": "response.function_call_arguments.done",
+        "response_id": "r-1",
+        "call_id": "c-1",
+        "name": "computer_click",
+        "arguments": "{}",
+    }));
+    h.settle().await;
+    h.server
+        .emit(json!({ "type": "input_audio_buffer.speech_started" }));
+    eventually("the talk-over", || {
+        h.conversation.statistics().interruptions == 1
+    })
+    .await;
+    release.notify_one();
+    eventually("the call's output", || {
+        h.sent().iter().any(|f| {
+            f["type"] == "conversation.item.create" && f["item"]["type"] == "function_call_output"
+        })
+    })
+    .await;
+    h.settle().await;
+    assert_eq!(*finished.lock(), 0);
     h.conversation.stop();
 }

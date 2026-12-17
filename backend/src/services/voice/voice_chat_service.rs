@@ -22,7 +22,7 @@
 //! carry a call at all: it has no inbound path for media, and a peer connection needed
 //! one.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Weak};
 
 use bytes::Bytes;
 use indexmap::IndexMap;
@@ -559,7 +559,8 @@ impl VoiceChatService {
         let voice_channel: VoiceChannel = Arc::new(move || {
             conversation_cell
                 .lock()
-                .clone()
+                .as_ref()
+                .and_then(Weak::upgrade)
                 .map(|conversation| conversation as Arc<dyn ModelChannel>)
         });
         // A call from the chat works on the runtime's computer the way a typed turn does,
@@ -644,14 +645,21 @@ impl VoiceChatService {
             locked_in: voice.locked_in,
             voice_chat: true,
             // The sign-in reports success as a message in the conversation, which only a call
-            // that holds it hears.
-            sign_in_thread_id: kept_thread_id.clone(),
+            // that holds it hears. The card is pressed in the chat, so only a chat call offers it.
+            sign_in_thread_id: kept_thread_id
+                .clone()
+                .filter(|_| surface == VoiceChatSurface::Chat),
         })
         .await?;
         let page_computer_tools = computer.as_ref().map(|_| {
             prepare_realtime_tools(
                 &with_extension_hooks(
-                    get_computer_tools(locals.computer_use.clone(), Some(voice_channel), None),
+                    get_computer_tools(
+                        locals.computer_use.clone(),
+                        Some(voice_channel),
+                        None,
+                        true,
+                    ),
                     voice_hook_run(thread_id.clone()),
                 ),
                 RealtimeToolsOptions {
@@ -703,18 +711,28 @@ impl VoiceChatService {
                     self.end(epoch, VoiceChatEndStatus::Error, &reason).await;
                 });
             })),
+            // The use is read when the answer ends: a Stop while its tools finish renews the
+            // use, and the new one belongs to whatever the user asks next.
             on_response_finished: Some(Arc::new(move || {
-                let current = match &call_computer {
-                    Some(call_computer) => Some(call_computer.current()),
-                    None => computer_use.clone(),
+                let (current, mark) = match &call_computer {
+                    Some(call_computer) => {
+                        let (current, mark) = call_computer.answer_ended();
+                        (Some(current), Some((call_computer.clone(), mark)))
+                    }
+                    None => (computer_use.clone(), None),
                 };
-                if let Some(computer_use) = current {
-                    COMPUTER_SERVICE.yield_use(&computer_use);
-                }
+                Box::new(move || {
+                    if let Some(computer_use) = current {
+                        COMPUTER_SERVICE.yield_use(&computer_use);
+                    }
+                    if let Some((call_computer, mark)) = mark {
+                        call_computer.settle(mark);
+                    }
+                })
             })),
             transcript: turns.clone().map(|turns| turns as Arc<dyn VoiceTranscript>),
         })?;
-        *locals.conversation_cell.lock() = Some(conversation.clone());
+        *locals.conversation_cell.lock() = Some(Arc::downgrade(&conversation));
         locals.conversation = Some(conversation.clone());
 
         conversation.start().await?;
@@ -1330,7 +1348,8 @@ struct StartLocals {
     transport: Option<Arc<SocketAudio>>,
     conversation: Option<Arc<dyn VoiceSession>>,
     /// The conversation the computer tools show their pictures to, once it exists.
-    conversation_cell: Arc<Mutex<Option<Arc<dyn VoiceSession>>>>,
+    /// Weak, because the session's tools hold the channel that reads it.
+    conversation_cell: Arc<Mutex<Option<Weak<dyn VoiceSession>>>>,
     computer: Option<Arc<AgentComputer>>,
     computer_use: Option<Arc<ComputerUse>>,
     /// The computer of a call from the chat, which opens on the first tool that needs it.

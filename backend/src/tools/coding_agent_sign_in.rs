@@ -85,7 +85,7 @@ pub fn get_call_sign_in_tools(
         agent_id: agent_id.to_string(),
         user_id: user_id.to_string(),
         thread_id: thread_id.to_string(),
-        origin_channel: Some(ChannelName::Websocket),
+        origin_channel: None,
         origin_channel_id: None,
     };
     sign_in_tools(caller, agents, |provider, repeated| {

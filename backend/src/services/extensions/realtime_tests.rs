@@ -159,7 +159,10 @@ async fn an_extension_voice_session_plays_speech_and_runs_a_function() {
     let options = VoiceSessionOptions {
         on_response_finished: Some({
             let finished = finished.clone();
-            Arc::new(move || *finished.lock() += 1)
+            Arc::new(move || {
+                let finished = finished.clone();
+                Box::new(move || *finished.lock() += 1) as Box<dyn FnOnce() + Send>
+            })
         }),
         instructions: "Be brief.".into(),
         opening_context: None,

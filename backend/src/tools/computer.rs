@@ -588,6 +588,25 @@ fn outcome(success: bool, message: &str) -> Value {
     json!({ "success": success, "message": message })
 }
 
+/// Whether `computer_screen` runs as an inspection, without holding the computer. An
+/// inspection is the one screen read that outruns the desktop's queue, so a secure takeover
+/// withdraws it: the user's own screen is theirs alone until they hand back. A call from the
+/// chat holds the computer to read the screen, as a typed turn does, unless another run holds
+/// it.
+fn inspects(
+    computer_use: &ComputerUse,
+    owner: Option<&ComputerUse>,
+    paused: bool,
+    secure: bool,
+    user_requested: bool,
+) -> bool {
+    let held_by_another = owner.is_some_and(|owner| owner.id != computer_use.id);
+    let voice_look = computer_use.mode == "voice"
+        && !paused
+        && (computer_use.thread_id.is_none() || held_by_another);
+    !secure && (user_requested || voice_look)
+}
+
 /// Schemas stay fixed for a mode and for the set of computers; the calling
 /// invocation supplies its ownership and image sink. A run that may use a remote
 /// computer names it in each call's `computer` once one exists. `mode` is the
@@ -599,11 +618,13 @@ fn outcome(success: bool, message: &str) -> Value {
 /// output, then each image's data and media type from its data URL). A voice
 /// call that finds the computer in another invocation's hands is told
 /// `ANOTHER_INVOCATION`. `computer_browse` is left out for a run that names
-/// remote computers on a runtime with no computer of its own.
+/// remote computers on a runtime with no computer of its own. `user_screen` adds
+/// `computer_user_screen` for a voice call that can share the user's screen.
 pub fn get_computer_tools(
     computer_use: Option<Arc<ComputerUse>>,
     voice_channel: Option<VoiceChannel>,
     mode: Option<&str>,
+    user_screen: bool,
 ) -> ToolSet {
     let mode = mode
         .map(str::to_string)
@@ -617,8 +638,7 @@ pub fn get_computer_tools(
     let base = create_computer_tools(
         desktop.clone(),
         Some(desktop.clone() as Arc<dyn ComputerDesktop>),
-        voice_channel
-            .is_some()
+        (user_screen && voice_channel.is_some())
             .then(|| desktop.clone() as Arc<dyn ComputerUserScreen>),
         named,
     );
@@ -668,12 +688,13 @@ pub fn get_computer_tools(
                         images: Arc::clone(&images),
                         narrate: false,
                     });
-                    // An inspection is the one look that outruns the desktop's queue, so a
-                    // secure takeover withdraws it: the user's own screen is theirs alone
-                    // until they hand back.
-                    let inspection = !session.access.secure()
-                        && (input.user_requested
-                            || (computer_use.mode == "voice" && !session.access.paused()));
+                    let inspection = inspects(
+                        &computer_use,
+                        session.access.owner().as_deref(),
+                        session.access.paused(),
+                        session.access.secure(),
+                        input.user_requested,
+                    );
                     let output = COMPUTER_SERVICE
                         .act(
                             &computer_use,
@@ -921,13 +942,46 @@ mod tests {
             .load("agent-without-computers")
             .await
             .unwrap();
-        let tools = get_computer_tools(None, None, Some("chat"));
+        let tools = get_computer_tools(None, None, Some("chat"), false);
         crate::tools::schema_fixture::assert_matches_fixture("computer:chat", &tools);
     }
 
     #[test]
+    fn a_chat_call_holds_the_computer_to_read_the_screen_unless_another_run_holds_it() {
+        use crate::services::computer::computer_access::ComputerCaller;
+        let create = |mode: &str, thread_id: Option<&str>| {
+            crate::services::computer::computer_service::COMPUTER_SERVICE.create_use(
+                ComputerCaller {
+                    user_id: "user-1".to_string(),
+                    agent_id: "agent-1".to_string(),
+                    thread_id: thread_id.map(str::to_string),
+                    mode: mode.to_string(),
+                    origin_channel: None,
+                    origin_channel_id: None,
+                },
+                None,
+            )
+        };
+        let page_call = create("voice", None);
+        let chat_call = create("voice", Some("thread-1"));
+        let chat_turn = create("chat", Some("thread-1"));
+
+        assert!(inspects(&page_call, None, false, false, false));
+        assert!(!inspects(&chat_call, None, false, false, false));
+        assert!(!inspects(&chat_call, Some(&chat_call), false, false, false));
+        assert!(inspects(&chat_call, Some(&chat_turn), false, false, false));
+        assert!(!inspects(&chat_call, Some(&chat_turn), true, false, false));
+        assert!(!inspects(&chat_call, Some(&chat_turn), false, true, false));
+        assert!(inspects(&chat_turn, None, true, false, true));
+        assert!(!inspects(&chat_turn, None, false, false, false));
+        for use_ in [page_call, chat_call, chat_turn] {
+            crate::services::computer::computer_service::COMPUTER_SERVICE.finish(&use_);
+        }
+    }
+
+    #[test]
     fn uses_canonical_computer_names_in_declarations_and_descriptions() {
-        let tools = get_computer_tools(None, None, None);
+        let tools = get_computer_tools(None, None, None, false);
         for (name, item) in &tools {
             assert!(name.starts_with("computer_"), "{name}");
             let description = item.description.clone().unwrap_or_default();
@@ -941,17 +995,20 @@ mod tests {
 
     #[test]
     fn describes_model_picture_coordinates_independently_of_desktop_resolution() {
-        let tools = get_computer_tools(None, None, None);
+        let tools = get_computer_tools(None, None, None, false);
         let description = tools["computer_click"].description.clone().unwrap();
         assert!(description.contains("1280 by 720"), "{description}");
     }
 
     #[test]
     fn offers_the_user_screen_only_to_a_voice_session_that_supports_screen_sharing() {
-        assert!(!get_computer_tools(None, None, None).contains_key("computer_user_screen"));
+        assert!(!get_computer_tools(None, None, None, false).contains_key("computer_user_screen"));
         let voice: VoiceChannel = Arc::new(|| None);
-        let tools = get_computer_tools(None, Some(voice), None);
+        let tools = get_computer_tools(None, Some(voice.clone()), None, true);
         assert!(tools.contains_key("computer_user_screen"));
+        assert!(tools.contains_key("computer_instruct"));
+        let tools = get_computer_tools(None, Some(voice), None, false);
+        assert!(!tools.contains_key("computer_user_screen"));
         assert!(tools.contains_key("computer_instruct"));
     }
 

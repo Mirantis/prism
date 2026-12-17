@@ -247,22 +247,6 @@ fn takes_no_answer_for_a_run_that_does_not_wait() {
 }
 
 #[tokio::test]
-async fn answers_a_calls_request_in_the_call() {
-    let service = ComputerHelpService::new();
-    let help = card("help-voice", HelpStatus::Waiting);
-    service
-        .voice
-        .lock()
-        .insert("use-1/help-voice".to_string(), help);
-    let resolved = service
-        .resolve("agent-1", "user-1", "help-voice", HelpStatus::Continued)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(resolved.voice);
-}
-
-#[tokio::test]
 async fn keeps_only_a_page_calls_requests_for_the_call() {
     let caller = |mode: &str, thread_id: Option<&str>| ComputerCaller {
         user_id: "user-1".to_string(),
@@ -286,20 +270,6 @@ async fn keeps_only_a_page_calls_requests_for_the_call() {
 #[tokio::test]
 async fn tells_no_call_when_none_holds_the_conversation() {
     assert!(!VOICE_CHAT_SERVICE.continue_computer_in("thread-1", "Sign in"));
-}
-
-#[test]
-fn hands_a_calls_request_to_the_call_and_any_other_to_a_paused_goal_first() {
-    let mut help = card("help-1", HelpStatus::Waiting);
-    assert_eq!(
-        continuations(&help),
-        [Continuation::Goal, Continuation::Call]
-    );
-    help.asked_in_call = Some(true);
-    assert_eq!(
-        continuations(&help),
-        [Continuation::Call, Continuation::Goal]
-    );
 }
 
 #[tokio::test]

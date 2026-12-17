@@ -578,7 +578,7 @@ async fn turn(
 
     let mut tools = plan.tools.clone();
     if params.computer {
-        tools.extend(get_computer_tools(None, None, Some(mode.as_str())));
+        tools.extend(get_computer_tools(None, None, Some(mode.as_str()), false));
     }
     for extra in params.extra_tools {
         tools.insert(

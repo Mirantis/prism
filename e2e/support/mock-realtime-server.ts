@@ -15,7 +15,8 @@
  * `POST /next-tool-call` with `{ name, arguments }` makes the next answer call that tool.
  * The answer to the tool's result then waits for `POST /release-answer`, so a scenario
  * can check the page while the agent holds what the tool started. Until then the
- * microphone starts no new turn. `POST /reset-steering` clears both.
+ * microphone starts no new turn. A `/next-tool-call` set while an answer waits makes that
+ * answer call the tool when it is released. `POST /reset-steering` clears both.
  *
  * `GET /state` reports what it has seen, so a failing scenario can name the step
  * that did not complete: a `sessions` of zero means the runtime has no socket open,
@@ -248,7 +249,16 @@ wss.on('connection', (ws: WebSocket) => {
         state.answerHeld = true;
         // Confirm the response now, so the runtime holds its one answer slot for it.
         send(ws, { type: 'response.created', response: { id: responseId } });
-        heldAnswer = () => answerWithTone(ws, responseId, { created: true });
+        heldAnswer = () => {
+          const call = nextToolCall;
+          if (!call) {
+            answerWithTone(ws, responseId, { created: true });
+            return;
+          }
+          nextToolCall = null;
+          steering = true;
+          callTool(ws, responseId, call, callNames, { created: true });
+        };
         return;
       }
       answerWithTone(ws, responseId);
@@ -373,10 +383,11 @@ function callTool(
   responseId: string,
   call: { name: string; arguments: string },
   callNames: Map<string, string>,
+  { created = false } = {},
 ): void {
   const callId = `call_${responseId}`;
   callNames.set(callId, call.name);
-  send(ws, { type: 'response.created', response: { id: responseId } });
+  if (!created) send(ws, { type: 'response.created', response: { id: responseId } });
   send(ws, {
     type: 'response.function_call_arguments.done',
     response_id: responseId,

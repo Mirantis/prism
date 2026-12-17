@@ -1064,3 +1064,57 @@ Then('the call hears that I finished helping', async () => {
     .toContain('Your user finished helping');
 });
 
+When('I dismiss the help request from the chat', async ({ page }) => {
+  await page
+    .getByLabel('Computer help', { exact: true })
+    .getByRole('button', { name: 'Dismiss', exact: true })
+    .click();
+});
+
+Then('the call hears that I dismissed the help request', async () => {
+  await expect
+    .poll(async () => (await readState()).contextText, { timeout: 30_000 })
+    .toContain('Your user dismissed the help request');
+});
+
+Then('the call is still live', async ({ page }) => {
+  await expect(page.getByTestId('voice-call-indicator')).toBeVisible();
+});
+
+When('I stop the computer task from the panel', async ({ page }) => {
+  await page.getByTestId('chat-computer-card').getByRole('button', { name: 'Open computer' }).click();
+  await page.getByRole('button', { name: 'Stop current task' }).click();
+});
+
+Then('the call hears that I stopped the computer task', async () => {
+  await expect
+    .poll(async () => (await readState()).contextText, { timeout: 30_000 })
+    .toContain('Your user stopped your computer task');
+});
+
+Then('the chat shows no computer card', async ({ page }) => {
+  await expect(page.getByTestId('chat-computer-card')).toHaveCount(0, { timeout: 30_000 });
+});
+
+When("the stopped answer moves the computer's pointer again", async () => {
+  await callToolNext('computer_move', { x: 200, y: 200 });
+  await releaseAnswer();
+});
+
+/** The pointer moves the call's tool calls answered with, in order. */
+async function pointerMoves(): Promise<string[]> {
+  return (await readState()).toolOutputs
+    .filter((result) => result.name === 'computer_move')
+    .map((result) => result.output);
+}
+
+Then("the computer refused the stopped answer's move", async () => {
+  await expect.poll(async () => (await pointerMoves()).length, { timeout: 30_000 }).toBe(2);
+  expect((await pointerMoves())[1]).not.toContain('Moved the pointer');
+  await expect.poll(async () => (await readState()).answerHeld, { timeout: 30_000 }).toBe(true);
+});
+
+Then('the voice model got the pointer moved for the new request', async () => {
+  await expect.poll(async () => (await pointerMoves()).length, { timeout: 120_000 }).toBe(3);
+  expect((await pointerMoves())[2]).toContain('Moved the pointer to (100, 100)');
+});

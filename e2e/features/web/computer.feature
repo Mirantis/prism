@@ -157,3 +157,40 @@ Feature: The agent's computer in the browser
     Then the call hears that I finished helping
     When I end the voice chat
     Then the voice model has no session open
+
+  Scenario: Dismissing a call's help request in the chat tells the call
+    Given the runtime can give the agent a computer
+    And I open a fresh chat
+    And the voice model has heard nothing yet
+    And the voice model's next answer asks me for help with the computer
+    When I start a voice chat from the chat header
+    Then the chat shows the call is live
+    And the chat shows the call's help request
+    When I dismiss the help request from the chat
+    Then the call hears that I dismissed the help request
+    And the call is still live
+    When I end the voice chat
+    Then the voice model has no session open
+
+  Scenario: Stop ends the computer task in a call from the chat, and the call goes on
+    Given the runtime can give the agent a computer
+    And I open a fresh chat
+    And the voice model has heard nothing yet
+    And the voice model's next answer moves the computer's pointer
+    When I start a voice chat from the chat header
+    Then the chat shows the call is live
+    And the voice model got the moved pointer back
+    And the chat shows the computer card while the call holds the computer
+    When I stop the computer task from the panel
+    Then the call hears that I stopped the computer task
+    And the chat shows no computer card
+    When the stopped answer moves the computer's pointer again
+    Then the computer refused the stopped answer's move
+    And the chat shows no computer card
+    And the call is still live
+    When the voice model answers
+    And the voice model's next answer moves the computer's pointer
+    Then the voice model got the pointer moved for the new request
+    And the chat shows the computer card while the call holds the computer
+    When I end the voice chat
+    Then the voice model has no session open

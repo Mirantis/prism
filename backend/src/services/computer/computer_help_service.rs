@@ -107,25 +107,6 @@ pub struct ComputerHelp {
     pub asked_in_call: Option<bool>,
 }
 
-/// Who continues the work once the user finishes helping, tried in turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Continuation {
-    /// The call in the card's conversation, while it holds the computer.
-    Call,
-    /// The goal paused in the card's conversation.
-    Goal,
-}
-
-/// A call's own request goes to the call first. Any other goes to a paused goal first, then
-/// to a call that holds its conversation. A new chat turn takes what neither does.
-fn continuations(help: &ComputerHelp) -> [Continuation; 2] {
-    if help.asked_in_call == Some(true) {
-        [Continuation::Call, Continuation::Goal]
-    } else {
-        [Continuation::Goal, Continuation::Call]
-    }
-}
-
 /// How long a background run waits for the user's answer before it goes on without one.
 pub const HELP_ANSWER_WAIT_MS: u64 = 30 * 60_000;
 
@@ -163,9 +144,6 @@ pub struct ComputerHelpRequest {
 pub struct ResolvedHelp {
     pub help: ComputerHelp,
     pub answered_runs: usize,
-    /// Whether a call from the Computer page asked, which hears the answer rather than a
-    /// new turn.
-    pub voice: bool,
 }
 
 /// A run waiting for an answer, as the Computer status lists it.
@@ -692,7 +670,6 @@ impl ComputerHelpService {
             return Ok(Some(ResolvedHelp {
                 help,
                 answered_runs: 0,
-                voice: true,
             }));
         }
         let (agent, user, help_id) = (agent_id.to_string(), user_id.to_string(), id.to_string());
@@ -749,7 +726,6 @@ impl ComputerHelpService {
         Ok(Some(ResolvedHelp {
             help: updated,
             answered_runs,
-            voice: false,
         }))
     }
 
@@ -815,12 +791,15 @@ impl ComputerHelpService {
                 "Your user dismissed the help request: {}. Do not retry that step unless they ask.",
                 serde_json::to_string(&help.reason)?
             );
-            if resolved.voice {
-                VOICE_CHAT_SERVICE.tell_call(&dismissed);
-            } else if let Some(thread_id) = help.thread_id.as_deref()
-                && help.asked_in_call == Some(true)
-            {
-                VOICE_CHAT_SERVICE.tell_call_in(thread_id, &dismissed);
+            // A card with no conversation is a Computer page call's.
+            match help.thread_id.as_deref() {
+                None => {
+                    VOICE_CHAT_SERVICE.tell_call(&dismissed);
+                }
+                Some(thread_id) if help.asked_in_call == Some(true) => {
+                    VOICE_CHAT_SERVICE.tell_call_in(thread_id, &dismissed);
+                }
+                Some(_) => {}
             }
             return Ok(());
         }
@@ -836,24 +815,15 @@ impl ComputerHelpService {
             return Ok(());
         }
         let help = resolved.help;
-        if resolved.voice {
-            VOICE_CHAT_SERVICE.continue_computer(&help.reason);
-            return Ok(());
-        }
         let Some(thread_id) = help.thread_id.clone() else {
             VOICE_CHAT_SERVICE.continue_computer(&help.reason);
             return Ok(());
         };
-        for continuation in continuations(&help) {
-            let continued = match continuation {
-                Continuation::Call => {
-                    VOICE_CHAT_SERVICE.continue_computer_in(&thread_id, &help.reason)
-                }
-                Continuation::Goal => self.resume_goal(agent_id, user_id, &help).await?,
-            };
-            if continued {
-                return Ok(());
-            }
+        // A call's own request goes to the call. A goal its card paused resumes either way.
+        let told = help.asked_in_call == Some(true)
+            && VOICE_CHAT_SERVICE.continue_computer_in(&thread_id, &help.reason);
+        if self.resume_goal(agent_id, user_id, &help).await? || told {
+            return Ok(());
         }
         let context = MESSAGE_DELIVERY_SERVICE
             .thread_context(

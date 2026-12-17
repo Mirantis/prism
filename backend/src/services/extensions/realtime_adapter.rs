@@ -496,7 +496,7 @@ async fn run_voice(
                 let called_tool = shared.called_tool.swap(false, Ordering::SeqCst);
                 if !called_tool && let Some(finished) = shared.options.on_response_finished.clone()
                 {
-                    shared.tools.after_running(finished);
+                    shared.tools.after_running(finished());
                 }
             }
         }
