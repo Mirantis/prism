@@ -51,7 +51,7 @@ pub fn get_ask_questions_tools(
                 let caller = caller.clone();
                 async move {
                     let input: AskQuestionsInput = serde_json::from_value(input)?;
-                    QUESTION_CARD_SERVICE.post(&caller, input).await?;
+                    QUESTION_CARD_SERVICE.reserve(&caller, input).await?;
                     Ok(ask_questions_result())
                 }
             })),

@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 
 use super::question_card_service::QUESTION_CARD_SERVICE;
 use super::question_card_service::tests::{
-    THREAD, USER, agent, agent_id, called, caller, card, chat_work, input, reasoned,
-    reasoning_sent, reasoning_texts, rows, seed, settle, stored, watch_socket,
+    THREAD, USER, agent, agent_id, called, caller, card, chat_work, input, message_sent,
+    messages_sent, reasoned, reasoning_sent, reasoning_texts, rows, seed, settle, stored, tools_of,
+    watch_socket,
 };
 use crate::config::CodingAgentName;
 use crate::db::models::{MessageRole, MessageTrigger};
@@ -412,8 +413,8 @@ async fn a_sign_in_continuation_leaves_a_question_card_waiting() {
     assert_eq!(continuation.content, "I signed in to Claude.");
 }
 
-/// The model looks at the plan, then asks with no text: the card is posted during the
-/// second step, as the tool posts it.
+/// The model looks at the plan, then asks with no text. The tool accepts the card during
+/// the second step, as the real tool does, and the turn posts it.
 fn model_asks_after_reasoning() {
     *crate::services::conversation_engine_service::testing::INVOKE.write() =
         Some(Arc::new(move |_: InvokeRequest| {
@@ -424,7 +425,7 @@ fn model_asks_after_reasoning() {
             );
             let asked = futures::stream::once(async {
                 QUESTION_CARD_SERVICE
-                    .post(&caller(), input(None))
+                    .reserve(&caller(), input(None))
                     .await
                     .unwrap();
                 Ok(reasoned(
@@ -479,9 +480,103 @@ async fn a_card_that_ends_a_textless_turn_shows_its_thinking_live() {
     model_asks_after_reasoning();
     chat().await.unwrap();
 
+    let id = card_id().await;
     assert_eq!(
-        reasoning_sent(seq, &card_id().await),
+        reasoning_sent(seq, &id),
         ["Look at the plan first.", "Two choices remain, so ask."]
+    );
+    assert_eq!(
+        tools_of(&message_sent(seq, &id)),
+        ["shell_exec", ASK_QUESTIONS_TOOL_NAME]
+    );
+}
+
+/// The model says what it does and looks, looks again, then asks, both with no text.
+fn model_asks_after_text_and_two_looks() {
+    *crate::services::conversation_engine_service::testing::INVOKE.write() =
+        Some(Arc::new(move |_: InvokeRequest| {
+            let said = reasoned(
+                "Checking the plan.",
+                "Start with the plan.",
+                called("shell_exec", json!({})),
+            );
+            let looked = reasoned(
+                "",
+                "One more file to read.",
+                called("shell_exec", json!({})),
+            );
+            let asked = futures::stream::once(async {
+                QUESTION_CARD_SERVICE
+                    .reserve(&caller(), input(None))
+                    .await
+                    .unwrap();
+                Ok(reasoned(
+                    "",
+                    "Two choices remain, so ask.",
+                    called(ASK_QUESTIONS_TOOL_NAME, json!({})),
+                ))
+            });
+            futures::stream::iter([Ok(said), Ok(looked)])
+                .chain(asked)
+                .boxed()
+        }));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_card_after_text_goes_out_after_the_text_with_the_thinking_after_it() {
+    let _db = agent().await;
+    let seq = watch_socket();
+    model_asks_after_text_and_two_looks();
+    chat().await.unwrap();
+    let id = card_id().await;
+    let after = ["One more file to read.", "Two choices remain, so ask."];
+
+    let sent = messages_sent(seq);
+    let text_at = sent
+        .iter()
+        .position(|payload| payload["content"] == "Checking the plan.")
+        .expect("the text went out");
+    let card_at = sent.iter().position(|payload| payload["id"] == id).unwrap();
+    assert!(text_at < card_at, "the text goes out before the card");
+    assert_eq!(reasoning_sent(seq, &id), after);
+    assert_eq!(
+        tools_of(&message_sent(seq, &id)),
+        ["shell_exec", ASK_QUESTIONS_TOOL_NAME]
+    );
+
+    let thread = CONVERSATION_SERVICE
+        .get_thread(USER, &agent_id(), THREAD, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let shown = thread.messages.iter().find(|m| m.id == id).unwrap();
+    assert_eq!(reasoning_texts(shown.blocks.as_ref().unwrap()), after);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_turn_that_ends_drops_the_card_it_did_not_post() {
+    let _db = agent().await;
+    *crate::services::conversation_engine_service::testing::INVOKE.write() =
+        Some(Arc::new(move |_: InvokeRequest| {
+            futures::stream::once(async {
+                QUESTION_CARD_SERVICE
+                    .reserve(&caller(), input(None))
+                    .await
+                    .unwrap();
+                Ok(reasoned("", "Ask.", called("shell_exec", json!({}))))
+            })
+            .boxed()
+        }));
+    chat().await.unwrap();
+
+    assert!(
+        QUESTION_CARD_SERVICE
+            .publish_reserved(THREAD, None)
+            .await
+            .unwrap()
+            .is_none()
     );
 }
 

@@ -1366,19 +1366,6 @@ impl ConversationService {
         .await
     }
 
-    /// The stored message `id`.
-    pub async fn get_message(&self, id: &str) -> anyhow::Result<Option<ConversationMessage>> {
-        let id = id.to_string();
-        crate::db::read(move |conn| {
-            Ok(m::conversation_messages
-                .find(id)
-                .select(ConversationMessage::as_select())
-                .first(conn)
-                .optional()?)
-        })
-        .await
-    }
-
     /// Reuse a pending reply id after a restart. A published reply closes the
     /// group, even if the process stopped before clearing its pending work.
     pub async fn pending_reply_id(

@@ -61,6 +61,7 @@ pub(crate) fn card(over: Value) -> Value {
 pub(crate) async fn agent() -> crate::db::testing::TestDb {
     let db = crate::db::testing::test_db();
     INBOUND_MESSAGE_SERVICE.reset_for_tests();
+    QUESTION_CARD_SERVICE.reset_for_tests();
     *crate::services::conversation_engine_service::testing::INVOKE.write() =
         Some(Arc::new(|_: InvokeRequest| {
             futures::stream::empty().boxed()
@@ -263,7 +264,31 @@ async fn fails_the_tool_call_with_the_reason_while_a_card_waits() {
     run().await.unwrap();
     let error = run().await.unwrap_err();
     assert!(error.to_string().contains("already waits"));
+    assert!(rows(THREAD).await.is_empty());
+    let posted = QUESTION_CARD_SERVICE
+        .publish_reserved(THREAD, None)
+        .await
+        .unwrap();
+    assert!(posted.is_some());
     assert_eq!(rows(THREAD).await.len(), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn refuses_a_card_while_an_accepted_one_is_not_posted_yet() {
+    let _db = agent().await;
+    QUESTION_CARD_SERVICE
+        .reserve(&caller(), input(None))
+        .await
+        .unwrap();
+    let refused = QUESTION_CARD_SERVICE.reserve(&caller(), input(None)).await;
+    assert!(
+        refused
+            .unwrap_err()
+            .downcast_ref::<QuestionCardWaitingError>()
+            .is_some()
+    );
+    assert!(rows(THREAD).await.is_empty());
 }
 
 #[tokio::test]
@@ -761,28 +786,53 @@ pub(crate) fn called(tool: &str, input: Value) -> crate::types::ToolCallRecord {
     .unwrap()
 }
 
-/// Registers the chat socket once, and returns the stream position to read from.
+/// Registers the chat socket if no test has, and returns the stream position to read from.
 pub(crate) fn watch_socket() -> i64 {
-    static REGISTERED: std::sync::Once = std::sync::Once::new();
-    REGISTERED.call_once(|| {
-        crate::services::message_delivery_service::MESSAGE_DELIVERY_SERVICE.register(Arc::new(
+    use crate::services::message_delivery_service::MESSAGE_DELIVERY_SERVICE;
+    if MESSAGE_DELIVERY_SERVICE.get_adapter("websocket").is_none() {
+        MESSAGE_DELIVERY_SERVICE.register(Arc::new(
             crate::services::websocket_adapter_service::WebSocketAdapterService::new(),
         ));
-    });
+    }
     crate::services::event_stream_service::EVENT_STREAM_SERVICE.seq()
 }
 
-/// The reasoning texts of the last `message` frame the socket sent for `id` after `seq`.
-pub(crate) fn reasoning_sent(seq: i64, id: &str) -> Vec<String> {
+/// The payloads of the `message` frames the socket sent after `seq`, in order.
+pub(crate) fn messages_sent(seq: i64) -> Vec<Value> {
     use crate::services::event_stream_service::EVENT_STREAM_SERVICE;
-    let frame = EVENT_STREAM_SERVICE
+    EVENT_STREAM_SERVICE
         .replay_after(&EVENT_STREAM_SERVICE.stream_id(), seq)
         .unwrap()
         .iter()
         .map(|entry| serde_json::from_str::<Value>(&entry.frame).unwrap())
-        .rfind(|frame| frame["type"] == "message" && frame["payload"]["id"] == id)
-        .unwrap_or_else(|| panic!("no frame for {id}"));
-    reasoning_texts(&frame["payload"]["blocks"])
+        .filter(|frame| frame["type"] == "message")
+        .map(|frame| frame["payload"].clone())
+        .collect()
+}
+
+/// The one `message` frame the socket sent for `id` after `seq`.
+pub(crate) fn message_sent(seq: i64, id: &str) -> Value {
+    let mut sent: Vec<Value> = messages_sent(seq)
+        .into_iter()
+        .filter(|payload| payload["id"] == id)
+        .collect();
+    assert_eq!(sent.len(), 1, "frames for {id}");
+    sent.remove(0)
+}
+
+/// The reasoning texts of the one `message` frame the socket sent for `id` after `seq`.
+pub(crate) fn reasoning_sent(seq: i64, id: &str) -> Vec<String> {
+    reasoning_texts(&message_sent(seq, id)["blocks"])
+}
+
+/// The tool names in the `toolCalls` of a message payload.
+pub(crate) fn tools_of(payload: &Value) -> Vec<String> {
+    payload["toolCalls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|call| call["tool"].as_str().map(str::to_string))
+        .collect()
 }
 
 /// The texts of the `reasoning` blocks in `blocks`.
