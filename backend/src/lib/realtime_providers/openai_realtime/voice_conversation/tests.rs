@@ -753,6 +753,19 @@ async fn counts_the_response_to_a_typed_message_as_its_answer() {
 }
 
 #[tokio::test]
+async fn refuses_typed_messages_once_the_call_has_ended() {
+    let h = harness_with(MEETING_SAMPLE_RATE, |o| {
+        o.response_mode = ResponseMode::Open
+    })
+    .await;
+    h.conversation.stop();
+    let sent = h.server.sent().len();
+    assert!(!h.conversation.ask(&["What is next?".to_string()], None));
+    h.settle().await;
+    assert_eq!(h.server.sent().len(), sent);
+}
+
+#[tokio::test]
 async fn transcribes_a_kept_call_and_tells_the_answer_after_the_question() {
     let told = Arc::new(Told::default());
     let transcript: Arc<dyn VoiceTranscript> = told.clone();

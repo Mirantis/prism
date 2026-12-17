@@ -770,7 +770,7 @@ impl VoiceChatService {
                             call_request_id.clone(),
                             input.sender.clone(),
                             Arc::new(move |messages: &[String], mark: u64| {
-                                session.is_open() && session.ask(messages, Some(mark))
+                                session.ask(messages, Some(mark))
                             }),
                             turns.answered(),
                             taken,
