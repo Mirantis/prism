@@ -125,7 +125,6 @@ The main conversation surface.
 - **Thinking.** When the model writes out its reasoning, a closed **Thinking**
   section appears above the reply it led to. Click it to read the reasoning.
   Claude 5 models on the `anthropic` and `bedrock` providers show their thinking.
-  Other models show it only when they return their reasoning as text.
 - **Markdown & downloads.** Agent messages render as markdown (headings, lists,
   code blocks, links). Files the agent shares back appear as downloadable chips.
   The copy button under a reply, and the one on each code block, copy it to the
