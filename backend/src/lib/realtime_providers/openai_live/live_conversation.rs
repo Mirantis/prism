@@ -24,7 +24,9 @@ use crate::lib::realtime_providers::voice_session::{
     EffectiveMode, RecordingSegment, VoiceSession, VoiceSessionOptions, VoiceSessionStats,
 };
 use crate::lib::realtime_providers::voice_tools::{CallOutcome, VoiceTools};
-use crate::lib::realtime_providers::voice_transcript::{Spoken, TimedTranscript};
+use crate::lib::realtime_providers::voice_transcript::{
+    MODEL_BYTES_PER_MS, SETTLE_MS, TimedTranscript, tell,
+};
 use crate::services::computer::agent_computer::ModelChannel;
 use crate::services::meeting::audio_playback::AudioPlayback;
 use crate::services::meeting::meeting_provider_interface::SpeakerReading;
@@ -56,10 +58,6 @@ const SPEECH_WINDOWS: usize = 10;
 /// How many quiet windows a stretch of speech can hold and still be one stretch: 40 ms, the
 /// dip between two syllables, shorter than the time between two keystrokes.
 const SPEECH_GAP_WINDOWS: usize = 2;
-
-/// Bytes of the model's pcm16 at 24 kHz in one ms, which turns its audio into the clock
-/// its transcripts are stamped on.
-const MODEL_BYTES_PER_MS: f64 = 48.0;
 
 /// What `stop_speaking` tells the model.
 const STOP_SPEAKING: &str =
@@ -98,9 +96,21 @@ struct ConversationState {
     timed: TimedTranscript,
     /// The captions last sent, the person's and the agent's.
     captions: (String, String),
+    /// When the person's microphone last held a loud window, for a session that keeps the
+    /// call's words.
+    spoke_at: Option<std::time::Instant>,
+    /// Set from the hang-up until the stop, while the person's last words may still arrive.
+    hearing_out: bool,
     /// The `[Meeting:Heard]` sentences written so far.
     #[cfg(test)]
     heard_lines: Vec<String>,
+}
+
+impl ConversationState {
+    /// Whether the person has hung up.
+    fn ended(&self) -> bool {
+        self.stopped || self.hearing_out
+    }
 }
 
 pub struct LiveConversation {
@@ -152,6 +162,9 @@ impl LiveConversation {
     fn on_session_event(&self, event: &LiveSessionEvent) {
         match event {
             LiveSessionEvent::Audio(pcm) => {
+                if self.state.lock().ended() {
+                    return;
+                }
                 self.playback
                     .enqueue(Bytes::from(self.audio.from_model(pcm)), SPEECH_ITEM);
                 self.advance_clock(pcm.len());
@@ -215,7 +228,9 @@ impl LiveConversation {
         };
         // Under the lock, as `advance_clock` sends, so captions arrive in the order made.
         let mut state = self.state.lock();
-        if state.stopped {
+        // After the hang-up only the person's words are taken: the agent's arrive after their
+        // audio, so nobody hears what arrives now.
+        if state.stopped || (state.hearing_out && speaker == Floor::Agent) {
             return;
         }
         let clock = state.clock_ms;
@@ -234,7 +249,7 @@ impl LiveConversation {
         };
         // Told under the lock, so what this releases comes before what `silence` releases.
         let mut state = self.state.lock();
-        if state.stopped {
+        if state.stopped || state.hearing_out {
             return;
         }
         state.clock_ms += bytes as f64 / MODEL_BYTES_PER_MS;
@@ -277,7 +292,8 @@ impl LiveConversation {
         let Some(this) = self.this.upgrade() else {
             return;
         };
-        if self.state.lock().stopped {
+        // A call made once the person hung up acts for nobody.
+        if self.state.lock().ended() {
             return;
         }
         self.take_turn();
@@ -304,7 +320,7 @@ impl LiveConversation {
     /// Hand a call's output back. Declarations a `load_tools` call changed are sent first,
     /// so the response the output continues can call what loaded.
     fn answer_call(&self, call_id: &str, outcome: CallOutcome) {
-        if self.state.lock().stopped {
+        if self.state.lock().ended() {
             return;
         }
         if let Some(declarations) = outcome.changed_tools {
@@ -315,13 +331,16 @@ impl LiveConversation {
 
     /// `push_audio`, with the gate read by the caller.
     fn hear(&self, pcm: &[u8], held: bool) {
-        if !self.is_live() {
+        if !self.is_live() || self.state.lock().hearing_out {
             return;
         }
         let audio = self.audio.to_model(pcm);
         if held {
             self.session.send_audio(&vec![0; audio.len()]);
             return;
+        }
+        if self.options.transcript.is_some() && has_a_loud_window(&audio) {
+            self.state.lock().spoke_at = Some(std::time::Instant::now());
         }
         self.session.send_audio(&audio);
     }
@@ -381,14 +400,23 @@ fn send_captions(
     }
 }
 
-/// Hand released parts of the call to the transcript.
-fn tell(
-    transcript: &dyn crate::lib::realtime_providers::voice_transcript::VoiceTranscript,
-    spoken: Vec<Spoken>,
-) {
-    for part in spoken {
-        part.tell(transcript);
+/// The RMS level of a window of pcm16.
+fn window_level(window: &[u8]) -> f64 {
+    let squares: f64 = window
+        .chunks_exact(2)
+        .map(|pair| f64::from(i16::from_le_bytes([pair[0], pair[1]])).powi(2))
+        .sum();
+    (squares / (window.len() / 2) as f64).sqrt()
+}
+
+/// Whether pcm16 at 24 kHz holds one window louder than the microphone's own quiet. A
+/// frame shorter than a window is one window.
+fn has_a_loud_window(pcm: &[u8]) -> bool {
+    if pcm.len() < SPEECH_WINDOW_BYTES {
+        return pcm.len() >= 2 && window_level(pcm) > SPEECH_LEVEL;
     }
+    pcm.chunks_exact(SPEECH_WINDOW_BYTES)
+        .any(|window| window_level(window) > SPEECH_LEVEL)
 }
 
 /// Whether a recording's narration, pcm16 at 24 kHz, has someone speaking in it rather
@@ -398,11 +426,7 @@ fn holds_speech(pcm: &[u8]) -> bool {
     let mut loud_in_stretch = 0;
     let mut quiet_in_a_row = 0;
     for window in pcm.chunks_exact(SPEECH_WINDOW_BYTES) {
-        let squares: f64 = window
-            .chunks_exact(2)
-            .map(|pair| f64::from(i16::from_le_bytes([pair[0], pair[1]])).powi(2))
-            .sum();
-        if (squares / (window.len() / 2) as f64).sqrt() > SPEECH_LEVEL {
+        if window_level(window) > SPEECH_LEVEL {
             loud_in_stretch += 1;
             quiet_in_a_row = 0;
             if loud_in_stretch >= SPEECH_WINDOWS {
@@ -567,6 +591,34 @@ impl VoiceSession for LiveConversation {
         }
         self.silence();
         self.session.close();
+    }
+
+    /// The session announces no end of the person's speech, so the call waits `SETTLE_MS`
+    /// after the last loud window, which bounds how late their words arrive.
+    async fn hang_up(&self) {
+        let wait = {
+            let mut state = self.state.lock();
+            if state.stopped {
+                return;
+            }
+            state.hearing_out = true;
+            state
+                .spoke_at
+                .filter(|_| self.options.transcript.is_some())
+                .map(|at| {
+                    let until = at + std::time::Duration::from_millis(SETTLE_MS as u64);
+                    until.saturating_duration_since(std::time::Instant::now())
+                })
+        };
+        // Nobody hears the agent from now on.
+        self.playback.flush();
+        if let Some(wait) = wait {
+            let until = tokio::time::Instant::now() + wait;
+            while tokio::time::Instant::now() < until && self.session.is_open() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
+        self.stop();
     }
 }
 

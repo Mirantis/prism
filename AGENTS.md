@@ -1052,8 +1052,10 @@ in one synchronous act:
 A voice chat on a stored thread is a turn of that thread too. Its `ThreadHold`
 (`services/voice/voice_turns.rs`) waits with `claim_when_free_unless`, then
 holds the claim and the mutex for the whole call. It waits on
-`claim.handed_over()` instead of a step boundary and tells each message to the
-voice session, so no text turn starts. Hang-up runs `close()` before the
+`claim.handed_over()` instead of a step boundary and tells the person's messages
+to the voice session, so no text turn starts. A message from another agent or a
+task notification stays in the inbox: the call's tools act with the person's
+authority. Hang-up runs `close()` before the
 session stops, so a later message gets a text turn, and `release()` after the
 call's last rows are stored, which is when that turn runs. A message counts as
 answered when the agent's reply is stored after the point the session was given

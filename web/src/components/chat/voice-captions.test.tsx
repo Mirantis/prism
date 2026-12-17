@@ -13,7 +13,7 @@ describe('VoiceCaptions', () => {
       />,
     );
     // Counted in code points, so the emoji is one character.
-    expect(screen.getByTestId('voice-caption-unheard')).toHaveTextContent('Bye.');
+    expect(screen.getByTestId('voice-caption-unheard')).toHaveTextContent(/^Bye\.$/);
     expect(screen.getByTestId('voice-caption-agent')).toHaveTextContent('It is two. 👋 Bye.');
     expect(screen.queryByTestId('voice-caption-user')).toBeNull();
   });
