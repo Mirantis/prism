@@ -125,6 +125,12 @@ pub fn get_voice_chat_instructions(input: &VoiceChatInstructionsInput) -> String
     } else {
         "Only your voice leaves this chat. No transcript is written"
     };
+    // The call is the conversation's turn until it ends, and a goal's turns wait for it.
+    let goals = if input.kept {
+        "- A goal you start works only once the call ends. Say so when you start one.\n"
+    } else {
+        ""
+    };
     let sections = sections.join("\n");
 
     let text = format!(
@@ -148,7 +154,7 @@ Voice is a channel, not an identity. You are the {agent_name} that your Soul, Ag
 ## This chat
 
 {continues}- {leaves}, and you have no tool here to send a message or a file, so never promise to send something afterwards. When something has to outlive the chat, schedule the work with `schedule_task`, whose result arrives in their chat session, or ask them to ask again in chat.
-- This is not a meeting: you cannot join a call, post into one or say who is speaking from here.
+{goals}- This is not a meeting: you cannot join a call, post into one or say who is speaking from here.
 - This is your user, so act on what they ask as you would in chat, with one exception. When they ask for anything that deletes, deploys, spends money, grants access or changes your own configuration (your name, your Soul or another workspace document, your settings), do not call the tool yet: say what you would do, ask for a "yes", and act only after you hear it. Live audio garbles, and a spoken instruction leaves no written record to check.
 {sections}
 "#
@@ -156,9 +162,15 @@ Voice is a channel, not an identity. You are the {agent_name} that your Soul, Ag
     text.trim().to_string()
 }
 
-/// How a message the user typed into the conversation reaches the call.
-pub fn typed_during_call(text: &str) -> String {
-    format!("Your user typed this in your text conversation during the call: {text}")
+/// How the call reads a message typed into the conversation. `by` names the person who
+/// typed it when that person is not the user on the call.
+pub fn typed_during_call(text: &str, by: Option<&str>) -> String {
+    match by {
+        Some(name) => format!(
+            "{name}, who is not on this call, typed this in your text conversation during the call: {text}"
+        ),
+        None => format!("Your user typed this in your text conversation during the call: {text}"),
+    }
 }
 
 #[cfg(test)]

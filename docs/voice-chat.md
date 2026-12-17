@@ -11,9 +11,11 @@ recent messages of that conversation, so you can pick up where you left off. In
 
 **What is said is kept in that conversation, as it is said.** Your words and the
 agent's replies appear as messages, with its tool work shown as in a typed turn,
-and an interrupted reply keeps the words you heard. The agent answers a message
-you type during the call by voice. A message from another agent or a finished
-task gets its answer in a typed turn after the call.
+and an interrupted reply keeps the words you heard. Your spoken words are stored
+under your name, as a typed message is. The agent answers a message typed during
+the call by voice, and names the sender when someone else typed it. A message from
+another agent or a finished task gets its answer in a typed turn after the call. A
+goal the agent starts during the call begins its work once the call ends.
 
 A voice service from an extension stores only the messages you type: the agent
 answers each with a text turn. To speak a message into the thread instead, use

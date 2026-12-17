@@ -24,6 +24,7 @@ use crate::db::models::{ConversationMessage, MessageRole, MessageTrigger};
 use crate::db::schema::conversation_messages::dsl as m;
 use crate::invoke::invoke_stream;
 use crate::lib::classification::get_gate_request;
+use crate::lib::forwarded_sender::ForwardedSender;
 use crate::lib::log_redaction::err_json;
 use crate::lib::model_call::{ModelCallMeta, call_model};
 use crate::lib::spend_context::{SpendContext, SpendSource, SpendSourceKind, with_spend_context};
@@ -952,6 +953,12 @@ impl ConversationEngineService {
             attachment_ids: input.attachment_ids.clone().unwrap_or_default(),
             agent_message: agent_origin.clone(),
             task_notification: input.task_notification.clone(),
+            sender: input.metadata.as_ref().and_then(|metadata| {
+                Some(ForwardedSender {
+                    id: metadata.sender_external_id.clone()?,
+                    name: metadata.sender_name.clone()?,
+                })
+            }),
         };
         let steer_only = input.steer_only == Some(true);
         // A reply a restart interrupted is never handed over: what its exchange stores
@@ -2174,6 +2181,7 @@ mod prompt_source_tests {
             task_notification: task.then(|| TaskNotificationOrigin {
                 task_id: "task-1".into(),
             }),
+            sender: None,
         }
     }
 
@@ -2325,6 +2333,7 @@ mod step_row_tests {
                         attachment_ids: vec![],
                         agent_message: None,
                         task_notification: None,
+                        sender: None,
                     };
                     assert!(THREAD_TURN_SERVICE.offer(THREAD, input.clone()));
                     let steering = request.steering.unwrap();

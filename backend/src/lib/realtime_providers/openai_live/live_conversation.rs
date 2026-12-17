@@ -99,7 +99,10 @@ struct ConversationState {
     /// When the person's microphone last held a loud window, for a session that keeps the
     /// call's words.
     spoke_at: Option<std::time::Instant>,
-    /// Set from the hang-up until the stop, while the person's last words may still arrive.
+    /// When the agent's audio last held a loud window, for a session that keeps the call's
+    /// words.
+    agent_spoke_at: Option<std::time::Instant>,
+    /// Set from the hang-up until the stop, while the last words heard may still arrive.
     hearing_out: bool,
     /// The `[Meeting:Heard]` sentences written so far.
     #[cfg(test)]
@@ -162,8 +165,14 @@ impl LiveConversation {
     fn on_session_event(&self, event: &LiveSessionEvent) {
         match event {
             LiveSessionEvent::Audio(pcm) => {
-                if self.state.lock().ended() {
-                    return;
+                {
+                    let mut state = self.state.lock();
+                    if state.ended() {
+                        return;
+                    }
+                    if self.options.transcript.is_some() && has_a_loud_window(pcm) {
+                        state.agent_spoke_at = Some(std::time::Instant::now());
+                    }
                 }
                 self.playback
                     .enqueue(Bytes::from(self.audio.from_model(pcm)), SPEECH_ITEM);
@@ -228,9 +237,7 @@ impl LiveConversation {
         };
         // Under the lock, as `advance_clock` sends, so captions arrive in the order made.
         let mut state = self.state.lock();
-        // After the hang-up only the person's words are taken: the agent's arrive after their
-        // audio, so nobody hears what arrives now.
-        if state.stopped || (state.hearing_out && speaker == Floor::Agent) {
+        if state.stopped {
             return;
         }
         let clock = state.clock_ms;
@@ -593,17 +600,25 @@ impl VoiceSession for LiveConversation {
         self.session.close();
     }
 
-    /// The session announces no end of the person's speech, so the call waits `SETTLE_MS`
-    /// after the last loud window, which bounds how late their words arrive.
+    /// The call waits `SETTLE_MS` after the last loud window of either side, which bounds
+    /// how late their words arrive, because the session sends no end of speech.
     async fn hang_up(&self) {
-        let wait = {
+        let clock = {
             let mut state = self.state.lock();
             if state.stopped {
                 return;
             }
             state.hearing_out = true;
+            state.clock_ms
+        };
+        // Read once the clock stops, so the clock and the backlog count the same audio.
+        let unplayed = self.playback.unplayed_ms();
+        let wait = {
+            let mut state = self.state.lock();
+            state.timed.hang_up(clock - unplayed);
             state
                 .spoke_at
+                .max(state.agent_spoke_at)
                 .filter(|_| self.options.transcript.is_some())
                 .map(|at| {
                     let until = at + std::time::Duration::from_millis(SETTLE_MS as u64);

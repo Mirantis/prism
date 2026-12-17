@@ -425,6 +425,7 @@ mod tests {
                     attachment_ids: vec!["file-1".into()],
                     agent_message: None,
                     task_notification: None,
+                    sender: None,
                 },
             )
             .unwrap();
