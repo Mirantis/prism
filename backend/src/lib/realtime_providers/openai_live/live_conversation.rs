@@ -190,7 +190,7 @@ impl LiveConversation {
             LiveSessionEvent::ResponseDone => {
                 self.state.lock().responses += 1;
                 if let Some(finished) = self.options.on_response_finished.clone() {
-                    self.tools.after_running(finished);
+                    self.tools.after_running(finished());
                 }
             }
             LiveSessionEvent::ResponseFailed => self.state.lock().responses_failed += 1,

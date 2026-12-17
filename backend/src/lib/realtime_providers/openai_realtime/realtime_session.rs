@@ -372,6 +372,9 @@ pub enum RealtimeSessionEvent {
     /// A protocol-level error from the API; the socket usually stays open.
     ApiError {
         message: String,
+        /// The API refused a `response.create` the conversation sent, so no answer and no
+        /// `response.done` follow it.
+        refused_answer: bool,
     },
     Closed {
         reason: String,
@@ -609,6 +612,7 @@ impl RealtimeSession {
                         );
                         session.emit_event(RealtimeSessionEvent::ApiError {
                             message: err.to_string(),
+                            refused_answer: false,
                         });
                     }
                 }
@@ -1321,9 +1325,10 @@ impl RealtimeSession {
                     return followup;
                 }
                 log_error!("[Meeting] Realtime API error: {}", message);
-                followup
-                    .events
-                    .push(RealtimeSessionEvent::ApiError { message });
+                followup.events.push(RealtimeSessionEvent::ApiError {
+                    message,
+                    refused_answer: failed_create.is_some(),
+                });
             }
 
             _ => {}

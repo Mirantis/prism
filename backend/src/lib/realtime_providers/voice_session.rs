@@ -65,9 +65,13 @@ pub trait VoiceSession: ModelChannel {
     }
 }
 
+/// Called when an answer ends. What it returns runs once the tool calls the answer started
+/// have ended, so it acts on what was true when the answer ended.
+pub type OnResponseFinished = Arc<dyn Fn() -> Box<dyn FnOnce() + Send> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct VoiceSessionOptions {
-    pub on_response_finished: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub on_response_finished: Option<OnResponseFinished>,
     pub instructions: String,
     /// What the session opens knowing, sent once as a user item after the configuration.
     /// An item and not the instructions, because it holds text the agent stored from

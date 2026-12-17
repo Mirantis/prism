@@ -208,6 +208,7 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
             input.computer_use.clone(),
             None,
             Some(mode),
+            false,
         ));
     }
     built_in_tools.extend(get_cron_tools(

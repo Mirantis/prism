@@ -8,6 +8,7 @@
 
 import { createBdd } from 'playwright-bdd';
 import { expect, test, type Page } from '@playwright/test';
+import { callToolNext, readState } from '../support/voice-model';
 
 const { Given, When, Then } = createBdd();
 
@@ -90,4 +91,17 @@ Then('the ChatGPT sign-in shows a code to enter on its sign-in page', async ({ p
   await expect(dialog.getByTestId('coding-agent-user-code')).toHaveText(/\S/);
   await expect(dialog.getByRole('link', { name: 'Open sign-in' })).toHaveAttribute('href', /^https:\/\//);
   await expect(dialog).toContainText("Waiting for you to finish on OpenAI's page…");
+});
+
+Given("the voice model's next answer asks to sign in to Claude Code", async () => {
+  await callToolNext('coding_agent_sign_in', { agent: 'claude-code' });
+});
+
+Then("the chat shows the call's Claude Code sign-in card", async ({ page }) => {
+  await expect(page.getByLabel('Coding agent sign-in').first()).toBeVisible({ timeout: 60_000 });
+  await expect
+    .poll(async () => (await readState()).toolOutputs.map((result) => result.output).join('\n'), {
+      timeout: 30_000,
+    })
+    .toContain('A sign-in card for');
 });

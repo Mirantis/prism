@@ -373,6 +373,13 @@ impl VoiceConversation {
             js_round(heard) as i64,
             items.len()
         );
+        // The cancelled answer's `response.done` is dropped as stale, so the answer counts
+        // as finished here. A call still running starts the next answer with its output.
+        if !self.tools.running()
+            && let Some(finished) = self.options.on_response_finished.clone()
+        {
+            self.tools.after_running(finished());
+        }
     }
 
     /// Listen to the session: audio into playback, speech events into barge-in, closed
@@ -413,7 +420,7 @@ impl VoiceConversation {
                 // A response that called a tool hands its result to the next one, so the
                 // agent is still at work.
                 if !called_tool && let Some(finished) = self.options.on_response_finished.clone() {
-                    self.tools.after_running(finished);
+                    self.tools.after_running(finished());
                 }
                 {
                     let mut state = self.state.lock();
@@ -488,7 +495,10 @@ impl VoiceConversation {
                     sentence
                 );
             }
-            RealtimeSessionEvent::ApiError { message } => {
+            RealtimeSessionEvent::ApiError {
+                message,
+                refused_answer,
+            } => {
                 // After the hang-up, the commit it sent is all an error can answer.
                 let mut state = self.state.lock();
                 if state.stopped {
@@ -498,6 +508,12 @@ impl VoiceConversation {
                 }
                 drop(state);
                 log_warn!("[Meeting] Realtime API reported: {}", message);
+                // A refused answer ends with no `response.done`, so the answer counts as
+                // finished once the tools end.
+                if *refused_answer && let Some(finished) = self.options.on_response_finished.clone()
+                {
+                    self.tools.after_running(finished());
+                }
             }
             RealtimeSessionEvent::Closed { reason } => {
                 log_info!("[Meeting] Realtime session closed: {}", reason);

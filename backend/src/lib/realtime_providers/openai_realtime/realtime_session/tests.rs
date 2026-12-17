@@ -795,7 +795,7 @@ mod events {
             .lock()
             .iter()
             .filter_map(|e| match e {
-                RealtimeSessionEvent::ApiError { message } => Some(message.clone()),
+                RealtimeSessionEvent::ApiError { message, .. } => Some(message.clone()),
                 _ => None,
             })
             .collect();
