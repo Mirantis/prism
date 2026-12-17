@@ -39,6 +39,7 @@ use crate::protocol::chat_protocol::TurnStep;
 use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::attachment_service::ATTACHMENT_SERVICE;
 use crate::services::channel_adapter_interface::{ChannelContext, ChannelName};
+use crate::services::conversation_service::reasoning::reasoning_blocks;
 use crate::services::conversation_service::{
     AddedMessage, CONVERSATION_SERVICE, MessageInput, hidden_step_id,
 };
@@ -65,7 +66,7 @@ use crate::types::{
     InvokeRequest, InvokeStep, PromptSource, ResumedReply, SteeringSource, StoredMessages,
     TaskNotificationOrigin, ToolCallRecord,
 };
-use crate::{log_error, log_info};
+use crate::{log_error, log_info, log_warn};
 
 // ============================================================================
 // Feedback gate tuning (channel-agnostic)
@@ -1714,9 +1715,18 @@ impl ConversationEngineService {
             ..InvokeRequest::default()
         };
         let _step_ended = StepEnded(thread_id.clone());
+        let _offers = CardReplyOffers(thread_id.clone());
+        QUESTION_CARD_SERVICE.offer_reply(thread_id, Some(params.reply_id));
         let mut steps = stream_of(request);
         while let Some(step) = steps.next().await {
             let step = step?;
+            // A card this step posted took the reply id offered before the step, so the
+            // hidden steps stored under that id show on the card.
+            let card = QUESTION_CARD_SERVICE.take_card_reply(thread_id);
+            if card.is_some() {
+                params.reply_id = Uuid::new_v4();
+            }
+            let mut ui: Option<ConversationMessage> = None;
             all_tool_calls.extend(step.tool_calls.iter().cloned());
             if let Some(attachment_ids) = &step.attachment_ids {
                 all_attachment_ids.extend(attachment_ids.iter().cloned());
@@ -1808,23 +1818,43 @@ impl ConversationEngineService {
                 for spec in shown {
                     let images_of = image_attachment_ids(&spec.elements);
                     all_attachment_ids.retain(|id| !images_of.contains(id));
-                    GENERATED_UI_SERVICE
-                        .publish(agent_id, user_id, thread_id, channel_context.clone(), spec)
+                    // The first UI takes the reply id, so the steps before it show on it.
+                    let reply_id = ui.is_none().then_some(params.reply_id);
+                    let published = GENERATED_UI_SERVICE
+                        .publish(
+                            agent_id,
+                            user_id,
+                            thread_id,
+                            channel_context.clone(),
+                            spec,
+                            reply_id,
+                        )
                         .await?;
+                    ui.get_or_insert(published);
                 }
                 ui_shown = true;
             }
             // With no text step buffered, a tool-only step's row goes in now, after what
-            // this step published.
+            // this step published: under the card it posted, or the UI it showed.
+            let mut shown_after: Option<String> = None;
             if buffered_step.is_none() {
-                store_held_steps(
-                    thread_id,
-                    params.reply_id,
-                    &mut held_steps,
-                    &mut agent_message,
-                )
-                .await?;
+                let reply_id = card.unwrap_or(params.reply_id);
+                if (card.is_some() || ui.is_some()) && held_steps.iter().any(shows_reasoning) {
+                    shown_after = Some(reply_id.to_string());
+                }
+                store_held_steps(thread_id, reply_id, &mut held_steps, &mut agent_message).await?;
             }
+            if ui.is_some() {
+                params.reply_id = Uuid::new_v4();
+            }
+            // The card or UI goes out again with the reasoning of the row stored after it.
+            if let Some(id) = shown_after {
+                show_again(user_id, &id, ui.as_ref()).await;
+            }
+            QUESTION_CARD_SERVICE.offer_reply(
+                thread_id,
+                buffered_step.is_none().then_some(params.reply_id),
+            );
             if !step.tool_calls.is_empty() || !step.text.is_empty() {
                 let unsaved: Vec<ToolCallRecord> = buffered_tool_calls
                     .iter()
@@ -1993,6 +2023,52 @@ impl ConversationEngineService {
             completed,
             images,
         })
+    }
+}
+
+/// Withdraws the turn's reply offer to its thread's cards when the turn ends.
+struct CardReplyOffers(String);
+
+impl Drop for CardReplyOffers {
+    fn drop(&mut self) {
+        QUESTION_CARD_SERVICE.end_offers(&self.0);
+    }
+}
+
+/// Whether a step's stored messages hold reasoning a client shows.
+fn shows_reasoning(step: &InvokeStep) -> bool {
+    step.stored
+        .as_ref()
+        .is_some_and(|stored| !reasoning_blocks(&stored.messages).is_empty())
+}
+
+/// Sends the card or UI message `id` to every open client again, with what is stored now.
+/// The message is already stored, so a failure here is logged and stops nothing.
+async fn show_again(user_id: &str, id: &str, ui: Option<&ConversationMessage>) {
+    let message = match ui.filter(|ui| ui.id == id) {
+        Some(ui) => Some(ui.clone()),
+        None => match CONVERSATION_SERVICE.get_message(id).await {
+            Ok(message) => message,
+            Err(err) => {
+                log_warn!(
+                    json!({ "messageId": id, "err": err_json(&err) }),
+                    "[ConversationEngine] could not read a message to show it again"
+                );
+                None
+            }
+        },
+    };
+    let Some(message) = message else {
+        return;
+    };
+    if let Err(err) = MESSAGE_DELIVERY_SERVICE
+        .show_in_conversation(user_id, &message)
+        .await
+    {
+        log_warn!(
+            json!({ "messageId": id, "err": err_json(&err) }),
+            "[ConversationEngine] could not show a message again"
+        );
     }
 }
 

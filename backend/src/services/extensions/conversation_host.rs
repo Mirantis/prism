@@ -86,6 +86,7 @@ pub async fn show_ui(target: &TaskNotificationTarget, spec: &str) -> Result<(), 
             &target.thread_id,
             Some(context.context),
             checked,
+            None,
         )
         .await
         .map_err(|err| error(ErrorCode::Internal, format!("{err:#}")))?;

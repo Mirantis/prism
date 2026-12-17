@@ -11,8 +11,10 @@ use crate::db::models::NewMessageAttachment;
 use crate::db::models::{ConversationMessage, MessageRole};
 use crate::db::schema::{agent_workspaces, message_attachments};
 use crate::services::conversation_engine_service::{CONVERSATION_ENGINE_SERVICE, ChatInput};
+use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::question_cards::question_card_service::tests::{
-    THREAD, USER, agent, agent_id, rows,
+    THREAD, USER, agent, agent_id, called, reasoned, reasoning_sent, reasoning_texts, rows,
+    watch_socket,
 };
 use crate::types::{InvokeRequest, InvokeStep, ToolCallRecord};
 
@@ -275,5 +277,91 @@ async fn a_failed_call_shows_no_ui() {
             .await
             .iter()
             .any(|row| is_generated_ui(row.blocks.as_ref()))
+    );
+}
+
+/// The model looks at the numbers, then shows a UI with no text.
+fn model_shows_after_reasoning() {
+    model(vec![
+        reasoned(
+            "",
+            "Count the deploys first.",
+            called("shell_exec", json!({})),
+        ),
+        reasoned("", "A table reads best.", called("show_ui", spec())),
+    ]);
+}
+
+/// The id of the turn's UI.
+async fn ui_id() -> String {
+    rows(THREAD)
+        .await
+        .into_iter()
+        .find(|row| is_generated_ui(row.blocks.as_ref()))
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_ui_that_ends_a_textless_turn_shows_its_thinking_after_a_reload() {
+    let _db = agent().await;
+    model_shows_after_reasoning();
+    chat().await;
+    let id = ui_id().await;
+
+    let thread = CONVERSATION_SERVICE
+        .get_thread(USER, &agent_id(), THREAD, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let shown = thread.messages.iter().find(|m| m.id == id).unwrap();
+    assert_eq!(
+        reasoning_texts(shown.blocks.as_ref().unwrap()),
+        ["Count the deploys first.", "A table reads best."]
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_ui_that_ends_a_textless_turn_shows_its_thinking_live() {
+    let _db = agent().await;
+    let seq = watch_socket();
+    model_shows_after_reasoning();
+    chat().await;
+
+    assert_eq!(
+        reasoning_sent(seq, &ui_id().await),
+        ["Count the deploys first.", "A table reads best."]
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_reply_after_a_ui_keeps_its_own_id_and_thinking() {
+    let _db = agent().await;
+    model(vec![
+        reasoned("", "A table reads best.", called("show_ui", spec())),
+        reasoned(
+            "Monday was the busiest.",
+            "Name the peak.",
+            called("memory_write", json!({})),
+        ),
+    ]);
+    chat().await;
+    let thread = CONVERSATION_SERVICE
+        .get_thread(USER, &agent_id(), THREAD, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let reply = thread
+        .messages
+        .iter()
+        .find(|m| m.content == "Monday was the busiest.")
+        .unwrap();
+    assert_ne!(reply.id, ui_id().await);
+    assert_eq!(
+        reasoning_texts(reply.blocks.as_ref().unwrap()),
+        ["Name the peak."]
     );
 }

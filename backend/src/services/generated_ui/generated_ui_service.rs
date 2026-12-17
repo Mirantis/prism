@@ -186,6 +186,7 @@ impl GeneratedUiService {
     }
 
     /// Posts the UI as a message of its own, with its images, and no feedback prompt.
+    /// A UI posted under a turn's `reply_id` shows the hidden steps stored under it.
     pub async fn publish(
         &self,
         agent_id: &str,
@@ -193,6 +194,7 @@ impl GeneratedUiService {
         thread_id: &str,
         channel_context: Option<ChannelContext>,
         spec: ParsedSpec,
+        reply_id: Option<uuid::Uuid>,
     ) -> anyhow::Result<ConversationMessage> {
         let content = generated_ui_text(&spec.root, &spec.elements);
         let attachment_ids = image_attachment_ids(&spec.elements);
@@ -208,6 +210,7 @@ impl GeneratedUiService {
                 &content,
                 MessageTrigger::UserInput,
                 PublishOptions {
+                    reply_id,
                     blocks: Some(vec![serde_json::to_value(&block)?]),
                     attachment_ids: (!attachment_ids.is_empty()).then_some(attachment_ids),
                     channel_context: channel_context.map(|context| ChannelContext {

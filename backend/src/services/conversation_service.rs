@@ -1366,6 +1366,19 @@ impl ConversationService {
         .await
     }
 
+    /// The stored message `id`.
+    pub async fn get_message(&self, id: &str) -> anyhow::Result<Option<ConversationMessage>> {
+        let id = id.to_string();
+        crate::db::read(move |conn| {
+            Ok(m::conversation_messages
+                .find(id)
+                .select(ConversationMessage::as_select())
+                .first(conn)
+                .optional()?)
+        })
+        .await
+    }
+
     /// Reuse a pending reply id after a restart. A published reply closes the
     /// group, even if the process stopped before clearing its pending work.
     pub async fn pending_reply_id(
@@ -1389,10 +1402,17 @@ impl ConversationService {
                 .select(m::id)
                 .first::<String>(conn)
                 .optional()?;
-            Ok(last
-                .as_deref()
-                .and_then(step_reply)
-                .and_then(|id| id.parse().ok()))
+            let Some(reply) = last.as_deref().and_then(step_reply) else {
+                return Ok(None);
+            };
+            // A card or a UI that took the reply id closes the group too.
+            let shown = m::conversation_messages
+                .find(reply)
+                .select(m::id)
+                .first::<String>(conn)
+                .optional()?
+                .is_some();
+            Ok((!shown).then(|| reply.parse().ok()).flatten())
         })
         .await
     }
