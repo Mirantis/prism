@@ -40,7 +40,6 @@ use crate::protocol::chat_protocol::TurnStep;
 use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::attachment_service::ATTACHMENT_SERVICE;
 use crate::services::channel_adapter_interface::{ChannelContext, ChannelName};
-use crate::services::conversation_service::reasoning::reasoning_blocks;
 use crate::services::conversation_service::{
     AddedMessage, CONVERSATION_SERVICE, MessageInput, hidden_step_id,
 };
@@ -67,7 +66,7 @@ use crate::types::{
     InvokeRequest, InvokeStep, PromptSource, ResumedReply, SteeringSource, StoredMessages,
     TaskNotificationOrigin, ToolCallRecord,
 };
-use crate::{log_error, log_info, log_warn};
+use crate::{log_error, log_info};
 
 // ============================================================================
 // Feedback gate tuning (channel-agnostic)
@@ -1722,18 +1721,10 @@ impl ConversationEngineService {
             ..InvokeRequest::default()
         };
         let _step_ended = StepEnded(thread_id.clone());
-        let _offers = CardReplyOffers(thread_id.clone());
-        QUESTION_CARD_SERVICE.offer_reply(thread_id, Some(params.reply_id));
+        let _reserved = ReservedCardDropped(thread_id.clone());
         let mut steps = stream_of(request);
         while let Some(step) = steps.next().await {
             let step = step?;
-            // A card this step posted took the reply id offered before the step, so the
-            // hidden steps stored under that id show on the card.
-            let card = QUESTION_CARD_SERVICE.take_card_reply(thread_id);
-            if card.is_some() {
-                params.reply_id = Uuid::new_v4();
-            }
-            let mut ui: Option<ConversationMessage> = None;
             all_tool_calls.extend(step.tool_calls.iter().cloned());
             if let Some(attachment_ids) = &step.attachment_ids {
                 all_attachment_ids.extend(attachment_ids.iter().cloned());
@@ -1793,10 +1784,15 @@ impl ConversationEngineService {
                 .filter_map(|call| serde_json::from_str::<Value>(&call.input).ok())
                 .filter_map(|input| parse_spec(&input).ok())
                 .collect();
-            if !shown.is_empty() {
+            let asked = step
+                .tool_calls
+                .iter()
+                .any(|call| call.tool == ASK_QUESTIONS_TOOL_NAME && call.success);
+            if !shown.is_empty() || asked {
                 // A step that called a tool is not the turn's last, so its text goes out
-                // now and the UI shows after it, in concise mode too. The text of the step
-                // that shows the UI introduces it; an earlier step's text is a verbose step.
+                // now and the UI or card shows after it, in concise mode too. The text of
+                // the step that shows it introduces it; an earlier step's text is a verbose
+                // step.
                 if let Some(buffered) = buffered_step.take() {
                     let published = publish_step(
                         &params,
@@ -1811,57 +1807,49 @@ impl ConversationEngineService {
                     buffered_tool_calls.clear();
                     agent_message = Some(published);
                     params.reply_id = Uuid::new_v4();
-                    // The steps that ran before this one go before its UI.
-                    let current = step.text.is_empty().then(|| held_steps.pop()).flatten();
-                    store_held_steps(
-                        thread_id,
-                        params.reply_id,
-                        &mut held_steps,
-                        &mut agent_message,
-                    )
-                    .await?;
-                    held_steps.extend(current);
                 }
+                // The hidden steps go in before the UI or card that shows them, this step's
+                // own included, under the reply id that the UI or card then takes.
+                store_held_steps(
+                    thread_id,
+                    params.reply_id,
+                    &mut held_steps,
+                    &mut agent_message,
+                )
+                .await?;
+                let mut reply_id = Some(params.reply_id);
                 for spec in shown {
                     let images_of = image_attachment_ids(&spec.elements);
                     all_attachment_ids.retain(|id| !images_of.contains(id));
-                    // The first UI takes the reply id, so the steps before it show on it.
-                    let reply_id = ui.is_none().then_some(params.reply_id);
-                    let published = GENERATED_UI_SERVICE
+                    GENERATED_UI_SERVICE
                         .publish(
                             agent_id,
                             user_id,
                             thread_id,
                             channel_context.clone(),
                             spec,
-                            reply_id,
+                            reply_id.take(),
                         )
                         .await?;
-                    ui.get_or_insert(published);
+                    ui_shown = true;
                 }
-                ui_shown = true;
-            }
-            // With no text step buffered, a tool-only step's row goes in now, after what
-            // this step published: under the card it posted, or the UI it showed.
-            let mut shown_after: Option<String> = None;
-            if buffered_step.is_none() {
-                let reply_id = card.unwrap_or(params.reply_id);
-                if (card.is_some() || ui.is_some()) && held_steps.iter().any(shows_reasoning) {
-                    shown_after = Some(reply_id.to_string());
+                if asked {
+                    QUESTION_CARD_SERVICE
+                        .publish_reserved(thread_id, reply_id.take())
+                        .await?;
                 }
-                store_held_steps(thread_id, reply_id, &mut held_steps, &mut agent_message).await?;
-            }
-            if ui.is_some() {
                 params.reply_id = Uuid::new_v4();
             }
-            // The card or UI goes out again with the reasoning of the row stored after it.
-            if let Some(id) = shown_after {
-                show_again(user_id, &id, ui.as_ref()).await;
+            // With no text step buffered, a tool-only step's row goes in now.
+            if buffered_step.is_none() {
+                store_held_steps(
+                    thread_id,
+                    params.reply_id,
+                    &mut held_steps,
+                    &mut agent_message,
+                )
+                .await?;
             }
-            QUESTION_CARD_SERVICE.offer_reply(
-                thread_id,
-                buffered_step.is_none().then_some(params.reply_id),
-            );
             if !step.tool_calls.is_empty() || !step.text.is_empty() {
                 let unsaved: Vec<ToolCallRecord> = buffered_tool_calls
                     .iter()
@@ -2033,49 +2021,12 @@ impl ConversationEngineService {
     }
 }
 
-/// Withdraws the turn's reply offer to its thread's cards when the turn ends.
-struct CardReplyOffers(String);
+/// Drops a card the turn accepted and did not post when the turn ends.
+struct ReservedCardDropped(String);
 
-impl Drop for CardReplyOffers {
+impl Drop for ReservedCardDropped {
     fn drop(&mut self) {
-        QUESTION_CARD_SERVICE.end_offers(&self.0);
-    }
-}
-
-/// Whether a step's stored messages hold reasoning a client shows.
-fn shows_reasoning(step: &InvokeStep) -> bool {
-    step.stored
-        .as_ref()
-        .is_some_and(|stored| !reasoning_blocks(&stored.messages).is_empty())
-}
-
-/// Sends the card or UI message `id` to every open client again, with what is stored now.
-/// The message is already stored, so a failure here is logged and stops nothing.
-async fn show_again(user_id: &str, id: &str, ui: Option<&ConversationMessage>) {
-    let message = match ui.filter(|ui| ui.id == id) {
-        Some(ui) => Some(ui.clone()),
-        None => match CONVERSATION_SERVICE.get_message(id).await {
-            Ok(message) => message,
-            Err(err) => {
-                log_warn!(
-                    json!({ "messageId": id, "err": err_json(&err) }),
-                    "[ConversationEngine] could not read a message to show it again"
-                );
-                None
-            }
-        },
-    };
-    let Some(message) = message else {
-        return;
-    };
-    if let Err(err) = MESSAGE_DELIVERY_SERVICE
-        .show_in_conversation(user_id, &message)
-        .await
-    {
-        log_warn!(
-            json!({ "messageId": id, "err": err_json(&err) }),
-            "[ConversationEngine] could not show a message again"
-        );
+        QUESTION_CARD_SERVICE.drop_reserved(&self.0);
     }
 }
 

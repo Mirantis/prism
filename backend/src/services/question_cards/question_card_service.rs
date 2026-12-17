@@ -256,55 +256,36 @@ impl Drop for Posting<'_> {
     }
 }
 
-/// The reply id a thread's running turn offers its next card, and the one a card took.
-#[derive(Default)]
-struct ReplyOffer {
-    offered: Option<uuid::Uuid>,
-    taken: Option<uuid::Uuid>,
+/// A card the tool accepted, which the chat turn posts when it handles the step.
+#[derive(Clone)]
+struct ReservedCard {
+    caller: QuestionCardCaller,
+    input: AskQuestionsInput,
 }
 
 pub struct QuestionCardService {
     /// Threads with a post under way. Taken with the check, so two calls in one step cannot both pass it.
     posting: Mutex<HashSet<String>>,
-    /// Each running chat turn's offer. A card that takes the turn's reply id shows the
-    /// hidden steps stored under that id, as the turn's reply would.
-    replies: Mutex<HashMap<String, ReplyOffer>>,
+    /// The card each thread's running turn accepted and has not posted yet.
+    reserved: Mutex<HashMap<String, ReservedCard>>,
 }
 
 impl QuestionCardService {
     pub fn new() -> Self {
         QuestionCardService {
             posting: Mutex::new(HashSet::new()),
-            replies: Mutex::new(HashMap::new()),
+            reserved: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Offers the next card posted in the thread the reply id `reply`, or withdraws
-    /// the offer with `None`.
-    pub fn offer_reply(&self, thread_id: &str, reply: Option<uuid::Uuid>) {
-        self.replies
-            .lock()
-            .entry(thread_id.to_string())
-            .or_default()
-            .offered = reply;
-    }
-
-    /// The reply id a card took since the last call.
-    pub fn take_card_reply(&self, thread_id: &str) -> Option<uuid::Uuid> {
-        self.replies.lock().get_mut(thread_id)?.taken.take()
-    }
-
-    /// Removes the thread's offer when its turn ends.
-    pub fn end_offers(&self, thread_id: &str) {
-        self.replies.lock().remove(thread_id);
-    }
-
-    /// Posts the card. Fails with [`QuestionCardWaitingError`] while another waits in the thread.
-    pub async fn post(
+    /// Accepts the card for the chat turn to post when it handles the step, so the turn
+    /// gives out every message id of the turn in the order the steps ran. Fails with
+    /// [`QuestionCardWaitingError`] while another card waits in the thread or is accepted.
+    pub async fn reserve(
         &self,
         caller: &QuestionCardCaller,
         input: AskQuestionsInput,
-    ) -> anyhow::Result<QuestionCardBlock> {
+    ) -> anyhow::Result<()> {
         let thread_id = caller.thread_id.clone();
         if !self.posting.lock().insert(thread_id.clone()) {
             return Err(self.post_refused(caller, "same_step").into());
@@ -313,11 +294,71 @@ impl QuestionCardService {
             threads: &self.posting,
             thread_id: thread_id.clone(),
         };
+        if self.reserved.lock().contains_key(&thread_id) {
+            return Err(self.post_refused(caller, "card_waiting").into());
+        }
         let thread = thread_id.clone();
         let waiting = crate::db::read(move |conn| waiting_rows(conn, &thread)).await?;
         if !waiting.is_empty() {
             return Err(self.post_refused(caller, "card_waiting").into());
         }
+        self.reserved.lock().insert(
+            thread_id,
+            ReservedCard {
+                caller: caller.clone(),
+                input,
+            },
+        );
+        Ok(())
+    }
+
+    /// Drops the card the thread's turn accepted and did not post.
+    pub fn drop_reserved(&self, thread_id: &str) {
+        self.reserved.lock().remove(thread_id);
+    }
+
+    #[cfg(test)]
+    pub fn reset_for_tests(&self) {
+        self.reserved.lock().clear();
+    }
+
+    /// Posts the card now, as the chat turn posts an accepted one.
+    #[cfg(test)]
+    pub async fn post(
+        &self,
+        caller: &QuestionCardCaller,
+        input: AskQuestionsInput,
+    ) -> anyhow::Result<QuestionCardBlock> {
+        self.reserve(caller, input).await?;
+        self.publish_reserved(&caller.thread_id, None)
+            .await
+            .map(|card| card.expect("the card was just accepted"))
+    }
+
+    /// Posts the card the thread's turn accepted, if there is one. A card posted under a
+    /// turn's `reply_id` shows the hidden steps stored under that id. The card stays
+    /// accepted until its row is stored, so a later step cannot accept a second one.
+    pub async fn publish_reserved(
+        &self,
+        thread_id: &str,
+        reply_id: Option<uuid::Uuid>,
+    ) -> anyhow::Result<Option<QuestionCardBlock>> {
+        let Some(reserved) = self.reserved.lock().get(thread_id).cloned() else {
+            return Ok(None);
+        };
+        let posted = self.publish(reserved, reply_id).await;
+        self.drop_reserved(thread_id);
+        posted.map(Some)
+    }
+
+    async fn publish(
+        &self,
+        reserved: ReservedCard,
+        reply_id: Option<uuid::Uuid>,
+    ) -> anyhow::Result<QuestionCardBlock> {
+        let ReservedCard { caller, input } = reserved;
+        let caller = &caller;
+        let thread_id = caller.thread_id.clone();
         let intro = input.intro.filter(|intro| !intro.is_empty());
         let card = QuestionCardBlock {
             id: uuid::Uuid::new_v4().to_string(),
@@ -337,11 +378,6 @@ impl QuestionCardService {
             .await?
             .context;
         let channel = channel_context.channel;
-        let reply_id = self
-            .replies
-            .lock()
-            .get_mut(&thread_id)
-            .and_then(|offer| offer.offered.take());
         MESSAGE_DELIVERY_SERVICE
             .publish(
                 &caller.user_id,
@@ -356,9 +392,6 @@ impl QuestionCardService {
                 },
             )
             .await?;
-        if let Some(offer) = self.replies.lock().get_mut(&thread_id) {
-            offer.taken = reply_id;
-        }
         track_event(
             "question card posted",
             Some(&caller.user_id),

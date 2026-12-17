@@ -13,8 +13,8 @@ use crate::db::schema::{agent_workspaces, message_attachments};
 use crate::services::conversation_engine_service::{CONVERSATION_ENGINE_SERVICE, ChatInput};
 use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::question_cards::question_card_service::tests::{
-    THREAD, USER, agent, agent_id, called, reasoned, reasoning_sent, reasoning_texts, rows,
-    watch_socket,
+    THREAD, USER, agent, agent_id, called, message_sent, reasoned, reasoning_sent, reasoning_texts,
+    rows, tools_of, watch_socket,
 };
 use crate::types::{InvokeRequest, InvokeStep, ToolCallRecord};
 
@@ -140,8 +140,8 @@ async fn in_verbose_mode_an_earlier_steps_text_before_a_textless_ui_step_is_a_st
         .collect();
     assert_eq!(marks.len(), 4);
     assert_eq!(marks[0], ("Let me pull the numbers.".to_string(), true));
-    assert!(!marks[1].1, "the UI is no step");
-    assert_eq!(marks[2], (String::new(), false), "the UI step's hidden row");
+    assert_eq!(marks[1], (String::new(), false), "the UI step's hidden row");
+    assert!(!marks[2].1, "the UI is no step");
     assert_eq!(marks[3], ("Monday was the busiest.".to_string(), false));
 }
 
@@ -251,10 +251,13 @@ async fn a_turn_that_ends_on_the_ui_keeps_its_call_and_shows_nothing_empty() {
         .filter(|row| row.role == MessageRole::Agent)
         .collect();
     assert_eq!(agent.len(), 2);
-    assert!(is_generated_ui(agent[0].blocks.as_ref()));
-    assert!(agent[1].internal_step, "the call's row is hidden");
+    assert!(agent[0].internal_step, "the call's row is hidden");
     assert!(
-        agent[1]
+        is_generated_ui(agent[1].blocks.as_ref()),
+        "the UI follows its call"
+    );
+    assert!(
+        agent[0]
             .tool_calls
             .as_ref()
             .unwrap()
@@ -330,10 +333,12 @@ async fn a_ui_that_ends_a_textless_turn_shows_its_thinking_live() {
     model_shows_after_reasoning();
     chat().await;
 
+    let id = ui_id().await;
     assert_eq!(
-        reasoning_sent(seq, &ui_id().await),
+        reasoning_sent(seq, &id),
         ["Count the deploys first.", "A table reads best."]
     );
+    assert_eq!(tools_of(&message_sent(seq, &id)), ["shell_exec", "show_ui"]);
 }
 
 #[tokio::test]
