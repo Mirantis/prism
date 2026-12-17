@@ -98,15 +98,16 @@ impl ConversationService {
 }
 
 /// The reasoning blocks of each of the replies `ids`, in the order their steps ran.
-/// One stored row is in memory at a time, and only its reasoning text is kept.
+/// The query reads the rows unsorted, so SQLite holds one stored row at a time, and
+/// only the reasoning text of each row is kept and sorted.
 async fn read_reasoning(ids: Vec<String>) -> anyhow::Result<HashMap<String, Vec<ReasoningBlock>>> {
     crate::db::read(move |conn| {
-        let mut shown: HashMap<String, Vec<ReasoningBlock>> = HashMap::new();
+        let mut found: Vec<(DateTime<Utc>, String, Vec<ReasoningBlock>)> = Vec::new();
         // Each id adds one level of `OR`, and SQLite caps an expression at depth 1000.
         for ids in ids.chunks(REPLIES_PER_QUERY) {
             let mut query = mm::message_model_messages
                 .inner_join(m::conversation_messages)
-                .select((mm::message_id, mm::messages.cast::<Text>()))
+                .select((mm::message_id, m::created_at, mm::messages.cast::<Text>()))
                 .filter(mm::message_id.eq_any(ids.to_vec()))
                 .into_boxed();
             // The hidden steps' ids start with `step-<reply id>-`. A range serves that
@@ -119,10 +120,9 @@ async fn read_reasoning(ids: Vec<String>) -> anyhow::Result<HashMap<String, Vec<
                 );
             }
             let rows = query
-                .order((m::created_at.asc(), m::id.asc()))
-                .load_iter::<(String, String), DefaultLoadingMode>(conn)?;
+                .load_iter::<(String, DateTime<Utc>, String), DefaultLoadingMode>(conn)?;
             for row in rows {
-                let (row_id, stored) = row?;
+                let (row_id, created_at, stored) = row?;
                 let blocks = match assistant_messages(&stored) {
                     Ok(assistant) => reasoning_blocks(&assistant),
                     Err(err) => {
@@ -133,12 +133,16 @@ async fn read_reasoning(ids: Vec<String>) -> anyhow::Result<HashMap<String, Vec<
                         continue;
                     }
                 };
-                if blocks.is_empty() {
-                    continue;
+                if !blocks.is_empty() {
+                    found.push((created_at, row_id, blocks));
                 }
-                let owner = step_reply(&row_id).unwrap_or(&row_id).to_string();
-                shown.entry(owner).or_default().extend(blocks);
             }
+        }
+        found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let mut shown: HashMap<String, Vec<ReasoningBlock>> = HashMap::new();
+        for (_, row_id, blocks) in found {
+            let owner = step_reply(&row_id).unwrap_or(&row_id).to_string();
+            shown.entry(owner).or_default().extend(blocks);
         }
         Ok(shown)
     })
