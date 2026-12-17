@@ -1110,7 +1110,7 @@ async function pointerMoves(): Promise<string[]> {
 
 Then("the computer refused the stopped answer's move", async () => {
   await expect.poll(async () => (await pointerMoves()).length, { timeout: 30_000 }).toBe(2);
-  expect((await pointerMoves())[1]).not.toContain('Moved the pointer');
+  expect((await pointerMoves())[1]).toContain('Your user stopped this computer task.');
   await expect.poll(async () => (await readState()).answerHeld, { timeout: 30_000 }).toBe(true);
 });
 
