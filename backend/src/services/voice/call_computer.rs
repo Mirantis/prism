@@ -12,11 +12,14 @@ use crate::services::computer::screen_size::{DEFAULT_SCREEN, picture_for};
 use crate::services::extensions::tool_hooks::with_extension_hooks;
 use crate::services::meeting::tool_bridge::voice_hook_run;
 use crate::services::voice::realtime_tools::{
-    PreparedTools, RealtimeToolsOptions, prepare_realtime_tools,
+    PreparedTools, RealtimeToolsOptions, ToolRun, prepare_realtime_tools,
 };
 use crate::services::voice::voice_chat_tools::VOICE_CHAT_TRUNCATION_GUIDANCE;
 use crate::services::voice::voice_instructions::DesktopSize;
 use crate::tools::computer::{VoiceChannel, get_computer_tools};
+
+/// What a call from the answer a Stop interrupted gets.
+const STOPPED: &str = "Your user stopped this computer task.";
 
 pub struct CallComputer {
     caller: ComputerCaller,
@@ -27,9 +30,9 @@ pub struct CallComputer {
 struct State {
     /// The use the tools run on now, and the tools bound to it.
     current: (Arc<ComputerUse>, PreparedTools),
-    /// The use a Stop ended while the answer that used it went on, and its tools. Calls run
-    /// on them, and are refused, until that answer ends.
-    stopped: Option<(Arc<ComputerUse>, PreparedTools)>,
+    /// A Stop ended the use while the answer that used it went on. That answer's further
+    /// calls are refused until it ends.
+    stopped: bool,
     /// A computer tool ran since the last answer ended.
     used: bool,
     /// How many Stops the call has had.
@@ -44,7 +47,7 @@ impl CallComputer {
             voice_channel,
             state: Mutex::new(State {
                 current,
-                stopped: None,
+                stopped: false,
                 used: false,
                 stops: 0,
             }),
@@ -57,7 +60,7 @@ impl CallComputer {
     }
 
     /// The call's computer tools. Each call runs on the use the call holds at that moment,
-    /// or on the stopped one while the answer a Stop interrupted goes on.
+    /// and is refused while the answer a Stop interrupted goes on.
     pub fn tools(self: &Arc<Self>) -> PreparedTools {
         let first = self.state.lock().current.1.clone();
         let this = self.clone();
@@ -65,21 +68,24 @@ impl CallComputer {
             declarations: first.declarations.clone(),
             count: first.count,
             execute: Arc::new(move |name, arguments_json, channel| {
-                let (_, tools) = this.next_call();
+                let Some(tools) = this.next_call() else {
+                    return async { ToolRun::failed(STOPPED) }.boxed();
+                };
                 async move { tools.execute(&name, &arguments_json, channel).await }.boxed()
             }),
             catalog: None,
         }
     }
 
-    /// The use the next call runs on, and its tools.
-    fn next_call(&self) -> (Arc<ComputerUse>, PreparedTools) {
+    /// The tools the next call runs on. `None` while the answer a Stop interrupted goes on,
+    /// including before `renew` has run for that Stop.
+    fn next_call(&self) -> Option<PreparedTools> {
         let mut state = self.state.lock();
-        if let Some(stopped) = &state.stopped {
-            return stopped.clone();
-        }
         state.used = true;
-        state.current.clone()
+        if state.stopped || state.current.0.signal.is_cancelled() {
+            return None;
+        }
+        Some(state.current.1.clone())
     }
 
     /// A Stop ended the current use. The call goes on with a new one; the ended use is
@@ -89,12 +95,12 @@ impl CallComputer {
         let next = bind(&self.caller, &self.voice_channel);
         let new_use = next.0.clone();
         let mut state = self.state.lock();
-        let ended = std::mem::replace(&mut state.current, next);
+        let (ended, _) = std::mem::replace(&mut state.current, next);
         if std::mem::take(&mut state.used) {
-            state.stopped = Some(ended.clone());
+            state.stopped = true;
         }
         state.stops += 1;
-        (ended.0, new_use)
+        (ended, new_use)
     }
 
     /// An answer ended. Returns the use it ran on, and the mark to `settle` once its tools
@@ -110,7 +116,7 @@ impl CallComputer {
     pub fn settle(&self, mark: u64) {
         let mut state = self.state.lock();
         if state.stops == mark {
-            state.stopped = None;
+            state.stopped = false;
         }
     }
 }
@@ -206,45 +212,56 @@ mod tests {
         COMPUTER_SERVICE.finish(&next);
     }
 
-    fn runs_on(call_computer: &CallComputer) -> Arc<ComputerUse> {
-        call_computer.next_call().0
-    }
-
-    #[test]
-    fn runs_the_stopped_answers_further_calls_on_the_stopped_use_until_it_ends() {
+    #[tokio::test]
+    async fn refuses_the_stopped_answers_further_calls_until_it_ends() {
         let call_computer = call_computer();
-        let first = runs_on(&call_computer);
-        first.controller.cancel();
+        call_computer.next_call();
+        call_computer.current().controller.cancel();
         let (ended, next) = call_computer.renew();
-        assert!(Arc::ptr_eq(&runs_on(&call_computer), &first));
+        for name in ["computer_move", "computer_continue", "computer_instruct"] {
+            let refused = call_computer.tools().execute(name, "{}", None).await;
+            assert!(!refused.success, "{name}");
+            assert!(refused.output.contains(STOPPED), "{name}");
+        }
 
         let (current, mark) = call_computer.answer_ended();
         assert!(Arc::ptr_eq(&current, &next));
         call_computer.settle(mark);
-        assert!(Arc::ptr_eq(&runs_on(&call_computer), &next));
+        assert!(call_computer.next_call().is_some());
         COMPUTER_SERVICE.finish(&ended);
         COMPUTER_SERVICE.finish(&next);
     }
 
     #[test]
-    fn runs_the_next_call_on_the_new_use_after_a_stop_with_no_computer_call() {
+    fn refuses_a_call_between_the_stop_and_the_renew() {
+        let call_computer = call_computer();
+        call_computer.current().controller.cancel();
+        assert!(call_computer.next_call().is_none());
+        let (ended, next) = call_computer.renew();
+        assert!(call_computer.next_call().is_none());
+        COMPUTER_SERVICE.finish(&ended);
+        COMPUTER_SERVICE.finish(&next);
+    }
+
+    #[test]
+    fn refuses_nothing_after_a_stop_with_no_computer_call() {
         let call_computer = call_computer();
         call_computer.current().controller.cancel();
         let (ended, next) = call_computer.renew();
-        assert!(Arc::ptr_eq(&runs_on(&call_computer), &next));
+        assert!(call_computer.next_call().is_some());
         COMPUTER_SERVICE.finish(&ended);
         COMPUTER_SERVICE.finish(&next);
     }
 
     #[test]
-    fn keeps_the_stopped_use_when_the_stop_came_after_the_answer_that_ended() {
+    fn keeps_refusing_when_the_stop_came_after_the_answer_that_ended() {
         let call_computer = call_computer();
         let (_, mark) = call_computer.answer_ended();
-        let first = runs_on(&call_computer);
-        first.controller.cancel();
+        call_computer.next_call();
+        call_computer.current().controller.cancel();
         let (ended, next) = call_computer.renew();
         call_computer.settle(mark);
-        assert!(Arc::ptr_eq(&runs_on(&call_computer), &first));
+        assert!(call_computer.next_call().is_none());
         COMPUTER_SERVICE.finish(&ended);
         COMPUTER_SERVICE.finish(&next);
     }
