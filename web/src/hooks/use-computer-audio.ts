@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { startVoiceAudio, type VoiceAudio } from '@/lib/voice-audio';
 
-export function useComputerAudio() {
+/** The desktop's sound, playing from the start unless `startMuted`. */
+export function useComputerAudio(startMuted = false) {
   const audio = useRef<VoiceAudio | null>(null);
-  const [enabled, setEnabled] = useState(true);
+  const [enabled, setEnabled] = useState(!startMuted);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!enabled) return;

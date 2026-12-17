@@ -1,14 +1,25 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Play, Square, Volume2, VolumeX } from 'lucide-react';
+import { computerAction } from '@/api/computer';
+import { Button } from '@/components/ui/button';
 import { ScreenView } from '@/components/voice/screen-view';
+import { useComputerAudio } from '@/hooks/use-computer-audio';
+import { useComputerControl } from '@/hooks/use-computer-control';
 import { useComputerScreen } from '@/hooks/use-computer-screen';
+import { useComputerStatus } from '@/hooks/use-computer-status';
+import { useComputers } from '@/hooks/use-computers';
 import { SIDE_PANEL_TRANSITION_MS } from '@/lib/side-panel-context';
+import { cn } from '@/lib/utils';
+import { ComputerControlHint } from './computer-control-hint';
 import { ComputerPanelShell } from './computer-panel-shell';
+import { computerStatus, STATUS_DOT } from './computer-status';
 import { noScreenNotice } from './no-screen-notice';
 
 /**
- * One computer's live screen beside the chat, opened from the computer card. The reader
- * watches the agent work here; taking control stays with a help request. It stays open
- * after the turn, showing what the agent left on the screen, until the reader closes it.
+ * One computer's live screen beside the chat, opened from the computer card or the chat
+ * header. The reader watches the agent work, or clicks the screen to take the mouse and
+ * keyboard and presses Esc to hand them back. It stays open after the turn until the reader
+ * closes it; closing it hands control back first.
  */
 export function ChatComputerWatchPanel({
   computerId,
@@ -27,10 +38,42 @@ export function ChatComputerWatchPanel({
   const [open, setOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const [width, setWidth] = useState<number | null>(null);
-  const ignoreAudio = useCallback(() => {}, []);
-  const screen = useComputerScreen({ enabled: true, computerId, onAudio: ignoreAudio });
-  const ignoreInput = useCallback(() => {}, []);
-  const viewOnly = useCallback(async () => false, []);
+  // The desktop's sound starts off beside a chat, which has a call of its own.
+  const audio = useComputerAudio(true);
+  const screen = useComputerScreen({ enabled: true, computerId, onAudio: audio.enqueue });
+  const { data } = useComputerStatus(computerId);
+  const { data: computers } = useComputers();
+  const computer = computers?.find((item) => item.id === computerId);
+  const remote = computer?.kind === 'remote';
+  const computerName = computer?.name ?? 'the computer';
+  const state = screen.state ?? data;
+  const control = useComputerControl(computerId, screen.clientId);
+  const ownControl = Boolean(screen.clientId) && state?.controller === screen.clientId;
+  const anotherController = Boolean(state?.controller) && !ownControl;
+  // A computer the loaded list leaves out is there while its screen shows.
+  const connected = !computer
+    ? computers === undefined || screen.hasScreen
+    : !remote || (screen.state?.connection ?? computer.connection) === 'connected';
+  // Whether this viewer holds the computer, from the takeover's answer until the screen's
+  // state says otherwise.
+  const holding = useRef(false);
+  const viewer = useRef({ computerId, clientId: screen.clientId });
+  viewer.current = { computerId, clientId: screen.clientId };
+  const sharing = connected && screen.state?.screen !== false;
+  const status = computerStatus({
+    agentName,
+    computerName,
+    connected,
+    sharing,
+    hasScreen: screen.hasScreen,
+    ownControl,
+    anotherController,
+    secure: state?.secure,
+    controller: state?.controller,
+    paused: state?.paused,
+    working: Boolean(state?.owner),
+    waitingForYou: false,
+  });
 
   // Slide in on the frame after mounting, so the transition runs.
   useEffect(() => {
@@ -51,12 +94,52 @@ export function ChatComputerWatchPanel({
   );
 
   useEffect(() => {
+    holding.current = ownControl;
+  }, [ownControl]);
+
+  // A panel that goes without its close button, as when the reader opens another
+  // conversation, hands the computer back too.
+  useEffect(
+    () => () => {
+      if (!holding.current) return;
+      holding.current = false;
+      const { computerId: id, clientId } = viewer.current;
+      void computerAction(id, 'continue', { clientId }).catch(() => {});
+    },
+    [],
+  );
+
+  const takeControl = async () => {
+    const taken = await control.action('control');
+    if (taken) holding.current = true;
+    return taken;
+  };
+
+  const handBack = async () => {
+    const handed = await control.action('continue');
+    if (handed) holding.current = false;
+    return handed;
+  };
+
+  useEffect(() => {
     if (!closing) return;
     const timer = window.setTimeout(onClosed, SIDE_PANEL_TRANSITION_MS);
     return () => window.clearTimeout(timer);
   }, [closing, onClosed]);
 
+  const close = async () => {
+    // The agent gets its computer back before the panel goes. A failed hand-back keeps the
+    // panel open with the reason while the screen says this viewer holds the computer.
+    if (holding.current && !(await handBack()) && ownControl) return;
+    // The page hears of the close in the same render, so the card that opened the panel is
+    // enabled again when the panel gives focus back.
+    onLayoutChange(null);
+    setOpen(false);
+    setClosing(true);
+  };
+
   const noScreen = noScreenNotice(screen.state);
+  const problem = control.error || screen.message || audio.error;
 
   return (
     <ComputerPanelShell
@@ -70,29 +153,73 @@ export function ChatComputerWatchPanel({
       tone="primary"
       // Opened from a card or a header button, which the reader's focus would otherwise leave.
       focusOnOpen
-      onClose={() => {
-        // The page hears of the close in the same render, so the card that opened the panel is
-        // enabled again when the panel gives focus back.
-        onLayoutChange(null);
-        setOpen(false);
-        setClosing(true);
-      }}
+      onClose={() => void close()}
+      closeDisabled={control.busy}
     >
-      <div className="space-y-4">
+      <div className="space-y-3">
         <ScreenView
           screenRef={screen.screenRef}
           hasScreen={screen.hasScreen}
-          controllable={false}
-          canTakeControl={false}
-          onTakeControl={viewOnly}
-          onInput={ignoreInput}
-          onRelease={ignoreInput}
-          connecting={!screen.message && !noScreen}
+          controllable={ownControl && !control.busy && !closing}
+          canTakeControl={!anotherController && !control.busy && !closing && Boolean(screen.clientId)}
+          onTakeControl={takeControl}
+          onInput={screen.sendInput}
+          onRelease={() => void handBack()}
+          connecting={sharing && !screen.message && !noScreen}
           unavailable={noScreen}
         />
-        {screen.message && (
+        <div aria-label="Computer controls" className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-medium" role="status">
+            <span className={cn('size-2 shrink-0 rounded-full', STATUS_DOT[status.tone])} />
+            {status.label}
+          </div>
+          <div className="ml-auto flex items-center gap-1">
+            {state?.owner && (
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label="Stop current task"
+                disabled={control.busy}
+                onClick={() => void control.action('stop')}
+              >
+                <Square className="size-3" /> Stop
+              </Button>
+            )}
+            {state?.paused && !anotherController && (
+              <Button
+                size="sm"
+                disabled={control.busy || !screen.clientId}
+                onClick={() => void handBack()}
+              >
+                <Play className="size-3.5" /> Return control
+              </Button>
+            )}
+            {computer?.kind === 'local' && (
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={audio.enabled ? 'Mute sound' : 'Play sound'}
+                aria-pressed={audio.enabled}
+                onClick={() => void audio.toggle()}
+              >
+                {audio.enabled ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}
+                Sound {audio.enabled ? 'on' : 'off'}
+              </Button>
+            )}
+          </div>
+        </div>
+        {sharing && (
+          <ComputerControlHint
+            agentName={agentName}
+            computerName={computerName}
+            controller={state?.controller}
+            ownControl={ownControl}
+            anotherController={anotherController}
+          />
+        )}
+        {problem && (
           <p role="alert" className="text-sm text-destructive">
-            {screen.message}
+            {problem}
           </p>
         )}
       </div>

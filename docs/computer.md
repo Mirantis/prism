@@ -18,7 +18,9 @@ Click the screen to use the mouse and keyboard. Paste types into the focused fie
 
 While Prism uses a computer in a chat, a card in the conversation shows its screen live. Press the card, or the monitor at the top right of the chat, to see the whole screen beside the chat. While the computer is beside the chat, the card says so. While a help request has that place, the card waits for it to close. Drag the computer's left edge to make it wider. The chat keeps room for itself. A window too narrow for both shows the computer over the whole window.
 
-While you have control, ask Prism to inspect the screen if you need guidance. Desktop sound is on; use **Sound** to mute it. Choose **Talk** to start optional [voice chat](voice-chat.md), initially muted.
+Beside the chat, click the screen to take the mouse and keyboard, and press Esc to hand them back. The status under the screen shows who has control. **Stop** ends Prism's task, and **Return control** gives a paused computer back to Prism. Desktop sound starts off there; use **Sound** to hear it. Closing the panel while you have control hands the computer back to Prism.
+
+While you have control, ask Prism to inspect the screen if you need guidance. On the Computer page, desktop sound is on; use **Sound** to mute it. Choose **Talk** to start optional [voice chat](voice-chat.md), initially muted.
 
 ## Showing Prism your own screen
 
