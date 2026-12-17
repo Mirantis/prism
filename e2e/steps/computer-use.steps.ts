@@ -1037,3 +1037,30 @@ When('the voice model answers', async () => {
 Then('the card goes once the agent has answered', async ({ page }) => {
   await expect(page.getByTestId('chat-computer-card')).toHaveCount(0, { timeout: 30_000 });
 });
+
+const CALL_HELP_REASON = 'Approve the test prompt on the desktop.';
+
+Given('the voice model\'s next answer asks me for help with the computer', async () => {
+  test.setTimeout(300_000);
+  await callToolNext('computer_help', { reason: CALL_HELP_REASON });
+});
+
+Then("the chat shows the call's help request", async ({ page }) => {
+  const help = page.getByLabel('Computer help', { exact: true });
+  await expect(help).toBeVisible({ timeout: 120_000 });
+  await expect(help).toContainText(CALL_HELP_REASON);
+});
+
+When('I finish helping from the chat', async ({ page }) => {
+  await page
+    .getByLabel('Computer help', { exact: true })
+    .getByRole('button', { name: 'I’m done', exact: true })
+    .click();
+});
+
+Then('the call hears that I finished helping', async () => {
+  await expect
+    .poll(async () => (await readState()).contextText, { timeout: 30_000 })
+    .toContain('Your user finished helping');
+});
+

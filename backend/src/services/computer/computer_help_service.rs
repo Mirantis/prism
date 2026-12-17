@@ -102,6 +102,28 @@ pub struct ComputerHelp {
     /// Always `true` when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requester_waits: Option<bool>,
+    /// Asked by a call from the chat, which hears the answer. Always `true` when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_in_call: Option<bool>,
+}
+
+/// Who continues the work once the user finishes helping, tried in turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Continuation {
+    /// The call in the card's conversation, while it holds the computer.
+    Call,
+    /// The goal paused in the card's conversation.
+    Goal,
+}
+
+/// A call's own request goes to the call first. Any other goes to a paused goal first, then
+/// to a call that holds its conversation. A new chat turn takes what neither does.
+fn continuations(help: &ComputerHelp) -> [Continuation; 2] {
+    if help.asked_in_call == Some(true) {
+        [Continuation::Call, Continuation::Goal]
+    } else {
+        [Continuation::Goal, Continuation::Call]
+    }
 }
 
 /// How long a background run waits for the user's answer before it goes on without one.
@@ -141,7 +163,8 @@ pub struct ComputerHelpRequest {
 pub struct ResolvedHelp {
     pub help: ComputerHelp,
     pub answered_runs: usize,
-    /// Whether a voice call asked, which hears the answer rather than a new turn.
+    /// Whether a call from the Computer page asked, which hears the answer rather than a
+    /// new turn.
     pub voice: bool,
 }
 
@@ -178,6 +201,17 @@ fn message_trigger(mode: &str) -> MessageTrigger {
         "webhook" => MessageTrigger::Webhook,
         _ => MessageTrigger::UserInput,
     }
+}
+
+/// A call from the Computer page has no conversation, so its cards last for the call. A call
+/// from the chat stores its cards in that conversation, as a chat turn does.
+fn kept_for_the_call(use_: &ComputerUse) -> bool {
+    use_.mode == "voice" && use_.thread_id.is_none()
+}
+
+/// A call from the chat asks in its conversation and hears the answer itself.
+fn asked_in_call(use_: &ComputerUse) -> bool {
+    use_.mode == "voice" && !kept_for_the_call(use_)
 }
 
 /// A background run with no conversation of its own asks wherever its output goes,
@@ -259,9 +293,9 @@ fn wait_ended(wait: &HelpWait, outcome: &str) {
     COMPUTER_SERVICE.emit_change();
 }
 
-/// Help cards are conversation content; voice-only cards last for their call.
+/// Help cards are conversation content; a Computer page call's cards last for the call.
 pub struct ComputerHelpService {
-    /// A voice call's cards, by `<use id>/<help id>`.
+    /// A Computer page call's cards, by `<use id>/<help id>`.
     voice: Mutex<IndexMap<String, ComputerHelp>>,
     /// The runs waiting for an answer, each with the request it waits on, by wait number.
     waits: Arc<Mutex<IndexMap<u64, HelpWait>>>,
@@ -370,9 +404,10 @@ impl ComputerHelpService {
             origin_channel_id: use_.origin_channel_id.clone(),
             broadcast: broadcast.then_some(true),
             requester_waits: waits_for_answer(&use_.mode).then_some(true),
+            asked_in_call: asked_in_call(use_).then_some(true),
         };
         let answer = self.expect_answer(use_, &help);
-        if use_.mode == "voice" {
+        if kept_for_the_call(use_) {
             self.voice
                 .lock()
                 .insert(format!("{}/{}", use_.id, help.id), help.clone());
@@ -528,8 +563,8 @@ impl ComputerHelpService {
             .collect()
     }
 
-    /// The help cards of the agent's conversations, oldest first, then a voice call's when
-    /// no thread is named.
+    /// The help cards of the agent's conversations, oldest first, then a Computer page
+    /// call's when no thread is named.
     pub async fn list(
         &self,
         agent_id: &str,
@@ -588,7 +623,7 @@ impl ComputerHelpService {
     }
 
     /// The requests still waiting for the user's answer: the stored ones oldest first, then
-    /// a call's.
+    /// a Computer page call's.
     pub async fn waiting(
         &self,
         agent_id: &str,
@@ -775,6 +810,18 @@ impl ComputerHelpService {
             return Ok(());
         };
         if action == HelpAction::Dismiss {
+            let help = &resolved.help;
+            let dismissed = format!(
+                "Your user dismissed the help request: {}. Do not retry that step unless they ask.",
+                serde_json::to_string(&help.reason)?
+            );
+            if resolved.voice {
+                VOICE_CHAT_SERVICE.tell_call(&dismissed);
+            } else if let Some(thread_id) = help.thread_id.as_deref()
+                && help.asked_in_call == Some(true)
+            {
+                VOICE_CHAT_SERVICE.tell_call_in(thread_id, &dismissed);
+            }
             return Ok(());
         }
         if session.access.paused() {
@@ -789,7 +836,6 @@ impl ComputerHelpService {
             return Ok(());
         }
         let help = resolved.help;
-        // A call in a conversation holds that conversation, so the call hears the answer.
         if resolved.voice {
             VOICE_CHAT_SERVICE.continue_computer(&help.reason);
             return Ok(());
@@ -798,8 +844,16 @@ impl ComputerHelpService {
             VOICE_CHAT_SERVICE.continue_computer(&help.reason);
             return Ok(());
         };
-        if self.resume_goal(agent_id, user_id, &help).await? {
-            return Ok(());
+        for continuation in continuations(&help) {
+            let continued = match continuation {
+                Continuation::Call => {
+                    VOICE_CHAT_SERVICE.continue_computer_in(&thread_id, &help.reason)
+                }
+                Continuation::Goal => self.resume_goal(agent_id, user_id, &help).await?,
+            };
+            if continued {
+                return Ok(());
+            }
         }
         let context = MESSAGE_DELIVERY_SERVICE
             .thread_context(

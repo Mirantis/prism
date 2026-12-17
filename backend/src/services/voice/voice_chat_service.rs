@@ -643,7 +643,8 @@ impl VoiceChatService {
             thread_id: thread_id.clone(),
             locked_in: voice.locked_in,
             voice_chat: true,
-            // Only a call whose words are kept shows cards in its conversation.
+            // The sign-in reports success as a message in the conversation, which only a call
+            // that holds it hears.
             sign_in_thread_id: kept_thread_id.clone(),
         })
         .await?;
@@ -1058,21 +1059,53 @@ impl VoiceChatService {
     /// as `Your user finished helping. The help request was: {reason as JSON}\n\nInspect the
     /// current screen and continue their request.`, and have it speak.
     pub fn continue_computer(&self, reason: &str) {
+        self.continue_computer_where(reason, |_| true);
+    }
+
+    /// Tells a call in conversation `thread_id` that its user finished helping. `false` when no
+    /// call there holds the computer.
+    pub fn continue_computer_in(&self, thread_id: &str, reason: &str) -> bool {
+        self.continue_computer_where(reason, |use_| in_thread(use_, thread_id))
+    }
+
+    /// Tells the call that holds the computer `text`, without asking for an answer.
+    pub fn tell_call(&self, text: &str) -> bool {
+        self.tell_where(text, false, |_| true)
+    }
+
+    /// Tells a call in conversation `thread_id` that holds the computer `text`.
+    pub fn tell_call_in(&self, thread_id: &str, text: &str) -> bool {
+        self.tell_where(text, false, |use_| in_thread(use_, thread_id))
+    }
+
+    fn continue_computer_where(
+        &self,
+        reason: &str,
+        matches: impl Fn(&ComputerUse) -> bool,
+    ) -> bool {
+        let text = format!(
+            "Your user finished helping. The help request was: {}\n\nInspect the current screen and continue their request.",
+            serde_json::to_string(reason).unwrap_or_default()
+        );
+        self.tell_where(&text, true, matches)
+    }
+
+    fn tell_where(&self, text: &str, answer: bool, matches: impl Fn(&ComputerUse) -> bool) -> bool {
         let conversation = {
             let state = self.state.lock();
-            if state.computer_use.is_none() {
-                return;
+            if !state.computer_use.as_deref().is_some_and(&matches) {
+                return false;
             }
             state.conversation.clone()
         };
         let Some(conversation) = conversation else {
-            return;
+            return false;
         };
-        conversation.notify(&format!(
-            "Your user finished helping. The help request was: {}\n\nInspect the current screen and continue their request.",
-            serde_json::to_string(reason).unwrap_or_default()
-        ));
-        conversation.speak_now();
+        conversation.notify(text);
+        if answer {
+            conversation.speak_now();
+        }
+        true
     }
 
     /// Called from the process shutdown path so a container exit ends the call.
@@ -1363,6 +1396,10 @@ fn js_number(value: &Value) -> f64 {
         }
         _ => f64::NAN,
     }
+}
+
+fn in_thread(use_: &ComputerUse, thread_id: &str) -> bool {
+    use_.thread_id.as_deref() == Some(thread_id)
 }
 
 pub static VOICE_CHAT_SERVICE: LazyLock<VoiceChatService> = LazyLock::new(VoiceChatService::new);
