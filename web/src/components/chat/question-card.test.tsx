@@ -581,6 +581,17 @@ describe('QuestionCard', () => {
       );
     });
 
+    it('shows an extension’s reason for refusing the answers and keeps them to change', async () => {
+      const reason = 'The extension house-rules refused this message: remove the key, then send again.';
+      vi.spyOn(runtimeApi, 'answerQuestionCard').mockRejectedValue(new ApiError(reason, {}, 422, { error: reason }));
+      show(BLOCK);
+      fireEvent.click(radio(/Over €500/));
+      pressSend();
+      expect((await screen.findByRole('alert')).textContent).toBe(reason);
+      expect(status()).toBe('1 of 2 answered');
+      expect((send() as HTMLButtonElement).disabled).toBe(false);
+    });
+
     it('stays quiet when the socket closes the card during this person’s own send', async () => {
       const nobody: Viewer = { id: null, name: null };
       const closed: QuestionCardBlock = { ...ANSWERED, answeredBy: null };
