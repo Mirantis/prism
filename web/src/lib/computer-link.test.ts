@@ -52,6 +52,18 @@ describe('computerLinkDestination', () => {
     expect(await computerLinkDestination({})).toEqual({ search: { computer: 'local' } });
   });
 
+  it('says the computer could not be reached when a read fails', async () => {
+    fetchComputerStatus.mockImplementation(async (id: string) => {
+      if (id === 'laptop') throw new Error('runtime restarting');
+      return { help: [] };
+    });
+    expect(await computerLinkDestination({ help: 'help-1' })).toEqual({
+      search: { computer: 'local', notice: 'unreachable' },
+    });
+    listComputers.mockRejectedValue(new Error('runtime restarting'));
+    expect(await computerLinkDestination({ help: 'help-1' })).toEqual({ search: { notice: 'unreachable' } });
+  });
+
   it('says there are no computers yet', async () => {
     listComputers.mockResolvedValue({ computers: [] });
     expect(await computerLinkDestination({ help: 'help-1' })).toEqual({ search: { notice: 'no-computers' } });
