@@ -74,6 +74,10 @@ pub struct PendingMessage {
     /// The person who wrote it, as their connection names them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender: Option<ForwardedSender>,
+    /// What the extensions' `prompt-submit` hooks added to it, as the model reads
+    /// it. A turn that takes the message mid-turn reads it right after the message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
 }
 
 /// One claim's messages, oldest first, and the signal that one arrived. Compared by
@@ -621,6 +625,7 @@ mod tests {
             agent_message: None,
             task_notification: None,
             sender: None,
+            context: None,
         }
     }
 

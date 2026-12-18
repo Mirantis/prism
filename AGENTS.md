@@ -49,9 +49,11 @@ to clear.
   web UI (`services/extensions/page_service.rs`). A provider
   setting of `extension:<name>` selects an extension's provider
   (`lib/provider_selection.rs`). Its tools merge in `collect_tools` beside the plugin
-  MCP tools, its tool policies and result filters wrap every tool in `invoke.rs`
-  (`services/extensions/tool_hooks.rs`), and its trigger events reach the agent as a
-  task notification. An extension runs only in `prism-server`, one sandboxed
+  MCP tools, its tool policies, result filters and tool hooks wrap every tool in
+  `invoke.rs` (`services/extensions/tool_hooks.rs`), and its trigger events reach the
+  agent as a task notification. Its conversation hooks (`services/extensions/hooks.rs`)
+  see a chat message before it is stored, open a new conversation, and may continue
+  a turn as a task notification. An extension runs only in `prism-server`, one sandboxed
   instance per call. Streams, realtime sessions and background workers keep
   their instance between steps. A worker runs while its extension is enabled.
 - **Channels stay generic.** A delivery surface is a `ChannelAdapter`

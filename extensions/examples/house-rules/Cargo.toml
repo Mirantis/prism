@@ -1,0 +1,17 @@
+[package]
+name = "house-rules"
+description = "Hooks around the agent's work: a conversation opens with the team's deploy day, a message with an API key is refused, a message that ends with #review gets a second turn, file changes under /etc are refused, and a command's exit code follows its result."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+prism-extension.workspace = true
+serde_json.workspace = true

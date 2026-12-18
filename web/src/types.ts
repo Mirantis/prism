@@ -577,6 +577,8 @@ export interface ExtensionSummary {
   /** Sees every tool result and may replace its text. */
   resultFilter: boolean;
   worker: boolean;
+  /** The hooks the runtime calls, by name. */
+  hooks: string[];
   /** A section it adds to the agent's system prompt. */
   prompt: string | null;
   /** Null for a development extension. */

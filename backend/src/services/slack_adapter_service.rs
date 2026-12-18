@@ -720,6 +720,22 @@ impl Say {
         Ok(())
     }
 
+    /// `text` that only `user` sees, in the thread `thread_ts` when given. Slack
+    /// leaves it out of the thread's history.
+    async fn to_sender(
+        &self,
+        user: &str,
+        text: &str,
+        thread_ts: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let mut body = json!({ "text": text, "user": user, "channel": self.channel });
+        if let Some(thread_ts) = thread_ts {
+            body["thread_ts"] = json!(thread_ts);
+        }
+        self.client.api_call("chat.postEphemeral", body).await?;
+        Ok(())
+    }
+
     /// `say({ text, thread_ts })`.
     async fn in_thread(&self, text: &str, thread_ts: &str) -> anyhow::Result<()> {
         self.client
@@ -2651,7 +2667,7 @@ impl SlackAdapterService {
             // Route through the local conversation engine (direct call).
             // metadata.channel = slack scopes delivery to Slack only; channel_thread_id
             // makes the reply land in the same DM thread (absent → top-level).
-            CONVERSATION_ENGINE_SERVICE
+            let response = CONVERSATION_ENGINE_SERVICE
                 .chat(ChatInput {
                     user_id: lens_user_id,
                     agent_id: mapping.agent_id.clone(),
@@ -2669,6 +2685,9 @@ impl SlackAdapterService {
                     ..ChatInput::default()
                 })
                 .await?;
+            if let Some(reason) = response.refused {
+                say.to_sender(slack_user_id, &reason, thread_ts).await?;
+            }
             Ok(())
         }
         .await;
@@ -3073,7 +3092,7 @@ impl SlackAdapterService {
             }
 
             // Route through the local conversation engine (direct call)
-            CONVERSATION_ENGINE_SERVICE
+            let response = CONVERSATION_ENGINE_SERVICE
                 .chat(ChatInput {
                     user_id: user_id.clone(),
                     agent_id: agent_id.clone(),
@@ -3100,6 +3119,10 @@ impl SlackAdapterService {
                     ..ChatInput::default()
                 })
                 .await?;
+            if let Some(reason) = response.refused {
+                say.to_sender(slack_user_id, &reason, Some(&slack_thread_id))
+                    .await?;
+            }
             Ok(())
         }
         .await;

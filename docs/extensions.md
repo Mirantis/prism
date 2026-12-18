@@ -44,6 +44,11 @@ before it enables; with no terminal to ask on, it enables only with `--yes`.
   Prism refuses.
 - **A result filter** sees every tool result before it is stored and can change
   its text, for example to remove secrets.
+- **Hooks** run when a conversation starts, when a message arrives, around every
+  tool call and when the agent ends a turn. A hook can refuse your message, and
+  you then see its reason; in a Slack thread the agent still reads the refused
+  message in later turns. A hook can also add context for the agent, refuse a
+  tool call, or ask the agent to go on.
 - **Triggers** tell the agent about outside events, such as a new item in a
   feed. A trigger checks its source on a schedule, or receives a webhook at the
   URL the extension list shows, on the webhook port (turn on **Webhook
@@ -116,7 +121,8 @@ The file is `target/wasm32-wasip2/release/<crate name>.wasm`, with each `-` in
 the crate name written as `_`. The `toolkit` example shows tools, a tool policy,
 a result filter, model access and a prompt section, `feed-trigger` shows
 both kinds of trigger, `tool-activity` follows the agent's tool calls, and
-`live-clock` updates every second while its page is visible. An extension that
+`live-clock` updates every second while its page is visible, and `house-rules`
+uses every hook. An extension that
 calls a service lists its hosts and variables in the macro, for example
 `hosts = ["api.example.com"], env = ["EXAMPLE_API_KEY"]`. A host listed by
 name must resolve to public internet addresses. `$NAME` in `hosts` allows the

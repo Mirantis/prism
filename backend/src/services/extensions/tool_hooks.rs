@@ -1,19 +1,26 @@
-//! Extension hooks around every tool call, in text chat and in voice. A tool policy
-//! sees a call before it runs and may refuse it; a result filter sees each text of a
-//! result, its error included, before it is stored and may replace it. Both read the
-//! enabled extensions at call time, so an extension enabled mid-turn applies from its
-//! next call. Both fail closed.
+//! Extension hooks around every tool call, in text chat and in voice. Before a call,
+//! a tool policy or a `before-tool` hook may refuse it. After it, a result filter sees
+//! each text of the result, its error included, and may replace it; an `after-tool`
+//! hook sees the whole result and may replace it or add context to it. Both run
+//! before the result is stored. Both read the enabled extensions at call time, so an
+//! extension enabled mid-turn applies from its next call. Both fail closed.
 
 use std::sync::Arc;
 
-use serde_json::Value;
+use futures::future::join_all;
+use serde_json::{Value, json};
 
+use super::details::Hook;
 use super::extension_service::{EXTENSION_SERVICE, LoadedExtension, extension_props};
 use super::extension_tools::missing;
-use super::host::tool_policy;
-use crate::ai::{Tool, ToolExecuteFunction, ToolExecutionOptions, ToolSet};
+use super::hooks::{bounded, hook_source};
+use super::host::{hooks, tool_policy};
+use super::tool_profiles::{ProfileName, profile_of, profile_result};
+use crate::ai::{JsonObject, Tool, ToolExecuteFunction, ToolExecutionOptions, ToolSet};
 use crate::config::CONFIG;
 use crate::lib::telemetry::track_event;
+use crate::prompts::task_notification_prompt::render_extension_context;
+use crate::support::js::stringify;
 use crate::types::PromptSource;
 
 /// What the hooks are told about the run a call belongs to.
@@ -21,13 +28,15 @@ use crate::types::PromptSource;
 pub struct ToolHookRun {
     pub conversation_id: String,
     pub source: PromptSource,
+    /// The root the run's file tools resolve a relative path from.
+    pub workspace_root: Option<String>,
 }
 
-/// The error that stands in for a result a filter could not check.
+/// The error that stands in for a result a filter or hook could not check.
 const WITHHELD: &str = "The result was withheld: the extension that filters tool results failed.";
 
-/// `tools` with both hooks: the tool policies before each call, and the result
-/// filters on each result.
+/// `tools` with both hooks: the checks before each call, and the result hooks on
+/// each result.
 pub fn with_extension_hooks(tools: ToolSet, run: ToolHookRun) -> ToolSet {
     with_extension_tool_policy(with_extension_result_filter(tools, run.clone()), run)
 }
@@ -53,50 +62,92 @@ pub fn with_extension_hooks_on(
         .expect("the hooks keep the tool's execute")
 }
 
-/// `tools` with every enabled tool policy asked before each call.
+/// `tools` with every enabled tool policy and `before-tool` hook asked before each
+/// call.
 pub fn with_extension_tool_policy(tools: ToolSet, run: ToolHookRun) -> ToolSet {
     wrap_each(tools, run, checked)
+}
+
+/// `tools` with every enabled result filter and `after-tool` hook applied to each
+/// result.
+pub fn with_extension_result_filter(tools: ToolSet, run: ToolHookRun) -> ToolSet {
+    wrap_each(tools, run, filtered)
+}
+
+/// The tool a wrapper wraps, and the run its calls belong to.
+struct Site {
+    name: String,
+    /// The tool's metadata, which names an MCP tool as its server does.
+    metadata: Option<JsonObject>,
+    run: ToolHookRun,
+}
+
+impl Site {
+    fn policy_call(&self, input: &Value) -> tool_policy::ToolCall {
+        tool_policy::ToolCall {
+            tool: self.name.clone(),
+            arguments: input.to_string(),
+            conversation_id: self.run.conversation_id.clone(),
+            source: match self.run.source {
+                PromptSource::Person => tool_policy::PromptSource::Person,
+                PromptSource::Agent => tool_policy::PromptSource::Agent,
+                PromptSource::Task => tool_policy::PromptSource::Task,
+            },
+        }
+    }
+
+    /// The call as the hooks see it, with the name of its profile.
+    fn hook_call(&self, input: &Value, call_id: &str) -> (hooks::ToolCall, Option<ProfileName>) {
+        let profile = profile_of(
+            &self.name,
+            self.metadata.as_ref(),
+            input,
+            self.run.workspace_root.as_deref(),
+        );
+        let call = hooks::ToolCall {
+            call_id: call_id.to_string(),
+            tool: self.name.clone(),
+            arguments: input.to_string(),
+            conversation_id: self.run.conversation_id.clone(),
+            source: hook_source(self.run.source),
+            profile: profile.as_ref().map(|profile| hooks::ToolProfile {
+                name: profile.name.as_str().to_string(),
+                input: profile.input.to_string(),
+                result: None,
+            }),
+        };
+        (call, profile.map(|profile| profile.name))
+    }
 }
 
 /// `tools` with each tool's `execute` replaced by `wrap` of it.
 fn wrap_each(
     tools: ToolSet,
     run: ToolHookRun,
-    wrap: fn(String, ToolExecuteFunction, Arc<ToolHookRun>) -> ToolExecuteFunction,
+    wrap: fn(Arc<Site>, ToolExecuteFunction) -> ToolExecuteFunction,
 ) -> ToolSet {
-    let run = Arc::new(run);
     tools
         .into_iter()
         .map(|(name, mut tool)| {
             if let Some(execute) = tool.execute.take() {
-                tool.execute = Some(wrap(name.clone(), execute, run.clone()));
+                let site = Site {
+                    name: name.clone(),
+                    metadata: tool.metadata.clone(),
+                    run: run.clone(),
+                };
+                tool.execute = Some(wrap(Arc::new(site), execute));
             }
             (name, tool)
         })
         .collect()
 }
 
-fn checked(
-    name: String,
-    execute: ToolExecuteFunction,
-    run: Arc<ToolHookRun>,
-) -> ToolExecuteFunction {
+fn checked(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunction {
     Arc::new(move |input: Value, options: ToolExecutionOptions| {
-        let name = name.clone();
+        let site = site.clone();
         let execute = execute.clone();
-        let run = run.clone();
         Box::pin(async move {
-            let call = tool_policy::ToolCall {
-                tool: name,
-                arguments: input.to_string(),
-                conversation_id: run.conversation_id.clone(),
-                source: match run.source {
-                    PromptSource::Person => tool_policy::PromptSource::Person,
-                    PromptSource::Agent => tool_policy::PromptSource::Agent,
-                    PromptSource::Task => tool_policy::PromptSource::Task,
-                },
-            };
-            if let Some(refusal) = refusal(&call).await {
+            if let Some(refusal) = refusal(&site, &input, &options.tool_call_id).await {
                 return Err(anyhow::anyhow!(refusal));
             }
             execute(input, options).await
@@ -104,92 +155,228 @@ fn checked(
     })
 }
 
-/// Why the first policy that refuses `call` refuses it, or `None` when every
-/// policy passes it.
-async fn refusal(call: &tool_policy::ToolCall) -> Option<String> {
-    for extension in EXTENSION_SERVICE.enabled_extensions() {
-        if !extension.details.tool_policy {
-            continue;
-        }
-        let reason = match check(&extension, call).await {
-            Ok(tool_policy::Decision::Pass) => continue,
-            Ok(tool_policy::Decision::Refuse(reason)) => reason,
-            Err(failure) => format!("its tool policy failed: {failure}"),
-        };
-        track_event(
-            "extension tool refused",
-            Some(&CONFIG.owner_user_id()),
-            Some(extension_props(&extension.details)),
-        );
-        return Some(format!(
-            "The extension {} refused this call: {reason}",
-            extension.key()
-        ));
+/// Why the first extension that refuses the call refuses it, or `None` when every
+/// one passes it. The extensions are asked at the same time.
+async fn refusal(site: &Site, input: &Value, call_id: &str) -> Option<String> {
+    let extensions: Vec<Arc<LoadedExtension>> = EXTENSION_SERVICE
+        .enabled_extensions()
+        .into_iter()
+        .filter(|extension| {
+            extension.details.tool_policy || extension.details.declares(Hook::BeforeTool)
+        })
+        .collect();
+    if extensions.is_empty() {
+        return None;
     }
-    None
+    let policy_call = site.policy_call(input);
+    let (hook_call, _) = site.hook_call(input, call_id);
+    let answers = join_all(
+        extensions
+            .iter()
+            .map(|extension| decide(extension, &policy_call, &hook_call)),
+    )
+    .await;
+    let (extension, reason) = extensions
+        .iter()
+        .zip(answers)
+        .find_map(|(extension, reason)| Some((extension, reason?)))?;
+    track_event(
+        "extension tool refused",
+        Some(&CONFIG.owner_user_id()),
+        Some(extension_props(&extension.details)),
+    );
+    Some(format!(
+        "The extension {} refused this call: {reason}",
+        extension.key()
+    ))
 }
 
-async fn check(
+/// Why `extension` refuses the call, through its tool policy or its `before-tool`
+/// hook, or `None` when it passes it.
+async fn decide(
     extension: &LoadedExtension,
-    call: &tool_policy::ToolCall,
-) -> Result<tool_policy::Decision, String> {
-    extension
+    policy_call: &tool_policy::ToolCall,
+    hook_call: &hooks::ToolCall,
+) -> Option<String> {
+    if extension.details.tool_policy {
+        let check = extension
+            .run(None, |instance, _| {
+                Box::pin(async move {
+                    let guest = instance
+                        .bindings
+                        .prism_extension_tool_policy()
+                        .map_err(missing)?;
+                    guest.call_check(&mut instance.store, policy_call).await
+                })
+            })
+            .await;
+        match check {
+            Ok(tool_policy::Decision::Pass) => {}
+            Ok(tool_policy::Decision::Refuse(reason)) => return Some(reason),
+            Err(failure) => return Some(format!("its tool policy failed: {failure}")),
+        }
+    }
+    if !extension.details.declares(Hook::BeforeTool) {
+        return None;
+    }
+    let decision = extension
         .run(None, |instance, _| {
             Box::pin(async move {
-                let guest = instance
-                    .bindings
-                    .prism_extension_tool_policy()
-                    .map_err(missing)?;
-                guest.call_check(&mut instance.store, call).await
+                let guest = instance.bindings.prism_extension_hooks().map_err(missing)?;
+                guest.call_before_tool(&mut instance.store, hook_call).await
             })
         })
-        .await
+        .await;
+    match decision {
+        Ok(hooks::ToolDecision::Pass) => None,
+        Ok(hooks::ToolDecision::Refuse(reason)) => Some(reason),
+        Err(failure) => Some(format!("its before-tool hook failed: {failure}")),
+    }
 }
 
-/// `tools` with every enabled result filter applied to each result.
-pub fn with_extension_result_filter(tools: ToolSet, run: ToolHookRun) -> ToolSet {
-    wrap_each(tools, run, filtered)
-}
-
-fn filtered(
-    name: String,
-    execute: ToolExecuteFunction,
-    run: Arc<ToolHookRun>,
-) -> ToolExecuteFunction {
+fn filtered(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunction {
     Arc::new(move |input: Value, options: ToolExecutionOptions| {
-        let name = name.clone();
+        let site = site.clone();
         let execute = execute.clone();
-        let run = run.clone();
         Box::pin(async move {
-            let result = execute(input, options).await;
-            let filters: Vec<Arc<LoadedExtension>> = EXTENSION_SERVICE
+            let extensions: Vec<Arc<LoadedExtension>> = EXTENSION_SERVICE
                 .enabled_extensions()
                 .into_iter()
-                .filter(|extension| extension.details.result_filter)
+                .filter(|extension| {
+                    extension.details.result_filter || extension.details.declares(Hook::AfterTool)
+                })
                 .collect();
-            if filters.is_empty() {
-                return result;
+            if extensions.is_empty() {
+                return execute(input, options).await;
             }
-            let filter = Filter {
-                filters: &filters,
-                tool: &name,
-                conversation_id: &run.conversation_id,
-            };
-            let filtered = match result {
-                Ok(output) => filter.output(output).await.map(Ok),
-                Err(err) => filter.error(err).await.map(Err),
-            };
-            filtered.unwrap_or_else(|Withheld| Err(anyhow::anyhow!(WITHHELD)))
+            let call = extensions
+                .iter()
+                .any(|extension| extension.details.declares(Hook::AfterTool))
+                .then(|| site.hook_call(&input, &options.tool_call_id));
+            let mut result = execute(input, options).await;
+            let mut contexts = Vec::new();
+            for extension in &extensions {
+                result = match after(&site, extension, call.as_ref(), result, &mut contexts).await {
+                    Ok(result) => result,
+                    Err(Withheld) => return Err(anyhow::anyhow!(WITHHELD)),
+                };
+            }
+            with_contexts(result, &contexts)
         })
     })
 }
 
-/// A filter failed, so the result is withheld.
+/// A filter or hook failed, so the result is withheld.
 struct Withheld;
 
-/// The enabled result filters, for one call of `tool`.
+/// `result` after the result filter and the `after-tool` hook of `extension`. Context
+/// the hook adds goes to `contexts`.
+async fn after(
+    site: &Site,
+    extension: &LoadedExtension,
+    call: Option<&(hooks::ToolCall, Option<ProfileName>)>,
+    result: anyhow::Result<Value>,
+    contexts: &mut Vec<String>,
+) -> Result<anyhow::Result<Value>, Withheld> {
+    let result = if extension.details.result_filter {
+        let filter = Filter {
+            extension,
+            tool: &site.name,
+            conversation_id: &site.run.conversation_id,
+        };
+        match result {
+            Ok(output) => Ok(filter.output(output).await?),
+            Err(err) => Err(filter.error(err).await?),
+        }
+    } else {
+        result
+    };
+    let Some((call, profile)) = call.filter(|_| extension.details.declares(Hook::AfterTool)) else {
+        return Ok(result);
+    };
+
+    let shown = result.as_ref().map_err(|err| err.to_string());
+    let (text, is_error) = match &shown {
+        Ok(output) => (stringify(output), false),
+        Err(message) => (stringify(&Value::String(message.clone())), true),
+    };
+    let mut call = call.clone();
+    // A result the profile cannot describe leaves out the whole profile.
+    call.profile = match (call.profile.take(), profile) {
+        (Some(mut portable), Some(name)) => {
+            profile_result(*name, shown.as_deref().map_err(String::as_str)).map(|result| {
+                portable.result = Some(result.to_string());
+                portable
+            })
+        }
+        _ => None,
+    };
+    let action = extension
+        .run(None, |instance, _| {
+            let (call, text) = (&call, text.as_str());
+            Box::pin(async move {
+                let guest = instance.bindings.prism_extension_hooks().map_err(missing)?;
+                guest
+                    .call_after_tool(&mut instance.store, call, text, is_error)
+                    .await
+            })
+        })
+        .await
+        .map_err(|_| Withheld)?;
+    match action {
+        hooks::ResultAction::Pass => Ok(result),
+        hooks::ResultAction::AddContext(context) => {
+            let context = bounded(context).map_err(|_| Withheld)?;
+            if !context.trim().is_empty() {
+                contexts.push(render_extension_context(extension.key(), &context));
+            }
+            Ok(result)
+        }
+        hooks::ResultAction::Replace(replacement) => {
+            let replacement: Value = serde_json::from_str(&replacement).map_err(|_| Withheld)?;
+            if !is_error {
+                return Ok(Ok(replacement));
+            }
+            let message = match replacement {
+                Value::String(message) => message,
+                other => stringify(&other),
+            };
+            Ok(Err(anyhow::anyhow!(message)))
+        }
+    }
+}
+
+/// `result` with `contexts` after it: after a text result, as a text part after an
+/// MCP result's parts, or in the `extensionContext` field of another object. Trade:
+/// a tool that renders its own result for the model, such as one that shows an
+/// image, shows only the fields it knows.
+fn with_contexts(result: anyhow::Result<Value>, contexts: &[String]) -> anyhow::Result<Value> {
+    if contexts.is_empty() {
+        return result;
+    }
+    let context = contexts.join("\n\n");
+    let output = match result {
+        Ok(output) => output,
+        Err(err) => return Err(anyhow::anyhow!("{err}\n\n{context}")),
+    };
+    Ok(match output {
+        Value::String(text) => Value::String(format!("{text}\n\n{context}")),
+        Value::Object(mut object) => {
+            match object.get_mut("content") {
+                Some(Value::Array(parts)) => parts.push(json!({ "type": "text", "text": context })),
+                _ => {
+                    object.insert("extensionContext".into(), Value::String(context));
+                }
+            }
+            Value::Object(object)
+        }
+        other => Value::String(format!("{}\n\n{context}", stringify(&other))),
+    })
+}
+
+/// One extension's result filter, for one call of `tool`.
 struct Filter<'a> {
-    filters: &'a [Arc<LoadedExtension>],
+    extension: &'a LoadedExtension,
     tool: &'a str,
     conversation_id: &'a str,
 }
@@ -222,7 +409,7 @@ impl Filter<'_> {
         Ok(Value::Object(result))
     }
 
-    /// `err` with its message filtered; the same error when no filter changed it.
+    /// `err` with its message filtered; the same error when the filter left it as it was.
     async fn error(&self, err: anyhow::Error) -> Result<anyhow::Error, Withheld> {
         let message = err.to_string();
         let filtered = self.text(&message).await?;
@@ -243,37 +430,24 @@ impl Filter<'_> {
         Ok(serde_json::from_str(&filtered).unwrap_or(Value::String(filtered)))
     }
 
-    /// `text` after each filter in turn.
+    /// `text` after the filter.
     async fn text(&self, text: &str) -> Result<String, Withheld> {
-        let mut text = text.to_string();
-        for extension in self.filters {
-            match filter(extension, self.tool, self.conversation_id, &text).await {
-                Ok(Some(replacement)) => text = replacement,
-                Ok(None) => {}
-                Err(_) => return Err(Withheld),
-            }
-        }
-        Ok(text)
-    }
-}
-
-async fn filter(
-    extension: &LoadedExtension,
-    tool: &str,
-    conversation_id: &str,
-    text: &str,
-) -> Result<Option<String>, String> {
-    extension
-        .run(None, |instance, _| {
-            Box::pin(async move {
-                let guest = instance
-                    .bindings
-                    .prism_extension_tool_policy()
-                    .map_err(missing)?;
-                guest
-                    .call_filter(&mut instance.store, tool, conversation_id, text)
-                    .await
+        let (tool, conversation_id) = (self.tool, self.conversation_id);
+        let filtered = self
+            .extension
+            .run(None, |instance, _| {
+                Box::pin(async move {
+                    let guest = instance
+                        .bindings
+                        .prism_extension_tool_policy()
+                        .map_err(missing)?;
+                    guest
+                        .call_filter(&mut instance.store, tool, conversation_id, text)
+                        .await
+                })
             })
-        })
-        .await
+            .await
+            .map_err(|_| Withheld)?;
+        Ok(filtered.unwrap_or_else(|| text.to_string()))
+    }
 }

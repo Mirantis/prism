@@ -133,6 +133,7 @@ pub fn voice_hook_run(thread_id: Option<String>) -> ToolHookRun {
     ToolHookRun {
         conversation_id: thread_id.unwrap_or_default(),
         source: PromptSource::Person,
+        workspace_root: None,
     }
 }
 

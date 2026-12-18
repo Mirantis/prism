@@ -395,6 +395,7 @@ mod tests {
             tool_policy: false,
             result_filter: false,
             worker: false,
+            hooks: Vec::new(),
             prompt: None,
         };
         let panel = ExtensionsPanel {

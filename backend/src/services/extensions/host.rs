@@ -31,7 +31,7 @@ wasmtime::component::bindgen!({
 });
 
 pub use exports::prism::extension::{
-    commands, embeddings, llm, pages, realtime, tool_policy, tools, triggers, worker,
+    commands, embeddings, hooks, llm, pages, realtime, tool_policy, tools, triggers, worker,
 };
 pub use prism::extension::types::{Error as ExtensionError, ErrorCode};
 pub use prism::extension::{conversation, model, page_refresh};

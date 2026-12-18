@@ -54,12 +54,13 @@ use crate::services::conversation_thread_activity_service::{
     CONVERSATION_THREAD_ACTIVITY_SERVICE, ThreadMark,
 };
 use crate::services::event_stream_service::EVENT_STREAM_SERVICE;
+use crate::services::extensions::hooks::{PromptOutcome, prompt_submit};
 use crate::services::message_delivery_service::MESSAGE_DELIVERY_SERVICE;
 use crate::services::pending_work_service::{PENDING_WORK_SERVICE, PendingWorkKind};
 use crate::services::web_chat_label::web_chat_label;
 use crate::services::web_thread::web_thread;
 use crate::support::after_accept::{AcceptGate, spawn_after_accept, within_gate};
-use crate::types::{AgentMessageOrigin, ResumedReply, TaskNotificationOrigin};
+use crate::types::{AgentMessageOrigin, PromptSource, ResumedReply, TaskNotificationOrigin};
 use crate::{log_error, log_info};
 
 /// Who sent a message, as the Mirantis Agent Platform sign-in named the connection.
@@ -201,7 +202,11 @@ fn sender_input(message: &InboundMessage) -> SenderInput {
 }
 
 /// What the engine stores for a message.
-fn engine_input(message: &InboundMessage, agent_id: String) -> UserMessageInput {
+fn engine_input(
+    message: &InboundMessage,
+    agent_id: String,
+    extension_context: Option<String>,
+) -> UserMessageInput {
     let sender = sender_input(message);
     UserMessageInput {
         agent_id,
@@ -213,6 +218,7 @@ fn engine_input(message: &InboundMessage, agent_id: String) -> UserMessageInput 
         runtime_written: message.runtime_written,
         task_notification: sender.task_notification,
         generated_ui_press: false,
+        extension_context,
     }
 }
 
@@ -287,6 +293,8 @@ struct Waiting {
     title_set: Option<String>,
     /// Set when the turn continues one a restart interrupted.
     resumed: Option<ResumedReply>,
+    /// What the extensions' `prompt-submit` hooks added to the message.
+    context: Option<String>,
 }
 
 /// A conversation with work queued or running.
@@ -450,6 +458,7 @@ impl InboundMessageService {
             message: stored_inbound(message),
             title_set: None,
             resumed: Some(resumed),
+            context: None,
         };
         tokio::spawn(async move {
             self.schedule_stored(waiting).await;
@@ -464,6 +473,7 @@ impl InboundMessageService {
             message: stored_inbound(message),
             title_set: None,
             resumed: None,
+            context: None,
         };
         tokio::spawn(async move {
             self.schedule_stored(waiting).await;
@@ -493,9 +503,26 @@ impl InboundMessageService {
             return self.accept_duplicate(existing, inbound).await;
         }
 
+        // The extensions' `prompt-submit` hooks see a message before it is stored. A
+        // message the runtime wrote is not a request, so they do not see it.
+        let context = if inbound.runtime_written || inbound.task_notification.is_some() {
+            None
+        } else {
+            let source = match &inbound.agent_message {
+                Some(_) => PromptSource::Agent,
+                None => PromptSource::Person,
+            };
+            match prompt_submit(&inbound.thread_id, &inbound.content, source).await {
+                PromptOutcome::Pass { context } => context,
+                PromptOutcome::Refused(reason) => {
+                    return Err(InboundMessageError::new(NackCode::Refused, reason).into());
+                }
+            }
+        };
+
         let stored = CONVERSATION_ENGINE_SERVICE
             .accept_user_message(
-                &engine_input(&inbound, agent_id),
+                &engine_input(&inbound, agent_id, context.clone()),
                 &inbound.thread_id,
                 Some(&inbound.id),
             )
@@ -521,6 +548,7 @@ impl InboundMessageService {
                 message: inbound,
                 title_set: stored.title_set,
                 resumed: None,
+                context,
             })
             .await;
         Ok(Acceptance {
@@ -594,6 +622,7 @@ impl InboundMessageService {
                     message: inbound,
                     title_set: None,
                     resumed: None,
+                    context: None,
                 })
                 .await;
         }
@@ -632,7 +661,7 @@ impl InboundMessageService {
     /// What `pending_work` holds for `message` until its answer ends, as `accept` writes it.
     pub fn pending_work_for(&self, message: &InboundMessage) -> ChatWork {
         chat_work_for(
-            &engine_input(message, CONFIG.agent_id().unwrap_or_default()),
+            &engine_input(message, CONFIG.agent_id().unwrap_or_default(), None),
             &message.thread_id,
         )
     }
@@ -837,6 +866,7 @@ impl InboundMessageService {
             channel_label_for: Some(Arc::new(|thread_id: String| {
                 async move { web_chat_label(&thread_id).await }.boxed()
             })),
+            extension_context: waiting.context.clone(),
             ..ChatInput::default()
         })
     }

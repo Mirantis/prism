@@ -183,6 +183,7 @@ Every request is answered `ack` or `nack`, with `re` set to its `id`.
 | `rate_limited` | Too many requests. Wait `retryAfterMs`. |
 | `unavailable` | The agent is still starting. |
 | `failed` | The message could not be stored. |
+| `refused` | An extension refused the message. `message` is its reason; show it to the person. |
 
 ### `cancel`
 

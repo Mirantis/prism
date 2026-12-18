@@ -76,3 +76,19 @@ Feature: Extensions
     Then the extension "Worker counter" is listed as "Loaded"
     When I open the extension page "Worker counter" from the sidebar in a second tab
     Then the worker counter advances on the extension page
+
+  Scenario: An extension's hooks open the conversation, refuse a message and continue a turn
+    When I navigate to the extensions page
+    And I install the example extension "house_rules"
+    Then the extension "House rules" is listed as "Loaded"
+    When I navigate to the agent chat page
+    And I type "On which weekday does this team deploy to production? Reply with the weekday only." in the chat input
+    And I send the message
+    Then the agent reply contains "Tuesday"
+    When I type "Use this key: sk-0123456789abcdefghij" in the chat input
+    And I send a message that no turn answers
+    Then my message fails with "house-rules keeps API keys out of the conversation."
+    And the thread has 1 user message
+    When I type "Name one step of a production deploy, in a few words. #review" in the chat input
+    And I send the message
+    Then the agent answers the extension's request to go on

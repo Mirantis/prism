@@ -63,7 +63,7 @@ use crate::prompts::computer_prompt::computer_help_notices;
 use crate::prompts::context_builder::{
     PromptMode, SystemPromptPart, build_conversation_history, build_recalled_memories,
     build_recent_memories, build_steering_message, build_system_prompt_parts, build_user_message,
-    recalled_memory_content, recent_memory_content,
+    is_new_conversation, recalled_memory_content, recent_memory_content,
 };
 use crate::prompts::early_stopping_prompt::EARLY_STOPPING_PROMPT;
 use crate::prompts::resume_prompt::RESUMED_RUN_NOTICE;
@@ -85,6 +85,7 @@ use crate::services::conversation_service::{CONVERSATION_SERVICE, MessageInput};
 use crate::services::conversation_thread_activity_service::{
     CONVERSATION_THREAD_ACTIVITY_SERVICE, ThreadActivity,
 };
+use crate::services::extensions::hooks::{conversation_start, conversation_start_id};
 use crate::services::extensions::tool_hooks::{
     ToolHookRun, with_extension_result_filter, with_extension_tool_policy,
 };
@@ -1600,6 +1601,7 @@ async fn run_invocation(
     let hook_run = ToolHookRun {
         conversation_id: request.thread_id.clone().unwrap_or_default(),
         source: request.prompt_source.unwrap_or(PromptSource::Task),
+        workspace_root: request.workspace_root.clone(),
     };
     let filtered_tools = with_extension_result_filter(collected.tools, hook_run.clone());
     let steps_finished = Arc::new(AtomicUsize::new(0));
@@ -1660,6 +1662,35 @@ async fn run_invocation(
         recent.as_ref().map(|recent| recent.entry_ids.as_slice()),
     )
     .await?;
+    // What the extensions' `conversation-start` hooks add opens a new conversation,
+    // once: its row's id names the conversation.
+    let started_by_extensions = match &recording_thread_id {
+        Some(thread_id)
+            if is_new_conversation(context)
+                && !context
+                    .recent_messages
+                    .iter()
+                    .any(|m| m.id == conversation_start_id(thread_id)) =>
+        {
+            conversation_start(thread_id).await
+        }
+        _ => None,
+    };
+    if let (Some(thread_id), Some(content)) = (&recording_thread_id, &started_by_extensions) {
+        let mut input = MessageInput::new(
+            content.clone(),
+            MessageRole::User,
+            crate::db::models::MessageTrigger::UserInput,
+        );
+        input.id = Some(conversation_start_id(thread_id));
+        input.internal_step = Some(true);
+        if let Err(err) = CONVERSATION_SERVICE.add_message(thread_id, input).await {
+            log_warn!(
+                json!({ "err": err_json(&err) }),
+                "Failed to record the context extensions opened the conversation with"
+            );
+        }
+    }
     let mut memory_blocks: Vec<String> = Vec::new();
     if let Some(recent) = &recent {
         memory_blocks.push(recent_memory_content(&recent.text));
@@ -1686,6 +1717,7 @@ async fn run_invocation(
             }
         }
     }
+    memory_blocks.splice(0..0, started_by_extensions);
 
     let subagents: Vec<Subagent> = collected
         .subagents

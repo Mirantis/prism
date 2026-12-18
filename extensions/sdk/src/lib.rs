@@ -42,7 +42,7 @@ pub mod websocket;
 
 #[doc(hidden)]
 pub use details::Details;
-pub use details::{INTERFACE, PageSpec, Schedule, ToolSpec, TriggerSpec};
+pub use details::{Hook, INTERFACE, PageSpec, Schedule, ToolSpec, TriggerSpec};
 pub use error::require_env;
 #[doc(hidden)]
 pub use exports::Exports;
@@ -88,6 +88,13 @@ pub mod tools {
 pub mod tool_policy {
     pub use crate::bindings::exports::prism::extension::tool_policy::{
         Decision, PromptSource, ToolCall,
+    };
+}
+
+/// The hooks around the agent's work. [`Hook`] names each one.
+pub mod hooks {
+    pub use crate::bindings::exports::prism::extension::hooks::{
+        PromptDecision, ResultAction, Source, ToolCall, ToolDecision, ToolProfile,
     };
 }
 
@@ -190,6 +197,50 @@ pub trait Extension {
     /// `result_filter = true`.
     fn filter_tool_result(tool: String, conversation_id: String, text: String) -> Option<String> {
         let _ = (tool, conversation_id, text);
+        None
+    }
+
+    /// Text the model reads before the first model request of a new
+    /// conversation. Prism calls it when [`export!`] lists
+    /// [`Hook::ConversationStart`].
+    fn conversation_start(conversation_id: String) -> Option<String> {
+        let _ = conversation_id;
+        None
+    }
+
+    /// Checks a message from the person or from another agent before Prism
+    /// stores it. Prism calls it when [`export!`] lists [`Hook::PromptSubmit`].
+    fn prompt_submit(
+        conversation_id: String,
+        text: String,
+        source: hooks::Source,
+    ) -> hooks::PromptDecision {
+        let _ = (conversation_id, text, source);
+        hooks::PromptDecision::Pass
+    }
+
+    /// Checks a tool call before it runs. Prism calls it when [`export!`]
+    /// lists [`Hook::BeforeTool`].
+    fn before_tool(call: hooks::ToolCall) -> hooks::ToolDecision {
+        let _ = call;
+        hooks::ToolDecision::Pass
+    }
+
+    /// Sees a tool's result, as JSON, before Prism stores it. Prism calls it
+    /// when [`export!`] lists [`Hook::AfterTool`].
+    fn after_tool(call: hooks::ToolCall, result: String, is_error: bool) -> hooks::ResultAction {
+        let _ = (call, result, is_error);
+        hooks::ResultAction::Pass
+    }
+
+    /// A reason for the agent to continue after a turn, or `None` to let it
+    /// stop. Prism calls it when [`export!`] lists [`Hook::TurnEnd`].
+    fn turn_end(
+        conversation_id: String,
+        source: hooks::Source,
+        continuation: bool,
+    ) -> Option<String> {
+        let _ = (conversation_id, source, continuation);
         None
     }
 

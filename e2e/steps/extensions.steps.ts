@@ -1,8 +1,8 @@
 /**
  * Extension step definitions (web): install an example extension through the
- * Extensions page, switch it off, uninstall it, run its command in the chat, and
- * keep its page open in a second tab. The examples' commands answer without a
- * model call.
+ * Extensions page, switch it off, uninstall it, run its command in the chat, keep
+ * its page open in a second tab, and see what its hooks did to the conversation.
+ * The examples' commands answer without a model call.
  *
  * The After hook closes that tab and uninstalls what a scenario installed, so the
  * next scenario starts with no extension.
@@ -14,6 +14,8 @@ import { createBdd } from 'playwright-bdd';
 import { expect, type Page } from '@playwright/test';
 import { ExtensionPageView } from '../pages/extension-page.page';
 import { ExtensionsPage } from '../pages/extensions.page';
+import { HomePage } from '../pages/home.page';
+import * as dbHelper from '../support/db-helper';
 
 const { When, Then, After } = createBdd();
 
@@ -106,4 +108,31 @@ Then('the worker counter advances on the extension page', async () => {
   const ticks = async () => Number((await counter.innerText()).split(': ')[1]);
   const first = await ticks();
   await expect.poll(ticks).toBeGreaterThan(first);
+});
+
+When('I send a message that no turn answers', async ({ page }) => {
+  await new HomePage(page).sendButton.click();
+});
+
+Then('my message fails with {string}', async ({ page }, reason: string) => {
+  await expect(page.getByTestId('message-failed')).toContainText(reason, { timeout: 10_000 });
+});
+
+Then("the agent answers the extension's request to go on", async () => {
+  // The request is a hidden row the runtime stores when the turn ends; the answer
+  // is a delivered agent message after it.
+  const messages = dbHelper.getPrisma().conversationMessage;
+  await expect
+    .poll(
+      async () => {
+        const request = await messages.findFirst({ where: { id: { startsWith: 'extension-continue-' } } });
+        if (!request) return false;
+        const answer = await messages.findFirst({
+          where: { threadId: request.threadId, role: 'AGENT', internalStep: false, createdAt: { gt: request.createdAt } },
+        });
+        return answer !== null;
+      },
+      { timeout: 120_000 },
+    )
+    .toBe(true);
 });

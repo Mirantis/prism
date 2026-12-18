@@ -1196,6 +1196,7 @@ mod tests {
             agent_message: None,
             task_notification: None,
             sender: None,
+            context: None,
         };
         // Handed to the call, so no turn of its own starts.
         assert!(
@@ -1263,6 +1264,7 @@ mod tests {
             agent_message: None,
             task_notification: None,
             sender: None,
+            context: None,
         }
     }
 

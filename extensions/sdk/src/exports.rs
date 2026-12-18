@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::marker::PhantomData;
 
 use crate::bindings::exports::prism::extension::{
-    commands, embeddings, llm, pages, realtime, tool_policy, tools, triggers, worker,
+    commands, embeddings, hooks, llm, pages, realtime, tool_policy, tools, triggers, worker,
 };
 use crate::sessions::{DictationSession, VoiceSession};
 use crate::{Error, Extension};
@@ -118,6 +118,36 @@ impl<E: Extension> worker::Guest for Exports<E> {
     }
 }
 
+impl<E: Extension> hooks::Guest for Exports<E> {
+    fn conversation_start(conversation_id: String) -> Option<String> {
+        E::conversation_start(conversation_id)
+    }
+
+    fn prompt_submit(
+        conversation_id: String,
+        text: String,
+        source: hooks::Source,
+    ) -> hooks::PromptDecision {
+        E::prompt_submit(conversation_id, text, source)
+    }
+
+    fn before_tool(call: hooks::ToolCall) -> hooks::ToolDecision {
+        E::before_tool(call)
+    }
+
+    fn after_tool(call: hooks::ToolCall, result: String, is_error: bool) -> hooks::ResultAction {
+        E::after_tool(call, result, is_error)
+    }
+
+    fn turn_end(
+        conversation_id: String,
+        source: hooks::Source,
+        continuation: bool,
+    ) -> Option<String> {
+        E::turn_end(conversation_id, source, continuation)
+    }
+}
+
 impl<E: Extension> pages::Guest for Exports<E> {
     fn render(page: String) -> Result<String, Error> {
         E::render_page(page)
@@ -144,6 +174,7 @@ impl<E: Extension> pages::Guest for Exports<E> {
 ///     tools = TOOLS,
 ///     triggers = TRIGGERS,
 ///     pages = PAGES,
+///     hooks = [Hook::PromptSubmit, Hook::BeforeTool],
 /// );
 /// ```
 ///
@@ -168,6 +199,7 @@ impl<E: Extension> pages::Guest for Exports<E> {
 /// - `pages`: a `&[PageSpec]` of the web UI pages that
 ///   [`Extension::render_page`] draws.
 /// - `worker`: set to true to run [`Extension::worker_step`] in the background.
+/// - `hooks`: the [`Hook`]s Prism calls, each by its method on [`Extension`].
 ///
 /// The version, authors, license, repository and description come from
 /// `Cargo.toml`.
@@ -175,6 +207,7 @@ impl<E: Extension> pages::Guest for Exports<E> {
 /// [`ToolSpec`]: crate::ToolSpec
 /// [`TriggerSpec`]: crate::TriggerSpec
 /// [`PageSpec`]: crate::PageSpec
+/// [`Hook`]: crate::Hook
 #[macro_export]
 macro_rules! export {
     (
@@ -190,6 +223,7 @@ macro_rules! export {
         $(, triggers = $triggers:expr)?
         $(, pages = $pages:expr)?
         $(, worker = $worker:expr)?
+        $(, hooks = [$($hook:expr),* $(,)?])?
         $(,)?
     ) => {
         const _: () = {
@@ -242,6 +276,7 @@ macro_rules! export {
                     $(let worker: bool = $worker;)?
                     worker
                 },
+                hooks: &[$($($hook),*)?],
                 pages: {
                     let pages: &[$crate::PageSpec] = &[];
                     $(let pages: &[$crate::PageSpec] = $pages;)?

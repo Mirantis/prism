@@ -443,10 +443,11 @@ pub async fn build_recalled_memories(
 /// a first turn that is sent again to one block.
 pub async fn build_recent_memories(context: &AgentContext) -> anyhow::Result<Option<MemoryBlock>> {
     let opening = memory_block_opening(RECENT_TAG);
-    let started = context.conversation_summary.is_some()
-        || context.recent_messages.iter().any(|m| {
-            m.role == MessageRole::Agent || (m.internal_step && m.content.starts_with(&opening))
-        });
+    let started = !is_new_conversation(context)
+        || context
+            .recent_messages
+            .iter()
+            .any(|m| m.internal_step && m.content.starts_with(&opening));
     if started {
         return Ok(None);
     }
@@ -459,6 +460,15 @@ pub async fn build_recent_memories(context: &AgentContext) -> anyhow::Result<Opt
     } else {
         Some(block)
     })
+}
+
+/// Whether nothing of the conversation is there yet: no summary and no reply.
+pub fn is_new_conversation(context: &AgentContext) -> bool {
+    context.conversation_summary.is_none()
+        && !context
+            .recent_messages
+            .iter()
+            .any(|m| m.role == MessageRole::Agent)
 }
 
 /// The stored and sent form of a memory block: one string, so the two cannot drift.
