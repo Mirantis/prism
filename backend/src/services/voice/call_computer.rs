@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use crate::services::computer::computer_access::{ComputerCaller, ComputerUse};
 use crate::services::computer::computer_service::COMPUTER_SERVICE;
 use crate::services::computer::screen_size::{DEFAULT_SCREEN, picture_for};
-use crate::services::extensions::tool_hooks::with_extension_hooks;
+use crate::services::extensions::tool_hooks::with_tool_hooks;
 use crate::services::meeting::tool_bridge::voice_hook_run;
 use crate::services::voice::realtime_tools::{
     PreparedTools, RealtimeToolsOptions, ToolRun, prepare_realtime_tools,
@@ -126,7 +126,7 @@ fn bind(
     voice_channel: &VoiceChannel,
 ) -> (Arc<ComputerUse>, PreparedTools) {
     let computer_use = COMPUTER_SERVICE.create_use(caller.clone(), None);
-    let tools = with_extension_hooks(
+    let tools = with_tool_hooks(
         get_computer_tools(
             Some(computer_use.clone()),
             Some(voice_channel.clone()),

@@ -331,6 +331,7 @@ describe('/plugins command', () => {
         description: 'A demo plugin.',
         skills: ['summarize'],
         mcpServers: ['probe'],
+        hooks: [],
         diagnostics: [],
       },
     ]);
@@ -349,12 +350,31 @@ describe('/plugins command', () => {
         name: 'demo',
         skills: [],
         mcpServers: [],
+        hooks: [],
         diagnostics: ['mcp.json is invalid — no MCP servers loaded'],
       },
     ]);
     const out = await cmd('/plugins').run({ openDialog, args: [], rawArgs: '' });
     expect(out).toContain('    - **Problem:** mcp.json is invalid');
     expect(out).toContain('    - Contributes nothing');
+  });
+
+  it('names a plugin by its display name and lists the events it has hooks on', async () => {
+    mockListPlugins.mockResolvedValue([
+      {
+        id: 'guard',
+        name: 'guard',
+        displayName: 'Guard',
+        skills: [],
+        mcpServers: [],
+        hooks: ['SessionStart', 'PreToolUse'],
+        diagnostics: [],
+      },
+    ]);
+    const out = await cmd('/plugins').run({ openDialog, args: [], rawArgs: '' });
+    expect(out).toContain('- **Guard** (`guard`)');
+    expect(out).toContain('    - Hooks: `SessionStart`, `PreToolUse`');
+    expect(out).not.toContain('Contributes nothing');
   });
 
   it('reports when no plugins are installed', async () => {

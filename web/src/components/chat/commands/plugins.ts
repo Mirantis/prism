@@ -5,9 +5,10 @@ import type { SlashCommand } from './types';
 
 /** One plugin as a markdown list item, with its contributions nested beneath. */
 function renderPlugin(p: PluginSummary): string {
+  const title = p.displayName ? `**${p.displayName}** (\`${p.id}\`)` : `**${p.id}**`;
   const version = p.version ? ` \`v${p.version}\`` : '';
   const description = p.description ? ` — ${p.description}` : '';
-  const lines = [`- **${p.id}**${version}${description}`];
+  const lines = [`- ${title}${version}${description}`];
 
   if (p.skills.length > 0) {
     lines.push(`    - Skills: ${p.skills.map((s) => `\`${s}\``).join(', ')}`);
@@ -15,7 +16,10 @@ function renderPlugin(p: PluginSummary): string {
   if (p.mcpServers.length > 0) {
     lines.push(`    - MCP servers: ${p.mcpServers.map((s) => `\`${s}\``).join(', ')}`);
   }
-  if (p.skills.length === 0 && p.mcpServers.length === 0) {
+  if (p.hooks.length > 0) {
+    lines.push(`    - Hooks: ${p.hooks.map((h) => `\`${h}\``).join(', ')}`);
+  }
+  if (p.skills.length === 0 && p.mcpServers.length === 0 && p.hooks.length === 0) {
     lines.push('    - Contributes nothing');
   }
   // Nested so a half-broken plugin reads as one entry with a problem, rather

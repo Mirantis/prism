@@ -91,9 +91,7 @@ use crate::db::models::{
     WebhookAuthType, WebhookSubscription, WebhookSubscriptionChangeset,
 };
 use crate::db::schema::{agent_workspaces, webhook_subscriptions};
-use crate::lib::execution_environments::get_execution_environment::{
-    files_for, get_execution_environment,
-};
+use crate::lib::execution_environments::get_execution_environment::files_for;
 use crate::lib::log_redaction::err_json;
 use crate::lib::telemetry::track_event;
 use crate::lib::webhook_signature::{
@@ -130,7 +128,8 @@ use crate::services::heartbeat_service::{HEARTBEAT_SERVICE, HeartbeatSchedule};
 use crate::services::message_delivery_service::{
     MESSAGE_DELIVERY_SERVICE, MESSAGE_TRIGGERS, MessageTrigger,
 };
-use crate::services::plugin_catalog_service::PLUGIN_CATALOG_SERVICE;
+use crate::services::plugin_catalog_service::{PLUGIN_CATALOG_SERVICE, plugin_data_dir};
+use crate::services::plugin_hook_service::PLUGIN_HOOK_SERVICE;
 use crate::services::plugin_mcp_config::{McpParseContext, parse_mcp_json};
 use crate::services::plugin_mcp_service::{PLUGIN_MCP_SERVICE, ServerStatusKind};
 use crate::services::skill_catalog_service::{SKILL_CATALOG_SERVICE, SkillSource};
@@ -2819,6 +2818,9 @@ async fn run_skill(Path(skill_name): Path<String>, body: JsonBody) -> Response {
 pub struct PluginListing {
     pub id: String,
     pub name: String,
+    /// The manifest's `displayName`, which a client shows in place of the id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2827,6 +2829,8 @@ pub struct PluginListing {
     pub skills: Vec<String>,
     /// The names of the servers its `mcp.json` declares.
     pub mcp_servers: Vec<String>,
+    /// The events its `hooks.json` runs handlers on, in the order the spec lists them.
+    pub hooks: Vec<String>,
     pub diagnostics: Vec<String>,
 }
 
@@ -2840,9 +2844,10 @@ pub struct PluginListing {
 /// global one of the same name is absent, which is the truthful answer to "what is
 /// this plugin giving me".
 ///
-/// `diagnostics` has the non-fatal problems found while loading, so a half-broken
-/// plugin is attributable here rather than only in the logs. A plugin whose
-/// manifest was rejected outright does not appear at all.
+/// `diagnostics` has the non-fatal problems found while loading, and each hook
+/// handler whose last run failed, so a half-broken plugin is attributable here
+/// rather than only in the logs. A plugin whose manifest was rejected outright does
+/// not appear at all.
 async fn list_plugins() -> Response {
     let catalog = SKILL_CATALOG_SERVICE.get_catalog(None).await;
     // Connect anything not yet connected so a server that fails to start is
@@ -2851,7 +2856,6 @@ async fn list_plugins() -> Response {
     PLUGIN_MCP_SERVICE.get_tools().await;
     let statuses = PLUGIN_MCP_SERVICE.get_server_statuses();
 
-    let plugin_data_root = get_execution_environment().paths().plugin_data_dir;
     let mut plugins = Vec::new();
     for plugin in PLUGIN_CATALOG_SERVICE.get_plugins().await {
         let mut diagnostics = plugin.diagnostics.clone();
@@ -2861,17 +2865,13 @@ async fn list_plugins() -> Response {
             // Read on the side the plugin's files are, which a container path is not.
             match files_for(config_path).read_text(config_path, None).await {
                 Ok(raw) => {
-                    let id_base = plugin.id.rsplit('/').next().unwrap_or(&plugin.id);
                     let parsed = parse_mcp_json(
                         &raw,
                         &McpParseContext {
                             plugin_id: plugin.id.clone(),
+                            spec: plugin.spec,
                             plugin_root: plugin.dir.clone(),
-                            plugin_data: format!(
-                                "{}/{}",
-                                plugin_data_root.trim_end_matches('/'),
-                                id_base
-                            ),
+                            plugin_data: plugin_data_dir(&plugin.id),
                         },
                     );
                     match parsed {
@@ -2902,6 +2902,13 @@ async fn list_plugins() -> Response {
             }
         }
 
+        diagnostics.extend(PLUGIN_HOOK_SERVICE.failures_of(&plugin));
+        let hooks = plugin
+            .hook_events()
+            .into_iter()
+            .map(|event| event.as_str().to_string())
+            .collect();
+
         plugins.push(PluginListing {
             skills: catalog
                 .iter()
@@ -2910,9 +2917,11 @@ async fn list_plugins() -> Response {
                 .collect(),
             id: plugin.id,
             name: plugin.name,
+            display_name: plugin.display_name,
             version: plugin.version,
             description: plugin.description,
             mcp_servers,
+            hooks,
             diagnostics,
         });
     }

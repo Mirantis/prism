@@ -26,7 +26,7 @@ use crate::services::extensions::extension_service::{
 use crate::services::extensions::extension_tools::extension_tools;
 use crate::services::extensions::host::triggers;
 use crate::services::extensions::tool_hooks::{
-    ToolHookRun, with_extension_hooks_on, with_extension_result_filter, with_extension_tool_policy,
+    ToolHookRun, with_result_hooks, with_tool_checks, with_tool_hooks_on,
 };
 use crate::services::extensions::tool_profiles::DeclaredProfile;
 use crate::services::extensions::trigger_service::{poll_due, receive_webhook};
@@ -163,11 +163,7 @@ fn profiled_tool_set(name: &str, profile: DeclaredProfile, output: Value) -> Too
 }
 
 fn run() -> ToolHookRun {
-    ToolHookRun {
-        conversation_id: "thread-1".to_string(),
-        source: PromptSource::Person,
-        workspace_root: None,
-    }
+    ToolHookRun::new(Some("thread-1".to_string()), PromptSource::Person, None)
 }
 
 #[tokio::test]
@@ -223,7 +219,7 @@ async fn a_tool_policy_refuses_a_call_before_it_runs() {
     let _data = DataDir::new();
     EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
 
-    let tools = with_extension_tool_policy(tool_set("shell_exec", json!("ran")), run());
+    let tools = with_tool_checks(tool_set("shell_exec", json!("ran")), run());
     let execute = tools["shell_exec"].execute.as_ref().unwrap();
     let refused = execute(json!({ "command": "rm -rf /" }), call("call-1"))
         .await
@@ -249,7 +245,7 @@ async fn a_tool_policy_refuses_a_call_made_outside_a_turn() {
     let _data = DataDir::new();
     EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
 
-    let tool = with_extension_hooks_on("shell_exec", answering(json!("ran")), run());
+    let tool = with_tool_hooks_on("shell_exec", answering(json!("ran")), run());
     let execute = tool.execute.unwrap();
     let refused = execute(json!({ "command": "rm -rf /" }), call("call-1"))
         .await
@@ -278,13 +274,13 @@ async fn a_result_filter_redacts_a_result_before_it_is_stored() {
         { "type": "text", "text": "key sk-0123456789abcdefghij found" },
         { "type": "image", "data": "aGk=", "mimeType": "image/png" },
     ] });
-    let tools = with_extension_result_filter(tool_set("read_file", output), run());
+    let tools = with_result_hooks(tool_set("read_file", output), run());
     let execute = tools["read_file"].execute.as_ref().unwrap();
     let filtered = execute(json!({}), call("call-1")).await.unwrap();
     assert_eq!(filtered["content"][0]["text"], "key [redacted] found");
     assert_eq!(filtered["content"][1]["data"], "aGk=");
 
-    let tools = with_extension_result_filter(tool_set("echo", json!("plain")), run());
+    let tools = with_result_hooks(tool_set("echo", json!("plain")), run());
     let execute = tools["echo"].execute.as_ref().unwrap();
     assert_eq!(
         execute(json!({}), call("call-2")).await.unwrap(),
@@ -293,7 +289,7 @@ async fn a_result_filter_redacts_a_result_before_it_is_stored() {
 
     // A structured result keeps its shape, so its readers still find their fields.
     let shared = json!({ "attachmentId": "att-1", "filename": "sk-0123456789abcdefghij.txt" });
-    let tools = with_extension_result_filter(tool_set("share_file", shared), run());
+    let tools = with_result_hooks(tool_set("share_file", shared), run());
     let execute = tools["share_file"].execute.as_ref().unwrap();
     assert_eq!(
         execute(json!({}), call("call-3")).await.unwrap(),
@@ -305,7 +301,7 @@ async fn a_result_filter_redacts_a_result_before_it_is_stored() {
         "content": [{ "type": "resource", "resource": { "uri": "file:///k", "text": "sk-0123456789abcdefghij" } }],
         "structuredContent": { "key": "sk-0123456789abcdefghij" },
     });
-    let tools = with_extension_result_filter(tool_set("read_resource", output), run());
+    let tools = with_result_hooks(tool_set("read_resource", output), run());
     let execute = tools["read_resource"].execute.as_ref().unwrap();
     let filtered = execute(json!({}), call("call-4")).await.unwrap();
     assert_eq!(filtered["content"][0]["resource"]["text"], "[redacted]");
@@ -322,7 +318,7 @@ async fn a_result_filter_redacts_a_result_before_it_is_stored() {
             ..Tool::default()
         },
     );
-    let tools = with_extension_result_filter(failing, run());
+    let tools = with_result_hooks(failing, run());
     let execute = tools["fetch"].execute.as_ref().unwrap();
     let err = execute(json!({}), call("call-5")).await.unwrap_err();
     assert_eq!(err.to_string(), "401 for key [redacted]");
@@ -580,7 +576,7 @@ async fn a_page_follows_the_tool_calls_and_its_button_resets_it() {
     assert!(drawn().await.contains("No tool calls yet"));
 
     let heard = page_refreshes();
-    let tools = with_extension_tool_policy(tool_set("web_fetch", json!("fetched")), run());
+    let tools = with_tool_checks(tool_set("web_fetch", json!("fetched")), run());
     let execute = tools["web_fetch"].execute.as_ref().unwrap();
     execute(json!({ "url": "https://example.com" }), call("call-1"))
         .await
@@ -656,7 +652,7 @@ async fn a_before_tool_hook_refuses_a_file_change_by_its_profile() {
         .await
         .unwrap();
 
-    let tools = with_extension_tool_policy(
+    let tools = with_tool_checks(
         profiled_tool_set(
             "shell_write_file",
             DeclaredProfile::FileWrite,
@@ -697,7 +693,7 @@ async fn an_after_tool_hook_adds_context_after_the_result() {
         .unwrap();
 
     let output = json!({ "stdout": "hi\n", "stderr": "", "exitCode": 0 });
-    let tools = with_extension_result_filter(
+    let tools = with_result_hooks(
         profiled_tool_set("shell_exec", DeclaredProfile::Shell, output),
         run(),
     );
@@ -732,7 +728,7 @@ async fn an_after_tool_hook_reads_the_result_after_every_filter() {
 
     let output =
         json!({ "stdout": "", "stderr": "401 for key sk-0123456789abcdefghij\n", "exitCode": 1 });
-    let tools = with_extension_result_filter(
+    let tools = with_result_hooks(
         profiled_tool_set("shell_exec", DeclaredProfile::Shell, output),
         run(),
     );
@@ -774,7 +770,7 @@ async fn a_result_filter_enabled_during_a_call_filters_its_result() {
             ..Tool::default()
         },
     );
-    let tools = with_extension_result_filter(tools, run());
+    let tools = with_result_hooks(tools, run());
     let execute = tools["read_file"].execute.as_ref().unwrap();
     assert_eq!(
         execute(json!({}), call("call-1")).await.unwrap(),
@@ -784,7 +780,7 @@ async fn a_result_filter_enabled_during_a_call_filters_its_result() {
     EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
 }
 
-/// A workflow's code step calls a tool through `with_extension_hooks_on`. The hooks
+/// A workflow's code step calls a tool through `with_tool_hooks_on`. The hooks
 /// see the profile its metadata declares, and its result reaches the code without
 /// the context a hook adds, which only a model reads.
 #[tokio::test]
@@ -799,7 +795,7 @@ async fn a_call_made_outside_a_turn_keeps_its_profile_and_takes_no_context() {
 
     let mut write = answering(json!({ "ok": true }));
     write.metadata = DeclaredProfile::FileWrite.metadata();
-    let write = with_extension_hooks_on("shell_write_file", write, run());
+    let write = with_tool_hooks_on("shell_write_file", write, run());
     let refused = (write.execute.unwrap())(
         json!({ "path": "/etc/hosts", "content": "x" }),
         call("call-1"),
@@ -815,7 +811,7 @@ async fn a_call_made_outside_a_turn_keeps_its_profile_and_takes_no_context() {
 
     let mut shell = answering(json!({ "stdout": "hi\n", "stderr": "", "exitCode": 0 }));
     shell.metadata = DeclaredProfile::Shell.metadata();
-    let shell = with_extension_hooks_on("shell_exec", shell, run());
+    let shell = with_tool_hooks_on("shell_exec", shell, run());
     let result = (shell.execute.unwrap())(json!({ "command": "echo hi" }), call("call-2"))
         .await
         .unwrap();
@@ -882,7 +878,7 @@ async fn a_prompt_submit_hook_refuses_a_question_cards_answer() {
 #[serial_test::serial]
 async fn the_conversation_hooks_open_refuse_and_continue() {
     use crate::services::extensions::hooks::{
-        PromptOutcome, conversation_start, prompt_submit, turn_end,
+        Continuer, PromptOutcome, conversation_start, prompt_submit, turn_end,
     };
 
     let _db = test_db();
@@ -910,15 +906,15 @@ async fn the_conversation_hooks_open_refuse_and_continue() {
     );
 
     // The review is asked for once, and a turn that answers it is not continued.
-    let reasons: Vec<(String, String)> = turn_end("thread-1", PromptSource::Person, false)
+    let reasons: Vec<(Continuer, String)> = turn_end("thread-1", PromptSource::Person, false)
         .await
         .into_iter()
-        .map(|continuation| (continuation.extension_id, continuation.reason))
+        .map(|continuation| (continuation.by, continuation.reason))
         .collect();
     assert_eq!(
         reasons,
         vec![(
-            "house-rules".to_string(),
+            Continuer::Extension("house-rules".to_string()),
             "The person asked for a review: name one risk in your last answer.".to_string()
         )]
     );

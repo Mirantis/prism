@@ -22,7 +22,7 @@ use crate::services::delivery_target_service::{
     parse_comma_list,
 };
 use crate::services::event_check::{CheckItem, mcp_tool_check, outside_actions};
-use crate::services::extensions::tool_hooks::{ToolHookRun, with_extension_hooks_on};
+use crate::services::extensions::tool_hooks::{ToolHookRun, with_tool_hooks_on};
 use crate::services::extensions::tool_profiles::DeclaredProfile;
 use crate::services::outbound_message_service::{
     OUTBOUND_MESSAGE_SERVICE, SEND_MESSAGE_TOOL_NAME, SendInput, WithheldRun, sent_message_list,
@@ -349,11 +349,7 @@ impl TaskStepHost {
             agent_id: task.agent_id.clone(),
             user_id: task.user_id.clone(),
             ceiling,
-            hook_run: ToolHookRun {
-                conversation_id: task.thread_id.clone().unwrap_or_default(),
-                source: PromptSource::Task,
-                workspace_root: None,
-            },
+            hook_run: ToolHookRun::new(task.thread_id.clone(), PromptSource::Task, None),
             acted: Arc::new(StepActed {
                 task_id: task.id.clone(),
                 progress: Mutex::new(progress),
@@ -413,7 +409,7 @@ impl StepHost for TaskStepHost {
                 }
             });
             // The hooks keep the tool's metadata, which names the server's own tool.
-            let hooked = with_extension_hooks_on(
+            let hooked = with_tool_hooks_on(
                 &name,
                 Tool {
                     execute: Some(call),
@@ -546,7 +542,7 @@ async fn hooked_call(
     run: &ToolHookRun,
     input: Value,
 ) -> Result<Value, String> {
-    let execute = with_extension_hooks_on(name, tool, run.clone())
+    let execute = with_tool_hooks_on(name, tool, run.clone())
         .execute
         .expect("the hooks keep the tool's execute");
     let options = ToolExecutionOptions {

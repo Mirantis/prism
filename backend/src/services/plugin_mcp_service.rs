@@ -44,7 +44,9 @@ use crate::lib::execution_environments::get_execution_environment::{
 };
 use crate::lib::log_redaction::err_json;
 use crate::lib::tool_names::{sanitize_tool_name_segment, to_model_tool_name};
-use crate::services::plugin_catalog_service::PLUGIN_CATALOG_SERVICE;
+use crate::services::plugin_catalog_service::{
+    PLUGIN_CATALOG_SERVICE, PluginEntry, plugin_data_dir,
+};
 use crate::services::plugin_mcp_config::{McpParseContext, ResolvedServer, parse_mcp_json};
 use crate::support::js::number_text;
 use crate::support::now_ms;
@@ -404,7 +406,13 @@ impl PluginMcpService {
             let Ok(stat) = files_for(&config_path).stat(&config_path).await else {
                 continue;
             };
-            let fingerprint = format!("{}:{}", number_text(stat.mtime_ms), stat.size);
+            // The version `plugin.json` targets decides which `mcp.json` is valid.
+            let fingerprint = format!(
+                "{}:{}:{}",
+                plugin.spec.version(),
+                number_text(stat.mtime_ms),
+                stat.size
+            );
 
             let cached = self
                 .configs
@@ -415,9 +423,7 @@ impl PluginMcpService {
             let servers = match cached {
                 Some(cached) => cached.servers,
                 None => {
-                    let servers = self
-                        .parse_config(&plugin.id, &plugin.dir, &config_path)
-                        .await;
+                    let servers = self.parse_config(&plugin, &config_path).await;
                     self.configs.lock().insert(
                         plugin.id.clone(),
                         CachedConfig {
@@ -452,12 +458,8 @@ impl PluginMcpService {
     /// unusable one warns `[PluginMCP] "<id>": mcp.json is invalid — no MCP
     /// servers loaded` (spec §7.2.2: its skills are unaffected); each parse
     /// warning is logged `[PluginMCP] "<id>": <warning>`.
-    async fn parse_config(
-        &self,
-        plugin_id: &str,
-        plugin_root: &str,
-        config_path: &str,
-    ) -> Vec<ResolvedServer> {
+    async fn parse_config(&self, plugin: &PluginEntry, config_path: &str) -> Vec<ResolvedServer> {
+        let plugin_id = plugin.id.as_str();
         let raw = match files_for(config_path).read_text(config_path, None).await {
             Ok(raw) => raw,
             Err(error) => {
@@ -472,8 +474,9 @@ impl PluginMcpService {
 
         let context = McpParseContext {
             plugin_id: plugin_id.to_string(),
-            plugin_root: plugin_root.to_string(),
-            plugin_data: plugin_data_dir_for(plugin_id),
+            spec: plugin.spec,
+            plugin_root: plugin.dir.clone(),
+            plugin_data: plugin_data_dir(plugin_id),
         };
         let Some(result) = parse_mcp_json(&raw, &context) else {
             // An unusable file disables MCP for this plugin only; its skills are
@@ -520,7 +523,7 @@ impl PluginMcpService {
                 // launch, on the side the server runs on.
                 get_execution_environment()
                     .files()
-                    .mkdir(&plugin_data_dir_for(plugin_id))
+                    .mkdir(&plugin_data_dir(plugin_id))
                     .await
                     .map_err(Arc::new)?;
             }
@@ -751,21 +754,6 @@ async fn with_timeout<T>(
         .map_err(|_| Arc::new(anyhow::anyhow!("timed out after {ms}ms")))
 }
 
-/// `PLUGIN_DATA` for one plugin, in the environment its MCP server runs in. The
-/// id is a directory name read from disk, so the basename only guards a caller
-/// that passed a path.
-fn plugin_data_dir_for(plugin_id: &str) -> String {
-    let base = get_execution_environment().paths().plugin_data_dir;
-    let name = plugin_id
-        .rsplit('/')
-        .find(|segment| !segment.is_empty())
-        .unwrap_or("");
-    if name.is_empty() {
-        return base;
-    }
-    format!("{}/{}", base.trim_end_matches('/'), name)
-}
-
 /// `<pluginId>/<serverName>` — server names cannot contain a slash.
 fn split_key(key: &str) -> (String, String) {
     match key.find('/') {
@@ -796,8 +784,8 @@ pub static PLUGIN_MCP_SERVICE: LazyLock<PluginMcpService> = LazyLock::new(Plugin
 mod tests {
     use super::*;
     use crate::ai::ToolExecutionOptions;
+    use crate::services::plugin_catalog_service::PluginSpec;
     use crate::services::plugin_catalog_service::test_support::{TestDataDir, manifest};
-    use crate::services::plugin_mcp_config::MCP_SCHEMA_1_0_0;
     use serde_json::Value;
     use serial_test::serial;
 
@@ -883,7 +871,8 @@ process.stdin.on('data', (chunk) => {
             std::fs::write(format!("{dir}/server.mjs"), SERVER).unwrap();
             std::fs::write(
                 format!("{dir}/mcp.json"),
-                json!({ "$schema": MCP_SCHEMA_1_0_0, "mcpServers": servers }).to_string(),
+                json!({ "$schema": PluginSpec::V1_0_0.mcp_schema(), "mcpServers": servers })
+                    .to_string(),
             )
             .unwrap();
             PLUGIN_CATALOG_SERVICE.invalidate();

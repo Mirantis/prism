@@ -7,9 +7,9 @@
  * call its MCP tool; it installs no broken plugin.
  *
  * The runtime boots with PRISM_DATA_DIR pointed at a hermetic temp dir seeded
- * before boot with three plugins: a healthy one contributing a skill, one whose
- * mcp.json has an invalid server entry, and one targeting a spec version the
- * runtime does not implement. Between them they exercise the whole failure
+ * before boot with four plugins: a healthy one contributing a skill, a 1.1.0 one
+ * with a display name and a hook, one whose mcp.json has an invalid server entry,
+ * and one targeting a spec version the runtime does not implement. Between them they exercise the whole failure
  * ladder — the healthy plugin must keep working while the other two are skipped
  * or partially loaded with an attributable reason.
  *
@@ -151,6 +151,28 @@ describeFeature(
         ].join('\n'),
       );
 
+      // A 1.1.0 plugin with a display name and a hook whose command prints nothing,
+      // so it changes no conversation in the other scenarios.
+      writePluginFile(
+        pluginsDir,
+        'guard',
+        'plugin.json',
+        JSON.stringify({
+          $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+          name: 'guard',
+          displayName: 'Guard',
+        }),
+      );
+      writePluginFile(
+        pluginsDir,
+        'guard',
+        'hooks.json',
+        JSON.stringify({
+          $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+          hooks: { SessionStart: [{ command: 'node', args: ['-e', ''] }] },
+        }),
+      );
+
       // Valid manifest, invalid MCP server entry: the plugin still loads and the
       // reason is reported, rather than the whole plugin disappearing.
       writePluginFile(
@@ -214,6 +236,9 @@ describeFeature(
     });
 
     Scenario('/plugins reports what the plugin contributes', () => {
+      // Covered by the shared steps.
+    });
+    Scenario('/plugins names a plugin by its display name and lists its hooks', () => {
       // Covered by the shared steps.
     });
     Scenario('/plugins reports a plugin that failed to load its MCP servers', () => {
