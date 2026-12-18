@@ -22,8 +22,11 @@ vi.mock('@/lib/screen-canvas', () => ({
 let socket: FakeSocket;
 
 class FakeSocket {
+  static CONNECTING = 0;
   static OPEN = 1;
-  readyState = 1;
+  static startState = 1;
+  readyState = FakeSocket.startState;
+  onopen: (() => void) | null = null;
   binaryType = '';
   sent: string[] = [];
   onmessage: ((event: MessageEvent) => void) | null = null;
@@ -52,6 +55,21 @@ describe('computer viewing', () => {
     expect(result.current.clientId).toBe('viewer');
     expect(result.current.state?.paused).toBe(true);
     expect(socket.sent).toEqual([]);
+  });
+
+  it('holds what is sent while the socket opens, and sends it once open', () => {
+    FakeSocket.startState = FakeSocket.CONNECTING;
+    try {
+      const { result } = renderHook(() => useComputerScreen({ enabled: true, onAudio: vi.fn() }));
+      act(() => result.current.sendInput({ type: 'user_screen_started' }));
+      expect(socket.sent).toEqual([]);
+
+      socket.readyState = FakeSocket.OPEN;
+      act(() => socket.onopen?.());
+      expect(socket.sent).toEqual([JSON.stringify({ type: 'user_screen_started' })]);
+    } finally {
+      FakeSocket.startState = FakeSocket.OPEN;
+    }
   });
 
   it('clears control and reconnects after losing the connection', () => {

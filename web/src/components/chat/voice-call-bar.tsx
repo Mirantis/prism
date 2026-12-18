@@ -1,16 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { AudioLines, Bot, Mic, MicOff, PhoneOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { RecordButton } from '@/components/voice/record-button';
+import { ShareButton } from '@/components/voice/share-button';
+import { SharePreview } from '@/components/voice/share-preview';
+import { useCallScreen } from '@/hooks/use-call-screen';
+import { useComputers } from '@/hooks/use-computers';
+import { canShareScreen } from '@/hooks/use-screen-share';
 import type { VoiceCall } from '@/hooks/use-voice-call';
 import ElapsedTime from './elapsed-time';
 
 /**
  * A call in progress, at the top of the conversation it was placed from: who is on the
- * other end, for how long, whether they are speaking or listening, and the two controls a
- * call needs — mute and hang up. Nothing when there is no call.
+ * other end, for how long, whether they are speaking or listening, and its controls: mute
+ * and hang up, and, where the runtime has a desktop of its own and the browser can share a
+ * screen, sharing and recording the user's screen. Nothing when there is no call.
  */
 export default function VoiceCallBar({ call, agentName }: { call: VoiceCall; agentName: string }) {
   const { status } = call;
+  const { data: computers } = useComputers();
+  const screen = useCallScreen(call);
+  const canShowScreen = canShareScreen() && (computers?.some((computer) => computer.kind === 'local') ?? false);
 
   // When the call became audible, for the timer. From `live` rather than the press, so it
   // counts time somebody could hear rather than time spent connecting.
@@ -67,11 +77,28 @@ export default function VoiceCallBar({ call, agentName }: { call: VoiceCall; age
           </p>
         </div>
 
+        {isLive && canShowScreen && (
+          <>
+            <ShareButton
+              sharing={screen.sharing}
+              disabled={screen.recording || screen.starting}
+              onToggle={() => void screen.toggleShare()}
+            />
+            <RecordButton
+              recording={screen.recording}
+              elapsedMs={screen.elapsedMs}
+              // A recording waiting for the computer can still be called off.
+              disabled={screen.picking}
+              onToggle={() => void screen.toggleRecording()}
+            />
+          </>
+        )}
         {isLive && (
           <Button
             type="button"
             variant="ghost"
             size="icon"
+            disabled={screen.recording}
             className={`size-9 rounded-full ${
               call.isMuted
                 ? 'bg-destructive/15 text-destructive hover:bg-destructive/25'
@@ -99,6 +126,16 @@ export default function VoiceCallBar({ call, agentName }: { call: VoiceCall; age
           <PhoneOff className="size-4" />
         </Button>
       </div>
+      {(screen.stream || screen.error) && (
+        <div className="flex flex-wrap items-start gap-3 pt-2">
+          {screen.stream && <SharePreview stream={screen.stream} />}
+          {screen.error && (
+            <p role="alert" className="text-sm text-destructive">
+              {screen.error}
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

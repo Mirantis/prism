@@ -1,13 +1,13 @@
 @slack
 Feature: Computer help from Slack
-  Scenario: Sign-in help links to the configured public Computer page
+  Scenario: Sign-in help links to the configured public address of the computer
     Given a test Slack channel exists
     And the bot is invited to the channel
     And I link the channel to the agent via the UI
     And the runtime can give the agent a computer
     And a website with a sign-in page and public notes
     When I ask for computer sign-in help from Slack
-    Then the Slack help message links to the configured public Computer page
+    Then the Slack help message links to the configured public address of the computer
 
   Scenario: A scheduled task asks for help in Slack and the web, and continues when Slack answers it
     Given a test Slack channel exists

@@ -3,9 +3,7 @@
  *
  * In development and in the e2e suite the SPA is served by Vite on its own port, and only
  * the paths named in its proxy reach the runtime. A socket on any other path is answered
- * by Vite instead, which looks like a page that connected and then heard nothing: the
- * Computer page went live with a blank screen when its path was renamed here and not
- * there.
+ * by Vite instead, which looks like a socket that connected and then heard nothing.
  */
 
 import { describe, it, expect } from 'vitest';

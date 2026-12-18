@@ -10,6 +10,7 @@ import { ApiError } from '@/api/errors';
 import { useAgent } from '@/lib/agent-context';
 import { useSidePanelSetters } from '@/lib/side-panel-context';
 import { EXTENSION_COMMANDS_QUERY_KEY } from '@/lib/extensions';
+import { computerNoticeText, type ChatComputerSearch } from '@/lib/chat-computer-search';
 import { buildTranscript, compareMessages, type TranscriptNote } from '@/lib/chat-socket/transcript';
 import { useChatSocket } from '@/hooks/use-chat-socket';
 import { useOlderMessages, useThread } from '@/hooks/use-thread';
@@ -41,7 +42,14 @@ import {
 let attachmentSeq = 0;
 let noteSeq = 0;
 
-export default function AgentChat({ threadId }: { threadId?: string }) {
+export default function AgentChat({
+  threadId,
+  computerSearch,
+}: {
+  threadId?: string;
+  /** A link's request to open a computer or a help request, or to say why neither opened. */
+  computerSearch?: ChatComputerSearch;
+}) {
   const agent = useAgent();
   const navigate = useNavigate();
   const [message, setMessage] = useState('');
@@ -219,6 +227,10 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
     [computerPanelWidth, watchPanelWidth],
   );
   const closeWatchedComputer = useCallback(() => setWatchRequest(undefined), []);
+  const selectWatchedComputer = useCallback(
+    (computerId: string) => setWatchRequest((current) => current && { ...current, computerId }),
+    [],
+  );
   // The layout follows a drag of either panel's edge without easing.
   const setSidePanelResizing = useSidePanelSetters()?.setResizing;
   useEffect(() => setSidePanelResizing?.(computerPanelResizing), [setSidePanelResizing, computerPanelResizing]);
@@ -253,6 +265,40 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
     if (!activeThreadId || !isWorking) return;
     if (connection.cancel(activeThreadId)) appendNote('stopped', 'Response stopped');
   }, [activeThreadId, isWorking, connection, appendNote]);
+
+  // A link's request is applied once the conversation it names is on screen, after the
+  // switch to it has closed the panels, and then taken out of the address.
+  const linkedComputer = computerSearch?.computer;
+  const linkedHelp = computerSearch?.help;
+  const linkedNotice = computerSearch?.notice;
+  const routeThreadId = threadId ?? latestThread?.id;
+  const threadLoaded = Boolean(activeThreadId) && thread?.id === activeThreadId && routeThreadId === activeThreadId;
+  const appliedLink = useRef<string | null>(null);
+  useEffect(() => {
+    if (!(linkedComputer || linkedHelp || linkedNotice)) {
+      appliedLink.current = null;
+      return;
+    }
+    if (!threadLoaded) return;
+    const link = JSON.stringify([activeThreadId, linkedComputer, linkedHelp, linkedNotice]);
+    if (appliedLink.current === link) return;
+    appliedLink.current = link;
+    if (linkedHelp) openComputerPanel(linkedHelp);
+    else if (linkedComputer) openWatchedComputer(linkedComputer);
+    if (linkedNotice) appendSystemMessage(computerNoticeText(linkedNotice, agent.name));
+    void navigate({ to: '.', search: {}, replace: true });
+  }, [
+    threadLoaded,
+    activeThreadId,
+    linkedComputer,
+    linkedHelp,
+    linkedNotice,
+    openComputerPanel,
+    openWatchedComputer,
+    appendSystemMessage,
+    agent.name,
+    navigate,
+  ]);
 
   useEffect(() => {
     if (!turnError) return;
@@ -538,6 +584,9 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
           key={watchRequest.token}
           computerId={watchRequest.computerId}
           agentName={agent.name}
+          threadId={activeThreadId}
+          onSelectComputer={selectWatchedComputer}
+          onOpenHelp={openComputerPanel}
           onClosed={closeWatchedComputer}
           onLayoutChange={setWatchPanelWidth}
           onResizingChange={setComputerPanelResizing}

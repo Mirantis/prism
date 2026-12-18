@@ -96,8 +96,7 @@ export interface VoiceFormat {
  */
 export type VoiceEvent =
   | { type: 'hello'; format: VoiceFormat }
-  /** `desktop` comes with `live` on a session that has a computer the client may drive. */
-  | { type: 'state'; state: 'live' | 'ended'; desktop?: boolean }
+  | { type: 'state'; state: 'live' | 'ended' }
   | { type: 'clear' }
   | { type: 'error'; error: string }
   | ({ type: 'transcript' } & VoiceCaption);
@@ -127,12 +126,8 @@ export type DictationEvent =
 /** What a client asks for beyond a plain call. */
 export interface VoiceStartOptions {
   threadId?: string;
-  /** Open a browser and a desktop for the agent, which the client then watches. */
-  computer?: boolean;
-  /** The rectangle the client will show that screen in, in its own device pixels. */
-  screen?: { width: number; height: number };
-  /** What the agent opens with, for a client that started the call by opening a page. */
-  greeting?: string;
+  /** The client can send pictures of its user's screen to the runtime's own desktop. */
+  userScreen?: boolean;
 }
 
 /**

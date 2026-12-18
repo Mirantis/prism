@@ -1,6 +1,6 @@
 import { Circle, Square } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { CONTROL_BUTTON, CONTROL_BUTTON_IDLE } from './control-button-classes';
 
 interface RecordButtonProps {
   recording: boolean;
@@ -16,22 +16,27 @@ function clock(ms: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-/** Screen recording control with a visible action label. */
+/** The call's screen recording control, with the recording's length while it runs. */
 export function RecordButton({ recording, elapsedMs, disabled, onToggle }: RecordButtonProps) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size={recording ? 'sm' : 'icon'}
+      className={cn(
+        'h-9 rounded-full',
+        recording
+          ? 'gap-1.5 bg-rose-500/20 px-3 text-rose-200 hover:bg-rose-500/30 light:text-rose-800'
+          : 'size-9 bg-background/60 hover:bg-background',
+      )}
+      title={recording ? 'Stop recording your screen' : 'Record your screen'}
       aria-label={recording ? 'Stop recording your screen' : 'Record your screen'}
       aria-pressed={recording}
       disabled={disabled}
       onClick={onToggle}
-      className={cn(
-        CONTROL_BUTTON,
-        recording ? 'bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 light:text-rose-800' : CONTROL_BUTTON_IDLE,
-      )}
     >
-      {recording ? <Square className="size-4 fill-current" /> : <Circle className="size-4 fill-current" />}
-      <span>{recording ? `Stop recording · ${clock(elapsedMs)}` : 'Record'}</span>
-    </button>
+      {recording ? <Square className="size-3.5 fill-current" /> : <Circle className="size-4 fill-current text-rose-500" />}
+      {recording && <span className="tabular-nums">{clock(elapsedMs)}</span>}
+    </Button>
   );
 }

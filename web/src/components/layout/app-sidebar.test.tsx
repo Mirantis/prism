@@ -44,11 +44,11 @@ const { AppSidebar } = await import('./app-sidebar');
 
 afterEach(cleanup);
 
-describe('the Computer page in the sidebar', () => {
-  it('is offered on a runtime without a desktop of its own, where a remote computer can connect', () => {
-    agent = { agentId: 'a1', userId: 'u1', name: 'Prism', hasComputer: false };
+describe('the computer in the sidebar', () => {
+  it('has no page of its own: it opens beside the chat', () => {
+    agent = { agentId: 'a1', userId: 'u1', name: 'Prism', hasComputer: true };
     render(<AppSidebar />);
-    expect(screen.getByText('Computer')).toBeInTheDocument();
+    expect(screen.queryByText('Computer')).not.toBeInTheDocument();
     expect(screen.getByText('Chat')).toBeInTheDocument();
     expect(screen.getByText('Activity')).toBeInTheDocument();
   });

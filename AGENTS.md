@@ -693,11 +693,11 @@ runs it, with only this checkout's `.env` mounted in and the `prism-data` volume
 agent's database, skills and browser profile. `PRISM_IMAGE`, `PRISM_PORT`,
 `PRISM_WEBHOOK_PORT` and `PRISM_VOLUME` override the defaults. This is the loop for
 anything that needs the image's toolchain: in the container the voice chat's browser
-runs on an XFCE desktop on the virtual display, and the Computer page shows that whole
-desktop, captured with `ffmpeg`. A click on it takes the desktop's pointer and keyboard
-through the browser's pointer lock, and Esc gives them back. The backend always builds
-that desktop itself, so a host without the image's desktop packages does not offer the
-page at all.
+runs on an XFCE desktop on the virtual display, and the computer panel beside the chat
+shows that whole desktop, captured with `ffmpeg`. A click on it takes the desktop's pointer
+and keyboard through the browser's pointer lock, and Esc gives them back. The backend always
+builds that desktop itself, so a host without the image's desktop packages offers no computer
+of its own.
 
 ### Production-shape preview (no HMR, no Vite)
 
