@@ -249,15 +249,20 @@ thread_local! {
     /// The settings a test on this thread runs under, in place of the configuration's.
     static SETTINGS_IN_TEST: std::cell::RefCell<Option<SessionSettings>> =
         const { std::cell::RefCell::new(None) };
-    /// The transcriber a test on this thread runs under, in place of the configured one.
-    static TRANSCRIPTION_MODEL_IN_TEST: std::cell::RefCell<Option<String>> =
-        const { std::cell::RefCell::new(None) };
 }
 
-/// Run this thread's sessions with transcriber `model`, or the configured one (`None`).
+/// Run this thread's sessions with transcriber `model`, or the configured one (`None`),
+/// keeping the rest of their settings.
 #[cfg(test)]
 pub(crate) fn set_transcription_model_for_test(model: Option<&str>) {
-    TRANSCRIPTION_MODEL_IN_TEST.with(|cell| *cell.borrow_mut() = model.map(str::to_string));
+    SETTINGS_IN_TEST.with(|cell| {
+        let mut current = cell.borrow_mut();
+        let mut settings = current.clone().unwrap_or_else(configured_settings);
+        settings.transcription_model = model
+            .map(str::to_string)
+            .unwrap_or_else(|| CONFIG.openai_transcription_model.clone());
+        *current = Some(settings);
+    });
 }
 
 /// Whether transcriber `model` takes `keywords`: the `gpt-live-transcribe` family, dated
@@ -282,16 +287,9 @@ pub(crate) fn set_settings_for_test(settings: Option<(Option<&str>, &str)>) {
 
 fn session_settings() -> SessionSettings {
     #[cfg(test)]
-    {
-        let mut settings = SETTINGS_IN_TEST
-            .with(|cell| cell.borrow().clone())
-            .unwrap_or_else(configured_settings);
-        if let Some(model) = TRANSCRIPTION_MODEL_IN_TEST.with(|cell| cell.borrow().clone()) {
-            settings.transcription_model = model;
-        }
-        settings
+    if let Some(settings) = SETTINGS_IN_TEST.with(|cell| cell.borrow().clone()) {
+        return settings;
     }
-    #[cfg(not(test))]
     configured_settings()
 }
 
@@ -753,11 +751,9 @@ impl RealtimeSession {
                 json!({ "type": settings.noise_reduction }),
             );
         }
-        // Only when the log is going to carry it. Whether the agent was addressed is
-        // judged from the audio now (`addressed_audio_gate.rs`), so nothing else reads
-        // these words — and transcription bills per audio minute whether or not anybody
-        // looks. Read once, at connect: an utterance already past cannot be transcribed
-        // retroactively anyway.
+        // Only for a voice chat, whose words the conversation keeps, or a meeting whose
+        // log carries them: transcription bills per audio minute. Read once, at connect:
+        // an utterance already past cannot be transcribed retroactively.
         //
         // `keywords` go only to a transcriber that takes them (`takes_keywords`); they give
         // it the agent's name and the room's roster. The transcriber detects the language,
@@ -1890,10 +1886,8 @@ impl RealtimeSession {
     ///
     /// Silently a no-op before the socket opens; the connect-time config already
     /// carries the agent's own name, which is the one that matters most. Also a no-op
-    /// when the transcript is not being written down — this would otherwise re-enable
-    /// transcription on the roster poll for a call that had deliberately switched it
-    /// off, and start billing per minute for words nothing reads. Returns whether the
-    /// update was sent.
+    /// for a session that does not transcribe: a transcription update starts per-minute
+    /// billing. Returns whether the update was sent.
     pub fn set_transcription_keywords(&self, keywords: &[String]) -> bool {
         if !self.is_open() || keywords.is_empty() {
             return false;

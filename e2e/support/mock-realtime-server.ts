@@ -172,7 +172,10 @@ wss.on('connection', (ws: WebSocket) => {
       item?: unknown;
       response?: { tool_choice?: string };
       session?: {
-        audio?: { input?: { turn_detection?: unknown }; output?: { voice?: string } };
+        audio?: {
+          input?: { turn_detection?: unknown; transcription?: { model?: string; keywords?: unknown } };
+          output?: { voice?: string };
+        };
         tools?: { name?: string }[];
       };
     };
@@ -182,7 +185,23 @@ wss.on('connection', (ws: WebSocket) => {
       return;
     }
 
-    // The real API confirms every update, and a dictation waits for the confirmation.
+    // The real API rejects a whole update that gives `keywords` to a transcriber outside the
+    // `gpt-live-transcribe` family, and applies none of it.
+    const transcription = event.type === 'session.update' ? event.session?.audio?.input?.transcription : undefined;
+    if (transcription?.keywords !== undefined && !transcription.model?.startsWith('gpt-live-transcribe')) {
+      send(ws, {
+        type: 'error',
+        error: {
+          type: 'invalid_request_error',
+          message: "The 'keywords' parameter is not supported for this model.",
+          param: 'session.audio.input.transcription.keywords',
+          event_id: event.event_id,
+        },
+      });
+      return;
+    }
+
+    // The real API confirms every update it applies, and a dictation waits for the confirmation.
     if (event.type === 'session.update') {
       dictation = event.session?.audio?.input?.turn_detection === null;
       if (event.session?.audio?.output?.voice) state.voice = event.session.audio.output.voice;
