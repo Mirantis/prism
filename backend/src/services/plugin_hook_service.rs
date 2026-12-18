@@ -530,39 +530,13 @@ mod tests {
     #[cfg(unix)]
     mod runs {
         use super::*;
-        use crate::ai::{Tool, ToolExecutionOptions, execute_fn};
-        use crate::services::extensions::tool_hooks::{ToolHookRun, with_tool_hooks_on};
-        use crate::services::plugin_catalog_service::test_support::{TestDataDir, manifest};
-        use crate::services::plugin_catalog_service::{PLUGIN_SCHEMA_1_1_0, PluginSpec};
+        use crate::ai::{Tool, ToolExecutionOptions, ToolSet, execute_fn, is_abort_error};
+        use crate::services::extensions::tool_hooks::{
+            ToolHookRun, with_tool_checks, with_tool_hooks_on,
+        };
+        use crate::services::plugin_catalog_service::test_support::{TestDataDir, hook_plugin};
         use crate::types::PromptSource;
         use serial_test::serial;
-
-        /// A 1.1.0 plugin whose `hooks.json` runs `script` (a POSIX shell script) for
-        /// each of `events`.
-        fn hook_plugin(data: &TestDataDir, id: &str, events: &[&str], script: &str) -> String {
-            let dir =
-                data.write_plugin(id, &manifest(id, json!({ "$schema": PLUGIN_SCHEMA_1_1_0 })));
-            let path = format!("{dir}/hook.sh");
-            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let hooks: serde_json::Map<String, Value> = events
-                .iter()
-                .map(|event| {
-                    (
-                        event.to_string(),
-                        json!([{ "command": "./hook.sh", "args": ["${PLUGIN_DATA}"] }]),
-                    )
-                })
-                .collect();
-            let schema = PluginSpec::V1_1_0.hooks_schema().unwrap();
-            std::fs::write(
-                format!("{dir}/hooks.json"),
-                json!({ "$schema": schema, "hooks": hooks }).to_string(),
-            )
-            .unwrap();
-            dir
-        }
 
         fn session() -> HookSession {
             HookSession {
@@ -752,6 +726,49 @@ mod tests {
                 PLUGIN_HOOK_SERVICE.failures_of(&plugin),
                 Vec::<String>::new()
             );
+        }
+
+        /// A stop while a `PreToolUse` handler runs ends the call before the tool acts.
+        #[tokio::test]
+        #[serial]
+        async fn a_call_stopped_in_pre_tool_use_never_runs_the_tool() {
+            let data = TestDataDir::new();
+            hook_plugin(&data, "slow", &["PreToolUse"], "sleep 30");
+            let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let tool = Tool {
+                execute: Some(execute_fn({
+                    let ran = ran.clone();
+                    move |_input, _options| {
+                        ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                        async { Ok(json!("written")) }
+                    }
+                })),
+                ..Tool::default()
+            };
+            let mut tools = ToolSet::new();
+            tools.insert("shell_write_file".to_string(), tool);
+            let run = ToolHookRun::new(Some("thread-1".into()), PromptSource::Person, None);
+            let execute = with_tool_checks(tools, run)
+                .swap_remove("shell_write_file")
+                .and_then(|tool| tool.execute)
+                .unwrap();
+            let stopping = CancellationToken::new();
+            let stopper = stopping.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                stopper.cancel();
+            });
+            let options = ToolExecutionOptions {
+                tool_call_id: "call-1".into(),
+                abort_signal: Some(stopping),
+                ..ToolExecutionOptions::default()
+            };
+
+            let error = execute(json!({ "path": "notes.md" }), options)
+                .await
+                .unwrap_err();
+            assert!(is_abort_error(&error));
+            assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
         }
 
         /// A workflow's code step calls a tool for code, not the model: the plugins'

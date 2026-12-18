@@ -820,6 +820,38 @@ pub(crate) mod test_support {
         }
         value.to_string()
     }
+
+    /// A 1.1.0 plugin whose `hooks.json` runs `script` (a POSIX shell script) for
+    /// each of `events`, with the plugin's data dir as `$1`.
+    #[cfg(unix)]
+    pub(crate) fn hook_plugin(
+        data: &TestDataDir,
+        id: &str,
+        events: &[&str],
+        script: &str,
+    ) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = data.write_plugin(id, &manifest(id, json!({ "$schema": PLUGIN_SCHEMA_1_1_0 })));
+        let path = format!("{dir}/hook.sh");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hooks: serde_json::Map<String, serde_json::Value> = events
+            .iter()
+            .map(|event| {
+                (
+                    event.to_string(),
+                    json!([{ "command": "./hook.sh", "args": ["${PLUGIN_DATA}"] }]),
+                )
+            })
+            .collect();
+        let schema = PluginSpec::V1_1_0.hooks_schema().unwrap();
+        std::fs::write(
+            format!("{dir}/hooks.json"),
+            json!({ "$schema": schema, "hooks": hooks }).to_string(),
+        )
+        .unwrap();
+        dir
+    }
 }
 
 #[cfg(test)]

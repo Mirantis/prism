@@ -21,7 +21,7 @@ use super::extension_tools::missing;
 use super::hooks::{bounded, hook_source};
 use super::host::{hooks, tool_policy};
 use super::tool_profiles::{Profile, ProfileName, profile_of, profile_result};
-use crate::ai::{JsonObject, Tool, ToolExecuteFunction, ToolExecutionOptions, ToolSet};
+use crate::ai::{AbortError, JsonObject, Tool, ToolExecuteFunction, ToolExecutionOptions, ToolSet};
 use crate::config::CONFIG;
 use crate::lib::telemetry::track_event;
 use crate::log_warn;
@@ -209,6 +209,11 @@ fn checked(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunction
                 refusal(&site, &input, &options.tool_call_id, stop.as_ref()).await
             {
                 return Err(anyhow::anyhow!(refusal));
+            }
+            // A stop kills a pending handler, which then gives no answer, so a
+            // stopped call ends here, before the tool acts.
+            if stop.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                return Err(AbortError::operation().into());
             }
             execute(input, options).await
         })
