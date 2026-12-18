@@ -7,7 +7,8 @@
  */
 
 import { createBdd } from 'playwright-bdd';
-import { expect } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { HomePage } from '../pages/home.page';
 import { FakeComputer } from '../support/fake-computer';
 
 const { Given, When, Then, After } = createBdd();
@@ -50,9 +51,33 @@ Then('{string} was asked for a picture of its screen', async ({}, name: string) 
   expect(computer(name).requests('screen.capture').length).toBeGreaterThan(0);
 });
 
-When('I remove {string} on the Computer page', async ({ page }, name: string) => {
-  await page.goto('/computer');
-  await page.getByRole('button', { name: `Remove ${name}` }).click();
+const panel = (page: Page) => page.getByLabel('Computer panel', { exact: true });
+
+/** The computer panel, opened from the chat header when it is not open yet. */
+async function openPanel(page: Page) {
+  if ((await panel(page).count()) > 0) return panel(page);
+  if (!page.url().includes('/chat')) await new HomePage(page).navigate();
+  await page.getByRole('button', { name: 'Show the computer' }).click();
+  await expect(panel(page)).toHaveAttribute('data-state', 'open');
+  return panel(page);
+}
+
+When('I open the computer panel from the chat header', async ({ page }) => {
+  await openPanel(page);
+});
+
+When('I rename {string} to {string} in the computer panel', async ({ page }, name: string, renamed: string) => {
+  const shown = await openPanel(page);
+  await shown.getByRole('button', { name: `Rename ${name}` }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Name').fill(renamed);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+});
+
+When('I remove {string} in the computer panel', async ({ page }, name: string) => {
+  const shown = await openPanel(page);
+  await shown.getByRole('button', { name: `Remove ${name}` }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
 });
 

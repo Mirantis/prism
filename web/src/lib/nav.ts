@@ -6,13 +6,12 @@ import {
   LayoutDashboard,
   MessageSquare,
   MessagesSquare,
-  MonitorPlay,
   Puzzle,
   Webhook,
 } from 'lucide-react';
 
 export interface NavItem {
-  to: '/' | '/chat' | '/channels' | '/cron' | '/webhooks' | '/profile' | '/computer' | '/activity' | '/spending' | '/extensions';
+  to: '/' | '/chat' | '/channels' | '/cron' | '/webhooks' | '/profile' | '/activity' | '/spending' | '/extensions';
   label: string;
   icon: typeof Bot;
 }
@@ -38,7 +37,6 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     label: 'Agent',
     items: [
       { to: '/profile', label: 'Profile', icon: Bot },
-      { to: '/computer', label: 'Computer', icon: MonitorPlay },
       { to: '/extensions', label: 'Extensions', icon: Puzzle },
       { to: '/activity', label: 'Activity', icon: Activity },
       { to: '/spending', label: 'Spending', icon: CircleDollarSign },

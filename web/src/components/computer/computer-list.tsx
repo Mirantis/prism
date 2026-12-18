@@ -9,15 +9,26 @@ import { COMPUTERS_QUERY_KEY } from '@/hooks/use-computers';
 import type { ComputerSummary } from '@/types';
 import { ComputerListItem } from './computer-list-item';
 
-/** The agent's computers, with the selected one marked; a remote one can be renamed or removed. */
+/**
+ * The agent's computers, with the selected one marked; a remote one can be renamed or
+ * removed. `beforeRemove` runs first and can call the removal off. Removing the selected one
+ * selects the first that is left, or calls `onEmpty` when none is.
+ */
 export function ComputerList({
   computers,
   selectedId,
+  selectDisabled = false,
   onSelect,
+  onEmpty,
+  beforeRemove,
 }: {
   computers: ComputerSummary[];
   selectedId: string | undefined;
+  /** Whether choosing another computer waits, as it does while the reader holds this one. */
+  selectDisabled?: boolean;
   onSelect: (id: string) => void;
+  onEmpty: () => void;
+  beforeRemove?: (id: string) => Promise<boolean>;
 }) {
   const queryClient = useQueryClient();
   const [renaming, setRenaming] = useState<ComputerSummary | null>(null);
@@ -49,8 +60,17 @@ export function ComputerList({
     setBusy(true);
     setError(null);
     try {
+      if (beforeRemove && !(await beforeRemove(removing.id))) {
+        setRemoving(null);
+        return;
+      }
       await removeComputer(removing.id);
       setRemoving(null);
+      const left = computers.find((computer) => computer.id !== removing.id);
+      if (removing.id === selectedId) {
+        if (left) onSelect(left.id);
+        else onEmpty();
+      }
       // Only the list is read again: the removed computer's status would answer 404.
       queryClient.setQueryData<ComputerSummary[]>(COMPUTERS_QUERY_KEY, (list) =>
         list?.filter((computer) => computer.id !== removing.id),
@@ -65,12 +85,13 @@ export function ComputerList({
 
   return (
     <section aria-label="Computers" className="space-y-2">
-      <ul className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+      <ul className="grid gap-2">
         {computers.map((computer) => (
           <ComputerListItem
             key={computer.id}
             computer={computer}
             selected={computer.id === selectedId}
+            selectDisabled={selectDisabled}
             onSelect={() => onSelect(computer.id)}
             onRename={() => {
               setName(computer.name);

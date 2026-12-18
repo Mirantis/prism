@@ -8,7 +8,6 @@ import VoiceCallControl from './voice-call-control';
 function fakeCall(overrides: Partial<VoiceCall> = {}): VoiceCall {
   return {
     status: 'idle',
-    hasDesktop: false,
     isSpeaking: false,
     isMuted: false,
     error: null,
@@ -17,10 +16,8 @@ function fakeCall(overrides: Partial<VoiceCall> = {}): VoiceCall {
     stop: vi.fn(),
     toggleMute: vi.fn(),
     setMuted: vi.fn(),
-    setPlaybackMuted: vi.fn(),
     handleEvent: vi.fn(),
     handleAudio: vi.fn(),
-    handleComputerAudio: vi.fn(),
     ...overrides,
   };
 }

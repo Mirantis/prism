@@ -51,11 +51,11 @@ const computers = [
   computer({ id: 'new', name: 'Spare Mac', connection: 'disconnected', lastConnectedAt: null }),
 ];
 
-function renderList(onSelect = vi.fn()) {
+function renderList(onSelect = vi.fn(), list = computers, onEmpty = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <ComputerList computers={computers} selectedId="laptop" onSelect={onSelect} />
+      <ComputerList computers={list} selectedId="laptop" onSelect={onSelect} onEmpty={onEmpty} />
     </QueryClientProvider>,
   );
   return onSelect;
@@ -98,6 +98,20 @@ describe('the list of computers', () => {
     expect(removeComputer).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(removeComputer).toHaveBeenCalledWith('desk'));
+  });
+
+  it('selects the first computer left when the selected one is removed, or says none is', async () => {
+    const onSelect = renderList();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Work laptop' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith('local'));
+    cleanup();
+
+    const onEmpty = vi.fn();
+    renderList(vi.fn(), [computers[1]!], onEmpty);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Work laptop' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(onEmpty).toHaveBeenCalledTimes(1));
   });
 
   it('renames a computer', async () => {

@@ -1,85 +1,56 @@
 /**
- * Computer page step definitions (web).
+ * Step definitions for the agent's computer and the user's own screen in a call (web).
  *
- * The page is driven as a user drives it, in a real browser against a real runtime: the
- * route opens the call, Chromium's synthetic capture device is the voice, and
+ * The chat is driven as a user drives it, in a real browser against a real runtime: the
+ * call bar shares and records, Chromium's synthetic capture device is the voice, and
  * `support/mock-realtime-server.ts` stands in for OpenAI's Realtime API. The agent's own
- * browser is a real one too, opened by the runtime on whatever display it has.
- *
- * Three things are asserted, because each fails on its own. The status line is what the
- * user reads. The canvas is the screen stream arriving and decoding — its width is set
- * from the first picture that decoded, so a non-zero one is the whole round trip from the
- * runtime's capture to the page's drawing. And the mock's counters are the call itself.
- *
- * What a real display cannot show is the desktop: on a host that has one the runtime puts
- * the agent's browser there rather than building a desktop around it, so the pointer and
- * keyboard the page would take belong to no desktop and the page says so. That half is
- * covered by unit tests over `DesktopInput` and by a manual run against the container
- * image; see the PR.
+ * desktop is a real one, which a share opens to receive the pictures.
  */
 
 import { createBdd } from 'playwright-bdd';
 import { expect, test, type Page } from '@playwright/test';
+import { HomePage } from '../pages/home.page';
 import {
   EXCHANGE_TIMEOUT_MS,
-  MICROPHONE_MS,
+  callToolNext,
   describeBrowser,
   describeExchange,
   getBaseline,
   readState,
   waitForModel,
-  waitForScreen,
 } from '../support/voice-model';
 
 const { Given, When, Then } = createBdd();
 
-/** The page starts muted, so this is the window the model must hear nothing in. */
-const MUTED_WINDOW_MS = 2_000;
+/** The window the model must hear nothing in while a recording runs. */
+const QUIET_WINDOW_MS = 2_000;
 
-const status = (page: Page) => page.getByRole('status');
-const screen = (page: Page) => page.getByLabel("The agent's screen");
-const muteButton = (page: Page) => page.getByRole('button', { name: /microphone$/ });
+const callBar = (page: Page) => page.getByTestId('voice-call-bar');
 const shareButton = (page: Page) =>
   page.getByRole('button', { name: /^(Share|Stop sharing) your screen$/ });
 const recordButton = (page: Page) =>
   page.getByRole('button', { name: /^(Record|Stop recording) your screen$/ });
-const speakingCue = (page: Page) => page.getByLabel('Speaking');
 
 /** How long a recording runs for: enough narration to hand over, and more than one look. */
 const RECORDING_MS = 4_000;
 
-/** What the page says about the call, and what the browser complained about. */
-const describeScreen = (page: Page) => async (): Promise<string> => {
-  const read = async (locator: ReturnType<typeof status>) =>
-    (await locator.count()) > 0 ? ((await locator.first().textContent()) ?? '').trim() : null;
-  // The page states a connection only while it is not live, so an absent one is the
-  // live reading rather than a missing element.
-  const state = (await read(status(page))) ?? 'live';
-  const alert = await read(page.getByRole('alert'));
-  const label = async (locator: ReturnType<typeof muteButton>) =>
+/** What the call bar says, and what the browser complained about. */
+const describeCall = (page: Page) => async (): Promise<string> => {
+  const bar = (await callBar(page).count()) > 0 ? ((await callBar(page).textContent()) ?? '').trim() : null;
+  const alert = (await page.getByRole('alert').count()) > 0
+    ? ((await page.getByRole('alert').first().textContent()) ?? '').trim()
+    : null;
+  const label = async (locator: ReturnType<typeof shareButton>) =>
     (await locator.count()) > 0 ? await locator.first().getAttribute('aria-label') : null;
-  const mute = await label(muteButton(page));
-  // Both of these say what they would do next, so they report the state they are in. The
-  // share matters to a recording failure: a picker the browser refuses leaves no message.
-  const share = await label(shareButton(page));
-  const record = await label(recordButton(page));
+  // Both say what they would do next, so they report the state they are in. The share
+  // matters to a recording failure: a picker the browser refuses leaves no message.
   return (
-    `screen: status=${JSON.stringify(state)}, ` +
+    `call bar=${bar === null ? 'absent' : JSON.stringify(bar)}, ` +
     `refusal=${alert === null ? 'none' : JSON.stringify(alert)}, ` +
-    `canvas=${await canvasSize(page)}, mute=${mute ?? 'absent'}, ` +
-    `share=${share ?? 'absent'}, record=${record ?? 'absent'}. ${describeBrowser()}`
+    `share=${(await label(shareButton(page))) ?? 'absent'}, ` +
+    `record=${(await label(recordButton(page))) ?? 'absent'}. ${describeBrowser()}`
   );
 };
-
-/** The size of the picture last drawn, or why there is none. */
-async function canvasSize(page: Page): Promise<string> {
-  if ((await screen(page).count()) === 0) return 'absent';
-  const size = await screen(page).evaluate((canvas) => {
-    const c = canvas as HTMLCanvasElement;
-    return { width: c.width, height: c.height };
-  });
-  return size.width === 0 ? 'nothing drawn yet' : `${size.width}x${size.height}`;
-}
 
 Given('the runtime can give the agent a computer', async ({ page }) => {
   const response = await fetch('http://localhost:3003/agents/me');
@@ -88,7 +59,7 @@ Given('the runtime can give the agent a computer', async ({ page }) => {
     await returnAbandonedControl(page);
     return;
   }
-  // A desktop is what this page is, so there is nothing to assert without one. CI
+  // These scenarios need a desktop, so there is nothing to assert without one. CI
   // installs the toolchain, so a missing computer there is a broken job rather than a
   // host that was never going to have one — and a scenario that quietly stops running
   // is worse than one that fails.
@@ -111,19 +82,15 @@ async function returnAbandonedControl(page: Page): Promise<void> {
   const paused = async () =>
     (await (await fetch('http://localhost:3003/agents/computers/local')).json()).paused === true;
   if (!(await paused())) return;
-  await page.goto('/computer');
-  await page.getByLabel("The agent's screen").waitFor({ timeout: 60_000 });
-  // Whichever way back the page offers: a help request left waiting shows its own
-  // button and hides the plain one.
-  const done = page.getByRole('button', { name: 'I’m done', exact: true });
-  const back = page.getByRole('button', { name: 'Return control', exact: true });
-  if (await back.count()) await back.click();
-  else await done.first().click();
+  await page.goto('/chat?computer=local');
+  const panel = page.getByLabel('Computer panel', { exact: true });
+  await panel.getByLabel("The agent's screen").waitFor({ timeout: 60_000 });
+  await panel.getByRole('button', { name: 'Return control', exact: true }).click();
   await expect.poll(paused, { timeout: 30_000 }).toBe(false);
 }
 
 /**
- * A screen for the page to share, since this runner has none.
+ * A screen for the chat to share, since this runner has none.
  *
  * `--auto-select-desktop-capture-source` answers the browser's picker by naming a screen,
  * and measured on a machine with no `DISPLAY` there is no screen to name: the picker waits
@@ -154,97 +121,68 @@ async function stubDisplayCapture(page: Page): Promise<void> {
   });
 }
 
-When('I open the Computer page', async ({ page }) => {
-  // The call opens a real browser for the agent, with a profile of its own. A cold one
-  // costs most of the default budget on its own, and this scenario then opens the page a
-  // second time after it.
+Given('I open a fresh chat with a screen of mine to share', async ({ page }) => {
+  // The share opens the agent's desktop, and a cold one takes most of the default budget.
   test.setTimeout(300_000);
   await stubDisplayCapture(page);
-  // The microphone grant is Playwright's, per origin, so no prompt appears.
-  await page.goto('/computer');
+  await new HomePage(page).navigate();
 });
 
-Then('the page says the computer is live', async ({ page }) => {
-  // The page states a connection only while it is not live, so live is the controls
-  // coming alive rather than a word on the screen: both are gated on the same state.
+When('I share my screen in the call', async ({ page }) => {
+  // The picker is answered by `stubDisplayCapture`, installed when the chat opened.
+  await shareButton(page).click();
   try {
-    await expect(muteButton(page)).toBeEnabled({ timeout: EXCHANGE_TIMEOUT_MS });
+    await expect(shareButton(page)).toHaveAttribute('aria-label', 'Stop sharing your screen', {
+      timeout: EXCHANGE_TIMEOUT_MS,
+    });
   } catch {
-    throw new Error(`the call did not go live. ${await describeScreen(page)()}`);
+    throw new Error(`the share did not start. ${await describeCall(page)()}`);
   }
-  await expect(status(page)).toContainText(/Ready|Prism is working/);
-  await waitForModel(
-    'the runtime opening a session with the voice model',
-    (state) => state.sessions === 1,
-    describeScreen(page),
-  );
+  await expect(callBar(page)).toContainText('You\'re sharing your screen');
 });
 
-Then("the agent's screen is being drawn", async ({ page }) => {
-  // The canvas is hidden until the first picture arrives, and its width is set from that
-  // picture, so both together are the stream reaching the page and decoding there.
-  await waitForScreen("the agent's screen", screen(page), describeScreen(page));
-  const drawn = async () =>
-    await screen(page).evaluate((canvas) => (canvas as HTMLCanvasElement).width > 0);
+When('I stop sharing my screen', async ({ page }) => {
+  await shareButton(page).click();
+  await expect(shareButton(page)).toHaveAttribute('aria-label', 'Share your screen');
+  await expect(callBar(page)).not.toContainText('You\'re sharing your screen');
+});
+
+Then('the call hears that I started sharing my screen', async () => {
   await expect
-    .poll(drawn, {
-      timeout: 30_000,
-      message: `no picture decoded into the canvas. ${await describeScreen(page)()}`,
-    })
-    .toBe(true);
+    .poll(async () => (await readState()).contextText, { timeout: 120_000 })
+    .toContain('Your user has just started sharing their screen with you.');
 });
 
-Then('the voice model hears nothing, because the microphone starts muted', async ({ page }) => {
-  await expect(muteButton(page)).toHaveAttribute('aria-label', 'Unmute microphone');
-  const settled = await readState();
-  await new Promise((resolve) => setTimeout(resolve, MUTED_WINDOW_MS));
-  const after = await readState();
-  expect(
-    Math.round(after.inboundMs - settled.inboundMs),
-    `the muted microphone still reached the voice model. ` +
-      `${describeExchange(after)}. ${await describeScreen(page)()}`,
-  ).toBe(0);
+Then('the call hears that I stopped sharing my screen', async () => {
+  await expect
+    .poll(async () => (await readState()).contextText, { timeout: 30_000 })
+    .toContain('Your user has stopped sharing their screen.');
 });
 
-When('I unmute the microphone on the Computer page', async ({ page }) => {
-  await muteButton(page).click();
-  // The label is the state, so this is also the evidence that the click landed.
-  await expect(muteButton(page)).toHaveAttribute('aria-label', 'Mute microphone');
+// The call hears that a share started once a picture of it is kept, so it follows that step.
+Given("the voice model's next answer looks at my screen", async () => {
+  await callToolNext('computer_user_screen');
 });
 
-Then("the voice model hears my microphone from the Computer page", async ({ page }) => {
-  await waitForModel(
-    `${MICROPHONE_MS}ms of the browser's microphone reaching the voice model`,
-    (state) => state.inboundMs - getBaseline().inboundMs >= MICROPHONE_MS,
-    describeScreen(page),
-  );
-});
-
-Then("the agent's voice is playing on the Computer page", async ({ page }) => {
-  await waitForModel(
-    'the voice model being asked for an answer and streaming it back',
-    (state) => state.deltasSent - getBaseline().deltasSent > 0,
-    describeScreen(page),
-  );
-  // The page's own evidence: the cue follows audio the playback worklet actually played.
-  await waitForScreen('the speaking cue', speakingCue(page), describeScreen(page));
-});
-
-When('I leave the Computer page', async ({ page }) => {
-  // Leaving is what ends the call: the page has no control that does, by design.
-  await page.goto('/chat');
-  await page.waitForLoadState('networkidle');
+Then('the voice model got a picture of my screen back', async () => {
+  await expect
+    .poll(
+      async () => (await readState()).toolOutputs.filter((result) => result.name === 'computer_user_screen').length,
+      { timeout: 60_000 },
+    )
+    .toBeGreaterThan(0);
+  const result = (await readState()).toolOutputs.find((item) => item.name === 'computer_user_screen');
+  expect(result!.output).toContain("This is your user's shared screen");
 });
 
 When('I record my screen for a few seconds', async ({ page }) => {
-  // The picker is answered by `stubDisplayCapture`, installed when the page opened.
   await recordButton(page).click();
   try {
     await expect(recordButton(page)).toHaveAttribute('aria-label', 'Stop recording your screen', {
       timeout: EXCHANGE_TIMEOUT_MS,
     });
   } catch {
-    throw new Error(`the recording did not start. ${await describeScreen(page)()}`);
+    throw new Error(`the recording did not start. ${await describeCall(page)()}`);
   }
   // Long enough for the microphone to carry something worth handing over, and for the
   // sampler to have looked at the screen more than once.
@@ -255,12 +193,12 @@ Then('the voice model hears nothing while the recording runs', async ({ page }) 
   // The narration goes into the recording instead of the session. Silence here is the
   // whole point: the agent does not answer over a demonstration.
   const settled = await readState();
-  await new Promise((resolve) => setTimeout(resolve, MUTED_WINDOW_MS));
+  await new Promise((resolve) => setTimeout(resolve, QUIET_WINDOW_MS));
   const after = await readState();
   expect(
     Math.round(after.inboundMs - settled.inboundMs),
     `the recording's narration still reached the voice model live. ` +
-      `${describeExchange(after)}. ${await describeScreen(page)()}`,
+      `${describeExchange(after)}. ${await describeCall(page)()}`,
   ).toBe(0);
 });
 
@@ -276,6 +214,6 @@ Then('the voice model is given my screen and my voice from the recording', async
       state.recordingSegments - getBaseline().recordingSegments > 0 &&
       state.recordingImages - getBaseline().recordingImages > 0 &&
       state.recordingAudioMs - getBaseline().recordingAudioMs > 0,
-    describeScreen(page),
+    describeCall(page),
   );
 });

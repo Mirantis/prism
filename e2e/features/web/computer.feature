@@ -1,37 +1,49 @@
 Feature: The agent's computer in the browser
-  As a user I want a page where my agent has a computer, so I can watch it work and
-  talk to it about what is on the screen
+  As a user I want my agent's computer beside the chat, so I can watch it work, help it,
+  and show it my own screen while we talk
 
   Background:
     Given I am logged in
     And I have a personal agent
 
-  Scenario: The page shows the desktop and starts voice only when requested
+  Scenario: A call from the chat is shown my screen, and given a recording of it
     Given the runtime can give the agent a computer
+    And I open a fresh chat with a screen of mine to share
     And the voice model has heard nothing yet
-    When I open the Computer page
-    Then Computer opens without starting voice
-    And the agent's screen is being drawn
-    When I start voice on Computer
-    Then the page says the computer is live
-    And the agent's screen is being drawn
-    And the voice model hears nothing, because the microphone starts muted
-    When I unmute the microphone on the Computer page
-    Then the voice model hears my microphone from the Computer page
-    And the agent's voice is playing on the Computer page
-    # The microphone is open by now, so the silence below is the recording taking it
-    # rather than a mute: the agent must not answer over a demonstration.
+    When I start a voice chat from the chat header
+    Then the chat shows the call is live
+    When I share my screen in the call
+    Then the call hears that I started sharing my screen
+    Given the voice model's next answer looks at my screen
+    Then the voice model got a picture of my screen back
+    When the voice model answers
+    And I stop sharing my screen
+    Then the call hears that I stopped sharing my screen
+    # The microphone is open in a call from the chat, so the silence below is the recording
+    # taking it rather than a mute: the agent must not answer over a demonstration.
     When I record my screen for a few seconds
     Then the voice model hears nothing while the recording runs
     When I stop the recording
     Then the voice model is given my screen and my voice from the recording
-    When I leave the Computer page
+    When I end the voice chat
     Then the voice model has no session open
-    # A second call is the observable proof that leaving released the one voice: the
-    # runtime refuses a call while it holds a session, whoever asked.
-    When I open the Computer page
-    And I start voice on Computer
-    Then the page says the computer is live
+
+  Scenario: A link to the computer opens it, or its help request, in the chat
+    Given the runtime can give the agent a computer
+    And I open a fresh chat
+    When I open the link to the computer
+    Then the computer opens beside the chat
+    Given the voice model has heard nothing yet
+    And the voice model's next answer asks me for help with the computer
+    When I start a voice chat from the chat header
+    Then the chat shows the call is live
+    And the chat shows the call's help request
+    When I open the help request's link in another tab
+    Then the help request opens beside its conversation
+    When I open the computer beside another conversation
+    Then the computer panel lists the help request, with a link to its conversation
+    When I end the voice chat
+    Then the voice model has no session open
 
   Scenario: The chat shows the computer while Prism works on it
     Given the runtime can give the agent a computer
@@ -56,7 +68,7 @@ Feature: The agent's computer in the browser
     When I ask Prism to read my inbox and the public notes using its computer
     Then Prism requests computer help and reports the public notes
     Then the live computer opens beside the chat
-    And the Computer page shows the same help beside the screen
+    And the help request's link opens the same help beside the screen
     And I can close and reopen the computer panel
     And I can resize the computer panel
     And I can enlarge the chat computer to fullscreen
@@ -69,9 +81,9 @@ Feature: The agent's computer in the browser
     And a website with a sign-in page and public notes
     When I ask Prism to read my inbox using its computer
     Then Prism requests computer help
-    When I open the help request on the Computer page
+    When I open the help request's link
     And I take control for the help request and type a password
-    Then Computer says Prism is stopped, and a question in another chat goes unanswered
+    Then Prism is stopped, and a question in another chat goes unanswered
     When I hand the computer back without signing in
     Then the password I typed is gone, and Prism answers the waiting question
 
@@ -108,7 +120,7 @@ Feature: The agent's computer in the browser
   Scenario: Human control pauses queued work and survives closing the viewer
     Given the runtime can give the agent a computer
     And a website with a sign-in page and public notes
-    When I take control of Computer and open another viewer
+    When I take control of the computer beside a chat and open another viewer
     Then the other viewer can watch but cannot take control
     When I ask for the public notes in a chat while I have control
     Then the chat shows that it is waiting for the computer
@@ -137,7 +149,7 @@ Feature: The agent's computer in the browser
     And the voice model's next answer moves the computer's pointer
     When I start a voice chat from the chat header
     Then the chat shows the call is live
-    And the call offers the agent its computer, but not my own screen
+    And the call offers the agent its computer and my own screen
     And the voice model got the moved pointer back
     And the chat shows the computer card while the call holds the computer
     When the voice model answers

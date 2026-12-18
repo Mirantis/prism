@@ -18,7 +18,7 @@ export function CommandMenuProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      // A page that took the key first keeps it: the Computer page forwards every key to
+      // A view that took the key first keeps it: the computer screen forwards every key to
       // the remote desktop while it holds the pointer.
       if (e.defaultPrevented) return;
       const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;

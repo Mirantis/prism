@@ -39,7 +39,7 @@ async function helpIdsInChannel(): Promise<string[]> {
   return [...new Set(ids)];
 }
 
-Then('the Slack help message links to the configured public Computer page', async () => {
+Then('the Slack help message links to the configured public address of the computer', async () => {
   const slack = getSlackState();
   const helpMessage = await pollUntil(
     async () => {

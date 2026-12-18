@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { startVoiceAudio, VOICE_SAMPLE_RATE, type VoiceAudio } from '@/lib/voice-audio';
 import type { VoiceCaption, VoiceEvent, VoiceFormat, VoiceStartOptions } from '@/lib/chat-socket/protocol';
+import { canShareScreen } from './use-screen-share';
 
 /**
  * A voice call with the agent: the microphone, the playback, and the call's state.
@@ -28,24 +29,10 @@ export interface UseVoiceCallOptions {
   threadId?: string;
   /** A call cannot start without the socket, and a call in progress ends with it. */
   isConnected: boolean;
-  /**
-   * What this call asks for beyond a plain one: a computer, the screen size to open it
-   * at, the greeting. Passed through to the runtime on `voice_start`.
-   */
-  request?: Omit<VoiceStartOptions, 'threadId'>;
-  /**
-   * The rate this client captures and plays at, which has to be the rate the session
-   * speaks. A call with a computer runs at the rate its desktop is recorded at.
-   */
-  sampleRate?: number;
-  /** Open the microphone muted, for a surface where the call starts without a press. */
-  startMuted?: boolean;
 }
 
 export interface VoiceCall {
   status: VoiceCallStatus;
-  /** Whether the session has a desktop the client may take the pointer and keyboard on. */
-  hasDesktop: boolean;
   /** The agent's audio is playing right now. */
   isSpeaking: boolean;
   /** The microphone is muted: the call runs on, and the agent hears nothing. */
@@ -65,30 +52,16 @@ export interface VoiceCall {
    * for as long as it runs and puts it back afterwards, which a toggle cannot express.
    */
   setMuted: (muted: boolean) => void;
-  /**
-   * Stop playing what the agent says, and drop what is already waiting to be played.
-   *
-   * The runtime goes on sending and the model goes on generating: this is the speaker,
-   * not the call. Silence is immediate because the frames already handed to the playback
-   * are dropped rather than left to drain.
-   */
-  setPlaybackMuted: (muted: boolean) => void;
   /** Feed a voice frame in. Wired to `onVoiceEvent` on the chat socket. */
   handleEvent: (event: VoiceEvent) => void;
   /** Feed a frame of the agent's speech in. Wired to `onVoiceAudio`. */
   handleAudio: (frame: ArrayBuffer) => void;
-  /**
-   * Feed a frame of the agent's desktop in, where the session has one. It plays through
-   * the same path as the agent's voice, at its own level, so the page has one audio
-   * path rather than two.
-   */
-  handleComputerAudio: (frame: ArrayBuffer) => void;
 }
 
 /** Whether this client can send and play what the runtime says it will speak. */
-function isSupported(format: VoiceFormat, sampleRate: number): boolean {
+function isSupported(format: VoiceFormat): boolean {
   return (
-    format.encoding === 'pcm16' && format.sampleRate === sampleRate && format.channels === 1
+    format.encoding === 'pcm16' && format.sampleRate === VOICE_SAMPLE_RATE && format.channels === 1
   );
 }
 
@@ -99,22 +72,14 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
     sendVoiceAudio,
     threadId,
     isConnected,
-    request,
-    sampleRate = VOICE_SAMPLE_RATE,
-    startMuted = false,
   } = options;
 
   const [status, setStatus] = useState<VoiceCallStatus>('idle');
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [isMuted, setIsMuted] = useState(startMuted);
-  const [hasDesktop, setHasDesktop] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [captions, setCaptions] = useState<VoiceCaptions>({});
   const [callThreadId, setCallThreadId] = useState<string | undefined>(undefined);
-  // Read inside callbacks that are built once, like the senders below it.
-  const requestRef = useRef(request);
-  requestRef.current = request;
-
   const audioRef = useRef<VoiceAudio | null>(null);
   // The frames arrive on the socket handler, which is bound once, so the senders are
   // read through refs for the same reason the socket's callbacks are.
@@ -132,7 +97,7 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
 
   // Mirrored for the same reason: `onFrame` is bound when the audio path opens and
   // reads the flag on every frame after that.
-  const isMutedRef = useRef(startMuted);
+  const isMutedRef = useRef(false);
   const setMuted = useCallback((next: boolean) => {
     isMutedRef.current = next;
     setIsMuted(next);
@@ -143,15 +108,13 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
     const audio = audioRef.current;
     audioRef.current = null;
     setIsSpeaking(false);
-    setHasDesktop(false);
     setCaptions({});
-    // Nothing about a mute outlives the call it was made in; a surface that starts muted
-    // starts its next call muted too.
-    setMuted(startMuted);
+    // Nothing about a mute outlives the call it was made in.
+    setMuted(false);
     // The stop is asynchronous but nothing waits on it: the call is over either way,
     // and a failure to close a context is not something to tell the user about.
     void audio?.stop().catch(() => {});
-  }, [setMuted, startMuted]);
+  }, [setMuted]);
 
   const toggleMute = useCallback(() => {
     setMuted(!isMutedRef.current);
@@ -171,7 +134,7 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
     // leave the runtime holding a call nobody can talk to. This is the one refusal the
     // client owns, since the runtime never hears about it.
     void startVoiceAudio({
-      sampleRate,
+      sampleRate: VOICE_SAMPLE_RATE,
       // Mute is a frame the client does not send. The microphone stays open, so
       // unmuting is silence ending rather than a second permission prompt.
       onFrame: (frame) => {
@@ -187,7 +150,8 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
         }
         audioRef.current = audio;
         setCallThreadId(threadId);
-        if (sendVoiceStart({ threadId, ...requestRef.current })) return;
+        // The runtime offers the screen tools only to a call that can send the screen.
+        if (sendVoiceStart({ threadId, userScreen: canShareScreen() })) return;
         // The socket went away between the click and the permission.
         releaseAudio();
         setCallStatus('idle');
@@ -204,7 +168,7 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
             : 'Could not open the microphone.',
         );
       });
-  }, [isConnected, releaseAudio, sampleRate, sendVoiceStart, setCallStatus, threadId]);
+  }, [isConnected, releaseAudio, sendVoiceStart, setCallStatus, threadId]);
 
   const stop = useCallback(() => {
     if (statusRef.current === 'idle') return;
@@ -221,7 +185,7 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
         case 'hello':
           // The runtime states the format it will send. Nothing here can transcode, so
           // a session in another format is ended rather than played as noise.
-          if (!isSupported(event.format, sampleRate)) {
+          if (!isSupported(event.format)) {
             releaseAudio();
             setCallStatus('idle');
             setError('The agent offered audio this browser cannot play.');
@@ -231,7 +195,6 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
         case 'state':
           if (event.state === 'live') {
             if (statusRef.current !== 'idle') setCallStatus('live');
-            setHasDesktop(event.desktop === true);
             break;
           }
           releaseAudio();
@@ -257,30 +220,11 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
           break;
       }
     },
-    [releaseAudio, sampleRate, sendVoiceStop, setCallStatus],
+    [releaseAudio, sendVoiceStop, setCallStatus],
   );
 
-  /**
-   * Whether the speaker is off. Read on every frame by a handler bound once, which is why
-   * it is a ref as well as state.
-   */
-  const playbackMutedRef = useRef(false);
-  const setPlaybackMuted = useCallback((muted: boolean) => {
-    if (playbackMutedRef.current === muted) return;
-    playbackMutedRef.current = muted;
-    // What is already queued would otherwise play on for as long as the buffer holds,
-    // which is the delay this exists to remove.
-    if (muted) audioRef.current?.clear();
-  }, []);
-
   const handleAudio = useCallback((frame: ArrayBuffer) => {
-    if (playbackMutedRef.current) return;
     audioRef.current?.enqueue(frame);
-  }, []);
-
-  const handleComputerAudio = useCallback((frame: ArrayBuffer) => {
-    if (playbackMutedRef.current) return;
-    audioRef.current?.enqueueComputer(frame);
   }, []);
 
   // A socket that dropped mid-call takes the call with it: the runtime ends the session
@@ -297,7 +241,6 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
 
   return {
     status,
-    hasDesktop,
     isSpeaking,
     isMuted,
     error,
@@ -307,9 +250,7 @@ export function useVoiceCall(options: UseVoiceCallOptions): VoiceCall {
     stop,
     toggleMute,
     setMuted,
-    setPlaybackMuted,
     handleEvent,
     handleAudio,
-    handleComputerAudio,
   };
 }
