@@ -119,6 +119,14 @@ fn share_step(share: Share, kind: Option<&str>, kept: bool) -> (Share, Option<bo
     }
 }
 
+/// Whether any computer has a secure takeover in progress.
+fn secure_anywhere() -> bool {
+    COMPUTER_SERVICE
+        .sessions()
+        .iter()
+        .any(|session| session.access.secure())
+}
+
 /// Whether a recording frame goes to the call. A picture taken during a secure takeover
 /// does not, so no recording holds what the user typed into the secure window.
 fn keeps_recording_frame(frame: &RecordingFrame, secure: bool) -> bool {
@@ -474,8 +482,8 @@ impl ComputerEndpoint {
 
     /// A text frame from a viewer. A recording belongs to the voice call rather than to the
     /// desktop the socket shows, so those frames go to the call and the rest to the
-    /// computer. A recorded picture taken during a secure takeover is dropped, as a shared
-    /// one is. The call hears that a share started once its first picture is kept, and
+    /// computer. A picture of the user's screen, shared or recorded, is dropped while any
+    /// computer has a secure takeover, since the viewer that types into it may be on screen. The call hears that a share started once its first picture is kept, and
     /// hears that it stopped.
     fn on_text(
         &self,
@@ -490,7 +498,7 @@ impl ComputerEndpoint {
         };
         if is_recording_frame(frame.get("type").unwrap_or(&Value::Null)) {
             if let Ok(recording) = serde_json::from_value::<RecordingFrame>(frame) {
-                if !keeps_recording_frame(&recording, session.access.secure()) {
+                if !keeps_recording_frame(&recording, secure_anywhere()) {
                     return;
                 }
                 let socket = socket.clone();
@@ -501,7 +509,11 @@ impl ComputerEndpoint {
             return;
         }
         let kind = frame.get("type").and_then(Value::as_str).map(str::to_owned);
-        let kept = session.input(id, text);
+        let kept = if kind.as_deref() == Some("user_screen") && secure_anywhere() {
+            false
+        } else {
+            session.input(id, text)
+        };
         let notice;
         (*share, notice) = share_step(*share, kind.as_deref(), kept);
         if let Some(sharing) = notice {
