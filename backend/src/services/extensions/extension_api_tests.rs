@@ -717,6 +717,73 @@ async fn an_after_tool_hook_adds_context_after_the_result() {
     EXTENSION_SERVICE.uninstall("house-rules").await.unwrap();
 }
 
+/// house-rules is listed before toolkit, and its `after-tool` hook quotes a failed
+/// command's last line. It reads the line after toolkit's filter removed the key.
+#[tokio::test]
+#[serial_test::serial]
+async fn an_after_tool_hook_reads_the_result_after_every_filter() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    EXTENSION_SERVICE
+        .install(example("house_rules"))
+        .await
+        .unwrap();
+    EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
+
+    let output =
+        json!({ "stdout": "", "stderr": "401 for key sk-0123456789abcdefghij\n", "exitCode": 1 });
+    let tools = with_extension_result_filter(
+        profiled_tool_set("shell_exec", DeclaredProfile::Shell, output),
+        run(),
+    );
+    let execute = tools["shell_exec"].execute.as_ref().unwrap();
+    let result = execute(json!({ "command": "curl" }), call("call-1"))
+        .await
+        .unwrap();
+    assert_eq!(result["stderr"], "401 for key [redacted]\n");
+    let context = result["extensionContext"].as_str().unwrap();
+    assert!(
+        context.contains("The command exited with code 1. Its last line: 401 for key [redacted]"),
+        "{context}"
+    );
+
+    EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
+    EXTENSION_SERVICE.uninstall("house-rules").await.unwrap();
+}
+
+/// The owner enables a result filter while a long call runs. The call's result
+/// goes through it.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_result_filter_enabled_during_a_call_filters_its_result() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    let toolkit = example("toolkit");
+
+    let mut tools = ToolSet::new();
+    tools.insert(
+        "read_file".to_string(),
+        Tool {
+            execute: Some(execute_fn(move |_input, _options| {
+                let toolkit = toolkit.clone();
+                async move {
+                    EXTENSION_SERVICE.install(toolkit).await.unwrap();
+                    Ok(json!("key sk-0123456789abcdefghij found"))
+                }
+            })),
+            ..Tool::default()
+        },
+    );
+    let tools = with_extension_result_filter(tools, run());
+    let execute = tools["read_file"].execute.as_ref().unwrap();
+    assert_eq!(
+        execute(json!({}), call("call-1")).await.unwrap(),
+        json!("key [redacted] found")
+    );
+
+    EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
+}
+
 /// A workflow's code step calls a tool through `with_extension_hooks_on`. The hooks
 /// see the profile its metadata declares, and its result reaches the code without
 /// the context a hook adds, which only a model reads.
@@ -865,6 +932,88 @@ async fn the_conversation_hooks_open_refuse_and_continue() {
             .await
             .is_empty()
     );
+
+    EXTENSION_SERVICE.uninstall("house-rules").await.unwrap();
+}
+
+/// A restart keeps a `turn-end` report owed, and the next boot answers it in a new
+/// exchange. That turn's `turn-end` call says it answers a report, so house-rules
+/// does not ask for the review again.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_report_answered_after_a_restart_is_a_continuation() {
+    use crate::services::conversation_engine_service::{
+        CONVERSATION_ENGINE_SERVICE, ChatInput, StoredMessage, UserMessageInput,
+    };
+    use crate::services::extensions::hooks::prompt_submit;
+    use crate::types::{ResumedReply, TaskNotificationOrigin};
+
+    let _db = test_db();
+    let _data = DataDir::new();
+    let owner = owner().await;
+    let model = QuietModel::start();
+    EXTENSION_SERVICE
+        .install(example("house_rules"))
+        .await
+        .unwrap();
+    // house-rules keeps the person's request for a review until a turn ends.
+    prompt_submit(
+        &owner.thread_id,
+        "Plan the rollout #review",
+        PromptSource::Person,
+    )
+    .await;
+
+    // The report the first continuation stored before the restart.
+    let id = format!("extension-continue-1-{}", uuid::Uuid::new_v4());
+    let origin = TaskNotificationOrigin {
+        task_id: id.clone(),
+    };
+    let report =
+        "<task-notification extension=\"house-rules\">\nReview the plan.\n</task-notification>";
+    CONVERSATION_ENGINE_SERVICE
+        .accept_user_message(
+            &UserMessageInput {
+                agent_id: owner.agent_id.clone(),
+                user_id: "user-1".into(),
+                message: report.into(),
+                task_notification: Some(origin.clone()),
+                ..UserMessageInput::default()
+            },
+            &owner.thread_id,
+            Some(&id),
+        )
+        .await
+        .unwrap();
+    CONVERSATION_ENGINE_SERVICE
+        .chat(ChatInput {
+            agent_id: owner.agent_id.clone(),
+            user_id: "user-1".into(),
+            message: report.into(),
+            thread_id: Some(owner.thread_id.clone()),
+            stored: Some(StoredMessage {
+                id: id.clone(),
+                title_set: None,
+            }),
+            resumed: Some(ResumedReply {
+                message_ids: vec![id.clone()],
+                unsaved: Vec::new(),
+                unsaved_messages: None,
+                unsent_attachment_ids: Vec::new(),
+            }),
+            task_notification: Some(origin),
+            ..ChatInput::default()
+        })
+        .await
+        .unwrap();
+
+    model.settle(&owner.thread_id).await;
+    let reported: Vec<String> = reports(&owner.thread_id)
+        .await
+        .into_iter()
+        .map(|message| message.id)
+        .collect();
+    assert_eq!(reported, vec![id]);
 
     EXTENSION_SERVICE.uninstall("house-rules").await.unwrap();
 }
