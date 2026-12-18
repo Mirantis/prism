@@ -5,12 +5,15 @@ export function ComputerControlHint({
   controller,
   ownControl,
   anotherController,
+  helpReason,
 }: {
   agentName: string;
   computerName: string;
   controller?: string | null;
   ownControl: boolean;
   anotherController: boolean;
+  /** The reason of the waiting help request this viewer's takeover answers. */
+  helpReason?: string;
 }) {
   return (
     <p className="text-xs leading-relaxed text-muted-foreground">
@@ -18,6 +21,8 @@ export function ComputerControlHint({
         `You’re watching. Somebody at ${computerName} is using it.`
       ) : anotherController ? (
         'You’re watching. Another viewer is using the computer.'
+      ) : ownControl && helpReason ? (
+        `You have the mouse and keyboard. Press Esc to hand control back. You're helping with: ${helpReason}`
       ) : ownControl ? (
         'You have the mouse and keyboard. Press Esc to hand control back.'
       ) : (
