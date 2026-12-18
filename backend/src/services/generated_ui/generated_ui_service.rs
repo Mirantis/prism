@@ -273,6 +273,7 @@ impl GeneratedUiService {
             // A later boot can store this message after the agent has posted newer messages.
             runtime_written: true,
             task_notification: None,
+            extension_context: None,
         };
         let payload = serde_json::to_value(INBOUND_MESSAGE_SERVICE.pending_work_for(&message))?;
         let (row_id, written) = (row.id.clone(), pressed.clone());

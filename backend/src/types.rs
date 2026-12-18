@@ -186,6 +186,9 @@ pub struct InvokeRequest {
     /// closes the step stream without surfacing an error step; already-completed
     /// steps are preserved.
     pub abort_signal: Option<CancellationToken>,
+    /// Cancelled when the invocation's own signal stopped it, by `abort_signal` or by
+    /// a stop of the computer it used, which `abort_signal` does not hear.
+    pub stopped: Option<CancellationToken>,
     /// Mid-turn steering source, awaited at every step boundary. Each message it
     /// returns is appended to the message array as a user turn, text and any files
     /// alike, so a message the user sent while this turn was running reaches the

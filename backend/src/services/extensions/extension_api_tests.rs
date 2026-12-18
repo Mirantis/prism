@@ -28,6 +28,7 @@ use crate::services::extensions::host::triggers;
 use crate::services::extensions::tool_hooks::{
     ToolHookRun, with_extension_hooks_on, with_extension_result_filter, with_extension_tool_policy,
 };
+use crate::services::extensions::tool_profiles::DeclaredProfile;
 use crate::services::extensions::trigger_service::{poll_due, receive_webhook};
 use crate::types::{InvokeRequest, InvokeStep, PromptSource};
 
@@ -139,16 +140,25 @@ fn call(id: &str) -> ToolExecutionOptions {
 /// One tool that answers `output`.
 fn tool_set(name: &str, output: Value) -> ToolSet {
     let mut tools = ToolSet::new();
-    tools.insert(
-        name.to_string(),
-        Tool {
-            execute: Some(execute_fn(move |_input, _options| {
-                let output = output.clone();
-                async move { Ok(output) }
-            })),
-            ..Tool::default()
-        },
-    );
+    tools.insert(name.to_string(), answering(output));
+    tools
+}
+
+/// A tool that answers `output`.
+fn answering(output: Value) -> Tool {
+    Tool {
+        execute: Some(execute_fn(move |_input, _options| {
+            let output = output.clone();
+            async move { Ok(output) }
+        })),
+        ..Tool::default()
+    }
+}
+
+/// `tool_set` with a tool whose calls take `profile`.
+fn profiled_tool_set(name: &str, profile: DeclaredProfile, output: Value) -> ToolSet {
+    let mut tools = tool_set(name, output);
+    tools.get_mut(name).expect("the tool").metadata = profile.metadata();
     tools
 }
 
@@ -239,8 +249,8 @@ async fn a_tool_policy_refuses_a_call_made_outside_a_turn() {
     let _data = DataDir::new();
     EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
 
-    let ran = execute_fn(|_input, _options| async { Ok(json!("ran")) });
-    let execute = with_extension_hooks_on("shell_exec", ran, run());
+    let tool = with_extension_hooks_on("shell_exec", answering(json!("ran")), run());
+    let execute = tool.execute.unwrap();
     let refused = execute(json!({ "command": "rm -rf /" }), call("call-1"))
         .await
         .unwrap_err();
@@ -646,8 +656,14 @@ async fn a_before_tool_hook_refuses_a_file_change_by_its_profile() {
         .await
         .unwrap();
 
-    let tools =
-        with_extension_tool_policy(tool_set("shell_write_file", json!({ "ok": true })), run());
+    let tools = with_extension_tool_policy(
+        profiled_tool_set(
+            "shell_write_file",
+            DeclaredProfile::FileWrite,
+            json!({ "ok": true }),
+        ),
+        run(),
+    );
     let execute = tools["shell_write_file"].execute.as_ref().unwrap();
     let refused = execute(
         json!({ "path": "/etc/hosts", "content": "x" }),
@@ -681,7 +697,10 @@ async fn an_after_tool_hook_adds_context_after_the_result() {
         .unwrap();
 
     let output = json!({ "stdout": "hi\n", "stderr": "", "exitCode": 0 });
-    let tools = with_extension_result_filter(tool_set("shell_exec", output), run());
+    let tools = with_extension_result_filter(
+        profiled_tool_set("shell_exec", DeclaredProfile::Shell, output),
+        run(),
+    );
     let execute = tools["shell_exec"].execute.as_ref().unwrap();
     let result = execute(json!({ "command": "echo hi" }), call("call-1"))
         .await
@@ -694,6 +713,100 @@ async fn an_after_tool_hook_adds_context_after_the_result() {
         ),
         "{context}"
     );
+
+    EXTENSION_SERVICE.uninstall("house-rules").await.unwrap();
+}
+
+/// A workflow's code step calls a tool through `with_extension_hooks_on`. The hooks
+/// see the profile its metadata declares, and its result reaches the code without
+/// the context a hook adds, which only a model reads.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_call_made_outside_a_turn_keeps_its_profile_and_takes_no_context() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    EXTENSION_SERVICE
+        .install(example("house_rules"))
+        .await
+        .unwrap();
+
+    let mut write = answering(json!({ "ok": true }));
+    write.metadata = DeclaredProfile::FileWrite.metadata();
+    let write = with_extension_hooks_on("shell_write_file", write, run());
+    let refused = (write.execute.unwrap())(
+        json!({ "path": "/etc/hosts", "content": "x" }),
+        call("call-1"),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("The extension house-rules refused this call"),
+        "{refused}"
+    );
+
+    let mut shell = answering(json!({ "stdout": "hi\n", "stderr": "", "exitCode": 0 }));
+    shell.metadata = DeclaredProfile::Shell.metadata();
+    let shell = with_extension_hooks_on("shell_exec", shell, run());
+    let result = (shell.execute.unwrap())(json!({ "command": "echo hi" }), call("call-2"))
+        .await
+        .unwrap();
+    assert_eq!(
+        result,
+        json!({ "stdout": "hi\n", "stderr": "", "exitCode": 0 })
+    );
+
+    EXTENSION_SERVICE.uninstall("house-rules").await.unwrap();
+}
+
+/// A question card's answer holds what the person typed into "Other…", so the
+/// `prompt-submit` hooks see it before anything is stored. A refused answer stores
+/// nothing and leaves the card waiting.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_prompt_submit_hook_refuses_a_question_cards_answer() {
+    use crate::protocol::chat_protocol::QuestionCardAnswer;
+    use crate::services::question_cards::question_card_service::tests::{
+        THREAD, USER, agent, agent_id, card, rows, seed, stored,
+    };
+    use crate::services::question_cards::question_card_service::{
+        AnswerOutcome, QUESTION_CARD_SERVICE,
+    };
+
+    let _db = agent().await;
+    let _data = DataDir::new();
+    EXTENSION_SERVICE
+        .install(example("house_rules"))
+        .await
+        .unwrap();
+
+    let block = card(json!({}));
+    let message_id = seed(block.clone(), THREAD).await;
+    let given: Vec<QuestionCardAnswer> = serde_json::from_value(json!([
+        { "options": [], "other": "use sk-0123456789abcdefghij" },
+        { "options": [] }
+    ]))
+    .unwrap();
+    let outcome = QUESTION_CARD_SERVICE
+        .answer(
+            &agent_id(),
+            USER,
+            block["id"].as_str().unwrap(),
+            &given,
+            None,
+        )
+        .await
+        .unwrap();
+    let AnswerOutcome::Refused(reason) = outcome else {
+        panic!("the answer is refused: {outcome:?}");
+    };
+    assert!(
+        reason.starts_with("The extension house-rules refused this message"),
+        "{reason}"
+    );
+    assert_eq!(stored(&message_id).await["status"], "waiting");
+    assert_eq!(rows(THREAD).await.len(), 1);
 
     EXTENSION_SERVICE.uninstall("house-rules").await.unwrap();
 }

@@ -28,6 +28,7 @@ use crate::ai::{
 use crate::config::CONFIG;
 use crate::lib::execution_environments::workspace::resolve_workspace;
 use crate::lib::pending_file_writes::PendingFileWrites;
+use crate::services::extensions::tool_profiles::DeclaredProfile;
 use crate::services::task_notification_service::TaskNotificationTarget;
 use workspace::resolve_path;
 
@@ -115,6 +116,7 @@ pub fn get_shell_tools(
             Tool {
                 description: Some(SHELL_EXEC_DESCRIPTION.to_string()),
                 input_schema: zod_schema(exec::shell_exec_input_schema()),
+                metadata: DeclaredProfile::Shell.metadata(),
                 ..Default::default()
             },
             "shell_exec",
@@ -137,6 +139,7 @@ pub fn get_shell_tools(
         Tool {
             description: Some(SHELL_READ_FILE_DESCRIPTION.to_string()),
             input_schema: zod_schema(files::read_file_input_schema()),
+            metadata: DeclaredProfile::FileRead.metadata(),
             execute: Some(execute_fn(move |input, _| {
                 let workspace = read_workspace.clone();
                 async move {
@@ -157,6 +160,7 @@ pub fn get_shell_tools(
             Tool {
                 description: Some(SHELL_WRITE_FILE_DESCRIPTION.to_string()),
                 input_schema: zod_schema(files::write_file_input_schema()),
+                metadata: DeclaredProfile::FileWrite.metadata(),
                 ..Default::default()
             },
             "shell_write_file",
@@ -180,6 +184,7 @@ pub fn get_shell_tools(
             Tool {
                 description: Some(SHELL_EDIT_FILE_DESCRIPTION.to_string()),
                 input_schema: zod_schema(files::edit_file_input_schema()),
+                metadata: DeclaredProfile::FileEdit.metadata(),
                 ..Default::default()
             },
             "shell_edit_file",
@@ -255,6 +260,7 @@ pub fn get_shell_tools(
         Tool {
             description: Some(SHELL_SPAWN_DESCRIPTION.to_string()),
             input_schema: zod_schema(spawn::shell_spawn_input_schema()),
+            metadata: DeclaredProfile::Shell.metadata(),
             execute: Some(execute_fn(move |input, _| {
                 let workspace = spawn_workspace.clone();
                 async move {
@@ -314,6 +320,7 @@ pub fn get_shell_tools(
             Tool {
                 description: Some(monitor::monitor_description()),
                 input_schema: zod_schema(monitor::monitor_input_schema()),
+                metadata: DeclaredProfile::Shell.metadata(),
                 execute: Some(execute_fn(move |input, _| {
                     let workspace = monitor_workspace.clone();
                     let notify = notify.clone();

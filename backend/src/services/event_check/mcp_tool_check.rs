@@ -201,6 +201,11 @@ fn text_content(result: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// The id of a tool call the runtime makes itself, outside a model's turn.
+pub fn runtime_call_id() -> String {
+    format!("runtime-call-{}", uuid::Uuid::new_v4())
+}
+
 /// Call `found`, the tool `server` serves as `tool`, once, and answer its raw result.
 pub async fn call(
     found: &Tool,
@@ -216,7 +221,7 @@ pub async fn call(
     let call = execute(
         arguments,
         ToolExecutionOptions {
-            tool_call_id: format!("runtime-call-{}", uuid::Uuid::new_v4()),
+            tool_call_id: runtime_call_id(),
             abort_signal: abort,
             ..ToolExecutionOptions::default()
         },

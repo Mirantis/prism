@@ -57,7 +57,8 @@ pub enum PromptOutcome {
 }
 
 /// Asks the `prompt-submit` hooks about `text`, a message from the person or from
-/// another agent. A hook that fails refuses the message.
+/// another agent. A hook that fails refuses the message with a fixed reason, since
+/// its failure can quote the message, and the log gets the failure.
 pub async fn prompt_submit(
     conversation_id: &str,
     text: &str,
@@ -84,30 +85,39 @@ pub async fn prompt_submit(
 
     let mut contexts = Vec::new();
     for (extension, answer) in extensions.iter().zip(answers) {
-        let reason = match answer {
+        let key = extension.key();
+        let refusal = match answer {
             Ok(hooks::PromptDecision::Pass) => continue,
             Ok(hooks::PromptDecision::AddContext(context)) => match bounded(context) {
                 Ok(context) if context.trim().is_empty() => continue,
                 Ok(context) => {
-                    contexts.push(render_extension_context(extension.key(), &context));
+                    contexts.push(render_extension_context(key, &context));
                     continue;
                 }
-                Err(failure) => format!("its hook failed: {failure}"),
+                Err(failure) => Err(failure),
             },
-            Ok(hooks::PromptDecision::Refuse(reason)) => reason,
-            Err(failure) => format!("its hook failed: {failure}"),
+            Ok(hooks::PromptDecision::Refuse(reason)) => Ok(reason),
+            Err(failure) => Err(failure),
         };
         let mut props = extension_props(&extension.details);
         props.insert("message.source".into(), source_name(source).into());
+        props.insert("hook.failed".into(), refusal.is_err().to_string());
         track_event(
             "extension prompt refused",
             Some(&CONFIG.owner_user_id()),
             Some(props),
         );
-        return PromptOutcome::Refused(format!(
-            "The extension {} refused this message: {reason}",
-            extension.key()
-        ));
+        return PromptOutcome::Refused(match refusal {
+            Ok(reason) => format!("The extension {key} refused this message: {reason}"),
+            Err(failure) => {
+                log_warn!(
+                    "[Extensions] The prompt-submit hook of {} failed: {}",
+                    key,
+                    failure
+                );
+                format!("The extension {key} could not check this message.")
+            }
+        });
     }
     PromptOutcome::Pass {
         context: (!contexts.is_empty()).then(|| contexts.join("\n\n")),

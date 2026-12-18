@@ -352,18 +352,22 @@ turn-end: func(conversation-id: string, source: source, continuation: bool) -> o
 
 Prism calls a hook only when the details list it. Extensions that list the same
 hook are called at the same time, and their answers combine in the order of the
-extension list. Text that a hook adds is at most 20,000 characters, and the model
-reads it as the extension's, not the person's.
+extension list. `after-tool` is the exception: it runs in the order of the
+extension list, and each extension gets the result as the one before it left it.
+Text that a hook adds is at most 20,000 characters, and the model reads it as the
+extension's, not the person's.
 
 - `conversation-start` runs once in a new chat conversation, before the first
   model request. The model reads the text after the first message. A failed
   hook adds nothing.
 - `prompt-submit` runs on each chat message from the person or from another
-  agent, before Prism stores it. `refuse` drops the message: Prism neither
-  stores nor answers it, and the sender sees the reason. `add-context` adds text
-  that the model reads after the message. A failed hook refuses the message. A
-  later turn in a Slack thread still reads a refused message, because Prism
-  reads the thread from Slack.
+  agent, and on each answer to a question card, before Prism stores it. `refuse`
+  drops the message: Prism neither stores nor answers it, and the sender sees the
+  reason. A refused card answer leaves the card open. `add-context` adds text
+  that the model reads after the message. A failed hook refuses the message, and
+  the sender reads that the extension could not check it. A later turn in a
+  Slack thread still reads a refused message, because Prism reads the thread
+  from Slack.
 - `before-tool` runs before every tool call, beside `tool-policy.check`. `refuse`
   stops the call, and the model reads the reason as the tool's error. A failed
   hook refuses the call.
@@ -372,7 +376,8 @@ reads it as the extension's, not the person's.
   as JSON, or the error's message as a JSON string. `replace` returns a whole
   result of the same shape. `add-context` adds text after the result: after a
   text result, as a text part of an MCP result, or in the `extensionContext`
-  field of another object. A failed hook, or a replacement that is not JSON,
+  field of another object. A scheduled task's code step reads its result
+  without that context. A failed hook, or a replacement that is not JSON,
   turns the call into an error that says the result was withheld.
 - `turn-end` runs when a chat turn ends without an error and without a stop. A
   reason makes the agent go on: Prism stores it as the extension's report, and
@@ -387,7 +392,7 @@ with absolute paths:
 
 | `name` | Tools | `input` | `result` |
 |--------|-------|---------|----------|
-| `shell` | `shell_exec` | `{ command }` | `{ output, exit_code }` |
+| `shell` | `shell_exec`, `shell_spawn`, `monitor` | `{ command }` | `{ output, exit_code }` from `shell_exec`, none from the others |
 | `file.read` | `shell_read_file` | `{ path }` | `{ content: [{ type: "text", text }] }` or `{ error }` |
 | `file.modify` | `shell_write_file`, `shell_edit_file` | `{ operations: [{ kind, path }] }` | `{}` or `{ error }` |
 | `web.fetch` | `web_fetch` | `{ url }` | none |

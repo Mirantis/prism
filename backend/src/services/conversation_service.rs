@@ -412,6 +412,30 @@ fn next_message_time(
     }))
 }
 
+/// Inserts a hidden USER row, `content` under `id`, after the newest row of
+/// `thread_id` on the caller's connection. Inside `add_message_with` it commits with
+/// the message it follows, so no read sees one without the other.
+pub fn insert_hidden_after(
+    conn: &mut SqliteConnection,
+    thread_id: &str,
+    id: String,
+    content: &str,
+) -> anyhow::Result<()> {
+    let mut row = NewConversationMessage::new(
+        thread_id,
+        MessageRole::User,
+        content,
+        MessageTrigger::UserInput,
+    );
+    row.id = id;
+    row.internal_step = true;
+    row.created_at = next_message_time(conn, thread_id, row.created_at.0)?.into();
+    diesel::insert_into(m::conversation_messages)
+        .values(&row)
+        .execute(conn)?;
+    Ok(())
+}
+
 /// The rows of a message `input` adds to `thread_id`: the message, and what it adds
 /// to the model's conversation when the input holds that.
 async fn message_rows(

@@ -276,6 +276,7 @@ async fn an_answer_message_that_the_next_boot_stores_leaves_a_newer_waiting_card
         agent_message: None,
         runtime_written: true,
         task_notification: None,
+        extension_context: None,
     });
     let message = work.message.clone().unwrap();
 

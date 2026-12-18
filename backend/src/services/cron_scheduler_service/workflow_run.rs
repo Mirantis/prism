@@ -23,6 +23,7 @@ use crate::services::delivery_target_service::{
 };
 use crate::services::event_check::{CheckItem, mcp_tool_check, outside_actions};
 use crate::services::extensions::tool_hooks::{ToolHookRun, with_extension_hooks_on};
+use crate::services::extensions::tool_profiles::DeclaredProfile;
 use crate::services::outbound_message_service::{
     OUTBOUND_MESSAGE_SERVICE, SEND_MESSAGE_TOOL_NAME, SendInput, WithheldRun, sent_message_list,
 };
@@ -411,10 +412,15 @@ impl StepHost for TaskStepHost {
                     execute(input, options).await
                 }
             });
-            let hooked = Tool {
-                execute: Some(with_extension_hooks_on(&name, call, self.hook_run.clone())),
-                ..found
-            };
+            // The hooks keep the tool's metadata, which names the server's own tool.
+            let hooked = with_extension_hooks_on(
+                &name,
+                Tool {
+                    execute: Some(call),
+                    ..found
+                },
+                self.hook_run.clone(),
+            );
             let result = mcp_tool_check::call(&hooked, &server, &tool, args.clone(), None)
                 .await
                 .and_then(|result| mcp_tool_check::result_or_text(&result));
@@ -466,10 +472,13 @@ impl StepHost for TaskStepHost {
                 }
             });
             let input = json!({ "command": command });
-            let execute = with_extension_hooks_on(SHELL_EXEC_TOOL_NAME, run, self.hook_run.clone());
-            let result = execute(input.clone(), ToolExecutionOptions::default())
-                .await
-                .map_err(|err| err.to_string());
+            let tool = Tool {
+                execute: Some(run),
+                metadata: DeclaredProfile::Shell.metadata(),
+                ..Tool::default()
+            };
+            let result =
+                hooked_call(SHELL_EXEC_TOOL_NAME, tool, &self.hook_run, input.clone()).await;
             self.record(SHELL_EXEC_TOOL_NAME, input, &result);
             result
         })
@@ -517,15 +526,34 @@ impl StepHost for TaskStepHost {
                 }
             });
             let input = json!({ "target": target, "text": text });
-            let execute =
-                with_extension_hooks_on(SEND_MESSAGE_TOOL_NAME, send, self.hook_run.clone());
-            let sent = execute(input.clone(), ToolExecutionOptions::default())
-                .await
-                .map_err(|err| err.to_string());
+            let tool = Tool {
+                execute: Some(send),
+                ..Tool::default()
+            };
+            let sent =
+                hooked_call(SEND_MESSAGE_TOOL_NAME, tool, &self.hook_run, input.clone()).await;
             self.record(SEND_MESSAGE_TOOL_NAME, input, &sent);
             sent
         })
     }
+}
+
+/// Calls `tool`, as `name`, once with both extension hooks. The call has an id of
+/// its own, which both hooks receive.
+async fn hooked_call(
+    name: &str,
+    tool: Tool,
+    run: &ToolHookRun,
+    input: Value,
+) -> Result<Value, String> {
+    let execute = with_extension_hooks_on(name, tool, run.clone())
+        .execute
+        .expect("the hooks keep the tool's execute");
+    let options = ToolExecutionOptions {
+        tool_call_id: mcp_tool_check::runtime_call_id(),
+        ..ToolExecutionOptions::default()
+    };
+    execute(input, options).await.map_err(|err| err.to_string())
 }
 
 #[cfg(test)]

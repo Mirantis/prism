@@ -25,6 +25,7 @@ use crate::ai::{Tool, ToolSet, execute_fn, tool, zod_schema};
 use crate::lib::html_to_markdown::{MarkdownExtractor, html_to_markdown};
 use crate::lib::public_url::{PrivateAddressError, PublicResolver, assert_public_literal};
 use crate::lib::telemetry::track_event;
+use crate::services::extensions::tool_profiles::DeclaredProfile;
 use crate::support::js::{is_js_whitespace, number_text, trim as js_trim};
 
 pub const WEB_FETCH_TOOL_NAME: &str = "web_fetch";
@@ -724,6 +725,7 @@ pub fn get_web_fetch_tools(user_id: &str, agent_id: &str) -> ToolSet {
         tool(Tool {
             description: Some(WEB_FETCH_DESCRIPTION.to_string()),
             input_schema: zod_schema(web_fetch_input_schema()),
+            metadata: DeclaredProfile::WebFetch.metadata(),
             execute: Some(execute_fn(move |input, options| {
                 let (user, agent) = (user.clone(), agent.clone());
                 async move {
