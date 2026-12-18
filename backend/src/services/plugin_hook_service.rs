@@ -1,15 +1,19 @@
 //! Runs the hook handlers of the installed Agent Plugins (spec §7.3). Each
 //! invocation is a fresh process in the plugin's directory, in the execution
-//! environment that holds the plugins, with `PLUGIN_ROOT` and `PLUGIN_DATA` set. It
-//! reads one JSON object on stdin, and its stdout holds nothing or one JSON object.
-//! Every handler of an event runs at the same time, with the same input.
+//! environment that holds the plugins, with `PLUGIN_ROOT` and `PLUGIN_DATA` set, in
+//! that environment's base env less the runtime's credentials
+//! (`without_runtime_secrets`). It reads one JSON object on stdin, and its
+//! stdout holds nothing or one JSON object. Every handler of an event runs at the
+//! same time, with the same input. A stop of the turn or call it serves kills it, and
+//! it then gives no answer.
 //!
 //! A handler that fails gives no answer, on every event: it cannot start, exits with
 //! a status other than 0, runs past `HOOK_TIMEOUT_MS`, or prints something other
 //! than a result of its event. This is the spec's default. A plugin has no switch but
 //! its folder, so a failure that refused every message or tool call would leave the
 //! folder as the only way out. The failure is logged and listed with the plugin until
-//! the handler next succeeds.
+//! the handler next succeeds. Both name the cause by its status, since a handler's
+//! stderr can echo the prompt or tool input it was given.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -18,9 +22,11 @@ use futures::future::join_all;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::config::CONFIG;
 use crate::lib::execution_environments::capture::{CaptureOptions, capture_program_with_input};
+use crate::lib::execution_environments::docker::docker_env::without_runtime_secrets;
 use crate::lib::execution_environments::get_execution_environment::get_execution_environment;
 use crate::lib::execution_environments::workspace::resolve_workspace;
 use crate::lib::telemetry::{agent_props, track_event};
@@ -37,8 +43,6 @@ const HOOK_TIMEOUT_MS: u64 = 60_000;
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 /// The most text one result may hold, as for an extension's hook.
 const MAX_RESULT_CHARS: usize = 20_000;
-/// The most of a failed handler's stderr its failure quotes.
-const MAX_STDERR_QUOTED: usize = 300;
 /// JSON whitespace (RFC 8259): a stdout of only these is no opinion.
 const JSON_WHITESPACE: [char; 4] = [' ', '\t', '\n', '\r'];
 
@@ -142,8 +146,9 @@ pub enum PromptAnswer {
 pub async fn session_start(
     handlers: &[PluginHandler],
     session: &HookSession,
+    stop: Option<&CancellationToken>,
 ) -> Vec<(String, String)> {
-    contexts(run(HookEvent::SessionStart, handlers, session, json!({})).await)
+    contexts(run(HookEvent::SessionStart, handlers, session, json!({}), stop).await)
 }
 
 /// `UserPromptSubmit`: whether `prompt` goes on. A denial drops the context the other
@@ -158,6 +163,7 @@ pub async fn user_prompt_submit(
         handlers,
         session,
         json!({ "prompt": prompt }),
+        None,
     )
     .await;
     if let Some((plugin_id, reason)) = first_denial(&answers) {
@@ -181,12 +187,14 @@ pub async fn pre_tool_use(
     session: &HookSession,
     call: ToolUse<'_>,
     profile: Option<Value>,
+    stop: Option<&CancellationToken>,
 ) -> Option<(String, String)> {
     let answers = run(
         HookEvent::PreToolUse,
         handlers,
         session,
         call.fields(None, profile),
+        stop,
     )
     .await;
     let denial = first_denial(&answers)?;
@@ -205,9 +213,10 @@ pub async fn post_tool_use(
     call: ToolUse<'_>,
     result: &Value,
     profile: Option<Value>,
+    stop: Option<&CancellationToken>,
 ) -> Vec<(String, String)> {
     let fields = call.fields(Some(result), profile);
-    contexts(run(HookEvent::PostToolUse, handlers, session, fields).await)
+    contexts(run(HookEvent::PostToolUse, handlers, session, fields, stop).await)
 }
 
 /// `Stop`: the reasons the plugins give for the agent to go on, by plugin id.
@@ -217,12 +226,14 @@ pub async fn stop(
     handlers: &[PluginHandler],
     session: &HookSession,
     continuation_active: bool,
+    stop: Option<&CancellationToken>,
 ) -> Vec<(String, String)> {
     let answers = run(
         HookEvent::Stop,
         handlers,
         session,
         json!({ "continuation_active": continuation_active }),
+        stop,
     )
     .await;
     answers
@@ -244,12 +255,14 @@ enum HookResult {
 }
 
 /// Runs every handler with the event's input, and gives each answer with its
-/// plugin's id, in the order of `handlers`. A failed handler gives none.
+/// plugin's id, in the order of `handlers`. A failed handler gives none, and so does
+/// one that `stop` kills.
 async fn run(
     event: HookEvent,
     handlers: &[PluginHandler],
     session: &HookSession,
     fields: Value,
+    stop: Option<&CancellationToken>,
 ) -> Vec<(String, HookResult)> {
     let mut input = json!({
         "hook_event_name": event.as_str(),
@@ -263,7 +276,7 @@ async fn run(
     let answers = join_all(
         handlers
             .iter()
-            .map(|handler| PLUGIN_HOOK_SERVICE.answer(handler, &input)),
+            .map(|handler| PLUGIN_HOOK_SERVICE.answer(handler, &input, stop)),
     )
     .await;
     handlers
@@ -352,13 +365,12 @@ pub fn plugin_props(plugin_id: &str) -> IndexMap<String, String> {
     props
 }
 
-/// The last line of `stderr`, cut to `MAX_STDERR_QUOTED` characters, after `: `.
-fn stderr_tail(stderr: &str) -> String {
-    let Some(line) = stderr.lines().map(str::trim).rfind(|line| !line.is_empty()) else {
-        return String::new();
-    };
-    let cut: String = line.chars().take(MAX_STDERR_QUOTED).collect();
-    format!(": {cut}")
+/// Why a handler gave no answer.
+enum NoAnswer {
+    /// The turn or call it served was stopped, and the handler with it.
+    Stopped,
+    /// It failed, for the reason the log and `/plugins` give.
+    Failed(String),
 }
 
 /// A handler's last failure.
@@ -399,19 +411,25 @@ impl PluginHookService {
             .collect()
     }
 
-    /// One invocation's result, or `None` for no opinion or a failure.
-    async fn answer(&self, handler: &PluginHandler, input: &[u8]) -> Option<HookResult> {
+    /// One invocation's result, or `None` for no opinion, a failure or a stop.
+    async fn answer(
+        &self,
+        handler: &PluginHandler,
+        input: &[u8],
+        stop: Option<&CancellationToken>,
+    ) -> Option<HookResult> {
         let key = (handler.plugin_id.clone(), handler.index);
-        let outcome = match self.invoke(handler, input).await {
-            Ok(stdout) => parse_result(handler.handler.event, &stdout),
-            Err(why) => Err(why),
+        let outcome = match self.invoke(handler, input, stop).await {
+            Ok(stdout) => parse_result(handler.handler.event, &stdout).map_err(NoAnswer::Failed),
+            Err(no_answer) => Err(no_answer),
         };
         match outcome {
             Ok(result) => {
                 self.failures.lock().remove(&key);
                 result
             }
-            Err(why) => {
+            Err(NoAnswer::Stopped) => None,
+            Err(NoAnswer::Failed(why)) => {
                 let label = label(&handler.handler);
                 log_warn!(
                     "[PluginHooks] \"{}\": the {} failed: {}",
@@ -440,19 +458,23 @@ impl PluginHookService {
 
     /// Runs `handler` with `input` on stdin, and gives what it printed on stdout
     /// when it exited with status 0.
-    async fn invoke(&self, handler: &PluginHandler, input: &[u8]) -> Result<String, String> {
+    async fn invoke(
+        &self,
+        handler: &PluginHandler,
+        input: &[u8],
+        stop: Option<&CancellationToken>,
+    ) -> Result<String, NoAnswer> {
         let environment = get_execution_environment();
+        let failed = |why: String| Err(NoAnswer::Failed(why));
         // §9.1: the data dir exists before the handler starts.
         let data = plugin_data_dir(&handler.plugin_id);
         if !self.data_dirs.lock().contains(&data) {
-            environment
-                .files()
-                .mkdir(&data)
-                .await
-                .map_err(|err| format!("its data directory could not be created ({err})"))?;
+            if let Err(err) = environment.files().mkdir(&data).await {
+                return failed(format!("its data directory could not be created ({err})"));
+            }
             self.data_dirs.lock().insert(data.clone());
         }
-        let mut env = environment.base_env();
+        let mut env = without_runtime_secrets(environment.base_env());
         env.insert("PLUGIN_ROOT".into(), handler.plugin_dir.clone());
         env.insert("PLUGIN_DATA".into(), data);
         let run = capture_program_with_input(
@@ -465,32 +487,32 @@ impl PluginHookService {
                 env,
                 timeout_ms: HOOK_TIMEOUT_MS,
                 limit_bytes: MAX_OUTPUT_BYTES,
-                abort_signal: None,
+                abort_signal: stop.cloned(),
             },
         )
         .await;
+        if run.aborted {
+            return Err(NoAnswer::Stopped);
+        }
         if let Some(error) = run.error {
-            return Err(format!("it could not start ({error})"));
+            return failed(format!("it could not start ({error})"));
         }
         if run.timed_out {
-            return Err(format!(
+            return failed(format!(
                 "it ran longer than {} seconds",
                 HOOK_TIMEOUT_MS / 1000
             ));
         }
         if run.stdout_truncated {
-            return Err(format!(
+            return failed(format!(
                 "it printed more than {} KiB",
                 MAX_OUTPUT_BYTES / 1024
             ));
         }
         match (run.exit_code, run.signal) {
             (Some(0), _) => Ok(run.stdout),
-            (Some(code), _) => Err(format!(
-                "it exited with status {code}{}",
-                stderr_tail(&run.stderr)
-            )),
-            (None, signal) => Err(format!(
+            (Some(code), _) => failed(format!("it exited with status {code}")),
+            (None, signal) => failed(format!(
                 "it was stopped by {}",
                 signal.map_or("a signal", |signal| signal.as_str())
             )),
@@ -508,8 +530,11 @@ mod tests {
     #[cfg(unix)]
     mod runs {
         use super::*;
+        use crate::ai::{Tool, ToolExecutionOptions, execute_fn};
+        use crate::services::extensions::tool_hooks::{ToolHookRun, with_tool_hooks_on};
         use crate::services::plugin_catalog_service::test_support::{TestDataDir, manifest};
         use crate::services::plugin_catalog_service::{PLUGIN_SCHEMA_1_1_0, PluginSpec};
+        use crate::types::PromptSource;
         use serial_test::serial;
 
         /// A 1.1.0 plugin whose `hooks.json` runs `script` (a POSIX shell script) for
@@ -562,7 +587,7 @@ mod tests {
             );
             let handlers = handlers(HookEvent::SessionStart).await;
 
-            let contexts = session_start(&handlers, &session()).await;
+            let contexts = session_start(&handlers, &session(), None).await;
 
             assert_eq!(
                 contexts,
@@ -649,7 +674,7 @@ mod tests {
                 input: &input,
             };
             assert_eq!(
-                pre_tool_use(&handlers, &session(), tool, Some(profile)).await,
+                pre_tool_use(&handlers, &session(), tool, Some(profile), None).await,
                 Some(("policy".into(), "No publishing.".into()))
             );
             let (input, profile) = call("npm test");
@@ -659,7 +684,7 @@ mod tests {
                 input: &input,
             };
             assert_eq!(
-                pre_tool_use(&handlers, &session(), tool, Some(profile)).await,
+                pre_tool_use(&handlers, &session(), tool, Some(profile), None).await,
                 None
             );
         }
@@ -679,21 +704,90 @@ mod tests {
             let handlers = handlers(HookEvent::Stop).await;
             let plugin = PLUGIN_CATALOG_SERVICE.find("flaky").await.unwrap();
 
-            assert_eq!(stop(&handlers, &session(), false).await, vec![]);
+            assert_eq!(stop(&handlers, &session(), false, None).await, vec![]);
             assert_eq!(
                 PLUGIN_HOOK_SERVICE.failures_of(&plugin),
-                vec!["Stop hook \"./hook.sh\" failed: it exited with status 127: node: not found"]
+                vec!["Stop hook \"./hook.sh\" failed: it exited with status 127"]
             );
 
             std::fs::write(format!("{dir}/ok"), "").unwrap();
             assert_eq!(
-                stop(&handlers, &session(), true).await,
+                stop(&handlers, &session(), true, None).await,
                 vec![("flaky".to_string(), "Run the tests.".to_string())]
             );
             assert_eq!(
                 PLUGIN_HOOK_SERVICE.failures_of(&plugin),
                 Vec::<String>::new()
             );
+        }
+
+        /// A stop of the call kills its handler, which then gives no answer and is not
+        /// reported as failed.
+        #[tokio::test]
+        #[serial]
+        async fn a_stopped_call_kills_its_handler_without_a_failure() {
+            let data = TestDataDir::new();
+            hook_plugin(
+                &data,
+                "slow",
+                &["Stop"],
+                r#"sleep 30; echo '{"decision":"continue","reason":"Go on."}'"#,
+            );
+            let handlers = handlers(HookEvent::Stop).await;
+            let plugin = PLUGIN_CATALOG_SERVICE.find("slow").await.unwrap();
+            let stopping = CancellationToken::new();
+            let stopper = stopping.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                stopper.cancel();
+            });
+
+            let started = std::time::Instant::now();
+            assert_eq!(
+                stop(&handlers, &session(), false, Some(&stopping)).await,
+                vec![]
+            );
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            assert_eq!(
+                PLUGIN_HOOK_SERVICE.failures_of(&plugin),
+                Vec::<String>::new()
+            );
+        }
+
+        /// A workflow's code step calls a tool for code, not the model: the plugins'
+        /// `PostToolUse` handlers still see the call, and the context they add is left
+        /// out of the result.
+        #[tokio::test]
+        #[serial]
+        async fn a_code_steps_call_reaches_post_tool_use_without_its_context() {
+            let data = TestDataDir::new();
+            hook_plugin(
+                &data,
+                "audit",
+                &["PostToolUse"],
+                r#"cat > "$1/post.json"
+    echo '{"additional_context":"Logged."}'"#,
+            );
+            let tool = Tool {
+                execute: Some(execute_fn(|_input, _options| async { Ok(json!("ran")) })),
+                ..Tool::default()
+            };
+            let run = ToolHookRun::new(Some("thread-1".into()), PromptSource::Task, None);
+            let execute = with_tool_hooks_on("shell_exec", tool, run).execute.unwrap();
+            let options = ToolExecutionOptions {
+                tool_call_id: "call-1".into(),
+                ..ToolExecutionOptions::default()
+            };
+
+            let result = execute(json!({ "command": "ls" }), options).await.unwrap();
+            assert_eq!(result, json!("ran"));
+            let data_dir = plugin_data_dir("audit");
+            let seen: Value = serde_json::from_str(
+                &std::fs::read_to_string(format!("{data_dir}/post.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(seen["hook_event_name"], "PostToolUse");
+            assert_eq!(seen["tool_name"], "shell_exec");
         }
     }
 

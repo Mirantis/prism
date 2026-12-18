@@ -9,8 +9,7 @@ use parking_lot::Mutex;
 use crate::services::computer::computer_access::{ComputerCaller, ComputerUse};
 use crate::services::computer::computer_service::COMPUTER_SERVICE;
 use crate::services::computer::screen_size::{DEFAULT_SCREEN, picture_for};
-use crate::services::extensions::tool_hooks::with_tool_hooks;
-use crate::services::meeting::tool_bridge::voice_hook_run;
+use crate::services::extensions::tool_hooks::{ToolHookRun, with_tool_hooks};
 use crate::services::voice::realtime_tools::{
     PreparedTools, RealtimeToolsOptions, ToolRun, prepare_realtime_tools,
 };
@@ -24,6 +23,8 @@ const STOPPED: &str = "Your user stopped this computer task.";
 pub struct CallComputer {
     caller: ComputerCaller,
     voice_channel: VoiceChannel,
+    /// The call's run, which every use's tools share, so the plugins see one session.
+    hook_run: ToolHookRun,
     state: Mutex<State>,
 }
 
@@ -40,11 +41,16 @@ struct State {
 }
 
 impl CallComputer {
-    pub fn new(caller: ComputerCaller, voice_channel: VoiceChannel) -> Arc<Self> {
-        let current = bind(&caller, &voice_channel);
+    pub fn new(
+        caller: ComputerCaller,
+        voice_channel: VoiceChannel,
+        hook_run: ToolHookRun,
+    ) -> Arc<Self> {
+        let current = bind(&caller, &voice_channel, &hook_run);
         Arc::new(Self {
             caller,
             voice_channel,
+            hook_run,
             state: Mutex::new(State {
                 current,
                 stopped: false,
@@ -92,7 +98,7 @@ impl CallComputer {
     /// returned to be finished. When a computer tool ran in the answer the Stop interrupted,
     /// that answer's further calls are refused until it ends.
     pub fn renew(&self) -> (Arc<ComputerUse>, Arc<ComputerUse>) {
-        let next = bind(&self.caller, &self.voice_channel);
+        let next = bind(&self.caller, &self.voice_channel, &self.hook_run);
         let new_use = next.0.clone();
         let mut state = self.state.lock();
         let (ended, _) = std::mem::replace(&mut state.current, next);
@@ -124,6 +130,7 @@ impl CallComputer {
 fn bind(
     caller: &ComputerCaller,
     voice_channel: &VoiceChannel,
+    hook_run: &ToolHookRun,
 ) -> (Arc<ComputerUse>, PreparedTools) {
     let computer_use = COMPUTER_SERVICE.create_use(caller.clone(), None);
     let tools = with_tool_hooks(
@@ -133,7 +140,7 @@ fn bind(
             None,
             false,
         ),
-        voice_hook_run(caller.thread_id.clone()),
+        hook_run.clone(),
     );
     let prepared = prepare_realtime_tools(
         &tools,
@@ -177,7 +184,11 @@ mod tests {
     }
 
     fn call_computer() -> Arc<CallComputer> {
-        CallComputer::new(caller(), Arc::new(|| None))
+        CallComputer::new(
+            caller(),
+            Arc::new(|| None),
+            crate::services::meeting::tool_bridge::voice_hook_run(Some("thread-1".to_string())),
+        )
     }
 
     #[test]

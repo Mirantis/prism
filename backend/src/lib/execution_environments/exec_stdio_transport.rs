@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::docker::docker_env::without_runtime_secrets;
 use super::execution_environment::{
     ExecOutput, ExecProcess, ExecStdin, ExecutionEnvironment, RunOptions, Signal, StdinMode,
 };
@@ -194,8 +195,8 @@ impl MCPTransport for ExecStdioTransport {
         *self.handlers.lock() = Some(handlers);
     }
 
-    /// Start the server: `run_program` with the environment's base env plus the
-    /// server's own, stdin piped, stdout split into lines and delivered, stderr
+    /// Start the server: `run_program` with the environment's base env less the
+    /// runtime's credentials, plus the server's own, stdin piped, stdout split into lines and delivered, stderr
     /// logged at debug (`[PluginMCP] server`). Fails with "the MCP server is
     /// already started" on a second call.
     async fn start(&self) -> anyhow::Result<()> {
@@ -203,7 +204,7 @@ impl MCPTransport for ExecStdioTransport {
             anyhow::bail!("the MCP server is already started");
         }
 
-        let mut env = self.environment.base_env();
+        let mut env = without_runtime_secrets(self.environment.base_env());
         if let Some(server_env) = &self.server.env {
             for (key, value) in server_env {
                 env.insert(key.clone(), value.clone());

@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use futures::future::join_all;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use super::details::Hook;
 use super::extension_service::{EXTENSION_SERVICE, LoadedExtension, extension_props};
@@ -82,9 +83,9 @@ pub fn with_tool_hooks(tools: ToolSet, run: ToolHookRun) -> ToolSet {
 
 /// `tool`, as `name`, with both hooks, for a call whose result goes to code, not to
 /// the model: a workflow's code step calling a tool, running a command or posting.
-/// The `after-tool` hooks still see the result and may replace it. The context they
-/// add is left out, and the plugins' `PostToolUse` handlers do not run, because no
-/// model reads the result.
+/// The `after-tool` hooks still see the result and may replace it, and the plugins'
+/// `PostToolUse` handlers still see it. The context any of them adds is left out,
+/// because no model reads the result.
 pub fn with_tool_hooks_on(name: &str, tool: Tool, run: ToolHookRun) -> Tool {
     let mut tools = ToolSet::new();
     tools.insert(name.to_string(), tool);
@@ -203,7 +204,10 @@ fn checked(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunction
         let site = site.clone();
         let execute = execute.clone();
         Box::pin(async move {
-            if let Some(refusal) = refusal(&site, &input, &options.tool_call_id).await {
+            let stop = options.abort_signal.clone();
+            if let Some(refusal) =
+                refusal(&site, &input, &options.tool_call_id, stop.as_ref()).await
+            {
                 return Err(anyhow::anyhow!(refusal));
             }
             execute(input, options).await
@@ -212,8 +216,14 @@ fn checked(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunction
 }
 
 /// Why the first extension or plugin that refuses the call refuses it, or `None`
-/// when every one passes it. They are asked at the same time.
-async fn refusal(site: &Site, input: &Value, call_id: &str) -> Option<String> {
+/// when every one passes it. They are asked at the same time, and `stop` kills the
+/// plugins' handlers.
+async fn refusal(
+    site: &Site,
+    input: &Value,
+    call_id: &str,
+    stop: Option<&CancellationToken>,
+) -> Option<String> {
     let extensions: Vec<Arc<LoadedExtension>> = EXTENSION_SERVICE
         .enabled_extensions()
         .into_iter()
@@ -224,7 +234,7 @@ async fn refusal(site: &Site, input: &Value, call_id: &str) -> Option<String> {
     let plugins = plugin_hooks::handlers(HookEvent::PreToolUse).await;
     let (by_extensions, by_plugins) = tokio::join!(
         extension_refusal(site, &extensions, input, call_id),
-        plugin_refusal(site, &plugins, input, call_id),
+        plugin_refusal(site, &plugins, input, call_id, stop),
     );
     by_extensions.or(by_plugins)
 }
@@ -234,6 +244,7 @@ async fn plugin_refusal(
     plugins: &[PluginHandler],
     input: &Value,
     call_id: &str,
+    stop: Option<&CancellationToken>,
 ) -> Option<String> {
     if plugins.is_empty() {
         return None;
@@ -243,7 +254,7 @@ async fn plugin_refusal(
         .map(|profile| json!({ "name": profile.name.as_str(), "input": profile.input }));
     let call = site.tool_use(input, call_id);
     let (plugin_id, reason) =
-        plugin_hooks::pre_tool_use(plugins, &site.run.session(), call, profile).await?;
+        plugin_hooks::pre_tool_use(plugins, &site.run.session(), call, profile, stop).await?;
     Some(format!(
         "The plugin {plugin_id} refused this call: {reason}"
     ))
@@ -330,6 +341,7 @@ fn filtered(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunctio
         let execute = execute.clone();
         Box::pin(async move {
             let (arguments, call_id) = (input.clone(), options.tool_call_id.clone());
+            let stop = options.abort_signal.clone();
             let result = execute(input, options).await;
             let extensions: Vec<Arc<LoadedExtension>> = EXTENSION_SERVICE
                 .enabled_extensions()
@@ -338,10 +350,7 @@ fn filtered(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunctio
                     extension.details.result_filter || extension.details.declares(Hook::AfterTool)
                 })
                 .collect();
-            let plugins = match site.reader {
-                Reader::Model => plugin_hooks::handlers(HookEvent::PostToolUse).await,
-                Reader::Code => Vec::new(),
-            };
+            let plugins = plugin_hooks::handlers(HookEvent::PostToolUse).await;
             if extensions.is_empty() && plugins.is_empty() {
                 return result;
             }
@@ -352,7 +361,7 @@ fn filtered(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunctio
                 };
             if !plugins.is_empty() {
                 let call = site.tool_use(&arguments, &call_id);
-                contexts.extend(after_plugins(&site, &plugins, call, &result).await);
+                contexts.extend(after_plugins(&site, &plugins, call, &result, stop.as_ref()).await);
             }
             match site.reader {
                 Reader::Model => with_contexts(result, &contexts),
@@ -363,12 +372,14 @@ fn filtered(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunctio
 }
 
 /// The context the plugins' `PostToolUse` handlers add after `result`, the result
-/// the extensions' filters and hooks left, each as the model reads it.
+/// the extensions' filters and hooks left, each as the model reads it. `stop` kills
+/// the handlers.
 async fn after_plugins(
     site: &Site,
     plugins: &[PluginHandler],
     call: ToolUse<'_>,
     result: &anyhow::Result<Value>,
+    stop: Option<&CancellationToken>,
 ) -> Vec<String> {
     let shown = result.as_ref().map_err(|err| err.to_string());
     let native = match &shown {
@@ -380,7 +391,7 @@ async fn after_plugins(
         let result = profile_result(profile.name, shown.as_deref().map_err(String::as_str))?;
         Some(json!({ "name": profile.name.as_str(), "input": profile.input, "result": result }))
     });
-    plugin_hooks::post_tool_use(plugins, &site.run.session(), call, &native, profile)
+    plugin_hooks::post_tool_use(plugins, &site.run.session(), call, &native, profile, stop)
         .await
         .iter()
         .map(|(plugin_id, context)| render_plugin_context(plugin_id, context))

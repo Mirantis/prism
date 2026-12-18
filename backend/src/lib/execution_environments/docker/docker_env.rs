@@ -83,6 +83,18 @@ pub fn runtime_secret_prefixes() -> Vec<String> {
         .collect()
 }
 
+/// `env` less the runtime's secret families (`runtime_secret_prefixes`): the
+/// environment an installed plugin's process starts from, in either environment.
+pub fn without_runtime_secrets(mut env: ProcessEnv) -> ProcessEnv {
+    let prefixes = runtime_secret_prefixes();
+    env.retain(|key, _| {
+        !prefixes
+            .iter()
+            .any(|prefix| key.starts_with(prefix.as_str()))
+    });
+    env
+}
+
 /// `base` (this process's environment when `None`) without the host's, the
 /// server's and the runtime's secret variables.
 pub fn docker_base_env(base: Option<&ProcessEnv>) -> ProcessEnv {
@@ -108,6 +120,21 @@ pub fn is_kept_out(key: &str) -> bool {
 mod tests {
     use super::*;
     use crate::lib::execution_environments::execution_environment::env_of;
+
+    #[test]
+    fn a_plugin_process_starts_without_the_runtimes_credentials() {
+        let result = without_runtime_secrets(env_of(&[
+            ("SLACK_BOT_TOKEN", "xoxb-test"),
+            ("LANGFUSE_SECRET_KEY", "sk-lf-test"),
+            ("PATH", "/usr/bin"),
+            ("HOME", "/home/node"),
+            ("GITHUB_TOKEN", "ghp-test"),
+        ]));
+        assert_eq!(
+            result.keys().collect::<Vec<_>>(),
+            vec!["PATH", "HOME", "GITHUB_TOKEN"]
+        );
+    }
 
     #[test]
     fn keeps_the_runtimes_own_credentials_out_of_the_container() {

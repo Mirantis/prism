@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use futures::future::join_all;
 use indexmap::IndexMap;
+use tokio_util::sync::CancellationToken;
 
 use super::conversation_host::MAX_REPORT_CHARS;
 use super::details::Hook;
@@ -198,8 +199,11 @@ pub fn conversation_start_id(conversation_id: &str) -> String {
 
 /// What the `conversation-start` hooks and the plugins' `SessionStart` handlers add
 /// before the first model request of a new conversation, as the model reads it. A
-/// hook that fails adds nothing.
-pub async fn conversation_start(conversation_id: &str) -> Option<String> {
+/// hook that fails adds nothing, and `stop` kills the plugins' handlers.
+pub async fn conversation_start(
+    conversation_id: &str,
+    stop: Option<&CancellationToken>,
+) -> Option<String> {
     let extensions = declaring(Hook::ConversationStart);
     let plugins = plugin_hooks::handlers(HookEvent::SessionStart).await;
     let (by_extensions, by_plugins) = tokio::join!(
@@ -209,7 +213,7 @@ pub async fn conversation_start(conversation_id: &str) -> Option<String> {
                 return None;
             }
             let session = HookSession::of_conversation(conversation_id).await;
-            plugin_contexts(plugin_hooks::session_start(&plugins, &session).await)
+            plugin_contexts(plugin_hooks::session_start(&plugins, &session, stop).await)
         },
     );
     let contexts: Vec<String> = [by_extensions, by_plugins].into_iter().flatten().collect();
@@ -218,13 +222,14 @@ pub async fn conversation_start(conversation_id: &str) -> Option<String> {
 
 /// What the plugins' `SessionStart` handlers add before the first model request of
 /// a run outside a conversation, whose session is `session`, as the model reads it.
-/// Extensions have no such hook: theirs is a conversation's.
-pub async fn run_start(session: &HookSession) -> Option<String> {
+/// Extensions have no such hook: theirs is a conversation's. `stop` kills the
+/// handlers.
+pub async fn run_start(session: &HookSession, stop: Option<&CancellationToken>) -> Option<String> {
     let plugins = plugin_hooks::handlers(HookEvent::SessionStart).await;
     if plugins.is_empty() {
         return None;
     }
-    plugin_contexts(plugin_hooks::session_start(&plugins, session).await)
+    plugin_contexts(plugin_hooks::session_start(&plugins, session, stop).await)
 }
 
 async fn extensions_conversation_start(
@@ -300,11 +305,12 @@ impl Continuation {
 
 /// The reasons the `turn-end` hooks and the plugins' `Stop` handlers give for the
 /// agent to continue, extensions first. The caller continues with every reason. A
-/// hook that fails gives none.
+/// hook that fails gives none, and `stop` kills the plugins' handlers.
 pub async fn turn_end(
     conversation_id: &str,
     source: PromptSource,
     continuation: bool,
+    stop: Option<&CancellationToken>,
 ) -> Vec<Continuation> {
     let extensions = declaring(Hook::TurnEnd);
     let plugins = plugin_hooks::handlers(HookEvent::Stop).await;
@@ -315,7 +321,7 @@ pub async fn turn_end(
                 return Vec::new();
             }
             let session = HookSession::of_conversation(conversation_id).await;
-            plugin_hooks::stop(&plugins, &session, continuation).await
+            plugin_hooks::stop(&plugins, &session, continuation, stop).await
         },
     );
     let by_plugins = by_plugins

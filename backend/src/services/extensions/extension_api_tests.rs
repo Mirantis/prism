@@ -888,7 +888,7 @@ async fn the_conversation_hooks_open_refuse_and_continue() {
         .await
         .unwrap();
 
-    let opening = conversation_start("thread-1").await.unwrap();
+    let opening = conversation_start("thread-1", None).await.unwrap();
     assert!(
         opening.contains("deploys to production on Tuesdays only"),
         "{opening}"
@@ -906,7 +906,7 @@ async fn the_conversation_hooks_open_refuse_and_continue() {
     );
 
     // The review is asked for once, and a turn that answers it is not continued.
-    let reasons: Vec<(Continuer, String)> = turn_end("thread-1", PromptSource::Person, false)
+    let reasons: Vec<(Continuer, String)> = turn_end("thread-1", PromptSource::Person, false, None)
         .await
         .into_iter()
         .map(|continuation| (continuation.by, continuation.reason))
@@ -919,12 +919,12 @@ async fn the_conversation_hooks_open_refuse_and_continue() {
         )]
     );
     assert!(
-        turn_end("thread-1", PromptSource::Task, true)
+        turn_end("thread-1", PromptSource::Task, true, None)
             .await
             .is_empty()
     );
     assert!(
-        turn_end("thread-1", PromptSource::Person, false)
+        turn_end("thread-1", PromptSource::Person, false, None)
             .await
             .is_empty()
     );

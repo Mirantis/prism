@@ -10,8 +10,8 @@
  * before boot with four plugins: a healthy one contributing a skill, a 1.1.0 one
  * with a display name and a hook, one whose mcp.json has an invalid server entry,
  * and one targeting a spec version the runtime does not implement. Between them they exercise the whole failure
- * ladder — the healthy plugin must keep working while the other two are skipped
- * or partially loaded with an attributable reason.
+ * ladder — the two healthy plugins must keep working while the two broken ones are
+ * skipped or partially loaded with an attributable reason.
  *
  * Written with @amiceli/vitest-cucumber (features/plugins.feature).
  */

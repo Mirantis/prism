@@ -48,7 +48,9 @@ use crate::services::meeting::meeting_provider_interface::{
 use crate::services::meeting::providers::google_meet::GOOGLE_MEET_PROVIDER;
 use crate::services::meeting::realtime_usage::{RealtimePurpose, RealtimeSpend};
 use crate::services::meeting::resampler::MEETING_SAMPLE_RATE;
-use crate::services::meeting::tool_bridge::{MeetingToolBridgeInput, prepare_meeting_tools};
+use crate::services::meeting::tool_bridge::{
+    MeetingToolBridgeInput, prepare_meeting_tools, voice_hook_run,
+};
 use crate::services::voice::agent_voice::{AgentVoice, voice_for_agent};
 use crate::services::voice::realtime_tools::MAX_TOOL_RESULT_CHARS;
 use crate::services::voice::voice_instructions::{
@@ -1069,14 +1071,17 @@ impl MeetingBotService {
         // Instructions and tools first: they need the database and the model catalog,
         // and failing here should cost nothing but a message.
         let instructions = self.build_instructions(input).await?;
-        let tools = prepare_meeting_tools(MeetingToolBridgeInput {
-            user_id: input.user_id.clone(),
-            agent_id: input.agent_id.clone(),
-            thread_id: input.thread_id.clone(),
-            locked_in: instructions.locked_in,
-            voice_chat: false,
-            sign_in_thread_id: None,
-        })
+        let tools = prepare_meeting_tools(
+            MeetingToolBridgeInput {
+                user_id: input.user_id.clone(),
+                agent_id: input.agent_id.clone(),
+                thread_id: input.thread_id.clone(),
+                locked_in: instructions.locked_in,
+                voice_chat: false,
+                sign_in_thread_id: None,
+            },
+            voice_hook_run(input.thread_id.clone()),
+        )
         .await?;
 
         let audio = Arc::new(AudioStack::new());
