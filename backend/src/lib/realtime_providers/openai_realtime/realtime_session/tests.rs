@@ -487,6 +487,59 @@ mod configuration {
         h.session.close();
     }
 
+    async fn named_harness() -> Harness {
+        let server = MockServer::start().await;
+        let session = RealtimeSession::new(RealtimeSessionOptions {
+            agent_name: Some("Ada".into()),
+            transcribe: true,
+            endpoint_override: Some(server.endpoint()),
+            ..Default::default()
+        });
+        session.connect().await.unwrap();
+        let harness = Harness { session, server };
+        harness.sync().await;
+        harness
+    }
+
+    #[tokio::test]
+    async fn gives_the_agents_name_to_a_transcriber_that_takes_keywords() {
+        set_transcription_model_for_test(Some("gpt-live-transcribe-2026-01-01"));
+        let h = named_harness().await;
+        assert_eq!(
+            h.update()["session"]["audio"]["input"]["transcription"],
+            json!({ "model": "gpt-live-transcribe-2026-01-01", "keywords": ["Ada"] })
+        );
+        assert!(
+            h.session
+                .set_transcription_keywords(&["Ada".to_string(), "Grace".to_string()])
+        );
+        h.sync().await;
+        assert_eq!(
+            h.all("session.update")[1]["session"]["audio"]["input"]["transcription"],
+            json!({ "model": "gpt-live-transcribe-2026-01-01", "keywords": ["Ada", "Grace"] })
+        );
+        set_transcription_model_for_test(None);
+        h.session.close();
+    }
+
+    #[tokio::test]
+    async fn sends_no_keywords_to_a_transcriber_that_rejects_them() {
+        set_transcription_model_for_test(Some("gpt-4o-transcribe"));
+        let h = named_harness().await;
+        assert_eq!(
+            h.update()["session"]["audio"]["input"]["transcription"],
+            json!({ "model": "gpt-4o-transcribe" })
+        );
+        assert!(
+            !h.session
+                .set_transcription_keywords(&["Ada".to_string(), "Grace".to_string()])
+        );
+        h.sync().await;
+        assert_eq!(h.all("session.update").len(), 1);
+        set_transcription_model_for_test(None);
+        h.session.close();
+    }
+
     #[tokio::test]
     async fn sends_no_noise_reduction_key_by_default() {
         set_settings_for_test(Some((Some("high"), "off")));
