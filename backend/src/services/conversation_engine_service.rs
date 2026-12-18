@@ -1436,7 +1436,13 @@ impl ConversationEngineService {
                             && turn_error.is_none()
                             && continuations < MAX_HOOK_CONTINUATIONS
                         {
-                            let reasons = turn_end(&thread_id, prompt_source, continuation).await;
+                            let reasons = turn_end(
+                                &thread_id,
+                                prompt_source,
+                                continuation,
+                                Some(&abort_signal),
+                            )
+                            .await;
                             // A stop while the hooks answer ends the exchange as well.
                             if abort_signal.is_cancelled() {
                                 break;

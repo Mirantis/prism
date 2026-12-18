@@ -87,7 +87,10 @@ pub struct MeetingToolBridgeInput {
 /// `VOICE_TRUNCATION_GUIDANCE`. Logs
 /// `[Meeting] Collected {count} tool(s) for a live session`, with `, {n} deferred` when
 /// the plan deferred any.
-pub async fn prepare_meeting_tools(input: MeetingToolBridgeInput) -> anyhow::Result<PreparedTools> {
+pub async fn prepare_meeting_tools(
+    input: MeetingToolBridgeInput,
+    hook_run: ToolHookRun,
+) -> anyhow::Result<PreparedTools> {
     let collected = collect_tools(CollectToolsInput {
         computer_use: None,
         user_id: input.user_id.clone(),
@@ -123,12 +126,13 @@ pub async fn prepare_meeting_tools(input: MeetingToolBridgeInput) -> anyhow::Res
             &agents,
         ));
     }
-    let tools = with_tool_hooks(tools, voice_hook_run(input.thread_id.clone()));
+    let tools = with_tool_hooks(tools, hook_run);
     Ok(prepare_collected_tools(tools, collected.deferrable, &input).await)
 }
 
 /// What the tool hooks are told about a voice chat or a meeting: the people who
-/// speak in it are the source of its calls.
+/// speak in it are the source of its calls. A call makes one and gives it to each of
+/// its tool sets, so the plugins see the call as one session.
 pub fn voice_hook_run(thread_id: Option<String>) -> ToolHookRun {
     ToolHookRun::new(thread_id, PromptSource::Person, None)
 }

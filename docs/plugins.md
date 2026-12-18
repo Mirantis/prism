@@ -44,9 +44,9 @@ plugins/
 
 > **Install only plugins you trust.** A plugin's `mcp.json` can declare a stdio
 > server, and its `hooks.json` commands, which the runtime starts as **local
-> processes on this machine**, with the runtime's `PATH` and `HOME`. Installing a
-> plugin is running its code. The
-> subprocess does not inherit the agent's own credentials (see
+> processes on this machine**, with the environment the agent's own commands get.
+> Installing a plugin is running its code. The runtime's own credentials stay out
+> of that environment (see
 > [MCP servers from a plugin](#mcp-servers-from-a-plugin)), but that is a limit
 > on blast radius, not a sandbox.
 
@@ -153,9 +153,9 @@ own environment. The rules worth knowing:
   `${PLUGIN_ROOT}` is **not** substituted in `command`.
 - `cwd` defaults to the plugin folder and must stay inside `${PLUGIN_ROOT}` or
   `${PLUGIN_DATA}`.
-- A server does **not** inherit the agent's environment. It receives only a
-  minimal set (`HOME`, `PATH`, `SHELL` and a few others) plus whatever `env`
-  declares, so the agent's own credentials are never handed to a plugin.
+- A server starts with the environment the agent's own commands get, less the
+  runtime's own credentials, plus whatever `env` declares. A credential you give
+  the agent for its work, such as a `GITHUB_TOKEN`, reaches the server too.
 - Do not put secrets in `env` or `headers` — a plugin folder is shared as-is, and
   the standard treats both as public package data.
 

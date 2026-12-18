@@ -1684,10 +1684,10 @@ async fn run_invocation(
                     .iter()
                     .any(|m| m.id == conversation_start_id(thread_id)) =>
         {
-            conversation_start(thread_id).await
+            conversation_start(thread_id, request.abort_signal.as_ref()).await
         }
         None if request.thread_id.is_none() && request.mode != InvokeMode::Subagent => {
-            run_start(&run_session).await
+            run_start(&run_session, request.abort_signal.as_ref()).await
         }
         _ => None,
     };
