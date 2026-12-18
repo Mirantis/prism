@@ -86,11 +86,57 @@ describe('useCallScreen', () => {
     expect(lastScreen().enabled).toBe(true);
   });
 
+  it('closes a share picked after the call ended, for sharing and for recording', async () => {
+    for (const press of ['toggleShare', 'toggleRecording'] as const) {
+      vi.clearAllMocks();
+      let picked: (value: MediaStream) => void = () => {};
+      share.start.mockReturnValue(new Promise<MediaStream>((resolve) => (picked = resolve)));
+      const { result, rerender, unmount } = renderHook(({ c }) => useCallScreen(c), {
+        initialProps: { c: call() },
+      });
+      let pressed: Promise<void> = Promise.resolve();
+      act(() => {
+        pressed = result.current[press]();
+      });
+      // The user hangs up while the picker is still open.
+      rerender({ c: call({ status: 'idle' }) });
+      share.stop.mockClear();
+      await act(async () => {
+        picked(stream);
+        await pressed;
+      });
+      expect(share.stop).toHaveBeenCalledTimes(1);
+      expect(recorder.start).not.toHaveBeenCalled();
+      expect(result.current.starting).toBe(false);
+      unmount();
+    }
+  });
+
   const pickedForRecording = () =>
     share.start.mockImplementation(async () => {
       Object.assign(share, { sharing: true, stream });
       return stream;
     });
+
+  it('keeps a mute pressed while the recording waited for its socket', async () => {
+    pickedForRecording();
+    const setMuted = vi.fn();
+    const { result, rerender } = renderHook(({ c }) => useCallScreen(c), {
+      initialProps: { c: call({ setMuted, isMuted: false }) },
+    });
+    await act(() => result.current.toggleRecording());
+    // The user mutes before the socket is up.
+    rerender({ c: call({ setMuted, isMuted: true }) });
+    viewer.clientId = 'viewer-1';
+    rerender({ c: call({ setMuted, isMuted: true }) });
+    recorder.recording = true;
+    rerender({ c: call({ setMuted, isMuted: true }) });
+    act(() => lastScreen().onRecordingStarted?.());
+    expect(setMuted).toHaveBeenLastCalledWith(false);
+    recorder.recording = false;
+    rerender({ c: call({ setMuted, isMuted: false }) });
+    expect(setMuted).toHaveBeenLastCalledWith(true);
+  });
 
   it('starts a recording once the socket is up, and opens the microphone when the runtime says so', async () => {
     pickedForRecording();
