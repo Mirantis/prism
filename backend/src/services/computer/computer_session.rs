@@ -21,6 +21,7 @@ use super::sign_in_form::SignInCredentials;
 use super::supported::has_computer;
 use crate::lib::log_redaction::err_json;
 use crate::lib::telemetry::track_event;
+use crate::services::channel_adapter_interface::ChannelName;
 use crate::support::now_ms;
 use crate::{log_error, log_warn};
 
@@ -80,6 +81,9 @@ pub struct UseSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
     pub mode: String,
+    /// The channel the invocation came from. A web client opens only a web thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_channel: Option<ChannelName>,
 }
 
 /// A session's status, as the REST routes and the chat socket send it.
@@ -165,6 +169,7 @@ fn describe(use_: &ComputerUse) -> UseSummary {
         id: use_.id.clone(),
         thread_id: use_.thread_id.clone(),
         mode: use_.mode.clone(),
+        origin_channel: use_.origin_channel,
     }
 }
 

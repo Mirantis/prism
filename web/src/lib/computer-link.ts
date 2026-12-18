@@ -1,6 +1,6 @@
 import { fetchComputerStatus, listComputers } from '@/api/computer';
 import type { ChatComputerSearch } from '@/lib/chat-computer-search';
-import { LOCAL_COMPUTER_ID, type ComputerSummary } from '@/types';
+import { LOCAL_COMPUTER_ID, webThreadId, type ComputerSummary } from '@/types';
 
 /** The search of a link to the computer, as agent messages and other clients write it. */
 export interface ComputerLinkSearch {
@@ -9,8 +9,8 @@ export interface ComputerLinkSearch {
 }
 
 /**
- * Where a link to the computer opens in the chat: a help request in its conversation, else
- * the named computer, the agent's own, or the first listed, with a notice when the link
+ * Where a link to the computer opens in the chat: a waiting help request in its web
+ * conversation, or beside the latest one when it has none, else the named computer, the agent's own, or the first listed, with a notice when the link
  * cannot open what it names. A failed read gives the `unreachable` notice, so only a real
  * miss reads as gone.
  */
@@ -38,10 +38,11 @@ export async function computerLinkDestination({
       unread = true;
       return undefined;
     });
-    const request = status?.help?.find((entry) => entry.id === help);
+    const request = status?.help?.find((entry) => entry.id === help && entry.status === 'waiting');
     if (!request) continue;
-    if (!request.threadId) return { search: { computer: item.id, notice: 'no-conversation' } };
-    return { threadId: request.threadId, search: { help } };
+    // A request with no web conversation opens beside the latest one.
+    const threadId = webThreadId(request);
+    return threadId ? { threadId, search: { help, computer: item.id } } : { search: { help, computer: item.id } };
   }
   return { search: { computer: shown.id, notice: unread ? 'unreachable' : 'help-gone' } };
 }
