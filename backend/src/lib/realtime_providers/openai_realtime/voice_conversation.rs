@@ -973,11 +973,12 @@ impl VoiceSession for VoiceConversation {
         let Some(change) = change else {
             return;
         };
-        self.session.set_transcription_keywords(&change.keywords);
-        log_info!(
-            "[Meeting] Transcriber now expects {} name(s) in the room",
-            change.keywords.len()
-        );
+        if self.session.set_transcription_keywords(&change.keywords) {
+            log_info!(
+                "[Meeting] Transcriber now expects {} name(s) in the room",
+                change.keywords.len()
+            );
+        }
         // Sent as context rather than folded into the system prompt, because the prompt is
         // fixed when the session is created and the roster is not.
         self.notify(&change.note);

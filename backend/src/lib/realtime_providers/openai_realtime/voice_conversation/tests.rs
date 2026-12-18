@@ -6,6 +6,7 @@ use futures::FutureExt;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::lib::realtime_providers::openai_realtime::realtime_session::set_transcription_model_for_test;
 use crate::lib::realtime_providers::openai_realtime::realtime_session::tests::{
     MockServer, eventually, settle, sync,
 };
@@ -247,6 +248,7 @@ async fn reports_a_close_only_once() {
 #[tokio::test]
 async fn hints_the_transcriber_when_the_log_will_carry_the_words() {
     transcript_log::set_full_for_test(Some(true));
+    set_transcription_model_for_test(Some("gpt-live-transcribe"));
     let h = harness().await;
     let names: Vec<String> = ["Emma", "Mario Sarcher", "Lee"]
         .iter()
@@ -270,6 +272,7 @@ async fn hints_the_transcriber_when_the_log_will_carry_the_words() {
     h.settle().await;
     assert_eq!(h.sent().len(), before);
     transcript_log::set_full_for_test(None);
+    set_transcription_model_for_test(None);
     h.conversation.stop();
 }
 

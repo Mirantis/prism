@@ -249,6 +249,22 @@ thread_local! {
     /// The settings a test on this thread runs under, in place of the configuration's.
     static SETTINGS_IN_TEST: std::cell::RefCell<Option<SessionSettings>> =
         const { std::cell::RefCell::new(None) };
+    /// The transcriber a test on this thread runs under, in place of the configured one.
+    static TRANSCRIPTION_MODEL_IN_TEST: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run this thread's sessions with transcriber `model`, or the configured one (`None`).
+#[cfg(test)]
+pub(crate) fn set_transcription_model_for_test(model: Option<&str>) {
+    TRANSCRIPTION_MODEL_IN_TEST.with(|cell| *cell.borrow_mut() = model.map(str::to_string));
+}
+
+/// Whether transcriber `model` takes `keywords`: the `gpt-live-transcribe` family, dated
+/// snapshots included. The API rejects a whole `session.update` that sends them to another
+/// model, so the call loses its instructions and tools.
+fn takes_keywords(model: &str) -> bool {
+    model.starts_with("gpt-live-transcribe")
 }
 
 /// Run this thread's sessions with `reasoning_effort` and `noise_reduction` in place of
@@ -266,9 +282,20 @@ pub(crate) fn set_settings_for_test(settings: Option<(Option<&str>, &str)>) {
 
 fn session_settings() -> SessionSettings {
     #[cfg(test)]
-    if let Some(settings) = SETTINGS_IN_TEST.with(|cell| cell.borrow().clone()) {
-        return settings;
+    {
+        let mut settings = SETTINGS_IN_TEST
+            .with(|cell| cell.borrow().clone())
+            .unwrap_or_else(configured_settings);
+        if let Some(model) = TRANSCRIPTION_MODEL_IN_TEST.with(|cell| cell.borrow().clone()) {
+            settings.transcription_model = model;
+        }
+        settings
     }
+    #[cfg(not(test))]
+    configured_settings()
+}
+
+fn configured_settings() -> SessionSettings {
     SessionSettings {
         reasoning_effort: CONFIG
             .openai_realtime_reasoning_effort
@@ -732,16 +759,21 @@ impl RealtimeSession {
         // looks. Read once, at connect: an utterance already past cannot be transcribed
         // retroactively anyway.
         //
-        // `gpt-live-transcribe` accepts `keywords`, which is how the agent's name and the
-        // room's roster are given to it. The transcriber detects the language, because a
-        // call can be in any language.
+        // `keywords` go only to a transcriber that takes them (`takes_keywords`); they give
+        // it the agent's name and the room's roster. The transcriber detects the language,
+        // because a call can be in any language.
         if self.options.transcribes() {
             let mut transcription = Map::new();
             transcription.insert(
                 "model".into(),
                 Value::from(settings.transcription_model.clone()),
             );
-            if let Some(agent_name) = self.options.agent_name.as_deref().filter(|n| !n.is_empty()) {
+            if let Some(agent_name) = self
+                .options
+                .agent_name
+                .as_deref()
+                .filter(|n| !n.is_empty() && takes_keywords(&settings.transcription_model))
+            {
                 transcription.insert("keywords".into(), json!([agent_name]));
             }
             input.insert("transcription".into(), Value::Object(transcription));
@@ -1860,13 +1892,16 @@ impl RealtimeSession {
     /// carries the agent's own name, which is the one that matters most. Also a no-op
     /// when the transcript is not being written down — this would otherwise re-enable
     /// transcription on the roster poll for a call that had deliberately switched it
-    /// off, and start billing per minute for words nothing reads.
-    pub fn set_transcription_keywords(&self, keywords: &[String]) {
+    /// off, and start billing per minute for words nothing reads. Returns whether the
+    /// update was sent.
+    pub fn set_transcription_keywords(&self, keywords: &[String]) -> bool {
         if !self.is_open() || keywords.is_empty() {
-            return;
+            return false;
         }
-        if !self.options.transcribes() {
-            return;
+        // `keywords` go only to a transcriber that takes them.
+        let model = session_settings().transcription_model;
+        if !self.options.transcribes() || !takes_keywords(&model) {
+            return false;
         }
         self.send(json!({
             "type": "session.update",
@@ -1875,13 +1910,14 @@ impl RealtimeSession {
                 "audio": {
                     "input": {
                         "transcription": {
-                            "model": session_settings().transcription_model,
+                            "model": model,
                             "keywords": keywords,
                         },
                     },
                 },
             },
         }));
+        true
     }
 
     /// Close the person's utterance now, for speech the turn detector has not closed.
