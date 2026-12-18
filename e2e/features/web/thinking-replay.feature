@@ -8,7 +8,7 @@ Feature: Replayed thinking after a change to earlier history
 
   Scenario: The agent answers after an earlier message changed
     When I navigate to the agent chat page
-    And I type "Without using any tools, count the integers n from 1 to 300 for which n*n + n + 1 is divisible by 7. Reply with the count only." in the chat input
+    And I type "Without using any tools, work out the last three digits of 7 to the power 222. Check the result before you answer, and reply with the three digits only." in the chat input
     And I send the message
     Then the agent's reply holds a signed thinking block
     When the first message of the conversation changes in the stored history
@@ -20,7 +20,7 @@ Feature: Replayed thinking after a change to earlier history
 
   Scenario: Unchanged history keeps its thinking
     When I navigate to the agent chat page
-    And I type "Without using any tools, count the integers n from 1 to 300 for which n*n + n + 1 is divisible by 7. Reply with the count only." in the chat input
+    And I type "Without using any tools, work out the last three digits of 7 to the power 222. Check the result before you answer, and reply with the three digits only." in the chat input
     And I send the message
     Then the agent's reply holds a signed thinking block
     When I type "Reply with the word REPLAY-OK and nothing else." in the chat input

@@ -8,7 +8,7 @@ Feature: The model's thinking
 
   Scenario: A reply shows its thinking folded, opens on a click, and keeps it after a reload
     When I navigate to the agent chat page
-    And I type "Before answering, reason carefully: what is the smallest positive integer that leaves remainder 1 when divided by 2, 3, 4, 5 and 6, and is divisible by 7? Reply with the number only." in the chat input
+    And I type "Without using any tools, count the integers from 1 to 1000 that are divisible by exactly two of 3, 5 and 7. Check the count before you answer, and reply with the count only." in the chat input
     And I send the message
     Then I should see an agent response in the conversation
     And the reply shows a closed Thinking section above its text
