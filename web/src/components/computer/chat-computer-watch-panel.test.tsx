@@ -32,9 +32,9 @@ vi.mock('@tanstack/react-router', () => ({
     children,
   }: {
     params: { threadId: string };
-    search?: { help?: string };
+    search?: Record<string, string>;
     children: React.ReactNode;
-  }) => <a href={`/chat/${params.threadId}${search?.help ? `?help=${search.help}` : ''}`}>{children}</a>,
+  }) => <a href={`/chat/${params.threadId}${search ? `?${new URLSearchParams(search)}` : ''}`}>{children}</a>,
 }));
 vi.mock('@/hooks/use-computer-status', () => ({ useComputerStatus: () => ({ data: viewer.state }) }));
 vi.mock('@/hooks/use-computers', () => ({ useComputers: () => ({ data: viewer.computers }) }));
@@ -410,7 +410,7 @@ describe('chat computer watch panel', () => {
     expect(screen.queryByRole('link', { name: 'Open conversation' })).toBeNull();
   });
 
-  it('lists the waiting help requests: this conversation’s open here, another’s in its own', () => {
+  it('lists the waiting help requests: another web conversation’s open there, the rest here', () => {
     const help = (over: Partial<ComputerHelp>): ComputerHelp => ({
       type: 'computer_help',
       id: 'help-1',
@@ -426,18 +426,21 @@ describe('chat computer watch panel', () => {
         help({ id: 'help-2', reason: 'Approve the device', threadId: 'thread-2' }),
         help({ id: 'help-3', reason: 'Type the password', credentials: true }),
         help({ id: 'help-4', reason: 'Answered already', status: 'continued' }),
+        help({ id: 'help-5', reason: 'Confirm the export', threadId: 'slack-thread', originChannel: 'slack' }),
       ],
     };
     renderPanel();
 
     const list = within(screen.getByLabelText('Waiting help requests'));
-    expect(list.getByText('Waiting for you · 3')).toBeTruthy();
-    fireEvent.click(list.getByRole('button', { name: 'Help' }));
-    expect(onOpenHelp).toHaveBeenCalledWith('help-1');
+    expect(list.getByText('Waiting for you · 4')).toBeTruthy();
     expect(list.getByRole('link', { name: 'Open conversation' }).getAttribute('href')).toBe(
-      '/chat/thread-2?help=help-2',
+      '/chat/thread-2?help=help-2&computer=local',
     );
-    expect(list.getByText('In this conversation')).toBeTruthy();
+    // This conversation's, its sign-in and a channel's all open beside this chat.
+    const buttons = list.getAllByRole('button', { name: 'Help' });
+    expect(buttons).toHaveLength(3);
+    for (const button of buttons) fireEvent.click(button);
+    expect(onOpenHelp.mock.calls.map(([opened]) => opened.id)).toEqual(['help-1', 'help-3', 'help-5']);
     expect(list.queryByText('Answered already')).toBeNull();
   });
 });
