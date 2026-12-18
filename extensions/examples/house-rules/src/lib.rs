@@ -1,7 +1,8 @@
 //! Hooks around the agent's work. A new conversation opens with the team's deploy
 //! day. A message that holds an API key is refused. A message that ends with
 //! `#review` gets a second turn that reviews the answer. A file change under `/etc`
-//! is refused, and a shell command's exit code follows its result.
+//! is refused. A shell command's exit code follows its result, with the last line of
+//! its output when it failed.
 
 use prism_extension::hooks::{PromptDecision, ResultAction, Source, ToolCall, ToolDecision};
 use prism_extension::{Extension, Hook, store};
@@ -61,16 +62,25 @@ impl Extension for HouseRules {
     }
 
     fn after_tool(call: ToolCall, _result: String, _is_error: bool) -> ResultAction {
-        let exit_code = call
+        let Some(result) = call
             .profile
             .filter(|profile| profile.name == "shell")
             .and_then(|profile| profile.result)
             .and_then(|result| serde_json::from_str::<Value>(&result).ok())
-            .and_then(|result| result["exit_code"].as_i64());
-        match exit_code {
-            Some(code) => ResultAction::AddContext(format!("The command exited with code {code}.")),
-            None => ResultAction::Pass,
-        }
+        else {
+            return ResultAction::Pass;
+        };
+        let Some(code) = result["exit_code"].as_i64() else {
+            return ResultAction::Pass;
+        };
+        let last_line = result["output"]
+            .as_str()
+            .and_then(|output| output.lines().rev().find(|line| !line.trim().is_empty()))
+            .filter(|_| code != 0);
+        ResultAction::AddContext(match last_line {
+            Some(line) => format!("The command exited with code {code}. Its last line: {line}"),
+            None => format!("The command exited with code {code}."),
+        })
     }
 
     fn turn_end(conversation_id: String, _source: Source, continuation: bool) -> Option<String> {
@@ -169,6 +179,22 @@ mod tests {
                 assert_eq!(context, "The command exited with code 2.")
             }
             _ => panic!("the exit code is added"),
+        }
+    }
+
+    #[test]
+    fn quotes_the_last_line_of_a_failed_command() {
+        let result = r#"{"output":"building\nerror: no such file\n","exit_code":1}"#;
+        match HouseRules::after_tool(
+            call("shell", r#"{"command":"make"}"#, Some(result)),
+            "{}".into(),
+            false,
+        ) {
+            ResultAction::AddContext(context) => assert_eq!(
+                context,
+                "The command exited with code 1. Its last line: error: no such file"
+            ),
+            _ => panic!("the last line is added"),
         }
     }
 }

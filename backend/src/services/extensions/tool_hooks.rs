@@ -1,9 +1,10 @@
 //! Extension hooks around every tool call, in text chat and in voice. Before a call,
-//! a tool policy or a `before-tool` hook may refuse it. After it, a result filter sees
-//! each text of the result, its error included, and may replace it; an `after-tool`
-//! hook sees the whole result and may replace it or add context to it. Both run
-//! before the result is stored. Both read the enabled extensions at call time, so an
-//! extension enabled mid-turn applies from its next call. Both fail closed.
+//! a tool policy or a `before-tool` hook may refuse it. After it, every result filter
+//! sees each text of the result, its error included, and may replace it. Then each
+//! `after-tool` hook sees the filtered result and may replace it or add context to it.
+//! Both run before the result is stored. The checks read the enabled extensions when
+//! the call starts, and the result hooks read them when the result arrives. Both fail
+//! closed.
 
 use std::sync::Arc;
 
@@ -242,6 +243,8 @@ fn filtered(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunctio
         let site = site.clone();
         let execute = execute.clone();
         Box::pin(async move {
+            let (arguments, call_id) = (input.clone(), options.tool_call_id.clone());
+            let result = execute(input, options).await;
             let extensions: Vec<Arc<LoadedExtension>> = EXTENSION_SERVICE
                 .enabled_extensions()
                 .into_iter()
@@ -250,24 +253,11 @@ fn filtered(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunctio
                 })
                 .collect();
             if extensions.is_empty() {
-                return execute(input, options).await;
+                return result;
             }
-            let call = extensions
-                .iter()
-                .any(|extension| extension.details.declares(Hook::AfterTool))
-                .then(|| site.hook_call(&input, &options.tool_call_id));
-            let mut result = execute(input, options).await;
-            let mut contexts = Vec::new();
-            for extension in &extensions {
-                result = match after(&site, extension, call.as_ref(), result, &mut contexts).await {
-                    Ok(result) => result,
-                    Err(Withheld) => return Err(anyhow::anyhow!(WITHHELD)),
-                };
-            }
-            match site.reader {
-                Reader::Model => with_contexts(result, &contexts),
-                Reader::Code => result,
-            }
+            after(&site, &extensions, &arguments, &call_id, result)
+                .await
+                .unwrap_or_else(|Withheld| Err(anyhow::anyhow!(WITHHELD)))
         })
     })
 }
@@ -286,32 +276,56 @@ fn withheld(extension: &LoadedExtension, hook: &str, failure: impl std::fmt::Dis
     Withheld
 }
 
-/// `result` after the result filter and the `after-tool` hook of `extension`. Context
-/// the hook adds goes to `contexts`.
+/// `result` after every result filter of `extensions`, then after each `after-tool`
+/// hook in list order, so no hook reads text that a filter removes.
 async fn after(
     site: &Site,
-    extension: &LoadedExtension,
-    call: Option<&(hooks::ToolCall, Option<ProfileName>)>,
-    result: anyhow::Result<Value>,
-    contexts: &mut Vec<String>,
+    extensions: &[Arc<LoadedExtension>],
+    input: &Value,
+    call_id: &str,
+    mut result: anyhow::Result<Value>,
 ) -> Result<anyhow::Result<Value>, Withheld> {
-    let result = if extension.details.result_filter {
+    for extension in extensions
+        .iter()
+        .filter(|extension| extension.details.result_filter)
+    {
         let filter = Filter {
             extension,
             tool: &site.name,
             conversation_id: &site.run.conversation_id,
         };
-        match result {
+        result = match result {
             Ok(output) => Ok(filter.output(output).await?),
             Err(err) => Err(filter.error(err).await?),
-        }
-    } else {
-        result
-    };
-    let Some((call, profile)) = call.filter(|_| extension.details.declares(Hook::AfterTool)) else {
+        };
+    }
+    let hooked: Vec<&Arc<LoadedExtension>> = extensions
+        .iter()
+        .filter(|extension| extension.details.declares(Hook::AfterTool))
+        .collect();
+    if hooked.is_empty() {
         return Ok(result);
-    };
+    }
+    let (call, profile) = site.hook_call(input, call_id);
+    let mut contexts = Vec::new();
+    for extension in hooked {
+        result = after_tool(extension, &call, profile, result, &mut contexts).await?;
+    }
+    Ok(match site.reader {
+        Reader::Model => with_contexts(result, &contexts),
+        Reader::Code => result,
+    })
+}
 
+/// `result` after the `after-tool` hook of `extension`. Context the hook adds goes to
+/// `contexts`.
+async fn after_tool(
+    extension: &LoadedExtension,
+    call: &hooks::ToolCall,
+    profile: Option<ProfileName>,
+    result: anyhow::Result<Value>,
+    contexts: &mut Vec<String>,
+) -> Result<anyhow::Result<Value>, Withheld> {
     let shown = result.as_ref().map_err(|err| err.to_string());
     let (text, is_error) = match &shown {
         Ok(output) => (stringify(output), false),
@@ -321,7 +335,7 @@ async fn after(
     // A result the profile cannot describe leaves out the whole profile.
     call.profile = match (call.profile.take(), profile) {
         (Some(mut portable), Some(name)) => {
-            profile_result(*name, shown.as_deref().map_err(String::as_str)).map(|result| {
+            profile_result(name, shown.as_deref().map_err(String::as_str)).map(|result| {
                 portable.result = Some(result.to_string());
                 portable
             })

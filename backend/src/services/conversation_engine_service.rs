@@ -369,6 +369,21 @@ pub async fn attachments_held_by_chat_work() -> anyhow::Result<Vec<String>> {
 /// How many times the extensions' `turn-end` hooks may continue one exchange.
 const MAX_HOOK_CONTINUATIONS: usize = 3;
 
+/// How the id of a report that a `turn-end` hook asked for starts.
+const REPORT_ID_PREFIX: &str = "extension-continue-";
+
+/// The id of a report that asks for the `number`th continuation of its exchange.
+fn report_id(number: usize) -> String {
+    format!("{REPORT_ID_PREFIX}{number}-{}", Uuid::new_v4())
+}
+
+/// Which continuation of its exchange the report `id` asks for, or `None` when `id`
+/// names no report.
+fn report_number(id: &str) -> Option<usize> {
+    let (number, _) = id.strip_prefix(REPORT_ID_PREFIX)?.split_once('-')?;
+    number.parse().ok()
+}
+
 /// How much of an unsaved tool call the pending-work row keeps: the newest calls, each cut.
 const UNSAVED_MAX_CALLS: usize = 20;
 const UNSAVED_MAX_CHARS: usize = 4_000;
@@ -1277,10 +1292,17 @@ impl ConversationEngineService {
                     // The model calls of a turn are spent on the first message it answers.
                     // A message steered into the turn joins that message's request.
                     let mut request_id = exchange.lock().owed.first().cloned().unwrap_or_default();
-                    // Whether the turn answers what a `turn-end` hook asked, and how
-                    // often the hooks continued this exchange.
-                    let mut continuation = false;
-                    let mut continuations = 0;
+                    // How often the hooks continued this exchange, and whether the turn
+                    // answers what a `turn-end` hook asked. A report that a restart left
+                    // owed says both in its id.
+                    let mut continuations = input
+                        .resumed
+                        .iter()
+                        .flat_map(|resumed| &resumed.message_ids)
+                        .filter_map(|id| report_number(id))
+                        .max()
+                        .unwrap_or(0);
+                    let mut continuation = continuations > 0;
 
                     loop {
                         let turn_metadata = match &input.channel_label_for {
@@ -1424,6 +1446,7 @@ impl ConversationEngineService {
                                 &agent_id,
                                 &user_id,
                                 metadata.as_ref(),
+                                continuations + 1,
                                 reasons,
                             )
                             .await?
@@ -1735,19 +1758,20 @@ impl ConversationEngineService {
     }
 
     /// Store each reason the `turn-end` hooks gave as the runtime's report from its
-    /// extension. A report is owed an answer from the moment it is stored, as any
-    /// message is.
+    /// extension, for the `number`th continuation of the exchange. A report is owed an
+    /// answer from the moment it is stored, as any message is.
     async fn store_continuations(
         &self,
         thread_id: &str,
         agent_id: &str,
         user_id: &str,
         metadata: Option<&ChatMetadata>,
+        number: usize,
         reasons: Vec<Continuation>,
     ) -> anyhow::Result<Vec<PendingMessage>> {
         let mut stored = Vec::new();
         for continuation in reasons {
-            let id = format!("extension-continue-{}", Uuid::new_v4());
+            let id = report_id(number);
             let origin = TaskNotificationOrigin {
                 task_id: id.clone(),
             };

@@ -371,8 +371,8 @@ extension's, not the person's.
 - `before-tool` runs before every tool call, beside `tool-policy.check`. `refuse`
   stops the call, and the model reads the reason as the tool's error. A failed
   hook refuses the call.
-- `after-tool` runs on every tool result and tool error, after
-  `tool-policy.filter` and before the result is stored. `result` is the result
+- `after-tool` runs on every tool result and tool error, after every
+  extension's `tool-policy.filter` and before the result is stored. `result` is the result
   as JSON, or the error's message as a JSON string. `replace` returns a whole
   result of the same shape. `add-context` adds text after the result: after a
   text result, as a text part of an MCP result, or in the `extensionContext`
