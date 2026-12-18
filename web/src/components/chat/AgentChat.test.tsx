@@ -100,6 +100,20 @@ vi.mock('@/api/runtime-client', () => ({
 
 const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }));
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }));
+// The help panel lists what it was given and which request it was asked to open.
+vi.mock('@/components/computer/chat-computer-panel', () => ({
+  ChatComputerPanel: ({
+    requests,
+    reopenRequest,
+  }: {
+    requests: { id: string; reason: string }[];
+    reopenRequest?: { id: string };
+  }) => (
+    <div data-testid="help-panel" data-open={reopenRequest?.id}>
+      {requests.map((request) => request.reason).join('|')}
+    </div>
+  ),
+}));
 vi.mock('@/components/computer/chat-computer-watch-panel', () => ({
   ChatComputerWatchPanel: ({ computerId }: { computerId: string }) => (
     <div data-testid="watch-panel">{computerId}</div>
@@ -548,6 +562,30 @@ describe('AgentChat', () => {
 
       await waitFor(() => expect(screen.getByTestId('texts').textContent).toContain('No computers yet.'));
       expect(screen.queryByTestId('watch-panel')).toBeNull();
+    });
+
+    it('opens a linked request the loaded messages leave out, read from its computer', async () => {
+      const idle = mockComputerRequest.getMockImplementation();
+      mockComputerRequest.mockImplementation(async () => ({
+        ...idleComputer,
+        help: [{ type: 'computer_help', id: 'help-old', reason: 'Approve the device', status: 'waiting' }],
+      }) as never);
+      try {
+        await renderChat(<AgentChat threadId="t1" computerSearch={{ help: 'help-old', computer: 'local' }} />);
+
+        await waitFor(() => expect(screen.getByTestId('help-panel').getAttribute('data-open')).toBe('help-old'));
+        expect(screen.getByTestId('help-panel').textContent).toBe('Approve the device');
+      } finally {
+        mockComputerRequest.mockImplementation(idle!);
+      }
+    });
+
+    it('says a linked request is gone when its computer no longer lists it', async () => {
+      await renderChat(<AgentChat threadId="t1" computerSearch={{ help: 'help-old' }} />);
+
+      await waitFor(() =>
+        expect(screen.getByTestId('texts').textContent).toContain('That help request is no longer open.'),
+      );
     });
 
     it('applies the same link again once the address has let go of it', async () => {

@@ -824,7 +824,27 @@ export interface ComputerHelp {
   /** The computer the work is blocked on; without one, the runtime's own. */
   computerId?: string;
   threadId?: string;
+  /** The channel the request came from; absent or `websocket` for the web chat. */
+  originChannel?: ChannelOrigin;
+  /** Asked of every channel by a run with no conversation of its own. */
+  broadcast?: boolean;
   status: 'waiting' | 'continued' | 'dismissed';
+}
+
+/** Where an invocation came from: the runtime's own chat socket or a chat platform. */
+export type ChannelOrigin = 'websocket' | 'slack' | 'teams';
+
+/**
+ * The web conversation a help request or a run belongs to. A channel's threads are read in
+ * that channel, so the web chat opens none of them.
+ */
+export function webThreadId(item: {
+  threadId?: string;
+  originChannel?: ChannelOrigin;
+  broadcast?: boolean;
+}): string | undefined {
+  if (!item.threadId) return undefined;
+  return item.broadcast || !item.originChannel || item.originChannel === 'websocket' ? item.threadId : undefined;
 }
 
 /** The id of the runtime's own computer. */
@@ -848,7 +868,7 @@ export interface ComputerSummary {
   problems: { capability: string; message: string }[];
   lastConnectedAt: string | null;
   lastSeenAt: string | null;
-  owner: { threadId?: string; mode: string } | null;
+  owner: { threadId?: string; mode: string; originChannel?: ChannelOrigin } | null;
   controller: 'viewer' | 'local' | null;
 }
 
@@ -876,7 +896,7 @@ export interface ComputerStatus {
   /** A takeover answering a help request: Prism is stopped for as long as it lasts. */
   secure: boolean;
   controller: string | null;
-  owner: { id: string; threadId?: string; mode: string } | null;
+  owner: { id: string; threadId?: string; mode: string; originChannel?: ChannelOrigin } | null;
   waiting: { id: string; threadId?: string; mode: string }[];
   help?: ComputerHelp[];
   /** On the chat socket's `computer` frame: every computer the agent has. */

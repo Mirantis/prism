@@ -29,20 +29,33 @@ describe('computerLinkDestination', () => {
   it('opens a help request in its conversation, whichever computer it is on', async () => {
     expect(await computerLinkDestination({ help: 'help-1' })).toEqual({
       threadId: 'thread-7',
-      search: { help: 'help-1' },
+      search: { help: 'help-1', computer: 'laptop' },
     });
   });
 
-  it('says a request with no conversation cannot open in the chat', async () => {
+  it('opens a request with no web conversation beside the latest one', async () => {
     fetchComputerStatus.mockResolvedValue({ help: [help({})] });
     expect(await computerLinkDestination({ help: 'help-1' })).toEqual({
-      search: { computer: 'local', notice: 'no-conversation' },
+      search: { help: 'help-1', computer: 'local' },
+    });
+    fetchComputerStatus.mockResolvedValue({
+      help: [help({ threadId: 'slack-thread', originChannel: 'slack' })],
+    });
+    expect(await computerLinkDestination({ help: 'help-1' })).toEqual({
+      search: { help: 'help-1', computer: 'local' },
     });
   });
 
   it('opens the named computer for a request that is gone', async () => {
     expect(await computerLinkDestination({ help: 'help-9', computer: 'laptop' })).toEqual({
       search: { computer: 'laptop', notice: 'help-gone' },
+    });
+  });
+
+  it('says a request that was answered is gone', async () => {
+    fetchComputerStatus.mockResolvedValue({ help: [help({ threadId: 'thread-7', status: 'continued' })] });
+    expect(await computerLinkDestination({ help: 'help-1' })).toEqual({
+      search: { computer: 'local', notice: 'help-gone' },
     });
   });
 

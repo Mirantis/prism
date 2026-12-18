@@ -21,9 +21,12 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   type Attachment,
   type CompactionEvent,
+  type ComputerHelp,
   type ContextUsage,
   computerHelpBlocks,
+  LOCAL_COMPUTER_ID,
 } from '@/types';
+import { fetchComputerStatus } from '@/api/computer';
 import ChatMessageList from './ChatMessageList';
 import ChatInput from './ChatInput';
 import VoiceCallBar from './voice-call-bar';
@@ -203,12 +206,29 @@ export default function AgentChat({
   );
 
   const computerHelp = transcript.flatMap(computerHelpBlocks);
-  // A sign-in is answered in the message itself, so it never opens the live desktop beside
-  // the chat.
-  const desktopHelp = computerHelp.filter((help) => !help.credentials);
+  const computerHelpRef = useRef(computerHelp);
+  computerHelpRef.current = computerHelp;
+  // Requests opened from the computer panel or a link that the loaded messages leave out:
+  // older ones, a channel's, one with no conversation, and a sign-in to finish on the desktop.
+  const [openedHelp, setOpenedHelp] = useState<ComputerHelp[]>([]);
+  useEffect(() => setOpenedHelp([]), [activeThreadId]);
+  // A sign-in is answered in the message itself, so it opens the live desktop beside the
+  // chat only when the reader asks for it.
+  const ownDesktopHelp = computerHelp.filter((help) => !help.credentials);
+  const desktopHelp = [
+    ...ownDesktopHelp,
+    ...openedHelp.filter((help) => !ownDesktopHelp.some((item) => item.id === help.id)),
+  ];
   const openComputerPanel = useCallback((id: string) => {
     setComputerPanelRequest((current) => ({ id, token: (current?.token ?? 0) + 1 }));
   }, []);
+  const openHelpRequest = useCallback(
+    (help: ComputerHelp) => {
+      setOpenedHelp((current) => (current.some((item) => item.id === help.id) ? current : [...current, help]));
+      openComputerPanel(help.id);
+    },
+    [openComputerPanel],
+  );
   // A help request takes the side of the window over from a computer opened to watch.
   const changeHelpPanelWidth = useCallback((width: string | null) => {
     setComputerPanelWidth(width);
@@ -266,6 +286,22 @@ export default function AgentChat({
     if (connection.cancel(activeThreadId)) appendNote('stopped', 'Response stopped');
   }, [activeThreadId, isWorking, connection, appendNote]);
 
+  // A linked request is read from its computer when the loaded messages leave it out.
+  const openLinkedHelp = useCallback(
+    async (helpId: string, computerId?: string) => {
+      const known = computerHelpRef.current.find((help) => help.id === helpId);
+      if (known) {
+        openHelpRequest(known);
+        return;
+      }
+      const status = await fetchComputerStatus(computerId ?? LOCAL_COMPUTER_ID).catch(() => undefined);
+      const help = status?.help?.find((item) => item.id === helpId && item.status === 'waiting');
+      if (help) openHelpRequest(help);
+      else appendSystemMessage(computerNoticeText(status ? 'help-gone' : 'unreachable', agent.name));
+    },
+    [openHelpRequest, appendSystemMessage, agent.name],
+  );
+
   // A link's request is applied once the conversation it names is on screen, after the
   // switch to it has closed the panels, and then taken out of the address.
   const linkedComputer = computerSearch?.computer;
@@ -283,7 +319,7 @@ export default function AgentChat({
     const link = JSON.stringify([activeThreadId, linkedComputer, linkedHelp, linkedNotice]);
     if (appliedLink.current === link) return;
     appliedLink.current = link;
-    if (linkedHelp) openComputerPanel(linkedHelp);
+    if (linkedHelp) void openLinkedHelp(linkedHelp, linkedComputer);
     else if (linkedComputer) openWatchedComputer(linkedComputer);
     if (linkedNotice) appendSystemMessage(computerNoticeText(linkedNotice, agent.name));
     void navigate({ to: '.', search: {}, replace: true });
@@ -293,7 +329,7 @@ export default function AgentChat({
     linkedComputer,
     linkedHelp,
     linkedNotice,
-    openComputerPanel,
+    openLinkedHelp,
     openWatchedComputer,
     appendSystemMessage,
     agent.name,
@@ -586,7 +622,7 @@ export default function AgentChat({
           agentName={agent.name}
           threadId={activeThreadId}
           onSelectComputer={selectWatchedComputer}
-          onOpenHelp={openComputerPanel}
+          onOpenHelp={openHelpRequest}
           onClosed={closeWatchedComputer}
           onLayoutChange={setWatchPanelWidth}
           onResizingChange={setComputerPanelResizing}

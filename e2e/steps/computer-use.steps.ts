@@ -1136,7 +1136,7 @@ Then('the computer panel lists the help request, with a link to its conversation
   await expect(requests.getByRole('button', { name: 'Help' })).toHaveCount(0);
   await expect(requests.getByRole('link', { name: 'Open conversation' })).toHaveAttribute(
     'href',
-    `/chat/${waiting.threadId}?help=${waiting.id}`,
+    `/chat/${waiting.threadId}?help=${waiting.id}&computer=local`,
   );
 });
 

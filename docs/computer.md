@@ -18,7 +18,7 @@ Beside the chat, click the screen to take the mouse and keyboard, and press Esc 
 
 While you have control, ask Prism to inspect the screen if you need guidance.
 
-The panel lists the help requests waiting on that computer. **Help** opens one from this conversation beside the chat, and **Open conversation** goes to the conversation another one came from.
+The panel lists the help requests waiting on that computer. **Open conversation** goes to the web conversation a request came from. **Help** opens every other request beside the chat: one of this conversation, one from Slack or Teams, and one with no conversation. A sign-in opens there too, with its form and the desktop, for a step the form cannot finish.
 
 ## Showing Prism your own screen
 
@@ -40,7 +40,7 @@ When a website asks only for a username and a password, the request comes with a
 
 When Prism needs help, the live desktop opens in a resizable panel on the right side of chat. Close it with the X to hand back control, then reopen it from the request in chat; use fullscreen for more room. Click the desktop, finish the step, and press Esc or **I’m done** to resume the request. The chat shows a completed or dismissed status where the request appeared.
 
-From Slack, **Open Computer** opens the request in its conversation in the Web UI, with the screen beside it.
+From Slack, **Open Computer** opens the request in the Web UI, with the screen beside the chat. A request from a web conversation opens in that conversation, and any other opens beside the latest one.
 
 When Prism asks for help in a conversation and has a notification tool, such as one its host provides, it sends you a notification.
 

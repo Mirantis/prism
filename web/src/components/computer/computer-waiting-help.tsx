@@ -1,11 +1,12 @@
 import { Link } from '@tanstack/react-router';
 import { MessageSquare } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import type { ComputerHelp } from '@/types';
+import { helpComputerId, webThreadId, type ComputerHelp } from '@/types';
 
 /**
- * The help requests waiting on one computer. A request of this conversation opens beside
- * the chat, and one of another conversation is answered there.
+ * The help requests waiting on one computer. A request of another web conversation is
+ * answered there. Every other one opens beside this chat: one of this conversation, one from
+ * a channel, and one with no conversation.
  */
 export function ComputerWaitingHelp({
   requests,
@@ -17,7 +18,7 @@ export function ComputerWaitingHelp({
   /** The conversation on screen. */
   threadId?: string;
   disabled: boolean;
-  onOpen: (helpId: string) => void;
+  onOpen: (help: ComputerHelp) => void;
 }) {
   if (requests.length === 0) return null;
   return (
@@ -44,27 +45,23 @@ function HelpAction({
   request: ComputerHelp;
   threadId?: string;
   disabled: boolean;
-  onOpen: (helpId: string) => void;
+  onOpen: (help: ComputerHelp) => void;
 }) {
-  if (!request.threadId) return null;
-  if (request.threadId !== threadId) {
+  const requestThreadId = webThreadId(request);
+  if (requestThreadId && requestThreadId !== threadId) {
     return (
       <Link
         to="/chat/$threadId"
-        params={{ threadId: request.threadId }}
-        search={{ help: request.id }}
+        params={{ threadId: requestThreadId }}
+        search={{ help: request.id, computer: helpComputerId(request) }}
         className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
       >
         <MessageSquare className="size-3.5" /> Open conversation
       </Link>
     );
   }
-  // A sign-in is answered in its message, so it has nothing to open beside the chat.
-  if (request.credentials) {
-    return <span className="shrink-0 text-xs text-muted-foreground">In this conversation</span>;
-  }
   return (
-    <Button size="sm" variant="outline" className="shrink-0" disabled={disabled} onClick={() => onOpen(request.id)}>
+    <Button size="sm" variant="outline" className="shrink-0" disabled={disabled} onClick={() => onOpen(request)}>
       Help
     </Button>
   );

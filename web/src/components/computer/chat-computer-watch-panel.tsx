@@ -11,6 +11,7 @@ import { useComputerStatus } from '@/hooks/use-computer-status';
 import { useComputers } from '@/hooks/use-computers';
 import { SIDE_PANEL_TRANSITION_MS } from '@/lib/side-panel-context';
 import { cn } from '@/lib/utils';
+import { webThreadId, type ComputerHelp } from '@/types';
 import { ComputerControlHint } from './computer-control-hint';
 import { ComputerList } from './computer-list';
 import { ComputerWaitingHelp } from './computer-waiting-help';
@@ -43,8 +44,8 @@ export function ChatComputerWatchPanel({
   /** The conversation on screen. */
   threadId?: string;
   onSelectComputer: (computerId: string) => void;
-  /** Open a help request of this conversation beside the chat. */
-  onOpenHelp: (helpId: string) => void;
+  /** Open a waiting help request beside the chat. */
+  onOpenHelp: (help: ComputerHelp) => void;
   /** Called once the panel has slid out, so its owner can unmount it. */
   onClosed: () => void;
   onLayoutChange: (width: string | null) => void;
@@ -157,7 +158,7 @@ export function ChatComputerWatchPanel({
   const problem = control.error || screen.message || audio.error;
   const waitingHelp = data?.help?.filter((help) => help.status === 'waiting') ?? [];
   const waitingCount = state?.waiting.length ?? 0;
-  const ownerThreadId = state?.owner?.threadId;
+  const ownerThreadId = state?.owner ? webThreadId(state.owner) : undefined;
 
   return (
     <ComputerPanelShell

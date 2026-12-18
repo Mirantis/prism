@@ -1,9 +1,9 @@
 /**
  * Why a link to the computer landed in the chat without opening it: the agent has no
- * computer, the help request it named is not one the chat can open, or the runtime could
- * not be asked.
+ * computer, the help request it named is no longer waiting, or the runtime could not be
+ * asked.
  */
-export type ComputerNotice = 'no-computers' | 'no-conversation' | 'help-gone' | 'unreachable';
+export type ComputerNotice = 'no-computers' | 'help-gone' | 'unreachable';
 
 /**
  * The chat's search: `?computer=<id>` opens that computer beside the chat, `?help=<id>` opens
@@ -15,7 +15,7 @@ export interface ChatComputerSearch {
   notice?: ComputerNotice;
 }
 
-const NOTICES: ComputerNotice[] = ['no-computers', 'no-conversation', 'help-gone', 'unreachable'];
+const NOTICES: ComputerNotice[] = ['no-computers', 'help-gone', 'unreachable'];
 
 export function chatComputerSearch(search: Record<string, unknown>): ChatComputerSearch {
   const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
@@ -32,8 +32,6 @@ export function computerNoticeText(notice: ComputerNotice, agentName: string): s
   switch (notice) {
     case 'no-computers':
       return `No computers yet. A computer appears here when its computer client adds it. Run the published container image to give ${agentName} a desktop of its own.`;
-    case 'no-conversation':
-      return 'That help request belongs to a call with no conversation. Answer it in that call.';
     case 'help-gone':
       return 'That help request is no longer open.';
     case 'unreachable':
