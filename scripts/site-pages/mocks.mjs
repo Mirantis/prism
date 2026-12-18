@@ -3,7 +3,7 @@ const ago = (h) => new Date(Date.now() - h * 3600e3).toISOString();
 const ext = (o) => ({
   author: 'Example Co', license: 'Apache-2.0', source: null, interfaceVersion: '1.0.0', hosts: [], env: [], access: 'a1', enabled: true,
   development: false, status: 'loaded', error: null, commands: [], llmProviders: [], embeddingProviders: [], realtimeProviders: [],
-  tools: [], triggers: [], model: false, toolPolicy: false, resultFilter: false, prompt: null, installedAt: ago(200), ...o,
+  tools: [], triggers: [], pages: [], model: false, toolPolicy: false, worker: false, resultFilter: false, prompt: null, installedAt: ago(200), ...o,
 });
 const computer = (o) => ({
   kind: 'remote', connection: 'connected', platform: 'darwin', clientVersion: '1.4.0', display: { width: 1512, height: 982 },

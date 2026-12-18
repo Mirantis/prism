@@ -2,7 +2,6 @@
 // rendered DOM with invented data, captured from a running runtime and drawn with the web UI's own
 // stylesheet inside a shadow root, so the site's styles and the app's never meet. Only the
 // sidebar links and the page's scrolling take the pointer.
-import { desktop } from './scenes.js';
 import { navOnly } from './webui.js';
 
 const BASE = new URL('./app/', import.meta.url).href;
@@ -33,11 +32,9 @@ function sheet(text) {
   return s;
 }
 
-// The app's stylesheet, the rules below, and the computer-use desktop's rules from scenes.css.
+// The app's stylesheet and the rules below.
 function loadSheets() {
-  const desk = text(new URL('./scenes.css', import.meta.url))
-    .then((css) => [...sheet(css).cssRules].filter((r) => r.selectorText?.includes('.dk')).map((r) => r.cssText).join('\n'));
-  return Promise.all([text(`${BASE}app.css`), desk]).then(([app, dk]) => [app, LOCAL, dk].map(sheet));
+  return text(`${BASE}app.css`).then((app) => [app, LOCAL].map(sheet));
 }
 
 // Brings `from` to the shape of `to`, keeping every node that did not change, so moving between
@@ -85,21 +82,8 @@ export async function browse(host, id, current = () => true) {
   }
   const body = root.shadowRoot.querySelector('.app-body');
   body.querySelector('#main-content')?.scrollTo(0, 0);
-  if (id === 'computer') showDesktop(body);
   navOnly(host);
   return true;
-}
-
-// The capture has no screen to show, so the Computer page shows the computer-use demo's desktop.
-function showDesktop(body) {
-  const empty = [...body.querySelectorAll('p')].find((p) => p.textContent === 'Computer unavailable')?.parentElement;
-  if (!empty) return;
-  const screen = empty.parentElement;
-  empty.remove();
-  const d = desktop(screen, { instant: true, wait: () => Promise.resolve() });
-  d.open('invoices');
-  // The visitor's own pointer is the one in use here; the agent's belongs to the demo.
-  screen.querySelector('.dk-cursor').remove();
 }
 
 const LOCAL = `
