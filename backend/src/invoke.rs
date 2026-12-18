@@ -17,6 +17,7 @@ use futures::{Stream, StreamExt};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::ai::json::js_stringify;
 use crate::ai::{
@@ -431,6 +432,8 @@ pub fn invoke_stream(request: InvokeRequest) -> BoxStream<'static, anyhow::Resul
 struct InvocationCleanup {
     activity: Mutex<Option<Arc<ThreadActivity>>>,
     computer_use: Arc<ComputerUse>,
+    /// The request's `stopped`.
+    stopped: Option<CancellationToken>,
     thread_id: Option<String>,
     agent_id: String,
     done: AtomicBool,
@@ -457,6 +460,12 @@ impl InvocationCleanup {
     fn release(&self) {
         if let Some(activity) = self.activity.lock().take() {
             activity.end();
+        }
+        // Read before `finish`, which ends the use by cancelling its signal.
+        if self.computer_use.signal.is_cancelled()
+            && let Some(stopped) = &self.stopped
+        {
+            stopped.cancel();
         }
         COMPUTER_SERVICE.finish(&self.computer_use);
     }
@@ -595,6 +604,7 @@ async fn stream_invocation(mut request: InvokeRequest, out: &StepOut) -> anyhow:
     let cleanup = InvocationCleanup {
         activity: Mutex::new(None),
         computer_use: computer_use.clone(),
+        stopped: request.stopped.clone(),
         thread_id: request.thread_id.clone(),
         agent_id: agent_id.clone(),
         done: AtomicBool::new(false),

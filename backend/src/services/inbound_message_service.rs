@@ -89,6 +89,9 @@ pub struct InboundMessage {
     pub runtime_written: bool,
     /// Set on the runtime's report that a coding task ended, which only a stored row carries.
     pub task_notification: Option<TaskNotificationOrigin>,
+    /// What the extensions' `prompt-submit` hooks added to a message its sender
+    /// screened before it reached this service, such as a question card's answer.
+    pub extension_context: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -260,6 +263,7 @@ fn stored_inbound(message: &ConversationMessage) -> InboundMessage {
         agent_message: origin_of(message),
         runtime_written: false,
         task_notification: task_notification_origin(&message.id, Some(message.triggered_by)),
+        extension_context: None,
     }
 }
 
@@ -504,9 +508,10 @@ impl InboundMessageService {
         }
 
         // The extensions' `prompt-submit` hooks see a message before it is stored. A
-        // message the runtime wrote is not a request, so they do not see it.
+        // message the runtime wrote is not a request, so they do not see it here: one
+        // that holds the person's words, a card's answer, was screened by its sender.
         let context = if inbound.runtime_written || inbound.task_notification.is_some() {
-            None
+            inbound.extension_context.clone()
         } else {
             let source = match &inbound.agent_message {
                 Some(_) => PromptSource::Agent,
@@ -661,7 +666,11 @@ impl InboundMessageService {
     /// What `pending_work` holds for `message` until its answer ends, as `accept` writes it.
     pub fn pending_work_for(&self, message: &InboundMessage) -> ChatWork {
         chat_work_for(
-            &engine_input(message, CONFIG.agent_id().unwrap_or_default(), None),
+            &engine_input(
+                message,
+                CONFIG.agent_id().unwrap_or_default(),
+                message.extension_context.clone(),
+            ),
             &message.thread_id,
         )
     }

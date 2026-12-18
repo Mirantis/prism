@@ -19,6 +19,7 @@ use super::tool_profiles::{ProfileName, profile_of, profile_result};
 use crate::ai::{JsonObject, Tool, ToolExecuteFunction, ToolExecutionOptions, ToolSet};
 use crate::config::CONFIG;
 use crate::lib::telemetry::track_event;
+use crate::log_warn;
 use crate::prompts::task_notification_prompt::render_extension_context;
 use crate::support::js::stringify;
 use crate::types::PromptSource;
@@ -41,45 +42,46 @@ pub fn with_extension_hooks(tools: ToolSet, run: ToolHookRun) -> ToolSet {
     with_extension_tool_policy(with_extension_result_filter(tools, run.clone()), run)
 }
 
-/// `execute`, as the tool `name`, with both hooks: for a call made outside a turn's
-/// tool set, such as a workflow's code step calling a tool or running a command.
-pub fn with_extension_hooks_on(
-    name: &str,
-    execute: ToolExecuteFunction,
-    run: ToolHookRun,
-) -> ToolExecuteFunction {
+/// `tool`, as `name`, with both hooks, for a call whose result goes to code, not to
+/// the model: a workflow's code step calling a tool, running a command or posting.
+/// The `after-tool` hooks still see the result and may replace it. The context they
+/// add is left out, because no model reads it.
+pub fn with_extension_hooks_on(name: &str, tool: Tool, run: ToolHookRun) -> Tool {
     let mut tools = ToolSet::new();
-    tools.insert(
-        name.to_string(),
-        Tool {
-            execute: Some(execute),
-            ..Tool::default()
-        },
-    );
-    with_extension_hooks(tools, run)
+    tools.insert(name.to_string(), tool);
+    let tools = wrap_each(tools, &run, Reader::Code, filtered);
+    wrap_each(tools, &run, Reader::Code, checked)
         .swap_remove(name)
-        .and_then(|tool| tool.execute)
-        .expect("the hooks keep the tool's execute")
+        .expect("the hooks keep the tool")
 }
 
 /// `tools` with every enabled tool policy and `before-tool` hook asked before each
 /// call.
 pub fn with_extension_tool_policy(tools: ToolSet, run: ToolHookRun) -> ToolSet {
-    wrap_each(tools, run, checked)
+    wrap_each(tools, &run, Reader::Model, checked)
 }
 
 /// `tools` with every enabled result filter and `after-tool` hook applied to each
 /// result.
 pub fn with_extension_result_filter(tools: ToolSet, run: ToolHookRun) -> ToolSet {
-    wrap_each(tools, run, filtered)
+    wrap_each(tools, &run, Reader::Model, filtered)
+}
+
+/// Who reads a call's result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    Model,
+    Code,
 }
 
 /// The tool a wrapper wraps, and the run its calls belong to.
 struct Site {
     name: String,
-    /// The tool's metadata, which names an MCP tool as its server does.
+    /// The tool's metadata, which names an MCP tool as its server does and the
+    /// profile of a built-in tool's calls.
     metadata: Option<JsonObject>,
     run: ToolHookRun,
+    reader: Reader,
 }
 
 impl Site {
@@ -99,7 +101,6 @@ impl Site {
     /// The call as the hooks see it, with the name of its profile.
     fn hook_call(&self, input: &Value, call_id: &str) -> (hooks::ToolCall, Option<ProfileName>) {
         let profile = profile_of(
-            &self.name,
             self.metadata.as_ref(),
             input,
             self.run.workspace_root.as_deref(),
@@ -123,7 +124,8 @@ impl Site {
 /// `tools` with each tool's `execute` replaced by `wrap` of it.
 fn wrap_each(
     tools: ToolSet,
-    run: ToolHookRun,
+    run: &ToolHookRun,
+    reader: Reader,
     wrap: fn(Arc<Site>, ToolExecuteFunction) -> ToolExecuteFunction,
 ) -> ToolSet {
     tools
@@ -134,6 +136,7 @@ fn wrap_each(
                     name: name.clone(),
                     metadata: tool.metadata.clone(),
                     run: run.clone(),
+                    reader,
                 };
                 tool.execute = Some(wrap(Arc::new(site), execute));
             }
@@ -261,13 +264,27 @@ fn filtered(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunctio
                     Err(Withheld) => return Err(anyhow::anyhow!(WITHHELD)),
                 };
             }
-            with_contexts(result, &contexts)
+            match site.reader {
+                Reader::Model => with_contexts(result, &contexts),
+                Reader::Code => result,
+            }
         })
     })
 }
 
 /// A filter or hook failed, so the result is withheld.
 struct Withheld;
+
+/// Logs why `hook` of `extension` failed on a result, which is then withheld.
+fn withheld(extension: &LoadedExtension, hook: &str, failure: impl std::fmt::Display) -> Withheld {
+    log_warn!(
+        "[Extensions] The {} of {} failed, so the tool result was withheld: {}",
+        hook,
+        extension.key(),
+        failure
+    );
+    Withheld
+}
 
 /// `result` after the result filter and the `after-tool` hook of `extension`. Context
 /// the hook adds goes to `contexts`.
@@ -322,18 +339,25 @@ async fn after(
             })
         })
         .await
-        .map_err(|_| Withheld)?;
+        .map_err(|failure| withheld(extension, "after-tool hook", failure))?;
     match action {
         hooks::ResultAction::Pass => Ok(result),
         hooks::ResultAction::AddContext(context) => {
-            let context = bounded(context).map_err(|_| Withheld)?;
+            let context = bounded(context)
+                .map_err(|failure| withheld(extension, "after-tool hook", failure))?;
             if !context.trim().is_empty() {
                 contexts.push(render_extension_context(extension.key(), &context));
             }
             Ok(result)
         }
         hooks::ResultAction::Replace(replacement) => {
-            let replacement: Value = serde_json::from_str(&replacement).map_err(|_| Withheld)?;
+            let replacement: Value = serde_json::from_str(&replacement).map_err(|err| {
+                withheld(
+                    extension,
+                    "after-tool hook",
+                    format!("its replacement is not JSON: {err}"),
+                )
+            })?;
             if !is_error {
                 return Ok(Ok(replacement));
             }
@@ -447,7 +471,7 @@ impl Filter<'_> {
                 })
             })
             .await
-            .map_err(|_| Withheld)?;
+            .map_err(|failure| withheld(self.extension, "result filter", failure))?;
         Ok(filtered.unwrap_or_else(|| text.to_string()))
     }
 }

@@ -1,11 +1,12 @@
 /**
  * Extensions through the `prism` binary: `prism extension install`, `list` and
- * `uninstall`, the `/extensions` panel, and an extension's slash command run
- * from the composer.
+ * `uninstall`, the `/extensions` panel, an extension's slash command run from
+ * the composer, and the reason a hook gave for refusing a message.
  *
  * The runtime boots with PRISM_DATA_DIR pointed at a temp dir, so the installed
- * extension stays out of the developer's own data dir. The example extension is
- * the release build of `extensions/examples/hello-command`.
+ * extension stays out of the developer's own data dir. The example extensions
+ * are the release builds of `extensions/examples/hello-command` and
+ * `extensions/examples/house-rules`.
  *
  * Written with @amiceli/vitest-cucumber (features/extensions.feature).
  */
@@ -22,10 +23,9 @@ const feature = loadFeatureFromText(
   readFileSync(join(import.meta.dirname, '../features/extensions.feature'), 'utf8'),
 );
 
-const HELLO_WASM = join(
-  import.meta.dirname,
-  '../../../extensions/target/wasm32-wasip2/release/hello_command.wasm',
-);
+const EXAMPLES = join(import.meta.dirname, '../../../extensions/target/wasm32-wasip2/release');
+const HELLO_WASM = join(EXAMPLES, 'hello_command.wasm');
+const HOUSE_RULES_WASM = join(EXAMPLES, 'house_rules.wasm');
 
 let env: RuntimeTestEnv;
 let dataDir: string;
@@ -65,10 +65,12 @@ describeFeature(
   feature,
   ({ BeforeAllScenarios, AfterAllScenarios, AfterEachScenario, Scenario, defineSteps }) => {
     BeforeAllScenarios(async () => {
-      if (!existsSync(HELLO_WASM)) {
-        throw new Error(
-          `${HELLO_WASM} is missing. Build it with \`cargo build --release --target wasm32-wasip2\` in extensions/.`,
-        );
+      for (const wasm of [HELLO_WASM, HOUSE_RULES_WASM]) {
+        if (!existsSync(wasm)) {
+          throw new Error(
+            `${wasm} is missing. Build it with \`cargo build --release --target wasm32-wasip2\` in extensions/.`,
+          );
+        }
       }
       dataDir = mkdtempSync(join(tmpdir(), 'tui-e2e-extensions-'));
       env = await setupRuntime({ runtimeEnvOverrides: { PRISM_DATA_DIR: dataDir } });
@@ -87,6 +89,9 @@ describeFeature(
     defineSteps(({ Step }) => {
       Step('I run {string} with the hello-command example', (_ctx, line: string) => {
         runCli([...line.split(' ').slice(1), HELLO_WASM]);
+      });
+      Step('I run {string} with the house-rules example', (_ctx, line: string) => {
+        runCli([...line.split(' ').slice(1), HOUSE_RULES_WASM]);
       });
       Step('I run {string}', async (_ctx, line: string) => {
         if (line.startsWith('prism ')) {
@@ -120,6 +125,10 @@ describeFeature(
     });
 
     Scenario('an extension installed from the command line runs its command in the TUI', () => {
+      // Covered by the shared steps.
+    });
+
+    Scenario("the TUI lists an extension's hooks and shows why it refused a message", () => {
       // Covered by the shared steps.
     });
   },

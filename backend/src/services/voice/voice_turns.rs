@@ -690,6 +690,8 @@ async fn stored_row(id: &str) -> Option<crate::db::models::ConversationMessage> 
 
 /// A message of a person's as the call reads it: as history shows it, with a stub per
 /// file it has, marked as typed, and named when someone other than `caller` wrote it.
+/// The context the `prompt-submit` hooks added follows it, as it follows the message in
+/// a text turn.
 async fn spoken_form(message: &PendingMessage, caller: Option<&ForwardedSender>) -> String {
     let attachments = match ATTACHMENT_SERVICE
         .get_meta_by_ids(&message.attachment_ids)
@@ -724,7 +726,11 @@ async fn spoken_form(message: &PendingMessage, caller: Option<&ForwardedSender>)
         },
         _ => message.text.clone(),
     };
-    typed_during_call(&text, typist(message.sender.as_ref(), caller))
+    let typed = typed_during_call(&text, typist(message.sender.as_ref(), caller));
+    match &message.context {
+        Some(context) => format!("{typed}\n\n{context}"),
+        None => typed,
+    }
 }
 
 /// The name the call reads a typed message under: its sender's, when both the sender and
@@ -1328,6 +1334,46 @@ mod tests {
                 typed_during_call("Use the staging cluster.", None),
                 typed_during_call("Use the staging cluster.", Some("Grace")),
             ]
+        );
+        hold.release().await;
+    }
+
+    /// The context an extension's `prompt-submit` hook added reaches the call after the
+    /// message, as it reaches a text turn.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn gives_the_call_a_typed_messages_hook_context() {
+        let _db = crate::db::testing::test_db();
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let hold = ThreadHold::take(
+            "t-hold-context".into(),
+            "call-context".into(),
+            None,
+            told_into(&heard),
+            watch::channel(0).1,
+            watch::channel(false).0,
+        );
+        eventually("the claim", || {
+            THREAD_TURN_SERVICE.is_claimed("t-hold-context")
+        })
+        .await;
+        let context = "<extension-context extension=\"house-rules\">\nStaging is shared.\n</extension-context>";
+        let message = PendingMessage {
+            context: Some(context.into()),
+            ..typed("m-context")
+        };
+        assert!(
+            THREAD_TURN_SERVICE
+                .claim_or_offer("t-hold-context", message)
+                .is_none()
+        );
+        eventually("the hand-over", || !heard.lock().is_empty()).await;
+        assert_eq!(
+            *heard.lock(),
+            [format!(
+                "{}\n\n{context}",
+                typed_during_call("Use the staging cluster.", None)
+            )]
         );
         hold.release().await;
     }

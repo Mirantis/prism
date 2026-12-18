@@ -27,12 +27,14 @@ use crate::protocol::chat_protocol::{
 };
 use crate::services::channel_adapter_interface::ChannelName;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
+use crate::services::extensions::hooks::{PromptOutcome, prompt_submit};
 use crate::services::inbound_message_service::{
     INBOUND_MESSAGE_SERVICE, InboundMessage, InboundMessageError, InboundSender,
 };
 use crate::services::message_delivery_service::{MESSAGE_DELIVERY_SERVICE, PublishOptions};
 use crate::services::pending_work_service::{PENDING_WORK_SERVICE, PendingWorkKind};
 use crate::services::web_thread::web_thread;
+use crate::types::PromptSource;
 
 use super::question_card_schema::{MAX_OTHER_CHARS, parse_question_card};
 use super::question_card_text::{answer_message_text, one_line, question_card_text};
@@ -61,6 +63,9 @@ pub enum AnswerOutcome {
     ReplyPending(QuestionCardBlock),
     Closed(QuestionCardBlock),
     Invalid(String),
+    /// An extension refused the answer, which is not stored. The text is what the
+    /// person reads.
+    Refused(String),
     NotFound,
 }
 
@@ -469,6 +474,16 @@ impl QuestionCardService {
             Err(error) => return Ok(AnswerOutcome::Invalid(error.to_string())),
         };
 
+        // The answer holds what the person typed into "Other…", so the extensions'
+        // `prompt-submit` hooks see it before anything is stored, as they see a message.
+        // A refused answer leaves the card waiting.
+        let content = answer_message_text(&card.questions, &fitted);
+        let extension_context =
+            match prompt_submit(&row.thread_id, &content, PromptSource::Person).await {
+                PromptOutcome::Pass { context } => context,
+                PromptOutcome::Refused(reason) => return Ok(AnswerOutcome::Refused(reason)),
+            };
+
         let answered = QuestionCardBlock {
             status: QuestionCardStatus::Answered,
             answers: Some(fitted.clone()),
@@ -478,7 +493,7 @@ impl QuestionCardService {
         let message = InboundMessage {
             id: uuid::Uuid::new_v4().to_string(),
             thread_id: row.thread_id.clone(),
-            content: answer_message_text(&card.questions, &fitted),
+            content,
             attachment_ids: Vec::new(),
             sender: sender.map(|person| InboundSender {
                 id: person.id,
@@ -488,6 +503,7 @@ impl QuestionCardService {
             // A later boot can store this message after the agent has posted a newer card.
             runtime_written: true,
             task_notification: None,
+            extension_context,
         };
         let payload = serde_json::to_value(INBOUND_MESSAGE_SERVICE.pending_work_for(&message))?;
         let (row_id, written) = (row.id.clone(), answered.clone());

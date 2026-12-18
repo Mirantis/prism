@@ -496,6 +496,7 @@ async fn store(agent_id: &str, body: &AgentMessageBody) -> anyhow::Result<AgentM
             }),
             runtime_written: false,
             task_notification: None,
+            extension_context: None,
         })
         .await?;
     acceptance.release_turn();

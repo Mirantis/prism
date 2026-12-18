@@ -721,19 +721,19 @@ impl Say {
     }
 
     /// `text` that only `user` sees, in the thread `thread_ts` when given. Slack
-    /// leaves it out of the thread's history.
-    async fn to_sender(
-        &self,
-        user: &str,
-        text: &str,
-        thread_ts: Option<&str>,
-    ) -> anyhow::Result<()> {
+    /// leaves it out of the thread's history. A failed post is logged: the text is
+    /// for the sender alone, so nothing takes its place in the channel.
+    async fn to_sender(&self, user: &str, text: &str, thread_ts: Option<&str>) {
         let mut body = json!({ "text": text, "user": user, "channel": self.channel });
         if let Some(thread_ts) = thread_ts {
             body["thread_ts"] = json!(thread_ts);
         }
-        self.client.api_call("chat.postEphemeral", body).await?;
-        Ok(())
+        if let Err(err) = self.client.api_call("chat.postEphemeral", body).await {
+            log_warn!(
+                json!({ "err": err_json(&err), "channel": self.channel }),
+                "Could not show the sender why their message was refused"
+            );
+        }
     }
 
     /// `say({ text, thread_ts })`.
@@ -2686,7 +2686,7 @@ impl SlackAdapterService {
                 })
                 .await?;
             if let Some(reason) = response.refused {
-                say.to_sender(slack_user_id, &reason, thread_ts).await?;
+                say.to_sender(slack_user_id, &reason, thread_ts).await;
             }
             Ok(())
         }
@@ -3121,7 +3121,7 @@ impl SlackAdapterService {
                 .await?;
             if let Some(reason) = response.refused {
                 say.to_sender(slack_user_id, &reason, Some(&slack_thread_id))
-                    .await?;
+                    .await;
             }
             Ok(())
         }

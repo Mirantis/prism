@@ -43,7 +43,7 @@ use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::attachment_service::ATTACHMENT_SERVICE;
 use crate::services::channel_adapter_interface::{ChannelContext, ChannelName};
 use crate::services::conversation_service::{
-    AddedMessage, CONVERSATION_SERVICE, MessageInput, hidden_step_id,
+    AddedMessage, CONVERSATION_SERVICE, MessageInput, hidden_step_id, insert_hidden_after,
 };
 use crate::services::conversation_thread_activity_service::CONVERSATION_THREAD_ACTIVITY_SERVICE;
 use crate::services::extensions::hooks::{PromptOutcome, prompt_submit, turn_end};
@@ -289,6 +289,9 @@ pub struct ChatWorkMessage {
     pub task_notification: Option<TaskNotificationOrigin>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub generated_ui_press: bool,
+    /// What the `prompt-submit` hooks added, which is stored with the message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_context: Option<String>,
 }
 
 /// A message owed an answer, as `pending_work` holds it: where its thread is and
@@ -337,6 +340,7 @@ pub fn chat_work_for(input: &UserMessageInput, thread_id: &str) -> ChatWork {
             runtime_written: input.runtime_written,
             task_notification: input.task_notification.clone(),
             generated_ui_press: input.generated_ui_press,
+            extension_context: input.extension_context.clone(),
         }),
         ..ChatWork::default()
     }
@@ -1407,6 +1411,10 @@ impl ConversationEngineService {
                             && continuations < MAX_HOOK_CONTINUATIONS
                         {
                             let reasons = turn_end(&thread_id, prompt_source, continuation).await;
+                            // A stop while the hooks answer ends the exchange as well.
+                            if abort_signal.is_cancelled() {
+                                break;
+                            }
                             self.store_continuations(
                                 &thread_id,
                                 &agent_id,
@@ -1420,6 +1428,8 @@ impl ConversationEngineService {
                         };
                         continuation = !continued.is_empty();
                         continuations += usize::from(continuation);
+                        let continued_ids: Vec<String> =
+                            continued.iter().map(|report| report.id.clone()).collect();
 
                         // Messages that landed after the last step boundary never reached
                         // the model. Answer them in ONE coalesced follow-up rather than a
@@ -1459,7 +1469,10 @@ impl ConversationEngineService {
                             .map(|p| prompt_text(&p.text, p.agent_message.as_ref()))
                             .collect::<Vec<_>>()
                             .join("\n\n");
-                        append_prompt = true;
+                        // A report a `turn-end` hook asked for is stored after the reply,
+                        // so the follow-up's history ends on it. Only a message stored
+                        // before the reply is restated.
+                        append_prompt = leftover.iter().any(|p| !continued_ids.contains(&p.id));
                         prompt_source = prompt_source_of(&leftover);
                         appended_message_ids = leftover.iter().map(|p| p.id.clone()).collect();
                         reply_id = Uuid::new_v4();
@@ -1599,6 +1612,10 @@ impl ConversationEngineService {
         // The message text arrives already prefixed with the sender's mention
         // marker when the channel adapter wants the agent to see it in conversation
         // history.
+        let context = input
+            .extension_context
+            .clone()
+            .map(|context| (extension_context_id(&message_id), context));
         let mut row =
             MessageInput::new(&input.message, MessageRole::User, MessageTrigger::UserInput);
         row.id = Some(message_id);
@@ -1633,31 +1650,25 @@ impl ConversationEngineService {
         }
         // A reply the person typed stands in for the answers to any card still waiting.
         // The reply and the card's new status commit together, and clients see the card after that.
+        // The context the `prompt-submit` hooks added commits with the message too.
         let typed = input.agent_message.is_none()
             && input.task_notification.is_none()
             && !input.runtime_written;
-        let (added, closed_cards) = if typed {
-            let thread = thread_id.to_string();
-            CONVERSATION_SERVICE
-                .add_message_with(thread_id, row, move |conn| {
-                    QUESTION_CARD_SERVICE.close_waiting_in_chat(conn, &thread)
-                })
-                .await?
-        } else {
-            (
-                CONVERSATION_SERVICE.add_message(thread_id, row).await?,
-                Vec::new(),
-            )
-        };
+        let thread = thread_id.to_string();
+        let (added, closed_cards) = CONVERSATION_SERVICE
+            .add_message_with(thread_id, row, move |conn| {
+                if let Some((id, context)) = context {
+                    insert_hidden_after(conn, &thread, id, &context)?;
+                }
+                if !typed {
+                    return Ok(Vec::new());
+                }
+                QUESTION_CARD_SERVICE.close_waiting_in_chat(conn, &thread)
+            })
+            .await?;
         QUESTION_CARD_SERVICE
             .show_closed_in_chat(&input.agent_id, &input.user_id, closed_cards)
             .await;
-        if let Some(context) = &input.extension_context {
-            let mut row = MessageInput::new(context, MessageRole::User, MessageTrigger::UserInput);
-            row.id = Some(extension_context_id(&added.message.id));
-            row.internal_step = Some(true);
-            CONVERSATION_SERVICE.add_message(thread_id, row).await?;
-        }
 
         // The message named the thread: announce the placeholder title and
         // kick off the cheap-model upgrade (fire-and-forget, never blocks the
@@ -1846,6 +1857,9 @@ impl ConversationEngineService {
         // Whether the turn posted a UI or a question card as a message of its own.
         let mut shown_alone = false;
 
+        // A stop of the computer the turn used stops the invocation without the chat's
+        // own signal, so the turn reads this to know it was stopped.
+        let stopped = CancellationToken::new();
         let request = InvokeRequest {
             user_id: user_id.clone(),
             agent_id: agent_id.clone(),
@@ -1863,6 +1877,7 @@ impl ConversationEngineService {
             origin_channel_id: metadata.as_ref().and_then(|m| m.channel_id.clone()),
             runtime_notices: params.runtime_notices.clone(),
             abort_signal: params.abort_signal.clone(),
+            stopped: Some(stopped.clone()),
             on_tool_event: Some(step_reporter(thread_id, params.on_tool_event.clone())),
             steering: Some(Arc::clone(&params.steering)),
             on_history_read: Some(Arc::clone(&params.on_history_read)),
@@ -2034,10 +2049,11 @@ impl ConversationEngineService {
         }
 
         // Read before the delivery: an abort that lands during it stops no answer.
-        let completed = !params
-            .abort_signal
-            .as_ref()
-            .is_some_and(|signal| signal.is_cancelled());
+        let completed = !stopped.is_cancelled()
+            && !params
+                .abort_signal
+                .as_ref()
+                .is_some_and(|signal| signal.is_cancelled());
         let response = response_texts.join("\n\n");
 
         // A turn a shutdown stopped delivers nothing. Its row keeps what the turn did,
@@ -2464,6 +2480,61 @@ pub(crate) mod testing {
         Arc<dyn Fn(InvokeRequest) -> BoxStream<'static, anyhow::Result<InvokeStep>> + Send + Sync>;
 
     pub(crate) static INVOKE: RwLock<Option<Invoke>> = RwLock::new(None);
+}
+
+#[cfg(test)]
+mod extension_context_tests {
+    use super::*;
+    use crate::services::question_cards::question_card_service::tests::{
+        THREAD, USER, agent, agent_id, rows,
+    };
+
+    /// The context the `prompt-submit` hooks added commits with its message, so no
+    /// history read sees the message without it. The pending-work row keeps it too,
+    /// so a boot that stores the message after a restart stores the context.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn stores_the_hooks_context_with_its_message_and_keeps_it_for_a_restart() {
+        let _db = agent().await;
+        let input = UserMessageInput {
+            agent_id: agent_id(),
+            user_id: USER.into(),
+            message: "Deploy the web app.".into(),
+            extension_context: Some("Deploys run on Tuesdays.".into()),
+            ..UserMessageInput::default()
+        };
+        let work: ChatWork =
+            serde_json::from_value(work_json(&chat_work_for(&input, THREAD))).unwrap();
+        assert_eq!(
+            work.message.unwrap().extension_context.as_deref(),
+            Some("Deploys run on Tuesdays.")
+        );
+
+        let added = CONVERSATION_ENGINE_SERVICE
+            .accept_user_message(&input, THREAD, None)
+            .await
+            .unwrap();
+        let stored: Vec<(String, String, bool)> = rows(THREAD)
+            .await
+            .into_iter()
+            .map(|row| (row.id, row.content, row.internal_step))
+            .collect();
+        assert_eq!(
+            stored,
+            vec![
+                (
+                    added.message.id.clone(),
+                    "Deploy the web app.".into(),
+                    false
+                ),
+                (
+                    extension_context_id(&added.message.id),
+                    "Deploys run on Tuesdays.".into(),
+                    true
+                ),
+            ]
+        );
+    }
 }
 
 #[cfg(test)]

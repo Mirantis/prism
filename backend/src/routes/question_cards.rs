@@ -44,6 +44,7 @@ fn respond(outcome: AnswerOutcome) -> Response {
     match outcome {
         AnswerOutcome::NotFound => error_json(404, "That question card does not exist."),
         AnswerOutcome::Invalid(error) => error_json(400, error),
+        AnswerOutcome::Refused(reason) => error_json(422, reason),
         AnswerOutcome::Closed(card) => json(
             409,
             json!({ "error": "These questions are already closed.", "card": card }),

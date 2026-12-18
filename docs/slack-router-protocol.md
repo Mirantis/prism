@@ -199,6 +199,7 @@ down.
 | `auth.test` | none | `team_id`, `team`, `user_id`, `bot_id` |
 | `bots.info` | `bot` | `bot.app_id` |
 | `chat.postMessage` | `channel`, `text`, `blocks`, `thread_ts`, `metadata` | `ts` |
+| `chat.postEphemeral` | `channel`, `user`, `text`, `thread_ts` | |
 | `chat.update` | `channel`, `ts`, `blocks` | |
 | `reactions.add`, `reactions.remove` | `channel`, `timestamp`, `name` | |
 | `assistant.threads.setStatus` | `channel_id`, `thread_ts`, `status` | |

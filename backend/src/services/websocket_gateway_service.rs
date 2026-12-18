@@ -1278,6 +1278,7 @@ impl WebSocketGatewayService {
                 agent_message: None,
                 runtime_written: false,
                 task_notification: None,
+                extension_context: None,
             })
             .await;
         match accepted {
