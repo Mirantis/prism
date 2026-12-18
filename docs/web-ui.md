@@ -72,9 +72,13 @@ The main conversation surface.
   A one-line note renders as a centered aside; a listing (`/skills`, `/plugins`)
   renders as a normal left-aligned block so the list is readable.
 - **The computer.** Press the monitor at the top right to see the agent's
-  computer beside the chat — see **[The agent's computer](computer.md)**.
+  computer beside the chat: watch it work, take control, answer its help
+  requests, and choose between computers when you have connected your own. A
+  link to the computer, such as one in a Slack message, opens here too — see
+  **[The agent's computer](computer.md)**.
 - **Voice calls.** Press the phone at the top right to talk to the agent out
-  loud. A bar above the conversation shows the call, with mute and hang-up. What
+  loud. A bar above the conversation shows the call, with mute and hang-up, and
+  share and record buttons for your own screen. What
   you both say appears in the thread as you speak, and a message you type during
   the call is answered by voice — see **[Voice chat](voice-chat.md)**.
 - **Voice messages.** Press the microphone beside the send button and speak; the
@@ -340,15 +344,6 @@ The agent's identity and runtime controls.
   agent — chat history, memory, tasks, settings, and Slack mappings.
   **Restore** replaces the agent from a `.prism` file (a destructive operation;
   the runtime restarts and the page reconnects when it's back).
-
-## Computer
-
-Watch Prism use its desktop, take control when it needs help, or start optional
-voice chat — where you can also share your own screen or record yourself working
-through something. Work continues when you leave the page. The page also lists
-the computers of yours that Prism can use, and whether each one is connected.
-
-See **[The agent's computer](computer.md)**.
 
 ## Extensions
 

@@ -1,6 +1,6 @@
 # The agent's computer
 
-Prism has its own desktop and browser. Ask it to use websites or desktop apps in chat, goals, or scheduled tasks. Open **Computer** in the [Web UI](web-ui.md) at any time to watch it work. Prism [reads a public page](tools.md#reading-web-pages) without the browser, so ask it to use its computer when you want to watch it read.
+Prism has its own desktop and browser. Ask it to use websites or desktop apps in chat, goals, or scheduled tasks. Press the monitor at the top right of the chat in the [Web UI](web-ui.md) at any time to watch it work. Prism [reads a public page](tools.md#reading-web-pages) without the browser, so ask it to use its computer when you want to watch it read.
 
 When Prism can identify the active browser tab on its own desktop after a click, you can ask what the page said later in the same chat.
 
@@ -12,22 +12,23 @@ Run the published container image, which includes the desktop packages. Signed-i
 
 ## Watching and taking control
 
-Opening **Computer** shows the live desktop at 1920×1080, scaled to fit your window. Work continues when you leave the page. The status shows who has control and links to the active conversation.
-
-Click the screen to use the mouse and keyboard. Paste types into the focused field. Press Esc or **Return control** to hand the computer back to Prism. Closing the page while you have control keeps Prism paused.
-
 While Prism uses a computer in a chat, a card in the conversation shows its screen live. Press the card, or the monitor at the top right of the chat, to see the whole screen beside the chat. While the computer is beside the chat, the card says so. While a help request has that place, the card waits for it to close. Drag the computer's left edge to make it wider. The chat keeps room for itself. A window too narrow for both shows the computer over the whole window.
 
-Beside the chat, click the screen to take the mouse and keyboard, and press Esc to hand them back. The status under the screen shows who has control. **Stop** ends Prism's task, and **Return control** gives a paused computer back to Prism. Desktop sound starts off there; use **Sound** to hear it. Closing the panel while you have control hands the computer back to Prism.
+Beside the chat, click the screen to take the mouse and keyboard, and press Esc to hand them back. Paste types into the focused field. The status under the screen shows who has control and how many runs wait for the computer, and **Open conversation** goes to the conversation using it. **Stop** ends Prism's task, and **Return control** gives a paused computer back to Prism. Desktop sound starts off there; use **Sound** to hear it. Closing the panel while you have control hands the computer back to Prism.
 
-While you have control, ask Prism to inspect the screen if you need guidance. On the Computer page, desktop sound is on; use **Sound** to mute it. Choose **Talk** to start optional [voice chat](voice-chat.md), initially muted.
+While you have control, ask Prism to inspect the screen if you need guidance.
+
+The panel lists the help requests waiting on that computer. **Help** opens one from this conversation beside the chat, and **Open conversation** goes to the conversation another one came from.
 
 ## Showing Prism your own screen
 
-During a voice call, **Share screen** shows Prism your own screen, window or tab, the way
-you would in a video call. Ask it to look and it reads what is there.
+During a call from the chat, the share button in the call bar shows Prism your own screen,
+window or tab, the way you would in a video call. Ask it to look and it reads what is there.
+While you answer a help request at the keyboard, Prism sees none of your screen. Sharing and
+recording need Prism's own computer and a browser that can share a screen, which most phone
+browsers cannot.
 
-**Record** captures that screen while you talk through what you are doing, for something
+The record button captures that screen while you talk through what you are doing, for something
 that takes more than a glance. Press stop and Prism is given the whole thing — your screen
 as it changed, and your voice over it — and answers about it. Sharing stops with the
 recording. It cannot hear you while a recording runs, so it will not interrupt, and a
@@ -35,11 +36,11 @@ recording stops itself after five minutes.
 
 ## When Prism needs help
 
-When a website asks only for a username and a password, the request comes with a box for them: in the chat, in the terminal UI, and on the Computer page for anyone following the link. Check the website shown above the fields, fill them in, and press **Sign in**.
+When a website asks only for a username and a password, the request comes with a box for them: in the chat and in the terminal UI. Check the website shown above the fields, fill them in, and press **Sign in**.
 
 When Prism needs help, the live desktop opens in a resizable panel on the right side of chat. Close it with the X to hand back control, then reopen it from the request in chat; use fullscreen for more room. Click the desktop, finish the step, and press Esc or **I’m done** to resume the request. The chat shows a completed or dismissed status where the request appeared.
 
-From Slack, **Open Computer** opens the Computer page with the request beside the screen.
+From Slack, **Open Computer** opens the request in its conversation in the Web UI, with the screen beside it.
 
 When Prism asks for help in a conversation and has a notification tool, such as one its host provides, it sends you a notification.
 
@@ -57,7 +58,7 @@ In a call started from the chat, Prism uses its computer as in a typed turn, and
 
 ## Remote computers
 
-Prism can also use a computer of yours, such as your laptop. A computer appears on the Computer page once its computer client adds it, with whether it is connected now. Select it to watch it or take control, rename it, or remove it, which disconnects it at once.
+Prism can also use a computer of yours, such as your laptop. A computer appears in the computer panel beside the chat once its computer client adds it, with whether it is connected now. With more than one computer, the panel lists them: select one to watch it or take control, rename it, or remove it, which disconnects it at once.
 
 Ask Prism to use a computer by its name. When Prism has no computer of its own and you have connected one, it uses that one. Only conversations and goals use your computers; heartbeats, scheduled tasks and webhooks use Prism's own computer.
 
@@ -71,7 +72,7 @@ Mirantis Agent Platform deployments supply the public address automatically thro
 
 ## Troubleshooting
 
-- **Computer is missing.** Run the published container image with its desktop packages.
+- **The monitor button is missing from the chat.** Run the published container image with its desktop packages, or connect a computer of yours.
 - **Your computer shows Not connected.** Start its computer client, and check that the computer can reach Prism's address.
 - **Your computer shows Screen not shared.** Allow its computer client to record the screen in the computer's settings.
 - **The viewer reconnects.** Wait for the live stream, then take control again if needed.

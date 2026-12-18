@@ -295,7 +295,7 @@ export interface AgentSummary {
   agentId: string;
   userId: string;
   name: string;
-  /** Whether this runtime can give the agent a computer; false leaves the page out. */
+  /** Whether this runtime can give the agent a computer of its own. */
   hasComputer?: boolean;
   /** `single` leaves out every way to start or switch a conversation. */
   threadMode?: ThreadMode;

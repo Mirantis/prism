@@ -90,7 +90,7 @@ const SCREEN_VIDEO_FRAME = 0x03;
 const HEADER_BYTES = 2;
 
 export interface UseComputerScreenOptions {
-  /** Connect while the Computer page is open. */
+  /** Connect while this is true. */
   enabled: boolean;
   /** The computer to show; the runtime's own when left out. */
   computerId?: string;
@@ -116,7 +116,10 @@ export interface ComputerScreen {
   lastFrame: FrameEvent | null;
   /** Set when this browser cannot show the screen; the call is unaffected. */
   message: string | null;
-  /** Send a page frame: pointer, keyboard or shared screen. Dropped while not connected. */
+  /**
+   * Send a page frame: pointer, keyboard or shared screen. Held while the socket opens, and
+   * dropped while there is none.
+   */
   sendInput: (frame: PageFrame) => void;
 }
 
@@ -131,6 +134,8 @@ export function useComputerScreen(options: UseComputerScreenOptions): ComputerSc
   const [message, setMessage] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
+  /** Frames sent while the socket opens, sent once it is open. */
+  const queuedRef = useRef<string[]>([]);
   /**
    * The canvas the screen pictures are drawn into. Written directly rather than through
    * state: several frames a second, each a long string, is no job for a re-render.
@@ -153,6 +158,9 @@ export function useComputerScreen(options: UseComputerScreenOptions): ComputerSc
     setMessage(null);
     const ws = new WebSocket(computerWebSocketUrl(computerId, preview));
     wsRef.current = ws;
+    ws.onopen = () => {
+      for (const text of queuedRef.current.splice(0)) ws.send(text);
+    };
     ws.onclose = () => {
       if (disposed) return;
       setClientId(null);
@@ -177,7 +185,7 @@ export function useComputerScreen(options: UseComputerScreenOptions): ComputerSc
         if (frame.type === 'screen_start') {
           if (frame.encoding === 'h264' && frame.codec) {
             if (!canDecodeVideo()) {
-              setMessage('This browser cannot show the agent’s screen. Open Computer in Chrome.');
+              setMessage('This browser cannot show the agent’s screen. Open the chat in Chrome.');
               return;
             }
             canvas.openVideo(frame.codec);
@@ -226,6 +234,7 @@ export function useComputerScreen(options: UseComputerScreenOptions): ComputerSc
       disposed = true;
       clearTimeout(reconnect);
       wsRef.current = null;
+      queuedRef.current = [];
       canvasRef.current = null;
       canvas.close();
       setClientId(null);
@@ -239,6 +248,7 @@ export function useComputerScreen(options: UseComputerScreenOptions): ComputerSc
   const sendInput = useCallback((frame: PageFrame) => {
     const ws = wsRef.current;
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame));
+    else if (ws?.readyState === WebSocket.CONNECTING) queuedRef.current.push(JSON.stringify(frame));
   }, []);
 
   return { clientId, state, screenRef, hasScreen, lastFrame, message, sendInput };

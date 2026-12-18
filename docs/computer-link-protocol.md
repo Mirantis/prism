@@ -25,7 +25,7 @@ POST /agents/computers
   the name differs, instead of `201` with a new one.
 - `409` means another computer has that name. Pick another one, such as
   `Work laptop (2)`.
-- The user renames and removes computers on the Computer page.
+- The user renames and removes computers in the Web UI, beside the chat.
 
 ## Connecting
 

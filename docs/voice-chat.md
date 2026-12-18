@@ -54,7 +54,9 @@ browser asks for the microphone the first time. A call and a
 The terminal UI has no voice control. Another client starts a call by speaking
 the runtime's voice frames on the chat connection —
 `backend/src/services/voice/socket_audio.rs` and
-`backend/src/services/websocket_gateway_service.rs` define them.
+`backend/src/services/websocket_gateway_service.rs` define them. A client that
+sends pictures of its user's screen sets `userScreen: true` in `voice_start`.
+Only such a call lets the agent see that screen and receive recordings of it.
 
 The agent speaks the language you speak, and switches when you do.
 
@@ -73,8 +75,8 @@ To give every call one voice, set `OPENAI_REALTIME_VOICE`, for example to
 
 In a call started from the chat, the agent uses its computer when you ask, as in
 a typed turn; **[The agent's computer](computer.md)** describes the card, **Stop**
-and help requests. Press **Talk** on the Web UI's **Computer** page to discuss
-the live desktop. Voice can pass your instructions to an active chat task.
+and help requests, and how to share or record your own screen in the call. Voice
+can pass your instructions to an active chat task.
 
 In a call started from the chat, asking the agent to connect Claude or Codex
 posts the sign-in card in the conversation, as in a typed turn.
