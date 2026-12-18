@@ -213,8 +213,8 @@ playHero();
 
 // ---- Use cases: auto-advance through the list
 const CASES = {
-  computer: [computer, { kind: 'web', title: 'localhost:3003/computer' },
-    'Animated replica: the user asks Atlas to download the November invoice. The Computer page shows Atlas signing in to a billing portal in its own browser and downloading the invoice. The user takes control for a moment, then Atlas attaches the PDF in chat.'],
+  computer: [computer, { kind: 'web', title: 'localhost:3003/chat' },
+    'Animated replica: the user asks Atlas to download the November invoice and opens its screen beside the chat. Atlas signs in to a billing portal in its own browser, downloads the invoice and attaches the PDF in the chat. The user then takes control for a moment.'],
   schedule: [schedule, { kind: 'web', title: 'localhost:3003/cron' },
     'Animated replica: the user asks for a weekday 9:00 summary of stale pull requests. Atlas creates the task, and the Tasks page lists it with its cron expression and Slack delivery.'],
   coding: [coding, { kind: 'tui', title: 'prism — ~/payments-api' },

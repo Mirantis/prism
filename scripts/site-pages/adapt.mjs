@@ -54,20 +54,13 @@ export function adaptCss(source) {
 }
 
 const PAGES = { '/': 'overview', '/chat': 'chat', '/channels': 'channels', '/cron': 'cron', '/webhooks': 'webhooks', '/profile': 'profile',
-  '/computer': 'computer', '/extensions': 'extensions', '/activity': 'activity', '/spending': 'spending' };
+  '/extensions': 'extensions', '/activity': 'activity', '/spending': 'spending' };
 
-export function adaptHtml(name, html) {
-  let h = html.replaceAll('src="/prism-logo.svg"', 'src="assets/prism-logo.svg"')
+export function adaptHtml(html) {
+  return html.replaceAll('src="/prism-logo.svg"', 'src="assets/prism-logo.svg"')
     .replace(/href="(\/[a-z]*)"/g, (_, path) => (PAGES[path] ? `data-nav="${PAGES[path]}"` : ''))
     .replace(/href="\/chat\/[^"]*"/g, '')
     .replace(/href="(?:#|https?:)[^"]*"/g, '');
-  if (name === 'computer') {
-    // The site draws the computer-use demo's desktop on this screen, so Prism is at work on it, and
-    // the capture's failed screen connection is not shown.
-    h = h.replace('Preparing your computer', 'Prism is working')
-      .replace('<p role="alert" class="text-sm text-destructive">Reconnecting to the computer…</p>', '');
-  }
-  return h;
 }
 
 export const PAGE_PATHS = Object.fromEntries(Object.entries(PAGES).map(([path, name]) => [name, path]));

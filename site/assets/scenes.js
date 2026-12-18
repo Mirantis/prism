@@ -133,18 +133,17 @@ export async function computer(host, p) {
   ui.addRecent('November invoice');
   ui.crumbs(['Atlas', 'Chat', 'November invoice'], CHAT_ACTIONS());
   await p.wait(1800);
-  ui.agentMessage(`<p>I'm signing in to the billing portal in my browser now. You can watch on the Computer page.</p>`, '11:02 AM', [['Computer Browse', 'https://billing.example.com', 'run']], 1);
+  ui.agentMessage(`<p>I'm signing in to the billing portal in my browser now. You can watch it beside the chat.</p>`, '11:02 AM', [['Computer Browse', 'https://billing.example.com', 'run']], 1);
   await p.wait(1200);
-  await ui.point(ui.root.querySelector('[data-nav="computer"]'));
-  const page = ui.page('computer', 'Computer', `
-    <ul class="pw-clist"><li class="pw-citem"><span class="tile">${icon('monitor', 16)}</span><span><b>This runtime</b><small><span><i></i>Connected</span><span>The runtime’s own desktop</span></small></span><span class="use">${icon('message-square', 14)} In use</span></li></ul>
-    <section class="pw-screencard"><div class="pw-screen"><span class="pw-fs">${icon('maximize', 16)}</span></div>
-      <div class="pw-ctrl"><div class="pw-ctrl-row"><div class="pw-ctrl-l"><span class="pw-status"><i></i><span class="lbl">Prism is working</span></span>
-        <span class="pw-link">${icon('message-square', 14)} Chat</span><span class="pw-ghost sm stop">${icon('square', 12)} Stop</span></div>
-        <div class="pw-ctrl-l" style="gap:8px"><span class="pw-ghost">${icon('volume-2')} Sound on</span><span class="pw-outline">${icon('mic')} Talk</span></div></div>
-        <p class="pw-ctrl-hint">Click the screen to take control. <kbd>Esc</kbd> hands it back to Prism.</p></div></section>`);
+  // The chat header's computer button opens the agent's screen beside the conversation.
+  await ui.point(ui.root.querySelector('.pw-head-right .pw-round'));
+  const panel = ui.computerPanel(`
+    <div class="pw-screen"><span class="pw-fs">${icon('maximize', 16)}</span></div>
+    <div class="pw-ctrl"><div class="pw-ctrl-row"><span class="pw-status"><i></i><span class="lbl">Prism is working</span></span>
+      <div class="pw-ctrl-l" style="gap:4px"><span class="pw-ghost sm stop">${icon('square', 12)} Stop</span><span class="pw-ghost sm">${icon('volume-x', 16)} Sound off</span></div></div>
+      <p class="pw-ctrl-hint">Click the screen to take control. <kbd>Esc</kbd> hands it back to Prism.</p></div>`);
   ui.hidePointer();
-  const screen = page.querySelector('.pw-screen');
+  const screen = panel.querySelector('.pw-screen');
   const d = desktop(screen, p);
   await p.wait(1200);
   // computer_browse opens the portal in the browser's one tab.
@@ -168,33 +167,24 @@ export async function computer(host, p) {
   await d.click();
   d.download();
   await p.wait(2000);
-  page.querySelector('.use').remove();
-  page.querySelector('.lbl').textContent = 'Ready';
-  page.querySelector('.stop').style.visibility = 'hidden';
-  await p.wait(900);
-  // The person takes over by clicking the screen, then hands it back.
-  await ui.point(screen, { dx: 0.62, dy: 0.55 });
-  page.querySelector('.lbl').textContent = 'You have control';
-  page.querySelector('.pw-ctrl-hint').textContent = 'You have the mouse and keyboard. Press Esc to hand control back.';
-  screen.setAttribute('data-control', '');
-  await p.wait(2600);
-  ui.hidePointer();
-  screen.removeAttribute('data-control');
-  page.querySelector('.lbl').textContent = 'Ready';
-  page.querySelector('.pw-ctrl-hint').innerHTML = 'Click the screen to take control. <kbd>Esc</kbd> hands it back to Prism.';
-  await p.wait(1200);
-  await ui.point(ui.root.querySelector('[data-nav="chat"]'));
-  ui.hidePointer();
-  ui.chat({ crumbs: ['November invoice'], recents: ['November invoice', ...RECENTS], active: 'November invoice' });
-  ui.col.append(el(`<div class="pw-m pw-m-user"><div class="pw-mu"><div class="pw-ub"><p>Download the November invoice from the billing portal and attach it here.</p></div><span class="pw-time">11:02 AM</span></div></div>`));
-  ui.agentMessage(`<p>I'm signing in to the billing portal in my browser now. You can watch on the Computer page.</p>`, '11:02 AM', [['Computer Browse', 'https://billing.example.com']], 1);
-  ui.status = 'working';
-  await p.wait(900);
+  panel.querySelector('.lbl').textContent = 'Ready';
+  panel.querySelector('.stop').style.visibility = 'hidden';
   ui.typing();
   await p.wait(1500);
   ui.agentMessage(`<p>Here is the November invoice, <strong>INV-2026-11</strong>, for €1,240.00. It is marked paid on 3 December.</p>
     <p><a>invoice-2026-11.pdf</a> (182 KB)</p>`, '11:04 AM', [['Computer Click', 'Download · INV-2026-11'], ['Share File', 'invoice-2026-11.pdf']], 2);
   ui.status = 'idle';
+  await p.wait(1200);
+  // The person takes over by clicking the screen, then hands it back.
+  await ui.point(screen, { dx: 0.62, dy: 0.55 });
+  panel.querySelector('.lbl').textContent = 'You have control';
+  panel.querySelector('.pw-ctrl-hint').textContent = 'You have the mouse and keyboard. Press Esc to hand control back.';
+  screen.setAttribute('data-control', '');
+  await p.wait(2600);
+  ui.hidePointer();
+  screen.removeAttribute('data-control');
+  panel.querySelector('.lbl').textContent = 'Ready';
+  panel.querySelector('.pw-ctrl-hint').innerHTML = 'Click the screen to take control. <kbd>Esc</kbd> hands it back to Prism.';
   await p.wait(5000);
 }
 
