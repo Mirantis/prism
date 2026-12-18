@@ -49,6 +49,8 @@ pub struct ExtensionSummary {
     /// Sees every tool result and may replace its text.
     pub result_filter: bool,
     pub worker: bool,
+    /// The hooks the runtime calls, by name.
+    pub hooks: Vec<String>,
     /// The section the extension adds to the agent's system prompt.
     pub prompt: Option<String>,
 }
@@ -134,6 +136,7 @@ impl ExtensionSummary {
             tool_policy: boolean(v, "toolPolicy"),
             result_filter: boolean(v, "resultFilter"),
             worker: boolean(v, "worker"),
+            hooks: strings(v, "hooks"),
             prompt: opt_s(v, "prompt"),
         }
     }
@@ -198,6 +201,9 @@ impl ExtensionSummary {
         }
         if self.result_filter {
             lines.push("result filter: sees every tool result".into());
+        }
+        if !self.hooks.is_empty() {
+            lines.push(format!("hooks: {}", self.hooks.join(", ")));
         }
         if let Some(prompt) = self.prompt.as_deref().filter(|p| !p.trim().is_empty()) {
             lines.extend(prompt_lines(prompt));
@@ -434,7 +440,8 @@ mod tests {
                 { "name": "push", "description": "Pushes", "intervalSeconds": null,
                   "webhookPath": "/extensions/toolkit/push" },
             ],
-            "model": true, "toolPolicy": true, "resultFilter": true, "worker": true, "prompt": prompt,
+            "model": true, "toolPolicy": true, "resultFilter": true, "worker": true,
+            "hooks": ["prompt-submit", "turn-end"], "prompt": prompt,
         }));
         assert_eq!(summary.tools, vec!["lookup", "convert"]);
         assert_eq!(
@@ -457,6 +464,7 @@ mod tests {
                 "tool policy: sees every tool call".into(),
                 "worker: runs in the background".into(),
                 "result filter: sees every tool result".into(),
+                "hooks: prompt-submit, turn-end".into(),
                 format!("prompt: {preview}"),
             ]
         );

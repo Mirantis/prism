@@ -366,6 +366,7 @@ fn refusal_status(code: &NackCode) -> Option<u16> {
         "unavailable" => Some(503),
         "unknown_thread" => Some(404),
         "id_conflict" => Some(409),
+        "refused" => Some(422),
         _ => None,
     }
 }

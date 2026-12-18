@@ -498,6 +498,8 @@ pub struct ExtensionSummary {
     /// Sees every tool result and may replace its text.
     pub result_filter: bool,
     pub worker: bool,
+    /// The hooks Prism calls, by name.
+    pub hooks: Vec<String>,
     /// The section the extension adds to the system prompt.
     pub prompt: Option<String>,
     #[serde(with = "crate::support::serde_iso::option")]
@@ -1338,6 +1340,7 @@ fn summarize(slot: &Slot, registry: &Registry, offers: &Offers) -> ExtensionSumm
         tool_policy: details.is_some_and(|d| d.tool_policy),
         result_filter: details.is_some_and(|d| d.result_filter),
         worker: details.is_some_and(|d| d.worker),
+        hooks: details.map(|d| d.hooks.clone()).unwrap_or_default(),
         prompt: details.and_then(|d| d.prompt.clone()),
         installed_at: match slot.origin {
             Origin::Installed => registry.rows.get(&slot.id).and_then(|row| row.installed_at),

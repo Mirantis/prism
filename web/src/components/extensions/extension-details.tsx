@@ -6,6 +6,15 @@ import { cn } from '@/lib/utils';
 import type { ExtensionProvider, ExtensionSummary } from '@/types';
 import { ExtensionPrompt } from './extension-prompt';
 
+/** What each hook lets the extension do. */
+const HOOK_LABELS: Record<string, string> = {
+  'conversation-start': 'Adds context when a conversation starts',
+  'prompt-submit': 'Sees every message before it is stored and can refuse it',
+  'before-tool': 'Sees every tool call and can refuse it',
+  'after-tool': 'Sees every tool result and can change it',
+  'turn-end': 'Can ask the agent to go on when a turn ends',
+};
+
 /** One labelled line of what the extension provides or needs. */
 function Detail({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -132,6 +141,15 @@ export function ExtensionDetails({ extension }: { extension: ExtensionSummary })
       {extension.toolPolicy && <Detail label="Tool calls">Sees every tool call and can refuse it</Detail>}
       {extension.worker && <Detail label="Worker">Runs in the background while enabled</Detail>}
       {extension.resultFilter && <Detail label="Tool results">Sees every tool result and can change it</Detail>}
+      {extension.hooks.length > 0 && (
+        <Detail label="Hooks">
+          {extension.hooks.map((hook) => (
+            <span key={hook} className="w-full">
+              {HOOK_LABELS[hook] ?? hook}
+            </span>
+          ))}
+        </Detail>
+      )}
       {extension.prompt && (
         <Detail label="System prompt">
           <ExtensionPrompt text={extension.prompt} />

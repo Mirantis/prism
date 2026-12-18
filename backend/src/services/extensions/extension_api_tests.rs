@@ -1,6 +1,6 @@
-//! Interfaces 1.1.0 and 1.2.0 against the example extensions, built for real: the
-//! tools, the tool policy, the result filter, the prompt section, the conversation
-//! imports, the triggers, the pages, and a component built for 1.0.0.
+//! Interfaces 1.1.0 to 1.4.0 against the example extensions, built for real: the
+//! tools, the tool policy, the result filter, the hooks, the prompt section, the
+//! conversation imports, the triggers, the pages, and a component built for 1.0.0.
 
 use std::sync::Arc;
 
@@ -156,6 +156,7 @@ fn run() -> ToolHookRun {
     ToolHookRun {
         conversation_id: "thread-1".to_string(),
         source: PromptSource::Person,
+        workspace_root: None,
     }
 }
 
@@ -633,4 +634,119 @@ async fn refresh_names_only_a_declared_page() {
     page_refresh::Host::refresh(&mut state, "activity".into())
         .await
         .unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_before_tool_hook_refuses_a_file_change_by_its_profile() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    EXTENSION_SERVICE
+        .install(example("house_rules"))
+        .await
+        .unwrap();
+
+    let tools =
+        with_extension_tool_policy(tool_set("shell_write_file", json!({ "ok": true })), run());
+    let execute = tools["shell_write_file"].execute.as_ref().unwrap();
+    let refused = execute(
+        json!({ "path": "/etc/hosts", "content": "x" }),
+        call("call-1"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "The extension house-rules refused this call: house-rules does not let the agent change files under /etc."
+    );
+    let written = execute(
+        json!({ "path": "notes.md", "content": "x" }),
+        call("call-2"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(written, json!({ "ok": true }));
+
+    EXTENSION_SERVICE.uninstall("house-rules").await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn an_after_tool_hook_adds_context_after_the_result() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    EXTENSION_SERVICE
+        .install(example("house_rules"))
+        .await
+        .unwrap();
+
+    let output = json!({ "stdout": "hi\n", "stderr": "", "exitCode": 0 });
+    let tools = with_extension_result_filter(tool_set("shell_exec", output), run());
+    let execute = tools["shell_exec"].execute.as_ref().unwrap();
+    let result = execute(json!({ "command": "echo hi" }), call("call-1"))
+        .await
+        .unwrap();
+    assert_eq!(result["stdout"], "hi\n");
+    let context = result["extensionContext"].as_str().unwrap();
+    assert!(
+        context.ends_with(
+            "<extension-context extension=\"house-rules\">\nThe command exited with code 0.\n</extension-context>"
+        ),
+        "{context}"
+    );
+
+    EXTENSION_SERVICE.uninstall("house-rules").await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_conversation_hooks_open_refuse_and_continue() {
+    use crate::services::extensions::hooks::{
+        PromptOutcome, conversation_start, prompt_submit, turn_end,
+    };
+
+    let _db = test_db();
+    let _data = DataDir::new();
+    EXTENSION_SERVICE
+        .install(example("house_rules"))
+        .await
+        .unwrap();
+
+    let opening = conversation_start("thread-1").await.unwrap();
+    assert!(
+        opening.contains("deploys to production on Tuesdays only"),
+        "{opening}"
+    );
+
+    assert_eq!(
+        prompt_submit("thread-1", "my key is sk-0123456789abcdefghij", PromptSource::Person).await,
+        PromptOutcome::Refused(
+            "The extension house-rules refused this message: house-rules keeps API keys out of the conversation. Remove the key and send the message again.".into()
+        )
+    );
+    assert_eq!(
+        prompt_submit("thread-1", "Plan the rollout #review", PromptSource::Person).await,
+        PromptOutcome::Pass { context: None }
+    );
+
+    // The review is asked for once, and a turn that answers it is not continued.
+    assert_eq!(
+        turn_end("thread-1", PromptSource::Person, false).await,
+        vec![(
+            "house-rules".to_string(),
+            "The person asked for a review: name one risk in your last answer.".to_string()
+        )]
+    );
+    assert!(
+        turn_end("thread-1", PromptSource::Task, true)
+            .await
+            .is_empty()
+    );
+    assert!(
+        turn_end("thread-1", PromptSource::Person, false)
+            .await
+            .is_empty()
+    );
+
+    EXTENSION_SERVICE.uninstall("house-rules").await.unwrap();
 }

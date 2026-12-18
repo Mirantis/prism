@@ -47,6 +47,7 @@ const hello: ExtensionSummary = {
   toolPolicy: false,
   resultFilter: false,
   worker: false,
+  hooks: [],
   prompt: null,
   installedAt: '2026-12-01T10:00:00.000Z',
 };
@@ -100,6 +101,7 @@ describe('ExtensionCard', () => {
       toolPolicy: true,
       resultFilter: true,
       worker: true,
+      hooks: ['prompt-submit', 'turn-end'],
       prompt: 'Prefer the lookup tool for records.',
     });
     expect(screen.getByText('lookup').parentElement).toHaveTextContent('lookup Looks up a record');
@@ -112,6 +114,8 @@ describe('ExtensionCard', () => {
     expect(screen.getByText('Sees every tool call and can refuse it')).toBeInTheDocument();
     expect(screen.getByText('Runs in the background while enabled')).toBeInTheDocument();
     expect(screen.getByText('Sees every tool result and can change it')).toBeInTheDocument();
+    expect(screen.getByText('Sees every message before it is stored and can refuse it')).toBeInTheDocument();
+    expect(screen.getByText('Can ask the agent to go on when a turn ends')).toBeInTheDocument();
     expect(screen.getByTestId('extension-prompt')).toHaveTextContent('Prefer the lookup tool for records.');
     expect(screen.queryByRole('button', { name: 'Show all' })).toBeNull();
   });

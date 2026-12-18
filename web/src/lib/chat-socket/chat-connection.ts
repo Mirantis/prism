@@ -612,6 +612,8 @@ function nackText(nack: NackPayload): string {
       return 'This conversation no longer exists.';
     case 'unavailable':
       return 'The agent is still starting.';
+    case 'refused':
+      return nack.message;
     default:
       return 'The message could not be sent.';
   }

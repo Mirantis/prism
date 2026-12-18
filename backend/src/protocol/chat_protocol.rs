@@ -1239,6 +1239,8 @@ pub enum NackCode {
     RateLimited,
     Unavailable,
     Failed,
+    /// An extension refused the message. `message` is its reason.
+    Refused,
 }
 
 impl NackCode {
@@ -1251,6 +1253,7 @@ impl NackCode {
             Self::RateLimited => "rate_limited",
             Self::Unavailable => "unavailable",
             Self::Failed => "failed",
+            Self::Refused => "refused",
         }
     }
 }

@@ -1,8 +1,8 @@
 # Extension API
 
 The interface between Prism and a [Prism Extension](extensions.md), version
-**1.3.0**. It is a WebAssembly component interface: the WIT package
-`prism:extension@1.3.0` in
+**1.4.0**. It is a WebAssembly component interface: the WIT package
+`prism:extension@1.4.0` in
 [`extensions/wit/extension.wit`](../extensions/wit/extension.wit) is its exact
 definition, and this page describes what each call means. Extensions are
 written in Rust with the `prism-extension` crate, which wraps this interface;
@@ -32,13 +32,14 @@ world extension {
     export triggers;       // since 1.1.0
     export pages;          // since 1.2.0
     export worker;         // since 1.3.0
+    export hooks;          // since 1.4.0
 }
 ```
 
 An extension exports every interface. One that provides no commands returns an
 empty list from `commands.list`, and the same for the `providers` function of
 `llm`, `embeddings` and `realtime`. Prism calls `tools`, `tool-policy`,
-`triggers`, `pages` and `worker` only when the details declare the feature, and a
+`triggers`, `pages`, `worker` and `hooks` only when the details declare the feature, and a
 component built for 1.0.0, which has none of them, loads unchanged. The crate's `Extension` trait
 gives a default for every method an extension does not implement.
 
@@ -68,6 +69,7 @@ writes it from `Cargo.toml` and the macro's arguments.
   "model": true,
   "toolPolicy": true,
   "resultFilter": true,
+  "hooks": ["prompt-submit", "before-tool"],
   "prompt": "Use the word_count tool when the person asks how long a text is.",
   "tools": [{ "name": "word_count", "description": "Counts the words of a text.",
               "parameters": { "type": "object", "properties": { "text": { "type": "string" } } } }],
@@ -89,20 +91,21 @@ writes it from `Cargo.toml` and the macro's arguments.
 | `env` | The environment variables the extension can read. Prism refuses an extension that lists one of its own variables. |
 | `model` | Optional. The extension calls `model.complete`. |
 | `toolPolicy`, `resultFilter` | Optional. Prism calls `tool-policy.check` before every tool call, or `tool-policy.filter` on every result. |
+| `hooks` | Optional. The [hooks](#hooks) Prism calls: `conversation-start`, `prompt-submit`, `before-tool`, `after-tool` and `turn-end`. |
 | `prompt` | Optional. At most 4,000 characters, added to the agent's system prompt while the extension is enabled. |
 | `tools` | Optional. Each tool's `name` (`[a-z][a-z0-9_-]{0,63}`, unique), `description` and `parameters`, a JSON Schema object. |
 | `triggers` | Optional. Each trigger's `name` (the same rule), `description`, and either `intervalSeconds` (60 to 604800, one week) or `webhook: true`. |
 | `worker` | Optional. Set to `true` to run a [background worker](#worker) while enabled. |
 | `pages` | Optional. Each page's `name` (the same rule) and `title`, which the web UI's sidebar shows, and an optional `refreshSeconds` (1 to 86400, one day). |
 
-The owner allows `hosts`, `env`, `model`, `toolPolicy`, `resultFilter`, `worker` and
-`prompt` by enabling the extension. When a new file of an enabled extension
+The owner allows `hosts`, `env`, `model`, `toolPolicy`, `resultFilter`, `worker`,
+`hooks` and `prompt` by enabling the extension. When a new file of an enabled extension
 declares others, it stays disabled until the owner enables it again.
 
 The crate's `export!` macro takes these as optional arguments, in this order
 after `name`, `hosts` and `env`: `model`, `tool_policy`, `result_filter`,
 `prompt`, `tools` (a `&[ToolSpec]`), `triggers` (a `&[TriggerSpec]`),
-`pages` (a `&[PageSpec]`) and `worker`.
+`pages` (a `&[PageSpec]`), `worker` and `hooks` (a list of `Hook`s).
 
 ## Calls and limits
 
@@ -328,6 +331,68 @@ keep it. Keep JSON valid, so the result keeps its shape. A failed filter turns
 the call into an error that says the result was withheld.
 Return the same text for the same input: Prism replays stored results.
 
+### `hooks`
+
+```wit
+enum source { person, agent, task }
+record tool-profile { name: string, input: string, %result: option<string> }
+record tool-call {
+    call-id: string, tool: string, arguments: string,
+    conversation-id: string, source: source, profile: option<tool-profile>,
+}
+variant tool-decision { pass, refuse(string) }
+variant result-action { pass, add-context(string), replace(string) }
+variant prompt-decision { pass, add-context(string), refuse(string) }
+conversation-start: func(conversation-id: string) -> option<string>;
+prompt-submit: func(conversation-id: string, text: string, source: source) -> prompt-decision;
+before-tool: func(call: tool-call) -> tool-decision;
+after-tool: func(call: tool-call, %result: string, is-error: bool) -> result-action;
+turn-end: func(conversation-id: string, source: source, continuation: bool) -> option<string>;
+```
+
+Prism calls a hook only when the details list it. Extensions that list the same
+hook are called at the same time, and their answers combine in the order of the
+extension list. Text that a hook adds is at most 20,000 characters, and the model
+reads it as the extension's, not the person's.
+
+- `conversation-start` runs once in a new chat conversation, before the first
+  model request. The model reads the text after the first message. A failed
+  hook adds nothing.
+- `prompt-submit` runs on each chat message from the person or from another
+  agent, before Prism stores it. `refuse` drops the message: Prism neither
+  stores nor answers it, and the sender sees the reason. `add-context` adds text
+  that the model reads after the message. A failed hook refuses the message. A
+  later turn in a Slack thread still reads a refused message, because Prism
+  reads the thread from Slack.
+- `before-tool` runs before every tool call, beside `tool-policy.check`. `refuse`
+  stops the call, and the model reads the reason as the tool's error. A failed
+  hook refuses the call.
+- `after-tool` runs on every tool result and tool error, after
+  `tool-policy.filter` and before the result is stored. `result` is the result
+  as JSON, or the error's message as a JSON string. `replace` returns a whole
+  result of the same shape. `add-context` adds text after the result: after a
+  text result, as a text part of an MCP result, or in the `extensionContext`
+  field of another object. A failed hook, or a replacement that is not JSON,
+  turns the call into an error that says the result was withheld.
+- `turn-end` runs when a chat turn ends without an error and without a stop. A
+  reason makes the agent go on: Prism stores it as the extension's report, and
+  a new turn answers it. That turn's `turn-end` call has `continuation` true.
+  Prism stops asking after three continuations in one exchange. A failed hook
+  gives no reason.
+
+`call-id` is the same in `before-tool` and `after-tool` of one call. `profile`
+describes a call in the portable shape of the
+[Agent Plugins 1.1.0 tool profiles](https://agent-plugins.org/specification#736-pretooluse),
+with absolute paths:
+
+| `name` | Tools | `input` | `result` |
+|--------|-------|---------|----------|
+| `shell` | `shell_exec` | `{ command }` | `{ output, exit_code }` |
+| `file.read` | `shell_read_file` | `{ path }` | `{ content: [{ type: "text", text }] }` or `{ error }` |
+| `file.modify` | `shell_write_file`, `shell_edit_file` | `{ operations: [{ kind, path }] }` | `{}` or `{ error }` |
+| `web.fetch` | `web_fetch` | `{ url }` | none |
+| `mcp` | Every MCP tool | `{ name, arguments }`, with the server's own tool name | The MCP result |
+
 ### `triggers`
 
 ```wit
@@ -544,7 +609,8 @@ minor version only adds to it, so an extension built for 1.0.0 loads on every
 1.x Prism. 1.1.0 added the `model` and `conversation` imports, the `tools`,
 `tool-policy` and `triggers` exports, and their fields in the details. 1.2.0
 added the `page-refresh` import, the `pages` export and the `pages` field. 1.3.0
-added the `worker` export and field and the page option `refreshSeconds`. An
+added the `worker` export and field and the page option `refreshSeconds`. 1.4.0
+added the `hooks` export and field. An
 extension built for a later 1.x loads on an earlier Prism when it
 uses nothing that Prism lacks; otherwise it is not loaded, and the extension
 list says why. An extension built for another major version is refused.

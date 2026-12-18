@@ -7,7 +7,7 @@
 /// A minor version only adds to the package. Prism calls an export that a
 /// minor version added only when the extension's details declare the feature,
 /// so an extension built for an earlier 1.x version loads unchanged.
-package prism:extension@1.3.0;
+package prism:extension@1.4.0;
 
 /// Types that more than one interface uses.
 interface types {
@@ -659,17 +659,99 @@ interface page-refresh {
     use types.{error};
 
     /// Every open copy of `page` draws again. Call it from a tool, tool policy,
-    /// trigger, worker or command call after the page's data has changed, never from
-    /// `render`, and not from `press`, after which Prism draws the page again.
-    /// `page` is a page the details list.
+    /// hook, trigger, worker or command call after the page's data has changed,
+    /// never from `render`, and not from `press`, after which Prism draws the page
+    /// again. `page` is a page the details list.
     refresh: func(page: string) -> result<_, error>;
+}
+
+/// Hooks around the agent's work: when a conversation starts, when a message
+/// arrives, around every tool call and when a turn ends. Prism calls a function
+/// only when the details list its hook in `hooks`. Since 1.4.0.
+interface hooks {
+    /// Who asked for the turn.
+    enum source {
+        /// The person, or whoever speaks in a voice chat or a meeting.
+        person,
+        /// Another agent of the person's project.
+        agent,
+        /// The runtime: its report of a finished task, a trigger or an extension,
+        /// or a run it starts itself, such as a heartbeat or a scheduled task.
+        task,
+    }
+
+    /// The call in one of the portable shapes of Agent Plugins 1.1.0.
+    record tool-profile {
+        /// `mcp`, `shell`, `file.read`, `file.modify` or `web.fetch`.
+        name: string,
+        /// A JSON object.
+        input: string,
+        /// The result in the shape of the profile, as JSON. Set in `after-tool`
+        /// only.
+        %result: option<string>,
+    }
+
+    record tool-call {
+        /// Unique per call. `after-tool` gets the same id as `before-tool`.
+        call-id: string,
+        /// The name the model called.
+        tool: string,
+        /// A JSON object.
+        arguments: string,
+        conversation-id: string,
+        source: source,
+        /// Set when the call has a portable shape.
+        profile: option<tool-profile>,
+    }
+
+    variant tool-decision {
+        pass,
+        /// The model reads the reason as the tool's error.
+        refuse(string),
+    }
+
+    variant result-action {
+        pass,
+        /// Text the model reads after the result.
+        add-context(string),
+        /// The whole result, in the JSON shape of `result`.
+        replace(string),
+    }
+
+    variant prompt-decision {
+        pass,
+        /// Text the model reads after the message.
+        add-context(string),
+        /// Prism does not store or answer the message, and the sender sees the
+        /// reason.
+        refuse(string),
+    }
+
+    /// Runs before the first model request of a new conversation. The text is
+    /// what the model reads after the first message.
+    conversation-start: func(conversation-id: string) -> option<string>;
+
+    /// Runs before Prism stores a message from the person or from another agent.
+    prompt-submit: func(conversation-id: string, text: string, source: source) -> prompt-decision;
+
+    /// Runs before every tool call.
+    before-tool: func(call: tool-call) -> tool-decision;
+
+    /// Runs after every tool call. `result` is the result as the model reads it,
+    /// as JSON; for an error, its message as a JSON string.
+    after-tool: func(call: tool-call, %result: string, is-error: bool) -> result-action;
+
+    /// Runs when a turn ends without an error and without a stop. A reason asks
+    /// the agent to continue, and the agent reads it. `continuation` is true when
+    /// the turn answered such a reason.
+    turn-end: func(conversation-id: string, source: source, continuation: bool) -> option<string>;
 }
 
 /// What an extension imports and exports. An extension that provides no
 /// commands, LLM, embedding or realtime providers returns an empty list from
 /// that interface's `list` or `providers`. An extension that declares no tools,
-/// tool policy, result filter, triggers, pages or worker may leave out `tools`,
-/// `tool-policy`, `triggers`, `pages` and `worker`.
+/// tool policy, result filter, triggers, pages, worker or hooks may leave out
+/// `tools`, `tool-policy`, `triggers`, `pages`, `worker` and `hooks`.
 world extension {
     import log;
     import store;
@@ -688,4 +770,5 @@ world extension {
     export triggers;
     export pages;
     export worker;
+    export hooks;
 }

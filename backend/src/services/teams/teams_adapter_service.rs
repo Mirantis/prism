@@ -1550,7 +1550,7 @@ impl TeamsAdapterService {
         }
 
         let file_input = self.file_turn_input(&files);
-        CONVERSATION_ENGINE_SERVICE
+        let response = CONVERSATION_ENGINE_SERVICE
             .chat(ChatInput {
                 user_id: lens_user_id,
                 agent_id: mapping.agent_id.clone(),
@@ -1565,6 +1565,9 @@ impl TeamsAdapterService {
                 ..Default::default()
             })
             .await?;
+        if let Some(reason) = response.refused {
+            self.send_chunks(&conversation_id, None, &[reason]).await;
+        }
         Ok(())
     }
 
@@ -1867,7 +1870,7 @@ impl TeamsAdapterService {
         }
 
         let file_input = self.file_turn_input(&files);
-        CONVERSATION_ENGINE_SERVICE
+        let response = CONVERSATION_ENGINE_SERVICE
             .chat(ChatInput {
                 user_id: mapping.lens_user_id.clone(),
                 agent_id: mapping.agent_id.clone(),
@@ -1895,6 +1898,10 @@ impl TeamsAdapterService {
                 ..Default::default()
             })
             .await?;
+        if let Some(reason) = response.refused {
+            self.send_chunks(channel_conversation_id, Some(root_message_id), &[reason])
+                .await;
+        }
         Ok(())
     }
 

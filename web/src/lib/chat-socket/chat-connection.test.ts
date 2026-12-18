@@ -174,6 +174,17 @@ describe('ChatConnection', () => {
     expect(next.frames.map((f) => f.type)).toEqual(['hello']);
   });
 
+  it("shows an extension's reason when it refuses a message", async () => {
+    const ws = await connect();
+    const id = connection.send(THREAD, 'my key is sk-0123456789abcdefghij', []);
+    const reason = 'The extension house-rules refused this message: house-rules keeps API keys out of the conversation.';
+    ws.deliver({ type: 'nack', re: ws.frames.at(-1)!.id, payload: { code: 'refused', message: reason } });
+
+    expect(connection.getState().pending).toEqual([
+      expect.objectContaining({ id, delivery: 'failed', deliveryError: reason }),
+    ]);
+  });
+
   it('retries a failed message as a new message, and discards one on request', async () => {
     const ws = await connect();
     const id = connection.send(THREAD, 'hello', []);

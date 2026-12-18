@@ -17,7 +17,7 @@ pub const DETAILS_SECTION: &str = "prism-extension";
 /// The interface version this runtime implements. An extension built for another
 /// major version is refused; a later minor version loads when it imports nothing
 /// this runtime lacks.
-pub const INTERFACE_VERSION: semver::Version = semver::Version::new(1, 3, 0);
+pub const INTERFACE_VERSION: semver::Version = semver::Version::new(1, 4, 0);
 
 static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_-]{0,63}$").unwrap());
 static HOST: LazyLock<Regex> = LazyLock::new(|| {
@@ -40,6 +40,37 @@ pub const MAX_TRIGGER_INTERVAL_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 /// The longest page refresh interval, in seconds: one day.
 pub const MAX_PAGE_REFRESH_SECONDS: u32 = 24 * 60 * 60;
+
+/// A point in the agent's work where Prism calls the extension's `hooks` export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hook {
+    ConversationStart,
+    PromptSubmit,
+    BeforeTool,
+    AfterTool,
+    TurnEnd,
+}
+
+impl Hook {
+    const ALL: [Hook; 5] = [
+        Hook::ConversationStart,
+        Hook::PromptSubmit,
+        Hook::BeforeTool,
+        Hook::AfterTool,
+        Hook::TurnEnd,
+    ];
+
+    /// The name the details list.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Hook::ConversationStart => "conversation-start",
+            Hook::PromptSubmit => "prompt-submit",
+            Hook::BeforeTool => "before-tool",
+            Hook::AfterTool => "after-tool",
+            Hook::TurnEnd => "turn-end",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +103,9 @@ pub struct ExtensionDetails {
     pub result_filter: bool,
     #[serde(default)]
     pub worker: bool,
+    /// The hooks Prism calls, by the names `Hook::as_str` gives.
+    #[serde(default)]
+    pub hooks: Vec<String>,
     /// A fixed section of the system prompt.
     #[serde(default)]
     pub prompt: Option<String>,
@@ -81,6 +115,13 @@ pub struct ExtensionDetails {
     pub triggers: Vec<TriggerDeclaration>,
     #[serde(default)]
     pub pages: Vec<PageDeclaration>,
+}
+
+impl ExtensionDetails {
+    /// Whether Prism calls `hook` of this extension.
+    pub fn declares(&self, hook: Hook) -> bool {
+        self.hooks.iter().any(|name| name == hook.as_str())
+    }
 }
 
 /// A tool the model can call.
@@ -154,9 +195,9 @@ fn is_https_url(source: &str) -> bool {
 }
 
 /// The access `details` declare in one canonical string: hosts, environment
-/// variables, model access, the tool hooks, the prompt section, the tools and the
-/// triggers. The owner approves this string by enabling the extension, and a
-/// change to any of them needs a new approval.
+/// variables, model access, the tool policy, result filter and hooks, the prompt
+/// section, the tools and the triggers. The owner approves this string by enabling
+/// the extension, and a change to any of them needs a new approval.
 pub fn access_fingerprint(details: &ExtensionDetails) -> String {
     let mut hosts = details.hosts.clone();
     hosts.sort();
@@ -176,6 +217,12 @@ pub fn access_fingerprint(details: &ExtensionDetails) -> String {
     }
     if details.worker {
         add("worker", true.into());
+    }
+    if !details.hooks.is_empty() {
+        let mut hooks: Vec<&str> = details.hooks.iter().map(String::as_str).collect();
+        hooks.sort_unstable();
+        hooks.dedup();
+        add("hooks", hooks.into());
     }
     if details.result_filter {
         add("resultFilter", true.into());
@@ -276,6 +323,14 @@ fn validate(details: &ExtensionDetails) -> anyhow::Result<()> {
 }
 
 fn validate_features(details: &ExtensionDetails) -> anyhow::Result<()> {
+    for name in &details.hooks {
+        if !Hook::ALL.iter().any(|hook| hook.as_str() == name) {
+            bail!(
+                "the hook `{name}` is not one this Prism runs; it runs {}",
+                Hook::ALL.map(Hook::as_str).join(", ")
+            );
+        }
+    }
     let mut seen = std::collections::HashSet::new();
     for tool in &details.tools {
         if !FEATURE_NAME.is_match(&tool.name) {
@@ -539,6 +594,30 @@ mod tests {
         let before = access_fingerprint(&extension);
         extension.worker = true;
         assert_ne!(before, access_fingerprint(&extension));
+    }
+
+    #[test]
+    fn hooks_require_approval_in_any_order() {
+        let mut extension = details(valid());
+        let before = access_fingerprint(&extension);
+        extension.hooks = vec!["turn-end".into(), "before-tool".into()];
+        let with_hooks = access_fingerprint(&extension);
+        assert_ne!(before, with_hooks);
+        extension.hooks.reverse();
+        assert_eq!(with_hooks, access_fingerprint(&extension));
+        assert!(extension.declares(Hook::BeforeTool));
+        assert!(!extension.declares(Hook::PromptSubmit));
+    }
+
+    #[test]
+    fn refuses_a_hook_this_prism_does_not_run() {
+        let mut json = valid();
+        json["hooks"] = serde_json::json!(["before-tool", "after-reply"]);
+        let err = validate(&details(json)).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "the hook `after-reply` is not one this Prism runs; it runs conversation-start, prompt-submit, before-tool, after-tool, turn-end"
+        );
     }
 
     #[test]

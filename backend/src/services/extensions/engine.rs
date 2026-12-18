@@ -12,8 +12,8 @@ use wasmtime::{Config, Engine, Store};
 use super::details::ExtensionDetails;
 
 use super::host::{
-    CallScope, Extension, HostState, commands, embeddings, llm, pages, realtime, tool_policy,
-    tools, triggers, worker,
+    CallScope, Extension, HostState, commands, embeddings, hooks, llm, pages, realtime,
+    tool_policy, tools, triggers, worker,
 };
 
 /// The WebAssembly instructions one call may run: about five seconds of CPU.
@@ -102,6 +102,7 @@ impl Prepared {
             ),
             ("worker", details.worker, exports.worker.is_some()),
             ("pages", !details.pages.is_empty(), exports.pages.is_some()),
+            ("hooks", !details.hooks.is_empty(), exports.hooks.is_some()),
         ];
         for (interface, declared, exported) in features {
             if declared && !exported {
@@ -127,6 +128,7 @@ struct ExportIndices {
     triggers: Option<triggers::GuestIndices>,
     worker: Option<worker::GuestIndices>,
     pages: Option<pages::GuestIndices>,
+    hooks: Option<hooks::GuestIndices>,
 }
 
 impl ExportIndices {
@@ -141,6 +143,7 @@ impl ExportIndices {
             triggers: triggers::GuestIndices::new(pre).ok(),
             worker: worker::GuestIndices::new(pre).ok(),
             pages: pages::GuestIndices::new(pre).ok(),
+            hooks: hooks::GuestIndices::new(pre).ok(),
         })
     }
 
@@ -179,6 +182,11 @@ impl ExportIndices {
                 .as_ref()
                 .map(|index| index.load(&mut *store, instance))
                 .transpose()?,
+            hooks: self
+                .hooks
+                .as_ref()
+                .map(|index| index.load(&mut *store, instance))
+                .transpose()?,
         })
     }
 }
@@ -194,6 +202,7 @@ pub struct Bindings {
     triggers: Option<triggers::Guest>,
     worker: Option<worker::Guest>,
     pages: Option<pages::Guest>,
+    hooks: Option<hooks::Guest>,
 }
 
 impl Bindings {
@@ -231,6 +240,10 @@ impl Bindings {
 
     pub fn prism_extension_pages(&self) -> anyhow::Result<&pages::Guest> {
         self.pages.as_ref().ok_or_else(missing_export)
+    }
+
+    pub fn prism_extension_hooks(&self) -> anyhow::Result<&hooks::Guest> {
+        self.hooks.as_ref().ok_or_else(missing_export)
     }
 }
 

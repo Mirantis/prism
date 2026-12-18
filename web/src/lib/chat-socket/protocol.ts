@@ -74,7 +74,8 @@ export type NackCode =
   | 'id_conflict'
   | 'rate_limited'
   | 'unavailable'
-  | 'failed';
+  | 'failed'
+  | 'refused';
 
 export interface NackPayload {
   code: NackCode;

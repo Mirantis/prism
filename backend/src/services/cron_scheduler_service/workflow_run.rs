@@ -351,6 +351,7 @@ impl TaskStepHost {
             hook_run: ToolHookRun {
                 conversation_id: task.thread_id.clone().unwrap_or_default(),
                 source: PromptSource::Task,
+                workspace_root: None,
             },
             acted: Arc::new(StepActed {
                 task_id: task.id.clone(),

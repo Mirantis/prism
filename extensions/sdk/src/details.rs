@@ -2,7 +2,7 @@
 //! JSON built at compile time.
 
 /// The version of the `prism:extension` interface that this SDK builds.
-pub const INTERFACE: &str = "1.3.0";
+pub const INTERFACE: &str = "1.4.0";
 
 /// The longest prompt section, in characters.
 const MAX_PROMPT_CHARS: usize = 4000;
@@ -36,6 +36,7 @@ pub struct Details<'a> {
     /// Sees the text of every tool result.
     pub result_filter: bool,
     pub worker: bool,
+    pub hooks: &'a [Hook],
     /// A section of the system prompt. Empty when the extension adds none.
     pub prompt: &'a str,
     pub tools: &'a [ToolSpec],
@@ -78,6 +79,35 @@ pub struct PageSpec {
     pub title: &'static str,
     /// Seconds between reads while the page is visible. Use `None` for event updates only.
     pub refresh_seconds: Option<u32>,
+}
+
+/// A point in the agent's work where Prism calls one of the extension's hook
+/// methods.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hook {
+    /// [`Extension::conversation_start`](crate::Extension::conversation_start).
+    ConversationStart,
+    /// [`Extension::prompt_submit`](crate::Extension::prompt_submit).
+    PromptSubmit,
+    /// [`Extension::before_tool`](crate::Extension::before_tool).
+    BeforeTool,
+    /// [`Extension::after_tool`](crate::Extension::after_tool).
+    AfterTool,
+    /// [`Extension::turn_end`](crate::Extension::turn_end).
+    TurnEnd,
+}
+
+impl Hook {
+    /// The name the details list.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Hook::ConversationStart => "conversation-start",
+            Hook::PromptSubmit => "prompt-submit",
+            Hook::BeforeTool => "before-tool",
+            Hook::AfterTool => "after-tool",
+            Hook::TurnEnd => "turn-end",
+        }
+    }
 }
 
 /// When Prism asks a trigger for events.
@@ -204,6 +234,18 @@ impl Details<'_> {
         }
         if self.worker {
             json.raw(b",\"worker\":true");
+        }
+        if !self.hooks.is_empty() {
+            json.raw(b",\"hooks\":[");
+            let mut index = 0;
+            while index < self.hooks.len() {
+                if index > 0 {
+                    json.byte(b',');
+                }
+                json.string(self.hooks[index].name(), false);
+                index += 1;
+            }
+            json.byte(b']');
         }
         if self.result_filter {
             json.raw(b",\"resultFilter\":true");
@@ -432,6 +474,7 @@ mod tests {
             tool_policy: false,
             result_filter: false,
             worker: false,
+            hooks: &[],
             prompt: "",
             tools: &[],
             triggers: &[],
@@ -449,7 +492,7 @@ mod tests {
     fn writes_every_field() {
         assert_eq!(
             json(&details()),
-            r#"{"interface":"1.3.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","source":"https://github.com/example/hello-command","description":"Says hello.","hosts":["api.example.com","$EXAMPLE_URL"],"env":["EXAMPLE_URL"]}"#
+            r#"{"interface":"1.4.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","source":"https://github.com/example/hello-command","description":"Says hello.","hosts":["api.example.com","$EXAMPLE_URL"],"env":["EXAMPLE_URL"]}"#
         );
     }
 
@@ -464,7 +507,7 @@ mod tests {
         };
         assert_eq!(
             json(&details),
-            r#"{"interface":"1.3.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","hosts":[],"env":[]}"#
+            r#"{"interface":"1.4.0","id":"hello-command","name":"Hello command","version":"0.1.0","author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","hosts":[],"env":[]}"#
         );
     }
 
@@ -479,6 +522,7 @@ mod tests {
             tool_policy: true,
             result_filter: true,
             worker: true,
+            hooks: &[Hook::PromptSubmit, Hook::TurnEnd],
             prompt: "Use \"word_count\".",
             tools: &[TOOL],
             triggers: &[
@@ -504,9 +548,10 @@ mod tests {
         assert_eq!(
             json(&details),
             concat!(
-                r#"{"interface":"1.3.0","id":"hello-command","name":"Hello command","version":"0.1.0","#,
+                r#"{"interface":"1.4.0","id":"hello-command","name":"Hello command","version":"0.1.0","#,
                 r#""author":"Ada Lovelace <ada@example.com>, Example Author","license":"Apache-2.0","#,
-                r#""hosts":[],"env":[],"model":true,"toolPolicy":true,"worker":true,"resultFilter":true,"#,
+                r#""hosts":[],"env":[],"model":true,"toolPolicy":true,"worker":true,"#,
+                r#""hooks":["prompt-submit","turn-end"],"resultFilter":true,"#,
                 r#""prompt":"Use \"word_count\".","#,
                 r#""tools":[{"name":"word_count","description":"Counts words.","#,
                 r#""parameters":{"type":"object","properties":{"text":{"type":"string"}}}}],"#,
@@ -575,6 +620,7 @@ mod tests {
             tool_policy: false,
             result_filter: false,
             worker: false,
+            hooks: &[],
             prompt: "",
             tools: &[],
             triggers: &[TriggerSpec {
@@ -595,7 +641,7 @@ mod tests {
         };
         assert_eq!(
             std::str::from_utf8(&JSON).unwrap(),
-            r#"{"interface":"1.3.0","id":"a","name":"A","version":"1.0.0","author":"A","license":"MIT","hosts":[],"env":[],"model":true,"triggers":[{"name":"feed","description":"","intervalSeconds":60}]}"#
+            r#"{"interface":"1.4.0","id":"a","name":"A","version":"1.0.0","author":"A","license":"MIT","hosts":[],"env":[],"model":true,"triggers":[{"name":"feed","description":"","intervalSeconds":60}]}"#
         );
     }
 

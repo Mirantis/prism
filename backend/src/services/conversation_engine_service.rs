@@ -35,7 +35,9 @@ use crate::lib::tool_lifecycle::{
 use crate::prompts::agent_message_prompt::{agent_message_columns, render_agent_message};
 use crate::prompts::context_builder::{ConversationMessage as HistoryRow, SteeringMessage};
 use crate::prompts::resume_prompt::RESUMED_REPLY_NOTICE;
-use crate::prompts::task_notification_prompt::TASK_NOTIFICATION_TRIGGER;
+use crate::prompts::task_notification_prompt::{
+    TASK_NOTIFICATION_TRIGGER, render_extension_report,
+};
 use crate::protocol::chat_protocol::TurnStep;
 use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::attachment_service::ATTACHMENT_SERVICE;
@@ -44,6 +46,7 @@ use crate::services::conversation_service::{
     AddedMessage, CONVERSATION_SERVICE, MessageInput, hidden_step_id,
 };
 use crate::services::conversation_thread_activity_service::CONVERSATION_THREAD_ACTIVITY_SERVICE;
+use crate::services::extensions::hooks::{PromptOutcome, prompt_submit, turn_end};
 use crate::services::generated_ui::generated_ui_schema::{
     ParsedSpec, SHOW_UI_TOOL_NAME, image_attachment_ids, parse_spec,
 };
@@ -192,6 +195,9 @@ pub struct ChatInput {
     /// before it. Takes precedence over `metadata.channel_label`.
     pub channel_label_for: Option<ChannelLabelFor>,
     pub metadata: Option<ChatMetadata>,
+    /// What the extensions' `prompt-submit` hooks added to a message the caller
+    /// stored, as the model reads it.
+    pub extension_context: Option<String>,
 }
 
 /// The parts of a chat input that `accept_user_message` stores.
@@ -210,6 +216,15 @@ pub struct UserMessageInput {
     /// The message is the press of a generated UI button, which a channel that
     /// reads its history live merges from the stored rows.
     pub generated_ui_press: bool,
+    /// What the extensions' `prompt-submit` hooks added, stored as a hidden row
+    /// right after the message.
+    pub extension_context: Option<String>,
+}
+
+/// The id of the row that holds what the `prompt-submit` hooks added to the
+/// message `message_id`.
+pub fn extension_context_id(message_id: &str) -> String {
+    format!("extension-context-{message_id}")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,6 +247,10 @@ pub struct ChatResponse {
     /// the reply streams out of that other turn (see `THREAD_TURN_SERVICE`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steered: Option<bool>,
+    /// Why an extension refused the message, which the sender reads. Nothing was
+    /// stored or answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// How an exchange on a thread ended, emitted as `turn_ended` before the thread stops working.
@@ -339,6 +358,9 @@ pub async fn attachments_held_by_chat_work() -> anyhow::Result<Vec<String>> {
         })
         .collect())
 }
+
+/// How many times the extensions' `turn-end` hooks may continue one exchange.
+const MAX_HOOK_CONTINUATIONS: usize = 3;
 
 /// How much of an unsaved tool call the pending-work row keeps: the newest calls, each cut.
 const UNSAVED_MAX_CALLS: usize = 20;
@@ -711,6 +733,7 @@ fn no_turn(
         duration_ms: now_ms() - started,
         title_set,
         steered: Some(steered),
+        refused: None,
     }
 }
 
@@ -924,6 +947,32 @@ impl ConversationEngineService {
             }
         };
 
+        // The extensions' `prompt-submit` hooks see a message from the person or from
+        // another agent before anything stores it. A caller that stored the message
+        // asked them first and passes on what they added.
+        let screened = input.stored.is_none()
+            && input.resumed.is_none()
+            && !input.runtime_written
+            && input.task_notification.is_none();
+        let extension_context = if screened {
+            let source = match &agent_origin {
+                Some(_) => PromptSource::Agent,
+                None => PromptSource::Person,
+            };
+            match prompt_submit(&thread_id, &message, source).await {
+                PromptOutcome::Pass { context } => context,
+                PromptOutcome::Refused(reason) => {
+                    return Ok(ChatResponse {
+                        steered: None,
+                        refused: Some(reason),
+                        ..no_turn(thread_id, start_time, None, false)
+                    });
+                }
+            }
+        } else {
+            input.extension_context.clone()
+        };
+
         // A turn may already own this thread — the user sent this while the agent was
         // working. Hand it over instead of starting a second turn: that turn picks
         // the message up at its next step boundary, so the user can redirect work in
@@ -959,6 +1008,7 @@ impl ConversationEngineService {
                     name: metadata.sender_name.clone()?,
                 })
             }),
+            context: extension_context.clone(),
         };
         let steer_only = input.steer_only == Some(true);
         // A reply a restart interrupted is never handed over: what its exchange stores
@@ -1011,6 +1061,7 @@ impl ConversationEngineService {
                     runtime_written: input.runtime_written,
                     task_notification: input.task_notification.clone(),
                     generated_ui_press: false,
+                    extension_context,
                 };
                 let (thread_id, message_id) = (thread_id.clone(), message_id.clone());
                 tokio::spawn(async move {
@@ -1219,6 +1270,10 @@ impl ConversationEngineService {
                     // The model calls of a turn are spent on the first message it answers.
                     // A message steered into the turn joins that message's request.
                     let mut request_id = exchange.lock().owed.first().cloned().unwrap_or_default();
+                    // Whether the turn answers what a `turn-end` hook asked, and how
+                    // often the hooks continued this exchange.
+                    let mut continuation = false;
+                    let mut continuations = 0;
 
                     loop {
                         let turn_metadata = match &input.channel_label_for {
@@ -1343,6 +1398,29 @@ impl ConversationEngineService {
                             break;
                         }
 
+                        // A turn that ended normally asks the extensions' `turn-end`
+                        // hooks whether the agent goes on. Their reasons are stored as
+                        // the runtime's reports, so the follow-up below answers them and
+                        // a restart before then does too.
+                        let continued = if streamed.completed
+                            && turn_error.is_none()
+                            && continuations < MAX_HOOK_CONTINUATIONS
+                        {
+                            let reasons = turn_end(&thread_id, prompt_source, continuation).await;
+                            self.store_continuations(
+                                &thread_id,
+                                &agent_id,
+                                &user_id,
+                                metadata.as_ref(),
+                                reasons,
+                            )
+                            .await?
+                        } else {
+                            Vec::new()
+                        };
+                        continuation = !continued.is_empty();
+                        continuations += usize::from(continuation);
+
                         // Messages that landed after the last step boundary never reached
                         // the model. Answer them in ONE coalesced follow-up rather than a
                         // turn each, restating them as the trailing user message (see
@@ -1351,14 +1429,23 @@ impl ConversationEngineService {
                         // An empty inbox ends the exchange and releases the thread in the
                         // same synchronous act, so no message can be handed to a claim
                         // that is about to end — the next one starts a turn of its own.
+                        // A continuation keeps the thread for the follow-up.
                         //
                         // A message the turn read as history it has answered. An inbox that
                         // held only those is asked again, so the claim releases when
                         // nothing else waits.
-                        let mut handed = take(&exchange, claim.drain_or_release()?);
-                        while !handed.is_empty() && unread(&exchange, handed.clone()).is_empty() {
-                            handed = take(&exchange, claim.drain_or_release()?);
-                        }
+                        let handed = if continuation {
+                            let mut handed = take(&exchange, claim.drain(None).unwrap_or_default());
+                            handed.extend(take(&exchange, continued));
+                            handed
+                        } else {
+                            let mut handed = take(&exchange, claim.drain_or_release()?);
+                            while !handed.is_empty() && unread(&exchange, handed.clone()).is_empty()
+                            {
+                                handed = take(&exchange, claim.drain_or_release()?);
+                            }
+                            handed
+                        };
                         let leftover = unread(&exchange, handed);
                         if leftover.is_empty() {
                             break;
@@ -1478,6 +1565,7 @@ impl ConversationEngineService {
             duration_ms: now_ms() - start_time,
             title_set,
             steered: None,
+            refused: None,
         })
     }
 
@@ -1564,6 +1652,12 @@ impl ConversationEngineService {
         QUESTION_CARD_SERVICE
             .show_closed_in_chat(&input.agent_id, &input.user_id, closed_cards)
             .await;
+        if let Some(context) = &input.extension_context {
+            let mut row = MessageInput::new(context, MessageRole::User, MessageTrigger::UserInput);
+            row.id = Some(extension_context_id(&added.message.id));
+            row.internal_step = Some(true);
+            CONVERSATION_SERVICE.add_message(thread_id, row).await?;
+        }
 
         // The message named the thread: announce the placeholder title and
         // kick off the cheap-model upgrade (fire-and-forget, never blocks the
@@ -1625,6 +1719,47 @@ impl ConversationEngineService {
         Ok(added)
     }
 
+    /// Store each reason the `turn-end` hooks gave as the runtime's report from its
+    /// extension. A report is owed an answer from the moment it is stored, as any
+    /// message is.
+    async fn store_continuations(
+        &self,
+        thread_id: &str,
+        agent_id: &str,
+        user_id: &str,
+        metadata: Option<&ChatMetadata>,
+        reasons: Vec<(String, String)>,
+    ) -> anyhow::Result<Vec<PendingMessage>> {
+        let mut stored = Vec::new();
+        for (extension_id, reason) in reasons {
+            let id = format!("extension-continue-{}", Uuid::new_v4());
+            let origin = TaskNotificationOrigin {
+                task_id: id.clone(),
+            };
+            let text = render_extension_report(&extension_id, &reason);
+            let input = UserMessageInput {
+                agent_id: agent_id.to_string(),
+                user_id: user_id.to_string(),
+                message: text.clone(),
+                metadata: metadata.cloned(),
+                task_notification: Some(origin.clone()),
+                ..UserMessageInput::default()
+            };
+            self.accept_user_message(&input, thread_id, Some(&id))
+                .await?;
+            stored.push(PendingMessage {
+                id,
+                text,
+                attachment_ids: Vec::new(),
+                agent_message: None,
+                task_notification: Some(origin),
+                sender: None,
+                context: None,
+            });
+        }
+        Ok(stored)
+    }
+
     /// Load attachment metadata for messages handed to a running turn, so the
     /// turn can fold them in as full user turns — a screenshot shared mid-work
     /// reaches the model as a stub on the next step, exactly as it would had it
@@ -1632,11 +1767,14 @@ impl ConversationEngineService {
     ///
     /// Runs on the consumer side because `offer()` is synchronous: the ids are
     /// queued without an await, and only whoever takes them pays for the read.
+    ///
+    /// The context the `prompt-submit` hooks added follows its message, under the id
+    /// of its own row, so history replays it inside the step that read it.
     async fn load_steering(
         &self,
         pending: Vec<PendingMessage>,
     ) -> anyhow::Result<Vec<SteeringMessage>> {
-        try_join_all(pending.into_iter().map(|p| async move {
+        let loaded = try_join_all(pending.into_iter().map(|p| async move {
             let attachments = if p.attachment_ids.is_empty() {
                 None
             } else {
@@ -1646,14 +1784,24 @@ impl ConversationEngineService {
                         .await?,
                 )
             };
-            Ok::<SteeringMessage, anyhow::Error>(SteeringMessage {
+            let context = p.context.map(|text| SteeringMessage {
+                id: extension_context_id(&p.id),
+                text,
+                attachments: None,
+                agent_message: None,
+            });
+            let message = SteeringMessage {
                 id: p.id,
                 text: p.text,
                 attachments,
                 agent_message: p.agent_message,
-            })
+            };
+            Ok::<Vec<SteeringMessage>, anyhow::Error>(
+                std::iter::once(message).chain(context).collect(),
+            )
         }))
-        .await
+        .await?;
+        Ok(loaded.into_iter().flatten().collect())
     }
 
     /// Drive one model invocation to completion, publishing each text-bearing step
@@ -2276,6 +2424,7 @@ mod prompt_source_tests {
                 task_id: "task-1".into(),
             }),
             sender: None,
+            context: None,
         }
     }
 
@@ -2428,6 +2577,7 @@ mod step_row_tests {
                         agent_message: None,
                         task_notification: None,
                         sender: None,
+                        context: None,
                     };
                     assert!(THREAD_TURN_SERVICE.offer(THREAD, input.clone()));
                     let steering = request.steering.unwrap();
