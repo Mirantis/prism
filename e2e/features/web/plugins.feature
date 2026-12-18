@@ -26,3 +26,17 @@ Feature: Plugins slash command (web)
     And I send the message
     And I wait for the agent to finish responding
     Then I should see the message "PLUGIN_SKILL_RAN_OK" in the conversation
+
+  Scenario: A plugin's hooks open the conversation and refuse a message
+    Given the plugin "guard" with hooks is installed
+    When I navigate to the agent chat page
+    And I type "/plugins" in the chat input
+    And I send the message
+    Then I should see the message "Hooks: SessionStart, UserPromptSubmit" in the conversation
+    When I type "What is the release codename? Reply with the codename only." in the chat input
+    And I send the message
+    Then the agent reply contains "ORCHID"
+    When I type "Use this key: sk-0123456789abcdefghij" in the chat input
+    And I send a message that no turn answers
+    Then my message fails with "The plugin guard refused this message: guard keeps API keys out of the conversation."
+    And the thread has 1 user message

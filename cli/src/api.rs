@@ -293,10 +293,12 @@ pub struct SkillSummary {
 #[derive(Clone, Debug)]
 pub struct PluginSummary {
     pub id: String,
+    pub display_name: Option<String>,
     pub version: Option<String>,
     pub description: Option<String>,
     pub skills: Vec<String>,
     pub mcp_servers: Vec<String>,
+    pub hooks: Vec<String>,
     pub diagnostics: Vec<String>,
 }
 
@@ -756,10 +758,12 @@ impl ApiClient {
         let body = self.get("/agents/plugins").await?;
         Ok(list_of(&body, |v| PluginSummary {
             id: s(v, "id"),
+            display_name: opt_s(v, "displayName"),
             version: opt_s(v, "version"),
             description: opt_s(v, "description"),
             skills: strings(v, "skills"),
             mcp_servers: strings(v, "mcpServers"),
+            hooks: strings(v, "hooks"),
             diagnostics: strings(v, "diagnostics"),
         }))
     }

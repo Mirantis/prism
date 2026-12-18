@@ -41,6 +41,7 @@ use crate::services::extensions::extension_service::{
 };
 use crate::services::memory_manager_service::{MEMORY_MANAGER_SERVICE, MemoryBlock};
 use crate::services::plugin_catalog_service::{PLUGIN_CATALOG_SERVICE, PluginEntry};
+use crate::services::plugin_hooks_config::HookEvent;
 use crate::services::skill_catalog_service::{SKILL_CATALOG_SERVICE, SkillEntry, SkillSource};
 use crate::services::tool_ledger_service::AnchoredToolChange;
 use crate::support::js::trim as js_trim;
@@ -701,6 +702,11 @@ fn render_plugins_section(
                 .is_some_and(|path| !path.is_empty())
             {
                 parts.push(format!("tools prefixed `{}__`", p.id));
+            }
+            let events = p.hook_events();
+            if !events.is_empty() {
+                let names: Vec<&str> = events.into_iter().map(HookEvent::as_str).collect();
+                parts.push(format!("hooks: {}", names.join(", ")));
             }
             let detail = if parts.is_empty() {
                 String::new()

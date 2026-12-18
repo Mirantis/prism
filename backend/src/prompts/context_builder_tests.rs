@@ -17,6 +17,8 @@ use crate::lib::llm_providers::llm_provider::{
 use crate::lib::model_selection::{ModelSelection, ModelTiers};
 use crate::lib::tool_search::plan::{ReplayToolCall, parse_stored_load};
 use crate::services::delivery_target_service::PostingCeiling;
+use crate::services::plugin_catalog_service::PluginSpec;
+use crate::services::plugin_hooks_config::HookHandler;
 use crate::types::{StoredMessages, TaskLastSend};
 
 /// What `buildConversationHistory`, `buildUserMessage` and `buildSteeringMessage`
@@ -1470,11 +1472,14 @@ fn plugin(id: &str, version: Option<&str>, description: Option<&str>, mcp: bool)
     PluginEntry {
         id: id.into(),
         name: id.into(),
+        spec: PluginSpec::V1_0_0,
+        display_name: None,
         version: version.map(str::to_string),
         description: description.map(str::to_string),
         dir: format!("{PLUGINS_DIR}/{id}"),
         skills_dir: None,
         mcp_config_path: mcp.then(|| format!("{PLUGINS_DIR}/{id}/mcp.json")),
+        hooks: Vec::new(),
         diagnostics: Vec::new(),
     }
 }
@@ -1551,6 +1556,24 @@ fn the_plugins_section_points_at_a_tool_prefix_only_for_a_plugin_with_mcp_server
     assert!(out.contains("tools prefixed `withmcp__`"));
     assert!(!out.contains("tools prefixed `nomcp__`"));
     assert!(out.contains("`<plugin>__<server>__<tool>`"));
+}
+
+#[test]
+fn the_plugins_section_names_the_events_a_plugin_has_hooks_on() {
+    let handler = |event| HookHandler {
+        event,
+        written: "./hook".into(),
+        command: format!("{PLUGINS_DIR}/guard/hook"),
+        args: Vec::new(),
+    };
+    let mut guard = plugin("guard", None, None, false);
+    guard.hooks = vec![
+        handler(HookEvent::PreToolUse),
+        handler(HookEvent::SessionStart),
+        handler(HookEvent::PreToolUse),
+    ];
+    let out = render_plugins_section(&[guard], &[], PLUGINS_DIR);
+    assert!(out.contains("- **guard** (hooks: SessionStart, PreToolUse)"));
 }
 
 #[test]

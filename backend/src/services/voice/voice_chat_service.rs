@@ -48,7 +48,7 @@ use crate::services::computer::computer_tools::ComputerDesktop;
 use crate::services::computer::picture_stream::ScreenFrame;
 use crate::services::computer::supported::has_computer;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
-use crate::services::extensions::tool_hooks::with_extension_hooks;
+use crate::services::extensions::tool_hooks::with_tool_hooks;
 use crate::services::meeting::audio_playback::clock_ms;
 use crate::services::meeting::realtime_usage::{RealtimePurpose, RealtimeSpend};
 use crate::services::meeting::tool_bridge::{
@@ -653,7 +653,7 @@ impl VoiceChatService {
         .await?;
         let page_computer_tools = computer.as_ref().map(|_| {
             prepare_realtime_tools(
-                &with_extension_hooks(
+                &with_tool_hooks(
                     get_computer_tools(
                         locals.computer_use.clone(),
                         Some(voice_channel),

@@ -2,14 +2,15 @@
 //!
 //! Discovers Agent Plugins (the open standard at agent-plugins.org) installed
 //! under the persistent plugins dir. A plugin is a directory holding a
-//! `plugin.json` manifest plus, optionally, the two component types v1.0.0
-//! defines:
+//! `plugin.json` manifest plus, optionally, the component types its version
+//! defines: skills and MCP servers since 1.0.0, hooks since 1.1.0.
 //!
 //! ```text
 //!   <DATA>/plugins/<id>/
 //!   ├── plugin.json   — required; `$schema` + `name`
 //!   ├── skills/       — optional; each immediate child with a SKILL.md is a skill
-//!   └── mcp.json      — optional; MCP servers
+//!   ├── mcp.json      — optional; MCP servers
+//!   └── hooks.json    — optional; hook handlers
 //! ```
 //!
 //! Installation is deliberately out of band, exactly as it is for skills: drop a
@@ -32,6 +33,8 @@ use serde::{Deserialize, Serialize};
 use crate::lib::execution_environments::execution_environment::{ExecutionFiles, FileStat};
 use crate::lib::execution_environments::get_execution_environment::get_execution_environment;
 use crate::log_warn;
+use crate::services::plugin_hooks_config::{HookEvent, HookHandler, parse_hooks_json};
+use crate::services::plugin_launch::PluginDirs;
 use crate::support::js::number_text;
 use serde_json::Value;
 
@@ -45,23 +48,19 @@ fn files() -> Arc<dyn ExecutionFiles> {
     get_execution_environment().files()
 }
 
-/// A plugin's manifest and its MCP servers, in the plugin's directory.
+/// A plugin's manifest, its MCP servers and its hooks, in the plugin's directory.
 const MANIFEST_FILE: &str = "plugin.json";
 const MCP_FILE: &str = "mcp.json";
+const HOOKS_FILE: &str = "hooks.json";
 
-/// The one Agent Plugins manifest schema this runtime implements.
 pub const PLUGIN_SCHEMA_1_0_0: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
-
-/// Recognized manifest schemas. Spec §5.2 requires an exact-string match against
-/// a local list and forbids fetching the schema while loading, so supporting a
-/// future version is a one-line addition here.
-const SUPPORTED_PLUGIN_SCHEMAS: [&str; 1] = [PLUGIN_SCHEMA_1_0_0];
+pub const PLUGIN_SCHEMA_1_1_0: &str = "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json";
 
 /// Marks a manifest as *ours but the wrong version*, rather than not ours at all.
 const PLUGIN_SCHEMA_PREFIX: &str = "https://agent-plugins.org/schemas/";
 
-/// The closed set of top-level manifest fields (spec §5.3–5.4).
-const MANIFEST_FIELDS: [&str; 10] = [
+/// The closed set of top-level manifest fields of 1.0.0 (spec §5.3–5.4).
+const MANIFEST_FIELDS_1_0_0: [&str; 10] = [
     "$schema",
     "name",
     "version",
@@ -73,6 +72,86 @@ const MANIFEST_FIELDS: [&str; 10] = [
     "keywords",
     "extensions",
 ];
+
+/// 1.1.0 adds a name for presentation and the publisher's policy links.
+const MANIFEST_FIELDS_1_1_0: [&str; 13] = [
+    "$schema",
+    "name",
+    "displayName",
+    "version",
+    "description",
+    "author",
+    "homepage",
+    "repository",
+    "license",
+    "privacyPolicyUrl",
+    "termsOfServiceUrl",
+    "keywords",
+    "extensions",
+];
+
+/// An Agent Plugins version this runtime implements. The `$schema` of
+/// `plugin.json` names it, matched by exact string and never fetched (§5.2), and
+/// `mcp.json` and `hooks.json` must name the same version (§10.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PluginSpec {
+    #[serde(rename = "1.0.0")]
+    V1_0_0,
+    #[serde(rename = "1.1.0")]
+    V1_1_0,
+}
+
+impl PluginSpec {
+    const ALL: [PluginSpec; 2] = [PluginSpec::V1_0_0, PluginSpec::V1_1_0];
+
+    pub fn version(self) -> &'static str {
+        match self {
+            PluginSpec::V1_0_0 => "1.0.0",
+            PluginSpec::V1_1_0 => "1.1.0",
+        }
+    }
+
+    fn manifest_schema(self) -> &'static str {
+        match self {
+            PluginSpec::V1_0_0 => PLUGIN_SCHEMA_1_0_0,
+            PluginSpec::V1_1_0 => PLUGIN_SCHEMA_1_1_0,
+        }
+    }
+
+    pub fn mcp_schema(self) -> String {
+        format!("{PLUGIN_SCHEMA_PREFIX}{}/mcp.schema.json", self.version())
+    }
+
+    /// The `$schema` of `hooks.json` for this version, which 1.0.0 does not have:
+    /// hooks came in 1.1.0.
+    pub fn hooks_schema(self) -> Option<String> {
+        match self {
+            PluginSpec::V1_0_0 => None,
+            PluginSpec::V1_1_0 => Some(format!(
+                "{PLUGIN_SCHEMA_PREFIX}{}/hooks.schema.json",
+                self.version()
+            )),
+        }
+    }
+
+    fn manifest_fields(self) -> &'static [&'static str] {
+        match self {
+            PluginSpec::V1_0_0 => &MANIFEST_FIELDS_1_0_0,
+            PluginSpec::V1_1_0 => &MANIFEST_FIELDS_1_1_0,
+        }
+    }
+
+    fn of_manifest_schema(schema: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|spec| spec.manifest_schema() == schema)
+    }
+
+    /// The versions, as `1.0.0 and 1.1.0`.
+    fn implemented() -> String {
+        Self::ALL.map(Self::version).join(" and ")
+    }
+}
 
 /// Spec §5.5: 1–64 chars, lowercase alphanumeric plus `-`/`.`, no `--` or `..`.
 /// The "no `--` or `..`" half is checked apart from this pattern, which the
@@ -90,6 +169,11 @@ pub struct PluginEntry {
     pub id: String,
     /// Manifest `name`. Display only; `id` is what addresses the plugin.
     pub name: String,
+    /// The Agent Plugins version the manifest targets.
+    pub spec: PluginSpec,
+    /// Manifest `displayName`, when it holds more than whitespace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,8 +186,20 @@ pub struct PluginEntry {
     /// Absolute path to `<dir>/mcp.json`, when it exists and is a regular file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_config_path: Option<String>,
+    /// The handlers its `hooks.json` declares, in the order it lists them.
+    pub hooks: Vec<HookHandler>,
     /// Non-fatal problems worth surfacing (ignored fields, unreadable components).
     pub diagnostics: Vec<String>,
+}
+
+impl PluginEntry {
+    /// The events its handlers run on, in the order the spec lists them.
+    pub fn hook_events(&self) -> Vec<HookEvent> {
+        HookEvent::ALL
+            .into_iter()
+            .filter(|event| self.hooks.iter().any(|handler| handler.event == *event))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -201,13 +297,14 @@ impl Default for PluginCatalogService {
 /// `/plugins` says "plugin.json is not valid JSON", they correct the file, and
 /// nothing about `plugins/` or `plugins/<id>/` has changed.
 ///
-/// So the manifest and `mcp.json` are fingerprinted directly, by mtime *and*
+/// So the manifest, `mcp.json` and `hooks.json` are fingerprinted directly, by mtime *and*
 /// size — the same pair `plugin_mcp_service` uses, and size is what saves it
 /// when two writes land inside one filesystem timestamp tick. The directory's
 /// own mtime still covers a `skills/` dir appearing.
 ///
 /// The key is `<root mtime>` then, per sorted child name,
-/// `<name>:<stamp dir>:<stamp plugin.json>:<stamp mcp.json>`, joined with `|`;
+/// `<name>:<stamp dir>:<stamp plugin.json>:<stamp mcp.json>:<stamp hooks.json>`,
+/// joined with `|`;
 /// a stamp is `<mtimeMs>:<size>` (JavaScript number text) or `-` when the path
 /// cannot be stat'ed.
 async fn cache_key(plugins_dir: &str) -> Option<String> {
@@ -227,7 +324,12 @@ async fn cache_key(plugins_dir: &str) -> Option<String> {
         .iter()
         .flat_map(|name| {
             let dir = join(plugins_dir, name);
-            [join(&dir, MANIFEST_FILE), join(&dir, MCP_FILE), dir]
+            [
+                join(&dir, MANIFEST_FILE),
+                join(&dir, MCP_FILE),
+                join(&dir, HOOKS_FILE),
+                dir,
+            ]
         })
         .collect();
     let stats = files.stat_all(&paths).await;
@@ -238,12 +340,13 @@ async fn cache_key(plugins_dir: &str) -> Option<String> {
         None => "-".to_string(),
     };
     let mut parts = vec![number_text(root_mtime)];
-    for (name, stats) in names.iter().zip(stats.chunks(3)) {
+    for (name, stats) in names.iter().zip(stats.chunks(4)) {
         parts.push(format!(
-            "{name}:{}:{}:{}",
-            stamp(&stats[2]),
+            "{name}:{}:{}:{}:{}",
+            stamp(&stats[3]),
             stamp(&stats[0]),
-            stamp(&stats[1])
+            stamp(&stats[1]),
+            stamp(&stats[2])
         ));
     }
     Some(parts.join("|"))
@@ -285,8 +388,10 @@ async fn scan(plugins_dir: &str) -> Vec<PluginEntry> {
 /// (spec §6.1); a location of the wrong kind disables that component type only,
 /// with the diagnostics `skills cannot be read — no skills loaded`,
 /// `skills exists but is not a directory — no skills loaded`,
-/// `mcp.json cannot be read — no MCP servers loaded` and
-/// `mcp.json exists but is not a regular file — no MCP servers loaded`. Each
+/// `mcp.json cannot be read — no MCP servers loaded`,
+/// `mcp.json exists but is not a regular file — no MCP servers loaded`, and the
+/// same two for `hooks.json` and its hooks. A `hooks.json` is read and validated
+/// here, so a scan holds the plugin's handlers and why any were skipped. Each
 /// diagnostic is logged `[Plugins] "<id>": <diagnostic>`.
 async fn load_plugin(plugins_dir: &str, id: &str) -> Option<PluginEntry> {
     let dir = join(plugins_dir, id);
@@ -328,11 +433,14 @@ async fn load_plugin(plugins_dir: &str, id: &str) -> Option<PluginEntry> {
     let mut entry = PluginEntry {
         id: id.to_string(),
         name: manifest.name,
+        spec: manifest.spec,
+        display_name: manifest.display_name,
         version: manifest.version,
         description: manifest.description,
         dir: dir.clone(),
         skills_dir: None,
         mcp_config_path: None,
+        hooks: Vec::new(),
         diagnostics: Vec::new(),
     };
 
@@ -361,11 +469,53 @@ async fn load_plugin(plugins_dir: &str, id: &str) -> Option<PluginEntry> {
         }
     }
 
+    let hooks_path = join(&dir, HOOKS_FILE);
+    if present.contains(HOOKS_FILE) {
+        match component_stat(&hooks_path).await {
+            Some(st) if st.is_file => {
+                let dirs = PluginDirs {
+                    root: &dir,
+                    data: &plugin_data_dir(id),
+                };
+                match files.read_text(&hooks_path, None).await {
+                    Ok(raw) => match parse_hooks_json(&raw, entry.spec, &dirs) {
+                        Ok(parsed) => {
+                            entry.hooks = parsed.handlers;
+                            diagnostics.extend(parsed.warnings);
+                        }
+                        Err(reason) => diagnostics.push(format!("{reason} — no hooks loaded")),
+                    },
+                    Err(_) => {
+                        diagnostics.push("hooks.json cannot be read — no hooks loaded".to_string())
+                    }
+                }
+            }
+            Some(_) => diagnostics
+                .push("hooks.json exists but is not a regular file — no hooks loaded".to_string()),
+            None => diagnostics.push("hooks.json cannot be read — no hooks loaded".to_string()),
+        }
+    }
+
     for diagnostic in &diagnostics {
         log_warn!("[Plugins] \"{}\": {}", id, diagnostic);
     }
     entry.diagnostics = diagnostics;
     Some(entry)
+}
+
+/// `PLUGIN_DATA` for the plugin `id`: its persistent data dir, in the environment
+/// that holds the plugins. The id is a directory name read from disk, so the
+/// basename only guards a caller that passed a path.
+pub fn plugin_data_dir(id: &str) -> String {
+    let base = get_execution_environment().paths().plugin_data_dir;
+    let name = id
+        .rsplit('/')
+        .find(|segment| !segment.is_empty())
+        .unwrap_or("");
+    if name.is_empty() {
+        return base;
+    }
+    format!("{}/{}", base.trim_end_matches('/'), name)
 }
 
 /// `path.join(dir, name)` for a plain name.
@@ -400,6 +550,8 @@ async fn component_stat(p: &str) -> Option<FileStat> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Manifest {
     name: String,
+    spec: PluginSpec,
+    display_name: Option<String>,
     version: Option<String>,
     description: Option<String>,
 }
@@ -425,19 +577,21 @@ fn is_valid_plugin_name(name: &serde_json::Value) -> bool {
         && !name.contains("..")
 }
 
-/// Parse and validate a `plugin.json` against Agent Plugins 1.0.0.
+/// Parse and validate a `plugin.json` against the Agent Plugins version its
+/// `$schema` names.
 ///
 /// Two classes of problem, per spec §5.2. An unknown top-level field or a
 /// non-object `extensions` is reported and ignored — the plugin still loads.
 /// Everything else is fatal for that plugin. The error texts are:
 /// - `plugin.json is not valid JSON (<parser message>)`
 /// - `plugin.json must contain a JSON object`
-/// - `unsupported Agent Plugins version — plugin.json declares "<schema>", this runtime implements "<PLUGIN_SCHEMA_1_0_0>"`
+/// - `unsupported Agent Plugins version — plugin.json declares "<schema>", this runtime implements 1.0.0 and 1.1.0`
 ///   (a `$schema` starting with `PLUGIN_SCHEMA_PREFIX`)
-/// - `plugin.json is not an Agent Plugins manifest (expected $schema "<PLUGIN_SCHEMA_1_0_0>")`
+/// - `plugin.json is not an Agent Plugins manifest (expected $schema "<PLUGIN_SCHEMA_1_1_0>")`
 /// - `plugin.json "name" must be 1-64 characters of lowercase letters, digits, "-" or ".", starting and ending alphanumeric, with no "--" or ".."`
 /// - `plugin.json "<field>" must be a string` for `version`, `description`,
-///   `homepage`, `repository`, `license`, in that order
+///   `homepage`, `repository`, `license`, and in 1.1.0 `displayName`,
+///   `privacyPolicyUrl` and `termsOfServiceUrl`, in that order
 /// - `plugin.json "keywords" must be an array of strings`
 /// - `plugin.json "author" must be an object`
 ///
@@ -462,22 +616,23 @@ fn validate_manifest(raw: &str, id: &str) -> ValidationResult {
 
     // `$schema` selects the rules to validate by; it is never fetched (spec §5.2).
     let schema = obj.get("$schema").and_then(Value::as_str);
-    if !schema.is_some_and(|s| SUPPORTED_PLUGIN_SCHEMAS.contains(&s)) {
+    let Some(spec) = schema.and_then(PluginSpec::of_manifest_schema) else {
         // Distinguish "an Agent Plugin targeting a version we don't implement" from
         // "not an Agent Plugins manifest at all" — different problems, different fixes.
         if let Some(schema) = schema.filter(|s| s.starts_with(PLUGIN_SCHEMA_PREFIX)) {
             return ValidationResult::Err {
                 error: format!(
-                    "unsupported Agent Plugins version — plugin.json declares \"{schema}\", this runtime implements \"{PLUGIN_SCHEMA_1_0_0}\""
+                    "unsupported Agent Plugins version — plugin.json declares \"{schema}\", this runtime implements {}",
+                    PluginSpec::implemented()
                 ),
             };
         }
         return ValidationResult::Err {
             error: format!(
-                "plugin.json is not an Agent Plugins manifest (expected $schema \"{PLUGIN_SCHEMA_1_0_0}\")"
+                "plugin.json is not an Agent Plugins manifest (expected $schema \"{PLUGIN_SCHEMA_1_1_0}\")"
             ),
         };
-    }
+    };
 
     let name_value = obj.get("name").cloned().unwrap_or(Value::Null);
     if !obj.contains_key("name") || !is_valid_plugin_name(&name_value) {
@@ -495,7 +650,14 @@ fn validate_manifest(raw: &str, id: &str) -> ValidationResult {
         "homepage",
         "repository",
         "license",
+        "displayName",
+        "privacyPolicyUrl",
+        "termsOfServiceUrl",
     ] {
+        // A field another version adds is unknown here, and reported below.
+        if !spec.manifest_fields().contains(&field) {
+            continue;
+        }
         if obj.get(field).is_some_and(|v| !v.is_string()) {
             return ValidationResult::Err {
                 error: format!("plugin.json \"{field}\" must be a string"),
@@ -527,7 +689,7 @@ fn validate_manifest(raw: &str, id: &str) -> ValidationResult {
 
     let mut unknown: Vec<&String> = obj
         .keys()
-        .filter(|k| !MANIFEST_FIELDS.contains(&k.as_str()))
+        .filter(|k| !spec.manifest_fields().contains(&k.as_str()))
         .collect();
     if !unknown.is_empty() {
         unknown.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
@@ -550,9 +712,19 @@ fn validate_manifest(raw: &str, id: &str) -> ValidationResult {
         ));
     }
 
+    // §5.4: a name that is only whitespace is unsuitable to present.
+    let display_name = obj
+        .get("displayName")
+        .filter(|_| spec.manifest_fields().contains(&"displayName"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_string);
+
     ValidationResult::Ok {
         manifest: Manifest {
             name,
+            spec,
+            display_name,
             version: obj
                 .get("version")
                 .and_then(Value::as_str)
@@ -691,11 +863,14 @@ mod tests {
             vec![PluginEntry {
                 id: "demo".into(),
                 name: "demo".into(),
+                spec: PluginSpec::V1_0_0,
+                display_name: None,
                 version: None,
                 description: None,
                 dir,
                 skills_dir: None,
                 mcp_config_path: None,
+                hooks: vec![],
                 diagnostics: vec![],
             }]
         );
@@ -897,8 +1072,143 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "unsupported Agent Plugins version — plugin.json declares \"https://agent-plugins.org/schemas/2.0.0/plugin.schema.json\", this runtime implements \"{PLUGIN_SCHEMA_1_0_0}\""
+                "unsupported Agent Plugins version — plugin.json declares \"https://agent-plugins.org/schemas/2.0.0/plugin.schema.json\", this runtime implements 1.0.0 and 1.1.0"
             )
+        );
+    }
+
+    #[test]
+    fn reads_the_fields_1_1_0_adds_and_reports_them_in_a_1_0_0_manifest() {
+        let fields = json!({
+            "displayName": "Release Tools",
+            "privacyPolicyUrl": "https://example.com/privacy",
+            "termsOfServiceUrl": "https://example.com/terms",
+        });
+        let mut fields_1_1 = fields.clone();
+        fields_1_1["$schema"] = json!(PLUGIN_SCHEMA_1_1_0);
+        let (manifest_1_1, diagnostics) = ok(&manifest("demo", fields_1_1), "demo");
+        assert_eq!(manifest_1_1.spec, PluginSpec::V1_1_0);
+        assert_eq!(manifest_1_1.display_name.as_deref(), Some("Release Tools"));
+        assert_eq!(diagnostics, Vec::<String>::new());
+
+        let (manifest_1_0, diagnostics) = ok(&manifest("demo", fields), "demo");
+        assert_eq!(manifest_1_0.spec, PluginSpec::V1_0_0);
+        assert_eq!(manifest_1_0.display_name, None);
+        assert_eq!(
+            diagnostics,
+            vec![
+                "ignoring unknown plugin.json field(s): displayName, privacyPolicyUrl, termsOfServiceUrl"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_blank_display_name_presents_the_name_and_a_wrong_type_rejects_the_plugin() {
+        let blank = manifest(
+            "demo",
+            json!({ "$schema": PLUGIN_SCHEMA_1_1_0, "displayName": "  " }),
+        );
+        assert_eq!(ok(&blank, "demo").0.display_name, None);
+        assert_eq!(
+            rejected(&manifest(
+                "demo",
+                json!({ "$schema": PLUGIN_SCHEMA_1_1_0, "privacyPolicyUrl": 1 })
+            )),
+            "plugin.json \"privacyPolicyUrl\" must be a string"
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn loads_the_handlers_of_hooks_json_and_reports_a_skipped_one() {
+        let data = TestDataDir::new();
+        let dir = data.write_plugin(
+            "guard",
+            &manifest("guard", json!({ "$schema": PLUGIN_SCHEMA_1_1_0 })),
+        );
+        std::fs::write(
+            format!("{dir}/hooks.json"),
+            json!({
+                "$schema": PluginSpec::V1_1_0.hooks_schema(),
+                "hooks": {
+                    "PreToolUse": [{ "command": "./check", "args": ["${PLUGIN_DATA}/state"] }],
+                    "Stop": [{ "command": "npx -y stop-check" }],
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let plugin = PLUGIN_CATALOG_SERVICE.find("guard").await.unwrap();
+
+        assert_eq!(
+            plugin.hooks,
+            vec![HookHandler {
+                event: HookEvent::PreToolUse,
+                written: "./check".into(),
+                command: format!("{dir}/check"),
+                args: vec![format!("{}/plugin-data/guard/state", data.base())],
+            }]
+        );
+        assert_eq!(
+            plugin.diagnostics,
+            vec![
+                "hooks.json: skipping handler 1 of \"Stop\": \"command\" must be a single token — put arguments in \"args\""
+            ]
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_1_0_0_plugin_with_hooks_json_keeps_its_other_components() {
+        let data = TestDataDir::new();
+        let dir = data.write_plugin("old", &manifest("old", json!({})));
+        std::fs::create_dir_all(format!("{dir}/skills")).unwrap();
+        std::fs::write(format!("{dir}/hooks.json"), "{}").unwrap();
+
+        let plugin = PLUGIN_CATALOG_SERVICE.find("old").await.unwrap();
+
+        assert_eq!(plugin.skills_dir, Some(format!("{dir}/skills")));
+        assert_eq!(plugin.hooks, Vec::<HookHandler>::new());
+        assert_eq!(
+            plugin.diagnostics,
+            vec![
+                "hooks.json needs plugin.json to target Agent Plugins 1.1.0 or later; it targets 1.0.0 — no hooks loaded"
+            ]
+        );
+    }
+
+    /// A handler is fixed in place and retried, as an `mcp.json` is.
+    #[tokio::test]
+    #[serial]
+    async fn notices_a_hooks_json_edited_in_place() {
+        let data = TestDataDir::new();
+        let dir = data.write_plugin(
+            "guard",
+            &manifest("guard", json!({ "$schema": PLUGIN_SCHEMA_1_1_0 })),
+        );
+        let write = |command: &str| {
+            let hooks = json!({
+                "$schema": PluginSpec::V1_1_0.hooks_schema(),
+                "hooks": { "Stop": [{ "command": command }] },
+            });
+            std::fs::write(format!("{dir}/hooks.json"), hooks.to_string()).unwrap();
+        };
+        write("bad command");
+        assert_eq!(
+            PLUGIN_CATALOG_SERVICE.find("guard").await.unwrap().hooks,
+            Vec::<HookHandler>::new()
+        );
+
+        write("./stop-check");
+        PLUGIN_CATALOG_SERVICE.expire_check();
+        assert_eq!(
+            PLUGIN_CATALOG_SERVICE
+                .find("guard")
+                .await
+                .unwrap()
+                .hook_events(),
+            vec![HookEvent::Stop]
         );
     }
 

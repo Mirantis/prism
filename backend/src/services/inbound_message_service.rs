@@ -89,8 +89,9 @@ pub struct InboundMessage {
     pub runtime_written: bool,
     /// Set on the runtime's report that a coding task ended, which only a stored row carries.
     pub task_notification: Option<TaskNotificationOrigin>,
-    /// What the extensions' `prompt-submit` hooks added to a message its sender
-    /// screened before it reached this service, such as a question card's answer.
+    /// What the `prompt-submit` hooks of the extensions and the plugins added to a
+    /// message its sender screened before it reached this service, such as a question
+    /// card's answer.
     pub extension_context: Option<String>,
 }
 
@@ -297,7 +298,8 @@ struct Waiting {
     title_set: Option<String>,
     /// Set when the turn continues one a restart interrupted.
     resumed: Option<ResumedReply>,
-    /// What the extensions' `prompt-submit` hooks added to the message.
+    /// What the `prompt-submit` hooks of the extensions and the plugins added to the
+    /// message.
     context: Option<String>,
 }
 
@@ -507,7 +509,8 @@ impl InboundMessageService {
             return self.accept_duplicate(existing, inbound).await;
         }
 
-        // The extensions' `prompt-submit` hooks see a message before it is stored. A
+        // The `prompt-submit` hooks of the extensions and the plugins see a message
+        // before it is stored. A
         // message the runtime wrote is not a request, so they do not see it here: one
         // that holds the person's words, a card's answer, was screened by its sender.
         let context = if inbound.runtime_written || inbound.task_notification.is_some() {
