@@ -345,3 +345,96 @@ Then(
     expect(res.status()).toBe(410);
   },
 );
+
+// ---------------------------------------------------------------------------
+// Attachment viewer steps
+// ---------------------------------------------------------------------------
+
+/** A one-second 64×48 VP8 WebM of one colour, made with ffmpeg's `color` source. */
+const CLIP_WEBM_BASE64 =
+  'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJ3EU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggE0TbuMU6uEHFO7a1OsggJh7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjMuMTYuMTAwV0GNTGF2ZjYzLjE2LjEwMESJiECPQAAAAAAAFlSua9euAQAAAAAAAE7XgQFzxYgestZps7BtFpyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhAvrwgDgkLCBQLqBMJqBAlWwhFW5gQFV7oEA7AEAAAAAAAACAAASVMNn/HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjMuMTYuMTAwc3PWY8CLY8WIHrLWabOwbRZnyKFFo4dFTkNPREVSRIeUTGF2YzYzLjI0LjEwMCBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAxLjAwMDAwMDAwMAAfQ7Z1QKbngQCjwYEAAICQAwCdASpAADAAAEcIhYWIhYSIAgICdaoD+AP6Agc7eeLPMx5eAP73WS//b4P5gzf/7fD//HMm5hif8auAo5aBAMgA0QEAARAQABgAGFgv9AAIjAAAo5aBAZAA0QEAARAQABgAGFgv9AAIjAAAo5aBAlgA0QEAARAQABgAGFgv9AAIjAAAo5aBAyAA0QEAARAQABgAGFgv9AAIjAAAHFO7a5G7j7OBALeK94EB8YIBtfCBAw==';
+
+/** A PDF with `count` pages, each one filled rectangle, so it needs no fonts. */
+function createPagedPdf(count: number): Buffer {
+  const content = '0.2 0.4 0.8 rg 0 0 300 400 re f';
+  const pageIds = Array.from({ length: count }, (_, i) => 3 + i * 2);
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${count} >>`,
+  ];
+  for (const id of pageIds) {
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents ${id + 1} 0 R >>`,
+      `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    );
+  }
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  objects.forEach((obj, i) => {
+    offsets.push(pdf.length);
+    pdf += `${i + 1} 0 obj\n${obj}\nendobj\n`;
+  });
+  const xrefOffset = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const off of offsets) pdf += `${String(off).padStart(10, '0')} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+  return Buffer.from(pdf, 'latin1');
+}
+
+When('I attach a {int}-page PDF named {string}', async ({ page }, count: number, name: string) => {
+  const homePage = new HomePage(page);
+  await homePage.attachFileBuffer({ name, mimeType: 'application/pdf', buffer: createPagedPdf(count) });
+  await expect(homePage.composerAttachment(name)).toBeVisible({ timeout: 10_000 });
+});
+
+When('I attach a short video named {string}', async ({ page }, name: string) => {
+  const homePage = new HomePage(page);
+  await homePage.attachFileBuffer({ name, mimeType: 'video/webm', buffer: Buffer.from(CLIP_WEBM_BASE64, 'base64') });
+  await expect(homePage.composerAttachment(name)).toBeVisible({ timeout: 10_000 });
+});
+
+When('I attach a damaged video named {string}', async ({ page }, name: string) => {
+  const homePage = new HomePage(page);
+  await homePage.attachFileBuffer({ name, mimeType: 'video/mp4', buffer: Buffer.from('not a video') });
+  await expect(homePage.composerAttachment(name)).toBeVisible({ timeout: 10_000 });
+});
+
+When('I open the attachment {string}', async ({ page }, name: string) => {
+  const homePage = new HomePage(page);
+  await homePage.messageAttachment(name).first().click();
+  await expect(page.getByRole('dialog')).toContainText(name);
+});
+
+When('I close the viewer', async ({ page }) => {
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+When('I download the file from the viewer', async ({ page }) => {
+  [lastDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('dialog').getByRole('link', { name: 'Download' }).click(),
+  ]);
+});
+
+Then('the viewer should show {int} PDF pages', async ({ page }, count: number) => {
+  const pages = page.getByRole('dialog').getByRole('img', { name: new RegExp(`^Page \\d+ of ${count}$`) });
+  await expect(pages).toHaveCount(count, { timeout: 15_000 });
+  await expect(pages.first()).toHaveAttribute('data-rendered', 'true');
+});
+
+Then('the viewer should show the video', async ({ page }) => {
+  const video = page.getByRole('dialog').locator('video');
+  await expect(video).toBeVisible({ timeout: 15_000 });
+  // The clip is 64 px wide, so this width is read from a decoded frame.
+  await expect
+    .poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && v.videoWidth))
+    .toBe(64);
+});
+
+Then('the viewer should offer the download instead of a preview', async ({ page }) => {
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('This file cannot be shown here', { timeout: 15_000 });
+  await expect(dialog.locator('video')).toHaveCount(0);
+  await expect(dialog.getByRole('link', { name: 'Download' })).toBeVisible();
+});
