@@ -33,11 +33,12 @@ Feature: Share files with the agent
     Then the downloaded file should be named "report.txt"
     And the downloaded file should contain "downloaded payload PRISMDL"
 
-  Scenario: Open an attached PDF and video in the viewer
+  Scenario: Open an attached PDF, video and image in the viewer
     When I navigate to the agent chat page
     And I attach a 3-page PDF named "slides.pdf"
     And I attach a short video named "clip.webm"
     And I attach a damaged video named "broken.mp4"
+    And I attach an SVG image with a script named "chart.svg"
     And I type "Reply with only the word RECEIVED." in the chat input
     And I send the message
     And I wait for the agent to finish responding
@@ -52,6 +53,11 @@ Feature: Share files with the agent
     When I close the viewer
     And I open the attachment "broken.mp4"
     Then the viewer should offer the download instead of a preview
+    When I close the viewer
+    And I open the attachment "chart.svg"
+    Then the viewer should show the image
+    When I open the viewer's image in a tab of its own
+    Then the image's script should not have run
 
   Scenario: The agent creates a file and shares it back as a download
     When I navigate to the agent chat page

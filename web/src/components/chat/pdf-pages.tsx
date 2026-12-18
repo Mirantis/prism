@@ -2,6 +2,15 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { PDFDocumentLoadingTask, PDFPageProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
+/**
+ * A pdf.js data folder, which `web/vite.config.ts` serves at `pdfjs/` beside the
+ * bundle: `cmaps` holds the built-in CMaps a CJK font can name, `wasm` the JPEG
+ * 2000 and JBIG2 image decoders. Absolute, since the worker resolves it.
+ */
+function pdfjsData(folder: 'cmaps' | 'wasm'): string {
+  return new URL(`${import.meta.env.BASE_URL}pdfjs/${folder}/`, location.href).href;
+}
+
 interface Page {
   page: PDFPageProxy;
   ratio: number;
@@ -24,7 +33,7 @@ export default function PdfPages({ file, label, onFail }: { file: Blob; label: s
       const data = new Uint8Array(await file.arrayBuffer());
       if (stopped) return;
       pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
-      task = pdfjs.getDocument({ data });
+      task = pdfjs.getDocument({ data, cMapUrl: pdfjsData('cmaps'), wasmUrl: pdfjsData('wasm') });
       const pdf = await task.promise;
       const all = await Promise.all(Array.from({ length: pdf.numPages }, (_, index) => pdf.getPage(index + 1)));
       if (stopped) return;
