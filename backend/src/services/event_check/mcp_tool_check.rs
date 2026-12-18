@@ -19,7 +19,24 @@ use crate::services::plugin_mcp_service::{PLUGIN_MCP_SERVICE, qualify_tool_name}
 
 const PLATFORM_SERVER: &str = "platform";
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long one call of a tool may take.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The tool gave no answer within its time limit.
+#[derive(Debug)]
+pub struct CallTimedOut(Duration);
+
+impl std::fmt::Display for CallTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The tool did not answer within {} seconds",
+            self.0.as_secs()
+        )
+    }
+}
+
+impl std::error::Error for CallTimedOut {}
 
 /// An MCP tool found by the name the agent knows it by.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,7 +223,8 @@ pub fn runtime_call_id() -> String {
     format!("runtime-call-{}", uuid::Uuid::new_v4())
 }
 
-/// Call `found`, the tool `server` serves as `tool`, once, and answer its raw result.
+/// Call `found`, the tool `server` serves as `tool`, once within `CALL_TIMEOUT`, and
+/// answer its raw result.
 pub async fn call(
     found: &Tool,
     server: &str,
@@ -226,14 +244,25 @@ pub async fn call(
             ..ToolExecutionOptions::default()
         },
     );
-    match tokio::time::timeout(CALL_TIMEOUT, call).await {
-        Ok(Ok(result)) => Ok(result),
-        Ok(Err(err)) => Err(format!("The tool call failed: {err}")),
-        Err(_) => Err(format!(
-            "The tool did not answer within {} seconds",
-            CALL_TIMEOUT.as_secs()
-        )),
-    }
+    answer(within(CALL_TIMEOUT, call).await)
+}
+
+/// `call`'s result, or `CallTimedOut` once `limit` has passed.
+pub async fn within(
+    limit: Duration,
+    call: impl Future<Output = anyhow::Result<Value>>,
+) -> anyhow::Result<Value> {
+    tokio::time::timeout(limit, call)
+        .await
+        .unwrap_or_else(|_| Err(CallTimedOut(limit).into()))
+}
+
+/// A call's raw result, or why it gave none.
+pub fn answer(result: anyhow::Result<Value>) -> Result<Value, String> {
+    result.map_err(|err| match err.downcast_ref::<CallTimedOut>() {
+        Some(timed_out) => timed_out.to_string(),
+        None => format!("The tool call failed: {err}"),
+    })
 }
 
 /// Call the tool once and run `jq` on its result.
