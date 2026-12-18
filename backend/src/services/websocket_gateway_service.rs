@@ -1438,6 +1438,7 @@ impl WebSocketGatewayService {
                 height: screen.height as i64,
             }),
             greeting: string_field(payload, "greeting"),
+            user_screen: payload.get("userScreen") == Some(&Value::Bool(true)),
             sender: ws.sender.clone(),
         };
         let ws = Arc::clone(ws);

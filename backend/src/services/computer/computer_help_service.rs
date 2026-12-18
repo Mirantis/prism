@@ -198,7 +198,8 @@ pub fn asks_every_channel(mode: &str, thread_id: Option<&str>) -> bool {
     message_trigger(mode) != MessageTrigger::UserInput && thread_id.is_none()
 }
 
-/// The Computer page, with the help request and, for a remote one, its computer selected.
+/// The Web UI's address for the help request and, for a remote one, its computer. The
+/// Web UI opens the request in its conversation.
 pub fn computer_link(help_id: Option<&str>, computer_id: Option<&str>) -> String {
     let mut params = url::form_urlencoded::Serializer::new(String::new());
     if let Some(help_id) = help_id.filter(|id| !id.is_empty()) {
@@ -426,7 +427,7 @@ impl ComputerHelpService {
                     computer_link(Some(&help.id), help.computer_id.as_deref())
                 )
             } else {
-                "Open Computer in the Prism Web UI.".to_string()
+                "Open the computer from the chat in the Prism Web UI.".to_string()
             };
             MESSAGE_DELIVERY_SERVICE
                 .publish(

@@ -34,22 +34,22 @@ fn sign_in_refusal(outcome: SignInOutcome) -> Option<&'static str> {
     Some(match outcome {
         SignInOutcome::Filled => return None,
         SignInOutcome::NoForm => {
-            "That page has no sign-in form any more. Open Computer and take control instead."
+            "That page has no sign-in form any more. Open the computer and take control instead."
         }
         SignInOutcome::NoPasswordStep => {
-            "That sign-in took the username and never asked for the password. Open Computer and take control instead."
+            "That sign-in took the username and never asked for the password. Open the computer and take control instead."
         }
         SignInOutcome::TabGone => {
-            "The tab needing that sign-in has closed. Open Computer and take control instead."
+            "The tab needing that sign-in has closed. Open the computer and take control instead."
         }
         SignInOutcome::SiteChanged => {
-            "That tab is on another site now. Open Computer and take control instead."
+            "That tab is on another site now. Open the computer and take control instead."
         }
         SignInOutcome::InUse => {
             "Somebody has control of the computer. Hand it back, then try again."
         }
         SignInOutcome::Error => {
-            "The sign-in could not be entered. Open Computer and take control instead."
+            "The sign-in could not be entered. Open the computer and take control instead."
         }
     })
 }
