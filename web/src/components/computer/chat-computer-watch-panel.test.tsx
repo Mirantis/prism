@@ -8,8 +8,9 @@ import { ChatComputerWatchPanel } from './chat-computer-watch-panel';
 
 const CLIENT_ID = '00000000-0000-4000-8000-000000000001';
 
-const { computerAction, viewer, audioOptions, screenViewProps } = vi.hoisted(() => ({
+const { computerAction, computerRequest, viewer, audioOptions, screenViewProps } = vi.hoisted(() => ({
   computerAction: vi.fn(async (): Promise<unknown> => ({})),
+  computerRequest: vi.fn(async (): Promise<unknown> => ({})),
   viewer: {
     state: null as ComputerStatus | null,
     computers: [] as ComputerSummary[] | undefined,
@@ -21,7 +22,7 @@ const { computerAction, viewer, audioOptions, screenViewProps } = vi.hoisted(() 
 
 vi.mock('@/api/computer', () => ({
   computerAction,
-  computerRequest: vi.fn(),
+  computerRequest,
   removeComputer: vi.fn(async () => undefined),
   renameComputer: vi.fn(async () => ({})),
 }));
@@ -195,6 +196,29 @@ describe('chat computer watch panel', () => {
     expect(onClosed).not.toHaveBeenCalled();
     act(() => vi.advanceTimersByTime(1));
     expect(onClosed).toHaveBeenCalledOnce();
+  });
+
+  it('answers a waiting request with a takeover, as its own Help does', async () => {
+    const waiting: ComputerHelp = {
+      type: 'computer_help',
+      id: 'help-1',
+      reason: 'Type the password',
+      credentials: true,
+      threadId: 'thread-1',
+      status: 'waiting',
+    };
+    viewer.state = { ...idle, help: [waiting] };
+    const { rerender } = renderPanel();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Take control' }));
+    await settle();
+    expect(computerAction).toHaveBeenLastCalledWith('local', 'control', { clientId: CLIENT_ID, helpId: 'help-1' });
+
+    viewer.state = { ...idle, help: [waiting], paused: true, secure: true, controller: CLIENT_ID };
+    rerender();
+    fireEvent.click(screen.getByRole('button', { name: 'Esc' }));
+    await settle();
+    expect(computerRequest).toHaveBeenLastCalledWith('/help/help-1', { action: 'continue', clientId: CLIENT_ID });
   });
 
   it('takes the mouse and keyboard from the screen and hands them back with Esc', async () => {
