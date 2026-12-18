@@ -46,7 +46,7 @@ use crate::services::conversation_service::{
     AddedMessage, CONVERSATION_SERVICE, MessageInput, hidden_step_id, insert_hidden_after,
 };
 use crate::services::conversation_thread_activity_service::CONVERSATION_THREAD_ACTIVITY_SERVICE;
-use crate::services::extensions::hooks::{PromptOutcome, prompt_submit, turn_end};
+use crate::services::extensions::hooks::{Continuation, PromptOutcome, prompt_submit, turn_end};
 use crate::services::generated_ui::generated_ui_schema::{
     ParsedSpec, SHOW_UI_TOOL_NAME, image_attachment_ids, parse_spec,
 };
@@ -102,6 +102,9 @@ struct StreamedTurn {
     error: Option<InvokeError>,
     /// The model's stream ended on its own, not by an abort, so the reply is the whole answer.
     completed: bool,
+    /// The invocation stopped on its own signal: the chat's stop, or a stop of the
+    /// computer it used.
+    stopped: bool,
     images: TurnImages,
 }
 
@@ -1407,6 +1410,7 @@ impl ConversationEngineService {
                         // the runtime's reports, so the follow-up below answers them and
                         // a restart before then does too.
                         let continued = if streamed.completed
+                            && !streamed.stopped
                             && turn_error.is_none()
                             && continuations < MAX_HOOK_CONTINUATIONS
                         {
@@ -1739,15 +1743,15 @@ impl ConversationEngineService {
         agent_id: &str,
         user_id: &str,
         metadata: Option<&ChatMetadata>,
-        reasons: Vec<(String, String)>,
+        reasons: Vec<Continuation>,
     ) -> anyhow::Result<Vec<PendingMessage>> {
         let mut stored = Vec::new();
-        for (extension_id, reason) in reasons {
+        for continuation in reasons {
             let id = format!("extension-continue-{}", Uuid::new_v4());
             let origin = TaskNotificationOrigin {
                 task_id: id.clone(),
             };
-            let text = render_extension_report(&extension_id, &reason);
+            let text = render_extension_report(&continuation.extension_id, &continuation.reason);
             let input = UserMessageInput {
                 agent_id: agent_id.to_string(),
                 user_id: user_id.to_string(),
@@ -1758,6 +1762,7 @@ impl ConversationEngineService {
             };
             self.accept_user_message(&input, thread_id, Some(&id))
                 .await?;
+            continuation.track();
             stored.push(PendingMessage {
                 id,
                 text,
@@ -1858,7 +1863,7 @@ impl ConversationEngineService {
         let mut shown_alone = false;
 
         // A stop of the computer the turn used stops the invocation without the chat's
-        // own signal, so the turn reads this to know it was stopped.
+        // own signal, so the turn reads this to know it was stopped before `turn-end`.
         let stopped = CancellationToken::new();
         let request = InvokeRequest {
             user_id: user_id.clone(),
@@ -2049,11 +2054,10 @@ impl ConversationEngineService {
         }
 
         // Read before the delivery: an abort that lands during it stops no answer.
-        let completed = !stopped.is_cancelled()
-            && !params
-                .abort_signal
-                .as_ref()
-                .is_some_and(|signal| signal.is_cancelled());
+        let completed = !params
+            .abort_signal
+            .as_ref()
+            .is_some_and(|signal| signal.is_cancelled());
         let response = response_texts.join("\n\n");
 
         // A turn a shutdown stopped delivers nothing. Its row keeps what the turn did,
@@ -2065,6 +2069,7 @@ impl ConversationEngineService {
                 agent_message,
                 error,
                 completed,
+                stopped: stopped.is_cancelled(),
                 images,
             });
         }
@@ -2201,6 +2206,7 @@ impl ConversationEngineService {
             agent_message,
             error,
             completed,
+            stopped: stopped.is_cancelled(),
             images,
         })
     }

@@ -22,6 +22,8 @@ export function QuestionCard({ block, viewer }: { block: QuestionCardBlock; view
   const [served, setServed] = useState<QuestionCardBlock | null>(null);
   const [choices, setChoices] = useState<QuestionChoice[]>(() => block.questions.map(emptyChoice));
   const [sendState, setSendState] = useState<SendState>('idle');
+  // Why an extension refused the answers, which says what to change before sending again.
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
   const [replyPending, setReplyPending] = useState(false);
   const titleId = useId();
@@ -47,6 +49,7 @@ export function QuestionCard({ block, viewer }: { block: QuestionCardBlock; view
 
   const send = async () => {
     setSendState('sending');
+    setRefusal(null);
     try {
       const { card: stored, replyPending: pending } = await runtimeApi.answerQuestionCard(block.id, toAnswers(choices));
       setSent(true);
@@ -55,6 +58,11 @@ export function QuestionCard({ block, viewer }: { block: QuestionCardBlock; view
       setSendState('idle');
     } catch (error) {
       const status = error instanceof ApiError ? error.status : 0;
+      if (status === 422) {
+        setRefusal((error as ApiError).message);
+        setSendState('error');
+        return;
+      }
       const stored = status === 409 ? ((error as ApiError).body as { card?: unknown } | undefined)?.card : undefined;
       if (!isQuestionCard(stored)) {
         setSendState(status === 404 ? 'refused' : 'error');
@@ -79,6 +87,7 @@ export function QuestionCard({ block, viewer }: { block: QuestionCardBlock; view
           card={card}
           choices={choices}
           sendState={sendState}
+          refusal={refusal}
           titleId={titleId}
           onChoice={(index, choice) => setChoices((current) => current.map((item, at) => (at === index ? choice : item)))}
           onSend={() => void send()}

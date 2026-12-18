@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use futures::future::join_all;
+use indexmap::IndexMap;
 
 use super::conversation_host::MAX_REPORT_CHARS;
 use super::details::Hook;
@@ -162,14 +163,32 @@ pub async fn conversation_start(conversation_id: &str) -> Option<String> {
     (!contexts.is_empty()).then(|| contexts.join("\n\n"))
 }
 
-/// The reasons the `turn-end` hooks give for the agent to continue, each with the
-/// extension that gave it. The caller continues with every reason. A hook that
-/// fails gives none.
+/// A reason a `turn-end` hook gave for the agent to continue.
+#[derive(Debug, Clone)]
+pub struct Continuation {
+    pub extension_id: String,
+    pub reason: String,
+    props: IndexMap<String, String>,
+}
+
+impl Continuation {
+    /// Counts the continuation. The caller calls it once the report is stored.
+    pub fn track(&self) {
+        track_event(
+            "extension turn continued",
+            Some(&CONFIG.owner_user_id()),
+            Some(self.props.clone()),
+        );
+    }
+}
+
+/// The reasons the `turn-end` hooks give for the agent to continue. The caller
+/// continues with every reason. A hook that fails gives none.
 pub async fn turn_end(
     conversation_id: &str,
     source: PromptSource,
     continuation: bool,
-) -> Vec<(String, String)> {
+) -> Vec<Continuation> {
     let extensions = declaring(Hook::TurnEnd);
     if extensions.is_empty() {
         return Vec::new();
@@ -193,13 +212,11 @@ pub async fn turn_end(
         .iter()
         .zip(answers)
         .filter_map(|(extension, answer)| {
-            let reason = kept(extension, "turn-end", answer)?;
-            track_event(
-                "extension turn continued",
-                Some(&CONFIG.owner_user_id()),
-                Some(extension_props(&extension.details)),
-            );
-            Some((extension.key().to_string(), reason))
+            Some(Continuation {
+                extension_id: extension.key().to_string(),
+                reason: kept(extension, "turn-end", answer)?,
+                props: extension_props(&extension.details),
+            })
         })
         .collect()
 }

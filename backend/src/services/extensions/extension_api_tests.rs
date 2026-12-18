@@ -843,8 +843,13 @@ async fn the_conversation_hooks_open_refuse_and_continue() {
     );
 
     // The review is asked for once, and a turn that answers it is not continued.
+    let reasons: Vec<(String, String)> = turn_end("thread-1", PromptSource::Person, false)
+        .await
+        .into_iter()
+        .map(|continuation| (continuation.extension_id, continuation.reason))
+        .collect();
     assert_eq!(
-        turn_end("thread-1", PromptSource::Person, false).await,
+        reasons,
         vec![(
             "house-rules".to_string(),
             "The person asked for a review: name one risk in your last answer.".to_string()

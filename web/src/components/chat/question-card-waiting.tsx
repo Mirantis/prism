@@ -34,6 +34,7 @@ export function QuestionCardWaiting({
   card,
   choices,
   sendState,
+  refusal,
   titleId,
   onChoice,
   onSend,
@@ -41,6 +42,8 @@ export function QuestionCardWaiting({
   card: QuestionCardBlock;
   choices: QuestionChoice[];
   sendState: SendState;
+  /** Why an extension refused the last send, shown in place of the standard failure line. */
+  refusal?: string | null;
   titleId: string;
   onChoice: (index: number, choice: QuestionChoice) => void;
   onSend: () => void;
@@ -57,7 +60,7 @@ export function QuestionCardWaiting({
   const answered = answeredCount(choices);
   const currentAnswered = isAnswered(choices[step]);
   const sending = sendState === 'sending';
-  const failure = SEND_FAILURES[sendState];
+  const failure = (sendState === 'error' && refusal) || SEND_FAILURES[sendState];
 
   // A step change moves focus to the new question's text.
   useLayoutEffect(() => {
