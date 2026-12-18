@@ -1,7 +1,7 @@
 # Prism Agent Dockerfile
 # Multi-stage build for smaller production image.
 #
-# Base: node:26.12.1-trixie-slim (glibc). The runtime (`prism-server`) and the
+# Base: node:26.15.1-trixie-slim (glibc). The runtime (`prism-server`) and the
 # terminal UI (`prism`) are Rust binaries; Node stays for the coding agents' CLIs.
 
 # Stage 1: the Rust binaries, one stage each so the two build at the same time.
@@ -92,7 +92,7 @@ RUN curl -fsSLO "https://sqlite.org/${SQLITE_YEAR}/sqlite-src-${SQLITE_VERSION}.
  && ./sqlite3_rsync --version
 
 # Stage 2: the web UI.
-FROM node:26.12.1-trixie-slim AS builder
+FROM node:26.15.1-trixie-slim AS builder
 
 WORKDIR /app
 
@@ -111,7 +111,7 @@ COPY web ./web
 RUN npm run build --workspace=prism-agent-web
 
 # Stage 3: Production
-FROM node:26.12.1-trixie-slim AS runner
+FROM node:26.15.1-trixie-slim AS runner
 
 WORKDIR /app
 
