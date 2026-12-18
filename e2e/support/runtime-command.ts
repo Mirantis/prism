@@ -80,6 +80,8 @@ export function llmCacheEnv(): Record<string, string> {
 export function webSuiteRuntimeEnv(): Record<string, string> {
   return {
     REALTIME_PROVIDER: 'openai-realtime',
+    // A transcriber that takes no `keywords`, which the mock rejects as the real API does.
+    OPENAI_TRANSCRIPTION_MODEL: 'gpt-4o-transcribe',
     OPENAI_REALTIME_URL: '',
     OPENAI_REALTIME_API_KEY: '',
     LENS_MANAGED_INFERENCE_PROVIDER: 'bedrock',
