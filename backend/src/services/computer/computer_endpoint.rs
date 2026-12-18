@@ -97,7 +97,6 @@ const SCREEN_BACKLOG_BYTES: usize = 256 * 1024;
 /// keeps the screen being captured for nobody. The chat gateway uses the same interval.
 const LIVENESS_INTERVAL_MS: u64 = 30_000;
 
-/// One viewer socket, as the endpoint writes to it.
 /// How far a viewer's screen share has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Share {
@@ -120,8 +119,15 @@ fn share_step(share: Share, kind: Option<&str>, kept: bool) -> (Share, Option<bo
     }
 }
 
+/// Whether a recording frame goes to the call. A picture taken during a secure takeover
+/// does not, so no recording holds what the user typed into the secure window.
+fn keeps_recording_frame(frame: &RecordingFrame, secure: bool) -> bool {
+    !(secure && matches!(frame, RecordingFrame::RecordingFrame { .. }))
+}
+
 const USER_SCREEN_STOPPED: &str = r#"{"type":"user_screen_stopped"}"#;
 
+/// One viewer socket, as the endpoint writes to it.
 #[derive(Clone)]
 struct ViewerSocket {
     /// Frames for the task that writes the socket.
@@ -468,7 +474,8 @@ impl ComputerEndpoint {
 
     /// A text frame from a viewer. A recording belongs to the voice call rather than to the
     /// desktop the socket shows, so those frames go to the call and the rest to the
-    /// computer. The call hears that a share started once its first picture is kept, and
+    /// computer. A recorded picture taken during a secure takeover is dropped, as a shared
+    /// one is. The call hears that a share started once its first picture is kept, and
     /// hears that it stopped.
     fn on_text(
         &self,
@@ -483,6 +490,9 @@ impl ComputerEndpoint {
         };
         if is_recording_frame(frame.get("type").unwrap_or(&Value::Null)) {
             if let Ok(recording) = serde_json::from_value::<RecordingFrame>(frame) {
+                if !keeps_recording_frame(&recording, session.access.secure()) {
+                    return;
+                }
                 let socket = socket.clone();
                 VOICE_CHAT_SERVICE.handle_recording_frame(id, recording, move || {
                     send(&socket, &ComputerFrame::RecordingStarted)
@@ -537,6 +547,30 @@ mod tests {
             .uri(uri)
             .body(axum::body::Body::empty())
             .unwrap()
+    }
+
+    #[test]
+    fn drops_recorded_pictures_during_a_secure_takeover() {
+        let picture = RecordingFrame::RecordingFrame {
+            data: Value::String("AAAA".into()),
+            at: Value::from(1),
+        };
+        assert!(keeps_recording_frame(&picture, false));
+        assert!(!keeps_recording_frame(&picture, true));
+        // The recording itself still starts and ends, so the call is not left waiting.
+        assert!(keeps_recording_frame(
+            &RecordingFrame::RecordingStarted,
+            true
+        ));
+        let stopped = RecordingFrame::RecordingStopped {
+            ms: Value::from(1000),
+            reason: Value::Null,
+        };
+        assert!(keeps_recording_frame(&stopped, true));
+        assert!(keeps_recording_frame(
+            &RecordingFrame::RecordingCancelled,
+            true
+        ));
     }
 
     #[test]
