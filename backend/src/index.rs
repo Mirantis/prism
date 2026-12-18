@@ -606,12 +606,11 @@ async fn initialize() -> anyhow::Result<()> {
     }
 
     // The same question for the agent's own computer, which needs a desktop on top
-    // of that toolchain. The Web UI reads the answer and leaves its Computer page out
-    // where it is no.
+    // of that toolchain.
     if init_computer_availability().await {
         log_info!("The agent's computer is available (desktop packages present)");
     } else {
-        log_info!("The agent's computer is unavailable — the Computer page is not offered");
+        log_info!("The agent's computer is unavailable");
     }
 
     // Read before the channels connect, so a message that arrives during the boot is

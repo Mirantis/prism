@@ -98,6 +98,30 @@ const SCREEN_BACKLOG_BYTES: usize = 256 * 1024;
 const LIVENESS_INTERVAL_MS: u64 = 30_000;
 
 /// One viewer socket, as the endpoint writes to it.
+/// How far a viewer's screen share has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Share {
+    Off,
+    /// Started, with no picture kept yet: the desktop it arrives on may still be opening.
+    Started,
+    /// The call has been told the share started.
+    Told,
+}
+
+/// The share after a viewer's frame of `kind`, which an open computer `kept` or not, and
+/// what the call is told: that the share started once a picture of it is kept, on this
+/// socket's first picture too after a reconnect, and that a share it was told of stopped.
+fn share_step(share: Share, kind: Option<&str>, kept: bool) -> (Share, Option<bool>) {
+    match kind {
+        Some("user_screen_started") => (Share::Started, None),
+        Some("user_screen_stopped") => (Share::Off, (share == Share::Told).then_some(false)),
+        Some("user_screen") if kept && share != Share::Told => (Share::Told, Some(true)),
+        _ => (share, None),
+    }
+}
+
+const USER_SCREEN_STOPPED: &str = r#"{"type":"user_screen_stopped"}"#;
+
 #[derive(Clone)]
 struct ViewerSocket {
     /// Frames for the task that writes the socket.
@@ -410,6 +434,7 @@ impl ComputerEndpoint {
             });
         }
 
+        let mut share = Share::Off;
         loop {
             let message = tokio::select! {
                 message = stream.next() => message,
@@ -419,7 +444,9 @@ impl ComputerEndpoint {
                 break;
             };
             match message {
-                Message::Text(text) => self.on_text(&id, &session, &socket, text.as_str()),
+                Message::Text(text) => {
+                    self.on_text(&id, &session, &socket, &mut share, text.as_str())
+                }
                 Message::Pong(_) => socket.alive.store(true, Ordering::SeqCst),
                 Message::Close(_) => break,
                 Message::Binary(_) | Message::Ping(_) => {}
@@ -430,15 +457,27 @@ impl ComputerEndpoint {
         writer.abort();
         self.sockets.lock().remove(&id);
         COMPUTER_SERVICE.off_change(listener);
+        if share != Share::Off {
+            // A share ends with the socket that sent it.
+            self.on_text(&id, &session, &socket, &mut share, USER_SCREEN_STOPPED);
+        }
         session.detach(&id);
         // The pictures and the end of a recording were going to arrive on this socket.
         VOICE_CHAT_SERVICE.release_recording_client(&id);
     }
 
-    /// A text frame from a viewer. A recording belongs to the call this page started rather
-    /// than to the desktop it shows, so those frames go to the voice call and the rest to
-    /// the computer.
-    fn on_text(&self, id: &str, session: &ComputerSession, socket: &ViewerSocket, text: &str) {
+    /// A text frame from a viewer. A recording belongs to the voice call rather than to the
+    /// desktop the socket shows, so those frames go to the call and the rest to the
+    /// computer. The call hears that a share started once its first picture is kept, and
+    /// hears that it stopped.
+    fn on_text(
+        &self,
+        id: &str,
+        session: &ComputerSession,
+        socket: &ViewerSocket,
+        share: &mut Share,
+        text: &str,
+    ) {
         let Ok(frame) = serde_json::from_str::<Value>(text) else {
             return;
         };
@@ -451,7 +490,13 @@ impl ComputerEndpoint {
             }
             return;
         }
-        session.input(id, text);
+        let kind = frame.get("type").and_then(Value::as_str).map(str::to_owned);
+        let kept = session.input(id, text);
+        let notice;
+        (*share, notice) = share_step(*share, kind.as_deref(), kept);
+        if let Some(sharing) = notice {
+            VOICE_CHAT_SERVICE.screen_share_changed(sharing);
+        }
     }
 
     /// Stop taking connections; called from the process shutdown path. Closes every socket
@@ -492,6 +537,39 @@ mod tests {
             .uri(uri)
             .body(axum::body::Body::empty())
             .unwrap()
+    }
+
+    #[test]
+    fn tells_the_call_of_a_share_once_a_picture_is_kept() {
+        let started = share_step(Share::Off, Some("user_screen_started"), true);
+        assert_eq!(started, (Share::Started, None));
+        // The desktop is still opening: nothing kept, nothing told.
+        assert_eq!(
+            share_step(Share::Started, Some("user_screen"), false),
+            (Share::Started, None)
+        );
+        assert_eq!(
+            share_step(Share::Started, Some("user_screen"), true),
+            (Share::Told, Some(true))
+        );
+        assert_eq!(
+            share_step(Share::Told, Some("user_screen"), true),
+            (Share::Told, None)
+        );
+        assert_eq!(
+            share_step(Share::Told, Some("user_screen_stopped"), true),
+            (Share::Off, Some(false))
+        );
+        // A socket that came back mid-share tells the call again with its first picture.
+        assert_eq!(
+            share_step(Share::Off, Some("user_screen"), true),
+            (Share::Told, Some(true))
+        );
+        // A share the call never heard of ends quietly.
+        assert_eq!(
+            share_step(Share::Started, Some("user_screen_stopped"), false),
+            (Share::Off, None)
+        );
     }
 
     #[test]

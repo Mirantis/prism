@@ -1,7 +1,7 @@
 //! A recording of the user's own screen, with the words they said over it.
 //!
-//! It belongs to the voice call the Computer page started, not to the desktop that page
-//! shows: the microphone it takes is the call's, and the model it is handed to is the
+//! It belongs to the voice call that started it, not to the desktop its frames arrive on:
+//! the microphone it takes is the call's, and the model it is handed to is the
 //! call's. The desktop outlives any one call, so a recording cannot live there.
 //!
 //! The page samples the screen it is sharing and hands over the pictures it kept when the
