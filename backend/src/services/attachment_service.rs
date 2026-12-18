@@ -231,6 +231,7 @@ const TEXT_APPLICATION_TYPES: [&str; 6] = [
 
 // Extension → media type, used when magic-byte sniffing doesn't match.
 // Code files map to a text/* type so they classify as `text` and get inlined.
+// Video files classify as `unreadable`, and a client plays them by their type.
 //
 // NOTE: image/pdf extensions are deliberately absent. Those types are only
 // ever assigned from the content (sniff_magic_bytes, is_svg_document) — a valid
@@ -279,6 +280,12 @@ static EXT_MEDIA_TYPES: LazyLock<IndexMap<&'static str, &'static str>> = LazyLoc
         ("conf", "text/plain"),
         ("env", "text/plain"),
         ("sql", "text/plain"),
+        ("mp4", "video/mp4"),
+        ("m4v", "video/mp4"),
+        ("mov", "video/quicktime"),
+        ("webm", "video/webm"),
+        ("mkv", "video/x-matroska"),
+        ("ogv", "video/ogg"),
     ])
 });
 
@@ -442,8 +449,8 @@ pub fn attachment_retention() -> String {
 
 /// Human-readable byte size, e.g. "1.2 MB".
 ///
-/// Kept in sync with `cli/src/attachments.ts#formatFileSize` and
-/// `web/src/components/chat/ChatAttachmentChip.tsx#humanSize` — the three
+/// Kept in sync with `cli/src/attachments.rs#format_file_size` and
+/// `web/src/lib/format.ts#formatFileSize` — the three
 /// workspaces can't import each other, so the formatter is mirrored.
 pub fn human_file_size(bytes: i64) -> String {
     if bytes < 1024 {
@@ -1292,6 +1299,20 @@ mod tests {
         assert_eq!(
             detect_media_type(b"print(1)", "main.py", None),
             "text/x-python"
+        );
+    }
+
+    #[test]
+    fn names_a_video_by_its_extension_when_nothing_declares_a_type() {
+        let mp4_head = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2";
+        assert_eq!(detect_media_type(mp4_head, "demo.mp4", None), "video/mp4");
+        assert_eq!(
+            detect_media_type(mp4_head, "demo.MOV", None),
+            "video/quicktime"
+        );
+        assert_eq!(
+            classify_media_type(&detect_media_type(mp4_head, "demo.webm", None)),
+            AttachmentCategory::Unreadable
         );
     }
 

@@ -83,7 +83,9 @@ The main conversation surface.
   **[Dictation](dictation.md)**.
 - **Attachments.** Attach files with the paperclip button or by drag-and-drop.
   Pending attachments show as chips (with a progress spinner, name, and size)
-  and can be removed before sending (up to 100 per message). Attached files are
+  and can be removed before sending (up to 100 per message). Click an image,
+  PDF or video chip on a message to view it, with a **Download** button; a click
+  on any other file downloads it. Attached files are
   **not** auto-inlined into the context — the agent sees a metadata stub
   (filename, type, size) and inspects the contents on demand using its
   [attachment tools](tools.md#attachments). Images can be viewed visually;

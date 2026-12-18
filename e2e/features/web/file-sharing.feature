@@ -33,6 +33,26 @@ Feature: Share files with the agent
     Then the downloaded file should be named "report.txt"
     And the downloaded file should contain "downloaded payload PRISMDL"
 
+  Scenario: Open an attached PDF and video in the viewer
+    When I navigate to the agent chat page
+    And I attach a 3-page PDF named "slides.pdf"
+    And I attach a short video named "clip.webm"
+    And I attach a damaged video named "broken.mp4"
+    And I type "Reply with only the word RECEIVED." in the chat input
+    And I send the message
+    And I wait for the agent to finish responding
+    When I open the attachment "slides.pdf"
+    Then the viewer should show 3 PDF pages
+    When I download the file from the viewer
+    Then the downloaded file should be named "slides.pdf"
+    And the downloaded file should contain "%PDF-1.4"
+    When I close the viewer
+    And I open the attachment "clip.webm"
+    Then the viewer should show the video
+    When I close the viewer
+    And I open the attachment "broken.mp4"
+    Then the viewer should offer the download instead of a preview
+
   Scenario: The agent creates a file and shares it back as a download
     When I navigate to the agent chat page
     And I type "Create a file named greeting.txt whose exact contents are PRISMSHARE99, then share that file with me so I can download it." in the chat input
