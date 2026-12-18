@@ -286,7 +286,10 @@ export default function AgentChat({
     if (connection.cancel(activeThreadId)) appendNote('stopped', 'Response stopped');
   }, [activeThreadId, isWorking, connection, appendNote]);
 
-  // A linked request is read from its computer when the loaded messages leave it out.
+  // A linked request is read from its computer when the loaded messages leave it out. An
+  // answer that arrives after the reader moved to another conversation opens nothing.
+  const shownThreadId = useRef(activeThreadId);
+  shownThreadId.current = activeThreadId;
   const openLinkedHelp = useCallback(
     async (helpId: string, computerId?: string) => {
       const known = computerHelpRef.current.find((help) => help.id === helpId);
@@ -294,7 +297,9 @@ export default function AgentChat({
         openHelpRequest(known);
         return;
       }
+      const linkedIn = shownThreadId.current;
       const status = await fetchComputerStatus(computerId ?? LOCAL_COMPUTER_ID).catch(() => undefined);
+      if (shownThreadId.current !== linkedIn) return;
       const help = status?.help?.find((item) => item.id === helpId && item.status === 'waiting');
       if (help) openHelpRequest(help);
       else appendSystemMessage(computerNoticeText(status ? 'help-gone' : 'unreachable', agent.name));

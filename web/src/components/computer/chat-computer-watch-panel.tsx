@@ -73,6 +73,7 @@ export function ChatComputerWatchPanel({
   // Whether this viewer holds the computer, from the takeover's answer until the screen's
   // state says otherwise.
   const holding = useRef(false);
+  const waitingHelpRef = useRef<ComputerHelp[]>([]);
   const viewer = useRef({ computerId, clientId: screen.clientId });
   viewer.current = { computerId, clientId: screen.clientId };
   const sharing = connected && screen.state?.screen !== false;
@@ -125,14 +126,16 @@ export function ChatComputerWatchPanel({
     [],
   );
 
+  // A takeover while a request waits answers it, as its own Help does: a sign-in gets the
+  // secure window and its password fields cleared, and handing back continues the request.
   const takeControl = async () => {
-    const taken = await control.action('control');
+    const taken = await control.action('control', waitingHelpRef.current[0]?.id);
     if (taken) holding.current = true;
     return taken;
   };
 
   const handBack = async () => {
-    const handed = await control.action('continue');
+    const handed = await control.handBack(waitingHelpRef.current);
     if (handed) holding.current = false;
     return handed;
   };
@@ -157,6 +160,7 @@ export function ChatComputerWatchPanel({
   const noScreen = noScreenNotice(screen.state);
   const problem = control.error || screen.message || audio.error;
   const waitingHelp = data?.help?.filter((help) => help.status === 'waiting') ?? [];
+  waitingHelpRef.current = waitingHelp;
   const waitingCount = state?.waiting.length ?? 0;
   const ownerThreadId = state?.owner ? webThreadId(state.owner) : undefined;
 
