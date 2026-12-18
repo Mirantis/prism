@@ -292,7 +292,7 @@ export class HomePage extends BasePage {
     return this.page.getByTestId('composer-attachment').filter({ hasText: filename });
   }
 
-  /** Chips rendered on sent/historical messages (clickable download links). */
+  /** Chips rendered on sent/historical messages: an image, PDF or video chip opens the viewer, any other file downloads. */
   messageAttachment(filename: string) {
     return this.page.getByTestId('message-attachment').filter({ hasText: filename });
   }

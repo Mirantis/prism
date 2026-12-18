@@ -399,6 +399,17 @@ When('I attach a damaged video named {string}', async ({ page }, name: string) =
   await expect(homePage.composerAttachment(name)).toBeVisible({ timeout: 10_000 });
 });
 
+/** An SVG whose script, when it runs, records the origin it ran at in that origin's storage. */
+const SCRIPTED_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="#36c"/>' +
+  "<script>localStorage.setItem('svg-script-ran', location.origin)</script></svg>";
+
+When('I attach an SVG image with a script named {string}', async ({ page }, name: string) => {
+  const homePage = new HomePage(page);
+  await homePage.attachFileBuffer({ name, mimeType: 'image/svg+xml', buffer: Buffer.from(SCRIPTED_SVG) });
+  await expect(homePage.composerAttachment(name)).toBeVisible({ timeout: 10_000 });
+});
+
 When('I open the attachment {string}', async ({ page }, name: string) => {
   const homePage = new HomePage(page);
   await homePage.messageAttachment(name).first().click();
@@ -420,7 +431,12 @@ When('I download the file from the viewer', async ({ page }) => {
 Then('the viewer should show {int} PDF pages', async ({ page }, count: number) => {
   const pages = page.getByRole('dialog').getByRole('img', { name: new RegExp(`^Page \\d+ of ${count}$`) });
   await expect(pages).toHaveCount(count, { timeout: 15_000 });
-  await expect(pages.first()).toHaveAttribute('data-rendered', 'true');
+  // A page draws only while it is near the visible part of the scroll area, so
+  // each page is brought into view before its drawing is read.
+  for (let index = 0; index < count; index++) {
+    await pages.nth(index).scrollIntoViewIfNeeded();
+    await expect(pages.nth(index)).toHaveAttribute('data-rendered', 'true');
+  }
 });
 
 Then('the viewer should show the video', async ({ page }) => {
@@ -437,4 +453,23 @@ Then('the viewer should offer the download instead of a preview', async ({ page 
   await expect(dialog).toContainText('This file cannot be shown here', { timeout: 15_000 });
   await expect(dialog.locator('video')).toHaveCount(0);
   await expect(dialog.getByRole('link', { name: 'Download' })).toBeVisible();
+});
+
+Then('the viewer should show the image', async ({ page }) => {
+  const image = page.getByRole('dialog').getByRole('img');
+  await expect(image).toHaveAttribute('src', /^\/agents\/attachments\//);
+  // 40 is the SVG's own width, so this is read from the drawn image.
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(40);
+});
+
+When("I open the viewer's image in a tab of its own", async ({ page }) => {
+  const src = await page.getByRole('dialog').getByRole('img').getAttribute('src');
+  const tab = await page.context().newPage();
+  await tab.goto(new URL(src!, page.url()).href);
+  await tab.waitForLoadState('load');
+  await tab.close();
+});
+
+Then("the image's script should not have run", async ({ page }) => {
+  expect(await page.evaluate(() => localStorage.getItem('svg-script-ran'))).toBeNull();
 });
