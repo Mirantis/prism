@@ -968,6 +968,7 @@ impl VoiceChatService {
     pub fn screen_share_changed(&self, sharing: bool) {
         let conversation = {
             let state = self.state.lock();
+            // A call has a recording slot only when it offers the user's screen.
             state.recording.as_ref().and(state.conversation.clone())
         };
         if let Some(conversation) = conversation {
