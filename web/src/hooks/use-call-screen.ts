@@ -68,6 +68,8 @@ export function useCallScreen(call: VoiceCall) {
   const { setMuted } = call;
   useEffect(() => {
     if (!micOpen) return;
+    // Read as the microphone is taken, so a mute pressed while the recording waited stays.
+    mutedBeforeRecording.current = callRef.current.isMuted;
     setMuted(false);
     return () => {
       if (callRef.current.status !== 'idle') setMuted(mutedBeforeRecording.current);
@@ -86,11 +88,14 @@ export function useCallScreen(call: VoiceCall) {
     abandon('The connection to the computer dropped, so that recording was not sent.');
   }, [recording, clientId, abandon]);
 
-  // Both show the agent something, so both end with the call.
+  // Both show the agent something, so both end with the call. A picker still open when the
+  // call ends belongs to that call, and what it returns is closed at once.
   const { stop: stopShare } = share;
   const { stop: stopRecording } = recorder;
+  const callsEnded = useRef(0);
   useEffect(() => {
     if (call.status !== 'idle') return;
+    callsEnded.current += 1;
     setPendingRecording(null);
     if (recording) stopRecording();
     stopShare();
@@ -101,9 +106,11 @@ export function useCallScreen(call: VoiceCall) {
       share.stop();
       return;
     }
+    const pickedIn = callsEnded.current;
     setPicking(true);
-    await share.start();
+    const stream = await share.start();
     setPicking(false);
+    if (stream && callsEnded.current !== pickedIn) share.stop();
   };
 
   // Whether the share was opened for the recording that waits, which a cancel closes too.
@@ -120,11 +127,15 @@ export function useCallScreen(call: VoiceCall) {
     }
     // Recording the screen means sharing it, so a first press opens the picker.
     shareForRecording.current = !share.stream;
+    const pickedIn = callsEnded.current;
     setPicking(true);
     const stream = share.stream ?? (await share.start());
     setPicking(false);
     if (!stream) return;
-    mutedBeforeRecording.current = callRef.current.isMuted;
+    if (callsEnded.current !== pickedIn) {
+      share.stop();
+      return;
+    }
     setPendingRecording(stream);
   };
 
