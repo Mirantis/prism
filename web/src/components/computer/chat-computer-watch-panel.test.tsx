@@ -216,9 +216,63 @@ describe('chat computer watch panel', () => {
 
     viewer.state = { ...idle, help: [waiting], paused: true, secure: true, controller: CLIENT_ID };
     rerender();
+    expect(screen.getByText(/You're helping with: Type the password$/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Esc' }));
     await settle();
     expect(computerRequest).toHaveBeenLastCalledWith('/help/help-1', { action: 'continue', clientId: CLIENT_ID });
+  });
+
+  it('answers the request of this conversation, not one of another web conversation', async () => {
+    const elsewhere: ComputerHelp = {
+      type: 'computer_help',
+      id: 'help-2',
+      reason: 'Approve the payment',
+      threadId: 'thread-2',
+      status: 'waiting',
+    };
+    const own: ComputerHelp = {
+      type: 'computer_help',
+      id: 'help-3',
+      reason: 'Accept the cookie banner',
+      threadId: 'thread-1',
+      status: 'waiting',
+    };
+    viewer.state = { ...idle, help: [elsewhere, own] };
+    const { rerender } = renderPanel();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Take control' }));
+    await settle();
+    expect(computerAction).toHaveBeenLastCalledWith('local', 'control', { clientId: CLIENT_ID, helpId: 'help-3' });
+
+    viewer.state = { ...idle, help: [elsewhere, own], paused: true, controller: CLIENT_ID };
+    rerender();
+    expect(screen.getByText(/You're helping with: Accept the cookie banner$/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Esc' }));
+    await settle();
+    expect(computerRequest).toHaveBeenLastCalledWith('/help/help-3', { action: 'continue', clientId: CLIENT_ID });
+  });
+
+  it('leaves a request of another web conversation to be answered there', async () => {
+    const elsewhere: ComputerHelp = {
+      type: 'computer_help',
+      id: 'help-2',
+      reason: 'Approve the payment',
+      threadId: 'thread-2',
+      status: 'waiting',
+    };
+    viewer.state = { ...idle, help: [elsewhere] };
+    const { rerender } = renderPanel();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Take control' }));
+    await settle();
+    expect(computerAction).toHaveBeenLastCalledWith('local', 'control', { clientId: CLIENT_ID });
+
+    viewer.state = { ...idle, help: [elsewhere], paused: true, controller: CLIENT_ID };
+    rerender();
+    fireEvent.click(screen.getByRole('button', { name: 'Esc' }));
+    await settle();
+    expect(computerAction).toHaveBeenLastCalledWith('local', 'continue', { clientId: CLIENT_ID });
+    expect(computerRequest).not.toHaveBeenCalledWith('/help/help-2', expect.anything());
   });
 
   it('takes the mouse and keyboard from the screen and hands them back with Esc', async () => {

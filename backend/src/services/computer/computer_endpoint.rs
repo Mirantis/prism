@@ -483,7 +483,8 @@ impl ComputerEndpoint {
     /// A text frame from a viewer. A recording belongs to the voice call rather than to the
     /// desktop the socket shows, so those frames go to the call and the rest to the
     /// computer. A picture of the user's screen, shared or recorded, is dropped while any
-    /// computer has a secure takeover, since the viewer that types into it may be on screen. The call hears that a share started once its first picture is kept, and
+    /// computer has a secure takeover, since the viewer that types into it may be on
+    /// screen. The call hears that a share started once its first picture is kept, and
     /// hears that it stopped.
     fn on_text(
         &self,
