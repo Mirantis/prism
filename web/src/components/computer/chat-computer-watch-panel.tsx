@@ -54,6 +54,8 @@ export function ChatComputerWatchPanel({
   const [open, setOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const [width, setWidth] = useState<number | null>(null);
+  // The help request this viewer's takeover answers.
+  const [answeringId, setAnsweringId] = useState<string | undefined>(undefined);
   // The desktop's sound starts off beside a chat, which has a call of its own.
   const audio = useComputerAudio(true);
   const screen = useComputerScreen({ enabled: true, computerId, onAudio: audio.enqueue });
@@ -126,11 +128,18 @@ export function ChatComputerWatchPanel({
     [],
   );
 
-  // A takeover while a request waits answers it, as its own Help does: a sign-in gets the
-  // secure window and its password fields cleared, and handing back continues the request.
+  // A takeover answers the first waiting request that has a Help button here, as that Help
+  // does. A request of another web conversation is answered there.
   const takeControl = async () => {
-    const taken = await control.action('control', waitingHelpRef.current[0]?.id);
-    if (taken) holding.current = true;
+    const help = waitingHelpRef.current.find((item) => {
+      const helpThreadId = webThreadId(item);
+      return helpThreadId === undefined || helpThreadId === threadId;
+    });
+    const taken = await control.action('control', help?.id);
+    if (taken) {
+      holding.current = true;
+      setAnsweringId(help?.id);
+    }
     return taken;
   };
 
@@ -265,6 +274,7 @@ export function ChatComputerWatchPanel({
             controller={state?.controller}
             ownControl={ownControl}
             anotherController={anotherController}
+            helpReason={waitingHelp.find((help) => help.id === answeringId)?.reason}
           />
         )}
         <ComputerWaitingHelp

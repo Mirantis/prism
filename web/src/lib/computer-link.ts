@@ -10,9 +10,9 @@ export interface ComputerLinkSearch {
 
 /**
  * Where a link to the computer opens in the chat: a waiting help request in its web
- * conversation, or beside the latest one when it has none, else the named computer, the agent's own, or the first listed, with a notice when the link
- * cannot open what it names. A failed read gives the `unreachable` notice, so only a real
- * miss reads as gone.
+ * conversation, or beside the latest one when it has none, else the named computer, the
+ * agent's own, or the first listed, with a notice when the link cannot open what it names.
+ * A failed read gives the `unreachable` notice, so only a real miss reads as gone.
  */
 export async function computerLinkDestination({
   help,
