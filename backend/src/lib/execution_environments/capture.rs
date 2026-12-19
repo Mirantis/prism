@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::broadcast;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -106,6 +106,36 @@ pub async fn capture_program(
             stdin: StdinMode::Ignore,
         },
     );
+    collect(proc, options).await
+}
+
+/// [`capture_program`] with `input` written to the program's stdin, which then
+/// closes. The write runs beside the reads, so a program that prints before it
+/// reads cannot block on a full pipe.
+pub async fn capture_program_with_input(
+    environment: &dyn ExecutionEnvironment,
+    command: &str,
+    args: &[String],
+    input: Vec<u8>,
+    options: CaptureOptions,
+) -> CaptureResult {
+    let proc = environment.run_program(
+        command,
+        args,
+        RunOptions {
+            cwd: options.cwd.clone(),
+            env: options.env.clone(),
+            stdin: StdinMode::Pipe,
+        },
+    );
+    if let Some(mut stdin) = proc.take_stdin() {
+        // A program that exits without reading closes the pipe, which fails the
+        // write; its exit status is the result either way.
+        tokio::spawn(async move {
+            let _ = stdin.write_all(&input).await;
+            let _ = stdin.shutdown().await;
+        });
+    }
     collect(proc, options).await
 }
 
@@ -497,5 +527,24 @@ mod tests {
         let result = collect_on(&processes, proc, options(200, None)).await;
         assert!(result.timed_out);
         assert_eq!(result.signal, Some(Signal::SIGTERM));
+    }
+
+    /// The input arrives whole and stdin then closes, so a program that reads to
+    /// the end exits.
+    #[tokio::test]
+    async fn writes_the_input_and_closes_stdin() {
+        let environment =
+            crate::lib::execution_environments::local::local_environment::create_local_environment(
+            );
+        let result = capture_program_with_input(
+            environment.as_ref(),
+            "cat",
+            &[],
+            b"{\"hook_event_name\":\"Stop\"}".to_vec(),
+            options(5_000, None),
+        )
+        .await;
+        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.stdout, "{\"hook_event_name\":\"Stop\"}");
     }
 }

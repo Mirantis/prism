@@ -1,37 +1,75 @@
-//! Extension hooks around every tool call, in text chat and in voice. Before a call,
-//! a tool policy or a `before-tool` hook may refuse it. After it, every result filter
+//! The hooks around every tool call, in text chat and in voice: the extensions' and
+//! the installed Agent Plugins'. Before a call, a tool policy, a `before-tool` hook
+//! or a plugin's `PreToolUse` handler may refuse it. After it, every result filter
 //! sees each text of the result, its error included, and may replace it. Then each
-//! `after-tool` hook sees the filtered result and may replace it or add context to it.
-//! Both run before the result is stored. The checks read the enabled extensions when
-//! the call starts, and the result hooks read them when the result arrives. Both fail
-//! closed.
+//! `after-tool` hook sees the filtered result and may replace it or add context to
+//! it, and each plugin's `PostToolUse` handler sees the result the model reads and
+//! may add context. All of them run before the result is stored. The checks read the
+//! extensions and plugins when the call starts, and the result hooks read them when
+//! the result arrives. An extension's hook fails closed; a plugin's handler that
+//! fails answers nothing (`plugin_hook_service`).
 
 use std::sync::Arc;
 
 use futures::future::join_all;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use super::details::Hook;
 use super::extension_service::{EXTENSION_SERVICE, LoadedExtension, extension_props};
 use super::extension_tools::missing;
 use super::hooks::{bounded, hook_source};
 use super::host::{hooks, tool_policy};
-use super::tool_profiles::{ProfileName, profile_of, profile_result};
-use crate::ai::{JsonObject, Tool, ToolExecuteFunction, ToolExecutionOptions, ToolSet};
+use super::tool_profiles::{Profile, ProfileName, profile_of, profile_result};
+use crate::ai::{AbortError, JsonObject, Tool, ToolExecuteFunction, ToolExecutionOptions, ToolSet};
 use crate::config::CONFIG;
 use crate::lib::telemetry::track_event;
 use crate::log_warn;
-use crate::prompts::task_notification_prompt::render_extension_context;
+use crate::prompts::task_notification_prompt::{render_extension_context, render_plugin_context};
+use crate::services::plugin_hook_service::{
+    self as plugin_hooks, HookSession, PluginHandler, ToolUse,
+};
+use crate::services::plugin_hooks_config::HookEvent;
 use crate::support::js::stringify;
 use crate::types::PromptSource;
 
 /// What the hooks are told about the run a call belongs to.
 #[derive(Debug, Clone)]
 pub struct ToolHookRun {
+    /// Empty for a run outside a conversation.
     pub conversation_id: String,
+    /// The session the plugins' handlers are told: the conversation, or for a run
+    /// outside one, the run. Trade: a sub-agent's run is a session of its own rather
+    /// than its caller's.
+    pub session_id: String,
     pub source: PromptSource,
     /// The root the run's file tools resolve a relative path from.
     pub workspace_root: Option<String>,
+}
+
+impl ToolHookRun {
+    pub fn new(
+        conversation_id: Option<String>,
+        source: PromptSource,
+        workspace_root: Option<String>,
+    ) -> Self {
+        let conversation_id = conversation_id.unwrap_or_default();
+        let session_id = match conversation_id.as_str() {
+            "" => format!("run-{}", uuid::Uuid::new_v4()),
+            id => id.to_string(),
+        };
+        ToolHookRun {
+            conversation_id,
+            session_id,
+            source,
+            workspace_root,
+        }
+    }
+
+    /// The plugins' session of the run.
+    pub fn session(&self) -> HookSession {
+        HookSession::new(&self.session_id, self.workspace_root.as_deref())
+    }
 }
 
 /// The error that stands in for a result a filter or hook could not check.
@@ -39,15 +77,16 @@ const WITHHELD: &str = "The result was withheld: the extension that filters tool
 
 /// `tools` with both hooks: the checks before each call, and the result hooks on
 /// each result.
-pub fn with_extension_hooks(tools: ToolSet, run: ToolHookRun) -> ToolSet {
-    with_extension_tool_policy(with_extension_result_filter(tools, run.clone()), run)
+pub fn with_tool_hooks(tools: ToolSet, run: ToolHookRun) -> ToolSet {
+    with_tool_checks(with_result_hooks(tools, run.clone()), run)
 }
 
 /// `tool`, as `name`, with both hooks, for a call whose result goes to code, not to
 /// the model: a workflow's code step calling a tool, running a command or posting.
-/// The `after-tool` hooks still see the result and may replace it. The context they
-/// add is left out, because no model reads it.
-pub fn with_extension_hooks_on(name: &str, tool: Tool, run: ToolHookRun) -> Tool {
+/// The `after-tool` hooks still see the result and may replace it, and the plugins'
+/// `PostToolUse` handlers still see it. The context any of them adds is left out,
+/// because no model reads the result.
+pub fn with_tool_hooks_on(name: &str, tool: Tool, run: ToolHookRun) -> Tool {
     let mut tools = ToolSet::new();
     tools.insert(name.to_string(), tool);
     let tools = wrap_each(tools, &run, Reader::Code, filtered);
@@ -56,15 +95,15 @@ pub fn with_extension_hooks_on(name: &str, tool: Tool, run: ToolHookRun) -> Tool
         .expect("the hooks keep the tool")
 }
 
-/// `tools` with every enabled tool policy and `before-tool` hook asked before each
-/// call.
-pub fn with_extension_tool_policy(tools: ToolSet, run: ToolHookRun) -> ToolSet {
+/// `tools` with every enabled tool policy, `before-tool` hook and plugin
+/// `PreToolUse` handler asked before each call.
+pub fn with_tool_checks(tools: ToolSet, run: ToolHookRun) -> ToolSet {
     wrap_each(tools, &run, Reader::Model, checked)
 }
 
-/// `tools` with every enabled result filter and `after-tool` hook applied to each
-/// result.
-pub fn with_extension_result_filter(tools: ToolSet, run: ToolHookRun) -> ToolSet {
+/// `tools` with every enabled result filter, `after-tool` hook and plugin
+/// `PostToolUse` handler applied to each result.
+pub fn with_result_hooks(tools: ToolSet, run: ToolHookRun) -> ToolSet {
     wrap_each(tools, &run, Reader::Model, filtered)
 }
 
@@ -99,13 +138,27 @@ impl Site {
         }
     }
 
-    /// The call as the hooks see it, with the name of its profile.
-    fn hook_call(&self, input: &Value, call_id: &str) -> (hooks::ToolCall, Option<ProfileName>) {
-        let profile = profile_of(
+    /// The call in its portable shape, when it has one.
+    fn profile(&self, input: &Value) -> Option<Profile> {
+        profile_of(
             self.metadata.as_ref(),
             input,
             self.run.workspace_root.as_deref(),
-        );
+        )
+    }
+
+    /// The call as the plugins' handlers see it.
+    fn tool_use<'a>(&'a self, input: &'a Value, call_id: &'a str) -> ToolUse<'a> {
+        ToolUse {
+            id: call_id,
+            name: &self.name,
+            input,
+        }
+    }
+
+    /// The call as the hooks see it, with the name of its profile.
+    fn hook_call(&self, input: &Value, call_id: &str) -> (hooks::ToolCall, Option<ProfileName>) {
+        let profile = self.profile(input);
         let call = hooks::ToolCall {
             call_id: call_id.to_string(),
             tool: self.name.clone(),
@@ -151,17 +204,31 @@ fn checked(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunction
         let site = site.clone();
         let execute = execute.clone();
         Box::pin(async move {
-            if let Some(refusal) = refusal(&site, &input, &options.tool_call_id).await {
+            let stop = options.abort_signal.clone();
+            if let Some(refusal) =
+                refusal(&site, &input, &options.tool_call_id, stop.as_ref()).await
+            {
                 return Err(anyhow::anyhow!(refusal));
+            }
+            // A stop kills a pending handler, which then gives no answer, so a
+            // stopped call ends here, before the tool acts.
+            if stop.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                return Err(AbortError::operation().into());
             }
             execute(input, options).await
         })
     })
 }
 
-/// Why the first extension that refuses the call refuses it, or `None` when every
-/// one passes it. The extensions are asked at the same time.
-async fn refusal(site: &Site, input: &Value, call_id: &str) -> Option<String> {
+/// Why the first extension or plugin that refuses the call refuses it, or `None`
+/// when every one passes it. They are asked at the same time, and `stop` kills the
+/// plugins' handlers.
+async fn refusal(
+    site: &Site,
+    input: &Value,
+    call_id: &str,
+    stop: Option<&CancellationToken>,
+) -> Option<String> {
     let extensions: Vec<Arc<LoadedExtension>> = EXTENSION_SERVICE
         .enabled_extensions()
         .into_iter()
@@ -169,6 +236,41 @@ async fn refusal(site: &Site, input: &Value, call_id: &str) -> Option<String> {
             extension.details.tool_policy || extension.details.declares(Hook::BeforeTool)
         })
         .collect();
+    let plugins = plugin_hooks::handlers(HookEvent::PreToolUse).await;
+    let (by_extensions, by_plugins) = tokio::join!(
+        extension_refusal(site, &extensions, input, call_id),
+        plugin_refusal(site, &plugins, input, call_id, stop),
+    );
+    by_extensions.or(by_plugins)
+}
+
+async fn plugin_refusal(
+    site: &Site,
+    plugins: &[PluginHandler],
+    input: &Value,
+    call_id: &str,
+    stop: Option<&CancellationToken>,
+) -> Option<String> {
+    if plugins.is_empty() {
+        return None;
+    }
+    let profile = site
+        .profile(input)
+        .map(|profile| json!({ "name": profile.name.as_str(), "input": profile.input }));
+    let call = site.tool_use(input, call_id);
+    let (plugin_id, reason) =
+        plugin_hooks::pre_tool_use(plugins, &site.run.session(), call, profile, stop).await?;
+    Some(format!(
+        "The plugin {plugin_id} refused this call: {reason}"
+    ))
+}
+
+async fn extension_refusal(
+    site: &Site,
+    extensions: &[Arc<LoadedExtension>],
+    input: &Value,
+    call_id: &str,
+) -> Option<String> {
     if extensions.is_empty() {
         return None;
     }
@@ -244,6 +346,7 @@ fn filtered(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunctio
         let execute = execute.clone();
         Box::pin(async move {
             let (arguments, call_id) = (input.clone(), options.tool_call_id.clone());
+            let stop = options.abort_signal.clone();
             let result = execute(input, options).await;
             let extensions: Vec<Arc<LoadedExtension>> = EXTENSION_SERVICE
                 .enabled_extensions()
@@ -252,14 +355,52 @@ fn filtered(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunctio
                     extension.details.result_filter || extension.details.declares(Hook::AfterTool)
                 })
                 .collect();
-            if extensions.is_empty() {
+            let plugins = plugin_hooks::handlers(HookEvent::PostToolUse).await;
+            if extensions.is_empty() && plugins.is_empty() {
                 return result;
             }
-            after(&site, &extensions, &arguments, &call_id, result)
-                .await
-                .unwrap_or_else(|Withheld| Err(anyhow::anyhow!(WITHHELD)))
+            let (result, mut contexts) =
+                match after(&site, &extensions, &arguments, &call_id, result).await {
+                    Ok(after) => after,
+                    Err(Withheld) => return Err(anyhow::anyhow!(WITHHELD)),
+                };
+            if !plugins.is_empty() {
+                let call = site.tool_use(&arguments, &call_id);
+                contexts.extend(after_plugins(&site, &plugins, call, &result, stop.as_ref()).await);
+            }
+            match site.reader {
+                Reader::Model => with_contexts(result, &contexts),
+                Reader::Code => result,
+            }
         })
     })
+}
+
+/// The context the plugins' `PostToolUse` handlers add after `result`, the result
+/// the extensions' filters and hooks left, each as the model reads it. `stop` kills
+/// the handlers.
+async fn after_plugins(
+    site: &Site,
+    plugins: &[PluginHandler],
+    call: ToolUse<'_>,
+    result: &anyhow::Result<Value>,
+    stop: Option<&CancellationToken>,
+) -> Vec<String> {
+    let shown = result.as_ref().map_err(|err| err.to_string());
+    let native = match &shown {
+        Ok(output) => (*output).clone(),
+        Err(message) => Value::String(message.clone()),
+    };
+    // A result the profile cannot describe leaves out the whole profile.
+    let profile = site.profile(call.input).and_then(|profile| {
+        let result = profile_result(profile.name, shown.as_deref().map_err(String::as_str))?;
+        Some(json!({ "name": profile.name.as_str(), "input": profile.input, "result": result }))
+    });
+    plugin_hooks::post_tool_use(plugins, &site.run.session(), call, &native, profile, stop)
+        .await
+        .iter()
+        .map(|(plugin_id, context)| render_plugin_context(plugin_id, context))
+        .collect()
 }
 
 /// A filter or hook failed, so the result is withheld.
@@ -277,14 +418,15 @@ fn withheld(extension: &LoadedExtension, hook: &str, failure: impl std::fmt::Dis
 }
 
 /// `result` after every result filter of `extensions`, then after each `after-tool`
-/// hook in list order, so no hook reads text that a filter removes.
+/// hook in list order, so no hook reads text that a filter removes, with the context
+/// the hooks add.
 async fn after(
     site: &Site,
     extensions: &[Arc<LoadedExtension>],
     input: &Value,
     call_id: &str,
     mut result: anyhow::Result<Value>,
-) -> Result<anyhow::Result<Value>, Withheld> {
+) -> Result<(anyhow::Result<Value>, Vec<String>), Withheld> {
     for extension in extensions
         .iter()
         .filter(|extension| extension.details.result_filter)
@@ -304,17 +446,14 @@ async fn after(
         .filter(|extension| extension.details.declares(Hook::AfterTool))
         .collect();
     if hooked.is_empty() {
-        return Ok(result);
+        return Ok((result, Vec::new()));
     }
     let (call, profile) = site.hook_call(input, call_id);
     let mut contexts = Vec::new();
     for extension in hooked {
         result = after_tool(extension, &call, profile, result, &mut contexts).await?;
     }
-    Ok(match site.reader {
-        Reader::Model => with_contexts(result, &contexts),
-        Reader::Code => result,
-    })
+    Ok((result, contexts))
 }
 
 /// `result` after the `after-tool` hook of `extension`. Context the hook adds goes to

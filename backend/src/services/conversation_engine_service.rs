@@ -35,9 +35,7 @@ use crate::lib::tool_lifecycle::{
 use crate::prompts::agent_message_prompt::{agent_message_columns, render_agent_message};
 use crate::prompts::context_builder::{ConversationMessage as HistoryRow, SteeringMessage};
 use crate::prompts::resume_prompt::RESUMED_REPLY_NOTICE;
-use crate::prompts::task_notification_prompt::{
-    TASK_NOTIFICATION_TRIGGER, render_extension_report,
-};
+use crate::prompts::task_notification_prompt::TASK_NOTIFICATION_TRIGGER;
 use crate::protocol::chat_protocol::TurnStep;
 use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::attachment_service::ATTACHMENT_SERVICE;
@@ -198,8 +196,8 @@ pub struct ChatInput {
     /// before it. Takes precedence over `metadata.channel_label`.
     pub channel_label_for: Option<ChannelLabelFor>,
     pub metadata: Option<ChatMetadata>,
-    /// What the extensions' `prompt-submit` hooks added to a message the caller
-    /// stored, as the model reads it.
+    /// What the extensions' `prompt-submit` hooks and the plugins' `UserPromptSubmit`
+    /// handlers added to a message the caller stored, as the model reads it.
     pub extension_context: Option<String>,
 }
 
@@ -219,8 +217,8 @@ pub struct UserMessageInput {
     /// The message is the press of a generated UI button, which a channel that
     /// reads its history live merges from the stored rows.
     pub generated_ui_press: bool,
-    /// What the extensions' `prompt-submit` hooks added, stored as a hidden row
-    /// right after the message.
+    /// What the extensions' `prompt-submit` hooks and the plugins' `UserPromptSubmit`
+    /// handlers added, stored as a hidden row right after the message.
     pub extension_context: Option<String>,
 }
 
@@ -366,7 +364,8 @@ pub async fn attachments_held_by_chat_work() -> anyhow::Result<Vec<String>> {
         .collect())
 }
 
-/// How many times the extensions' `turn-end` hooks may continue one exchange.
+/// How many times the extensions' `turn-end` hooks and the plugins' `Stop` handlers
+/// may continue one exchange.
 const MAX_HOOK_CONTINUATIONS: usize = 3;
 
 /// How the id of a report that a `turn-end` hook asked for starts.
@@ -969,8 +968,9 @@ impl ConversationEngineService {
             }
         };
 
-        // The extensions' `prompt-submit` hooks see a message from the person or from
-        // another agent before anything stores it. A caller that stored the message
+        // The extensions' `prompt-submit` hooks and the plugins' `UserPromptSubmit`
+        // handlers see a message from the person or from another agent before anything
+        // stores it. A caller that stored the message
         // asked them first and passes on what they added.
         let screened = input.stored.is_none()
             && input.resumed.is_none()
@@ -1428,15 +1428,21 @@ impl ConversationEngineService {
                         }
 
                         // A turn that ended normally asks the extensions' `turn-end`
-                        // hooks whether the agent goes on. Their reasons are stored as
-                        // the runtime's reports, so the follow-up below answers them and
-                        // a restart before then does too.
+                        // hooks and the plugins' `Stop` handlers whether the agent goes
+                        // on. Their reasons are stored as the runtime's reports, so the
+                        // follow-up below answers them and a restart before then does too.
                         let continued = if streamed.completed
                             && !streamed.stopped
                             && turn_error.is_none()
                             && continuations < MAX_HOOK_CONTINUATIONS
                         {
-                            let reasons = turn_end(&thread_id, prompt_source, continuation).await;
+                            let reasons = turn_end(
+                                &thread_id,
+                                prompt_source,
+                                continuation,
+                                Some(&abort_signal),
+                            )
+                            .await;
                             // A stop while the hooks answer ends the exchange as well.
                             if abort_signal.is_cancelled() {
                                 break;
@@ -1757,9 +1763,9 @@ impl ConversationEngineService {
         Ok(added)
     }
 
-    /// Store each reason the `turn-end` hooks gave as the runtime's report from its
-    /// extension, for the `number`th continuation of the exchange. A report is owed an
-    /// answer from the moment it is stored, as any message is.
+    /// Store each reason the `turn-end` hooks and the plugins' `Stop` handlers gave as
+    /// the runtime's report, for the `number`th continuation of the exchange. A report
+    /// is owed an answer from the moment it is stored, as any message is.
     async fn store_continuations(
         &self,
         thread_id: &str,
@@ -1775,7 +1781,7 @@ impl ConversationEngineService {
             let origin = TaskNotificationOrigin {
                 task_id: id.clone(),
             };
-            let text = render_extension_report(&continuation.extension_id, &continuation.reason);
+            let text = continuation.report();
             let input = UserMessageInput {
                 agent_id: agent_id.to_string(),
                 user_id: user_id.to_string(),

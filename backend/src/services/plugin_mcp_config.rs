@@ -2,7 +2,7 @@
 //!
 //! Pure and self-contained on purpose: no MCP SDK imports, no connections, and
 //! (bar one realpath check) no I/O — so the whole rule set from the Agent Plugins
-//! 1.0.0 MCP schema can be unit-tested without spawning a process.
+//! MCP schemas can be unit-tested without spawning a process.
 //!
 //! The failure model is graduated, per spec §7.2.2. An unusable *file* disables
 //! MCP for that plugin alone and leaves its skills untouched; a single bad server
@@ -14,7 +14,6 @@
 //! accept from plugin authors.
 
 use std::collections::HashSet;
-use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
@@ -22,23 +21,15 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// The one Agent Plugins MCP schema this runtime implements.
-pub const MCP_SCHEMA_1_0_0: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
-
-/// Substituted into `args`, `env` values and `cwd` — never into `command` (§9.2).
-static PLACEHOLDER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\$\{(PLUGIN_ROOT|PLUGIN_DATA)\}").unwrap());
+use crate::services::plugin_catalog_service::PluginSpec;
+use crate::services::plugin_launch::{
+    PluginDirs, contains, expand, is_extensions_object, is_string_array, path_text,
+    resolve_command, resolve_path, unknown_fields,
+};
 
 /// The client supplies these; a server that declares them is invalid (§9.2).
 static RESERVED_ENV: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| HashSet::from(["PLUGIN_ROOT", "PLUGIN_DATA"]));
-
-/// A command is one executable token. The transport spawns with no shell, so
-/// these characters could never be *interpreted* — rejecting them turns
-/// `"command": "uvx foo"` into a clear message instead of an ENOENT for a file
-/// literally named `uvx foo`.
-static COMMAND_TOKEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"^[^\s;|&$<>`"'\\\n]+$"#).unwrap());
 
 /// A server name becomes part of every tool name, so it must be prefix-safe.
 static SERVER_NAME_RE: LazyLock<Regex> =
@@ -71,10 +62,12 @@ static CLIENT_OWNED_HEADERS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| 
 });
 
 const TOP_LEVEL_FIELDS: [&str; 2] = ["$schema", "mcpServers"];
-/// In declaration order: the diagnostics list them as written.
-const STDIO_FIELDS: [&str; 5] = ["type", "command", "args", "env", "cwd"];
-/// In declaration order: the diagnostics list them as written.
-const REMOTE_FIELDS: [&str; 3] = ["type", "url", "headers"];
+/// In declaration order: the diagnostics list them as written. 1.1.0 adds
+/// `extensions` to every entry.
+const STDIO_FIELDS_1_0_0: [&str; 5] = ["type", "command", "args", "env", "cwd"];
+const STDIO_FIELDS_1_1_0: [&str; 6] = ["type", "command", "args", "env", "cwd", "extensions"];
+const REMOTE_FIELDS_1_0_0: [&str; 3] = ["type", "url", "headers"];
+const REMOTE_FIELDS_1_1_0: [&str; 4] = ["type", "url", "headers", "extensions"];
 
 /// A validated server entry, with every placeholder already expanded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,19 +140,44 @@ pub struct ParseResult {
 #[serde(rename_all = "camelCase")]
 pub struct McpParseContext {
     pub plugin_id: String,
+    /// The Agent Plugins version `plugin.json` targets, which `mcp.json` targets too.
+    pub spec: PluginSpec,
     /// Absolute path to the plugin root — becomes `PLUGIN_ROOT`.
     pub plugin_root: String,
     /// Absolute path to the plugin's persistent data dir — becomes `PLUGIN_DATA`.
     pub plugin_data: String,
 }
 
+impl McpParseContext {
+    fn dirs(&self) -> PluginDirs<'_> {
+        PluginDirs {
+            root: &self.plugin_root,
+            data: &self.plugin_data,
+        }
+    }
+
+    fn stdio_fields(&self) -> &'static [&'static str] {
+        match self.spec {
+            PluginSpec::V1_0_0 => &STDIO_FIELDS_1_0_0,
+            PluginSpec::V1_1_0 => &STDIO_FIELDS_1_1_0,
+        }
+    }
+
+    fn remote_fields(&self) -> &'static [&'static str] {
+        match self.spec {
+            PluginSpec::V1_0_0 => &REMOTE_FIELDS_1_0_0,
+            PluginSpec::V1_1_0 => &REMOTE_FIELDS_1_1_0,
+        }
+    }
+}
+
 /// Parse one plugin's `mcp.json`.
 ///
 /// Returns `None` when the file itself is unusable — unparseable, an unknown
-/// top-level key, or a `$schema` this runtime does not implement. A *missing*
-/// `$schema` is not unusable: it is assumed to mean 1.0.0 and reported. Returns
-/// a result otherwise; individual bad entries land in `warnings` and the rest
-/// load.
+/// top-level key, or a `$schema` other than the MCP schema of the plugin's
+/// version. A *missing* `$schema` is not unusable: it is assumed to be the
+/// plugin's version and reported. Returns a result otherwise; individual bad
+/// entries land in `warnings` and the rest load.
 ///
 /// Server names are visited sorted, so the tool block this eventually produces
 /// is stable regardless of how the JSON happened to be written or reformatted.
@@ -180,7 +198,7 @@ pub fn parse_mcp_json(raw: &str, ctx: &McpParseContext) -> Option<ParseResult> {
     let mut warnings = Vec::new();
 
     // §10.1: when `$schema` is present it must match the version `plugin.json`
-    // declares, so a file targeting a version we don't implement is refused.
+    // declares, so a file targeting another version is refused.
     //
     // Absent is tolerated, which the spec's schema (`required: ["$schema", …]`)
     // does not require of us. Practically no `mcp.json` in the wild carries it,
@@ -188,11 +206,10 @@ pub fn parse_mcp_json(raw: &str, ctx: &McpParseContext) -> Option<ParseResult> {
     // load while the plugin's skills keep working, which reads as a runtime bug
     // rather than a malformed file. Same leniency as the missing `type` below,
     // and equally visible: it comes back as a diagnostic.
+    let expected = ctx.spec.mcp_schema();
     match parsed.get("$schema") {
-        None => warnings.push(format!(
-            "mcp.json has no \"$schema\" — assuming {MCP_SCHEMA_1_0_0}"
-        )),
-        Some(Value::String(schema)) if schema == MCP_SCHEMA_1_0_0 => {}
+        None => warnings.push(format!("mcp.json has no \"$schema\" — assuming {expected}")),
+        Some(Value::String(schema)) if *schema == expected => {}
         Some(_) => return None,
     }
 
@@ -247,8 +264,8 @@ fn resolve_server(
 
     match kind.as_str() {
         Some("stdio") => resolve_stdio(name, entry, ctx, warnings),
-        Some("streamable-http") => resolve_remote(name, RemoteKind::Http, entry, warnings),
-        Some("sse") => resolve_remote(name, RemoteKind::Sse, entry, warnings),
+        Some("streamable-http") => resolve_remote(name, RemoteKind::Http, entry, ctx, warnings),
+        Some("sse") => resolve_remote(name, RemoteKind::Sse, entry, ctx, warnings),
         _ => skip(
             warnings,
             name,
@@ -270,7 +287,8 @@ fn resolve_stdio(
     ctx: &McpParseContext,
     warnings: &mut Vec<String>,
 ) -> Option<ResolvedServer> {
-    let unknown = unknown_fields(entry, &STDIO_FIELDS);
+    let allowed = ctx.stdio_fields();
+    let unknown = unknown_fields(entry, allowed);
     if !unknown.is_empty() {
         return skip(
             warnings,
@@ -278,9 +296,12 @@ fn resolve_stdio(
             &format!(
                 "stdio configuration has unsupported field(s) {} — remove them, or move the server to a client that understands them (allowed: {})",
                 unknown.join(", "),
-                STDIO_FIELDS.join(", ")
+                allowed.join(", ")
             ),
         );
+    }
+    if let Some(reason) = bad_extensions(entry) {
+        return skip(warnings, name, reason);
     }
 
     // `command` is never expanded (§9.2) and must be a single token: a bare
@@ -295,31 +316,10 @@ fn resolve_stdio(
             );
         }
     };
-    if !COMMAND_TOKEN_RE.is_match(command) {
-        return skip(
-            warnings,
-            name,
-            "stdio \"command\" must be a single token — put arguments in \"args\"",
-        );
-    }
-    let mut resolved_command = command.clone();
-    if command.starts_with("./") {
-        let abs = path_text(&resolve_path(&ctx.plugin_root, command));
-        if !contains(&ctx.plugin_root, &abs) {
-            return skip(
-                warnings,
-                name,
-                "stdio \"command\" escapes the plugin directory",
-            );
-        }
-        resolved_command = abs;
-    } else if command.contains('/') || command.contains('\\') {
-        return skip(
-            warnings,
-            name,
-            "stdio \"command\" must be a bare executable name or begin with \"./\"",
-        );
-    }
+    let resolved_command = match resolve_command(command, &ctx.plugin_root) {
+        Ok(resolved) => resolved,
+        Err(reason) => return skip(warnings, name, &format!("stdio \"command\" {reason}")),
+    };
 
     if entry.get("args").is_some_and(|args| !is_string_array(args)) {
         return skip(warnings, name, "stdio \"args\" must be an array of strings");
@@ -331,7 +331,7 @@ fn resolve_stdio(
             items
                 .iter()
                 .filter_map(Value::as_str)
-                .map(|arg| expand(arg, ctx))
+                .map(|arg| expand(arg, &ctx.dirs()))
                 .collect()
         })
         .unwrap_or_default();
@@ -356,7 +356,10 @@ fn resolve_stdio(
     }
     let mut env: IndexMap<String, String> = raw_env
         .iter()
-        .map(|(key, value)| (key.clone(), expand(value.as_str().unwrap_or_default(), ctx)))
+        .map(|(key, value)| {
+            let value = expand(value.as_str().unwrap_or_default(), &ctx.dirs());
+            (key.clone(), value)
+        })
         .collect();
     // Injected last, which is exactly why the two names are reserved above.
     env.insert("PLUGIN_ROOT".into(), ctx.plugin_root.clone());
@@ -378,7 +381,7 @@ fn resolve_stdio(
                 "stdio \"cwd\" must be a \"./\" path, ${PLUGIN_ROOT} or ${PLUGIN_DATA}",
             );
         };
-        let abs = path_text(&resolve_path(base, &expand(raw_cwd, ctx)));
+        let abs = path_text(&resolve_path(base, &expand(raw_cwd, &ctx.dirs())));
         if !contains(base, &abs) {
             return skip(warnings, name, "stdio \"cwd\" escapes the plugin directory");
         }
@@ -401,9 +404,11 @@ fn resolve_remote(
     name: &str,
     kind: RemoteKind,
     entry: &Map<String, Value>,
+    ctx: &McpParseContext,
     warnings: &mut Vec<String>,
 ) -> Option<ResolvedServer> {
-    let unknown = unknown_fields(entry, &REMOTE_FIELDS);
+    let allowed = ctx.remote_fields();
+    let unknown = unknown_fields(entry, allowed);
     if !unknown.is_empty() {
         return skip(
             warnings,
@@ -412,9 +417,12 @@ fn resolve_remote(
                 "{} configuration has unsupported field(s) {} — remove them (allowed: {})",
                 kind.as_str(),
                 unknown.join(", "),
-                REMOTE_FIELDS.join(", ")
+                allowed.join(", ")
             ),
         );
+    }
+    if let Some(reason) = bad_extensions(entry) {
+        return skip(warnings, name, reason);
     }
     let raw_url = match entry.get("url") {
         Some(Value::String(url)) if !url.is_empty() => url,
@@ -484,19 +492,6 @@ fn resolve_remote(
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// One non-recursive pass. A replacement is never rescanned, so a value that
-/// expands to the literal characters `${PLUGIN_DATA}` stays literal — which is
-/// precisely the behaviour §9.2 requires. Any other `${...}` is left alone, since
-/// a server may legitimately want that text.
-fn expand(value: &str, ctx: &McpParseContext) -> String {
-    PLACEHOLDER_RE
-        .replace_all(value, |caps: &regex::Captures| match &caps[1] {
-            "PLUGIN_ROOT" => ctx.plugin_root.clone(),
-            _ => ctx.plugin_data.clone(),
-        })
-        .into_owned()
-}
-
 /// Which directory a `cwd` is anchored to, or `None` when it is anchored to neither.
 fn cwd_base<'a>(cwd: &str, ctx: &'a McpParseContext) -> Option<&'a str> {
     if cwd.starts_with("./") {
@@ -517,70 +512,17 @@ fn skip(warnings: &mut Vec<String>, name: &str, reason: &str) -> Option<Resolved
     None
 }
 
-fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
-/// `path.resolve(base, target)`: `target` against `base` (itself against the
-/// process cwd), with `.` and `..` removed lexically.
-fn resolve_path(base: &str, target: &str) -> PathBuf {
-    let mut joined = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    joined.push(base);
-    joined.push(target);
-    let mut out = PathBuf::new();
-    for component in joined.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-/// Whether `target` stays within `base`. Compared lexically first, then again
-/// through `realpath` when both paths exist — so a symlink planted inside the
-/// plugin cannot point a subprocess somewhere else. `PLUGIN_DATA` is created
-/// just before launch, so a not-yet-existing path is checked lexically only.
-fn contains(base: &str, target: &str) -> bool {
-    if !within(&resolve_path(base, ""), &resolve_path(target, "")) {
-        return false;
-    }
-    match (std::fs::canonicalize(base), std::fs::canonicalize(target)) {
-        (Ok(real_base), Ok(real_target)) => within(&real_base, &real_target),
-        // One of them doesn't exist yet — the lexical check stands.
-        _ => true,
-    }
-}
-
-fn within(base: &Path, target: &Path) -> bool {
-    target.starts_with(base)
-}
-
 fn is_loopback(hostname: &str) -> bool {
     hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1" || hostname == "[::1]"
 }
 
-/// The keys of `entry` that aren't in `allowed`, sorted.
-///
-/// Named in the diagnostic rather than counted: "contains unknown fields" tells
-/// an author their server was skipped but not what to delete, which leaves them
-/// comparing their file to a spec by eye.
-fn unknown_fields(entry: &Map<String, Value>, allowed: &[&str]) -> Vec<String> {
-    let mut unknown: Vec<String> = entry
-        .keys()
-        .filter(|k| !allowed.contains(&k.as_str()))
-        .cloned()
-        .collect();
-    unknown.sort();
-    unknown
-}
-
-fn is_string_array(v: &Value) -> bool {
-    v.as_array()
-        .is_some_and(|items| items.iter().all(Value::is_string))
+/// Why an entry's `extensions` field makes it invalid: one that is not an object
+/// of objects (§8.1).
+fn bad_extensions(entry: &Map<String, Value>) -> Option<&'static str> {
+    entry
+        .get("extensions")
+        .filter(|extensions| !is_extensions_object(extensions))
+        .map(|_| "\"extensions\" must be an object of objects")
 }
 
 fn is_string_record(v: &Value) -> bool {
@@ -595,10 +537,17 @@ mod tests {
 
     const PLUGIN_ROOT: &str = "/tmp/prism-plugins/demo";
     const PLUGIN_DATA: &str = "/tmp/prism-plugin-data/demo";
+    const MCP_SCHEMA_1_0_0: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+    const MCP_SCHEMA_1_1_0: &str = "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json";
 
     fn ctx() -> McpParseContext {
+        ctx_for(PluginSpec::V1_0_0)
+    }
+
+    fn ctx_for(spec: PluginSpec) -> McpParseContext {
         McpParseContext {
             plugin_id: "demo".into(),
+            spec,
             plugin_root: PLUGIN_ROOT.into(),
             plugin_data: PLUGIN_DATA.into(),
         }
@@ -675,6 +624,48 @@ mod tests {
         })
         .to_string();
         assert!(parse_mcp_json(&raw, &ctx()).is_none());
+    }
+
+    #[test]
+    fn reads_the_version_plugin_json_targets() {
+        let servers = json!({ "probe": { "type": "stdio", "command": "node" } });
+        let raw_1_1 = json!({ "$schema": MCP_SCHEMA_1_1_0, "mcpServers": servers }).to_string();
+        let raw_1_0 = json!({ "$schema": MCP_SCHEMA_1_0_0, "mcpServers": servers }).to_string();
+
+        let result = parse_mcp_json(&raw_1_1, &ctx_for(PluginSpec::V1_1_0)).unwrap();
+        assert_eq!(names(&result), vec!["probe"]);
+        assert!(parse_mcp_json(&raw_1_0, &ctx_for(PluginSpec::V1_1_0)).is_none());
+        assert!(parse_mcp_json(&raw_1_1, &ctx()).is_none());
+
+        let unstated = json!({ "mcpServers": servers }).to_string();
+        let result = parse_mcp_json(&unstated, &ctx_for(PluginSpec::V1_1_0)).unwrap();
+        assert_eq!(
+            result.warnings,
+            vec![format!(
+                "mcp.json has no \"$schema\" — assuming {MCP_SCHEMA_1_1_0}"
+            )]
+        );
+    }
+
+    #[test]
+    fn takes_a_server_extensions_object_from_1_1_0() {
+        let servers = json!({
+            "probe": { "type": "stdio", "command": "node", "extensions": { "com.example": { "a": 1 } } },
+            "api": { "type": "streamable-http", "url": "https://example.com/mcp", "extensions": { "com.example": 1 } },
+        });
+        let raw = json!({ "$schema": MCP_SCHEMA_1_1_0, "mcpServers": servers }).to_string();
+        let result = parse_mcp_json(&raw, &ctx_for(PluginSpec::V1_1_0)).unwrap();
+        assert_eq!(names(&result), vec!["probe"]);
+        assert_eq!(
+            result.warnings,
+            vec!["MCP server \"api\": \"extensions\" must be an object of objects"]
+        );
+
+        // 1.0.0 has no such field.
+        let result = parse(&doc(json!({
+            "probe": { "type": "stdio", "command": "node", "extensions": {} },
+        })));
+        assert!(result.servers.is_empty());
     }
 
     #[test]
@@ -852,6 +843,7 @@ mod tests {
     fn expands_in_a_single_pass() {
         let nested = McpParseContext {
             plugin_id: "demo".into(),
+            spec: PluginSpec::V1_0_0,
             plugin_root: "${PLUGIN_DATA}".into(),
             plugin_data: PLUGIN_DATA.into(),
         };

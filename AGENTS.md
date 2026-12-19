@@ -1459,19 +1459,23 @@ frontmatter with required `name` + `description`, optional `scripts/`/
 
 ## Agent Plugins
 
-The runtime also implements **Agent Plugins 1.0.0** ([agent-plugins.org](https://agent-plugins.org)) —
+The runtime also implements **Agent Plugins 1.0.0 and 1.1.0** ([agent-plugins.org](https://agent-plugins.org)) —
 a portable folder format that packages skills together with the MCP servers they
-need. The standard defines exactly two component types and nothing else.
+need, and from 1.1.0 hooks. The standard defines these three component types and
+nothing else.
 
 - **Layout.** `<DATA>/plugins/<id>/` (override `PRISM_PLUGINS_DIR`) holding a
-  required `plugin.json`, an optional `skills/`, and an optional `mcp.json`. The
+  required `plugin.json`, an optional `skills/`, an optional `mcp.json` and an
+  optional `hooks.json`. The
   directory name is the plugin id; the manifest `name` is display only, so the
   id never depends on a lossy slugification. Installation is out of band, as for
   skills — drop a folder in, and the catalog refreshes on the plugins-dir mtime.
 - **`plugin.json`** (`plugin_catalog_service.rs`) is a closed schema: `$schema`
-  and `name` required, eight optional metadata fields. `$schema` is a **version
+  and `name` required, eight optional metadata fields, and three more from 1.1.0
+  (`displayName`, `privacyPolicyUrl`, `termsOfServiceUrl`). `$schema` is a **version
   gate matched by exact string against a local allowlist and never fetched**
-  (spec §5.2). Three outcomes are distinguished — supported, an Agent Plugins
+  (spec §5.2), and the version it names (`PluginSpec`) selects the fields and the
+  schemas `mcp.json` and `hooks.json` must declare. Three outcomes are distinguished — supported, an Agent Plugins
   version we don't implement, and not an Agent Plugins manifest at all — because
   they are different problems with different fixes. Unknown top-level fields and
   a non-object `extensions` are *reported and ignored*; anything else rejects
@@ -1499,13 +1503,27 @@ need. The standard defines exactly two component types and nothing else.
   `mcp.json` changes. `shutdown_all()` runs from `index.rs` so a SIGTERM doesn't
   orphan children.
 - **Deliberate leniencies, both reported as diagnostics.** `mcp.json` may omit
-  `$schema` (assumed 1.0.0) and a server may omit `type` (assumed `stdio`),
+  `$schema` (assumed to be `plugin.json`'s version) and a server may omit `type`
+  (assumed `stdio`),
   though the spec's schema requires both. Every `mcp.json` written for another
   agent omits `$schema`, and refusing the file over it loads zero servers while
   the plugin's skills keep working — which reads as a runtime bug, not a
-  malformed file. A `$schema` that is *present* and names an unimplemented
-  version is still refused: absent means unstated, present-and-different is a
-  real declaration.
+  malformed file. A `$schema` that is *present* and names another version is
+  still refused: absent means unstated, present-and-different is a real
+  declaration.
+- **Hooks** (`plugin_hooks_config.rs` parses with the catalog scan,
+  `plugin_hook_service.rs` runs): the `hooks.json` handlers on `SessionStart`,
+  `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop`. They run from the
+  dispatch points an extension's hooks use (`services/extensions/hooks.rs`,
+  `tool_hooks.rs`), at the same time as the extensions, whose answers come first.
+  Each invocation is a fresh process in the plugin's environment through
+  `capture_program_with_input`, with the plugin root as cwd, bounded in time and
+  output. A handler fails open on every event, since a plugin has no switch but
+  its folder and the agent can install one; its last failure shows in `/plugins`
+  until it next succeeds. A `PreToolUse` `allow` leaves the call to the risk gate.
+  The session is the conversation, or `run-<uuid>` for a run outside one, which
+  gets its `SessionStart` context in its request alone. Trade: a sub-agent's run
+  is a session of its own, not its caller's.
 - **Tool names** are `<pluginId>__<serverName>__<toolName>`, shortened when
   needed by the shared rule in `lib/tool_names.rs` (see **Tool naming** under
   Tools). In `collect_tools()` plugin tools merge **last** behind an explicit
@@ -1513,7 +1531,8 @@ need. The standard defines exactly two component types and nothing else.
   longer bypass mode gating.
 - **Failure isolation is graduated** (spec §11.3), and every level is covered by
   a test: a bad manifest skips one plugin; a bad `mcp.json` disables only MCP and
-  leaves that plugin's skills loading; one bad server entry skips only itself.
+  leaves that plugin's skills loading; one bad server entry skips only itself. A
+  bad `hooks.json` disables only hooks, and one bad handler skips only itself.
 - **Deliberately out of scope**, because the spec defers all of it: enable/
   disable state, a registry, signing or provenance, and reverse-domain extension
   namespaces (parsed for validity, then ignored — which is conformant).

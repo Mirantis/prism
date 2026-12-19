@@ -513,13 +513,17 @@ export interface SkillSummary {
 export interface PluginSummary {
   id: string;
   name: string;
+  /** The name to show in place of the id, when the manifest gives one. */
+  displayName?: string;
   version?: string;
   description?: string;
   /** Names of the skills this plugin contributed to the catalog. */
   skills: string[];
   /** Names of the MCP servers its mcp.json declares. */
   mcpServers: string[];
-  /** Non-fatal problems found while loading it. */
+  /** The events its hooks.json runs handlers on. */
+  hooks: string[];
+  /** Non-fatal problems found while loading it, and hook handlers whose last run failed. */
   diagnostics: string[];
 }
 

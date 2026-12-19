@@ -35,7 +35,7 @@ use crate::lib::model_call::{ModelCallMeta, apply_object_telemetry, call_model_f
 use crate::lib::telemetry::{LangfuseTelemetryOptions, langfuse_telemetry, track_event};
 use crate::prompts::memory_block_tags::is_memory_block_content;
 use crate::prompts::resume_prompt::RESUMED_REPLY_NOTICE;
-use crate::prompts::task_notification_prompt::is_extension_text;
+use crate::prompts::task_notification_prompt::is_extension_or_plugin_text;
 use crate::services::llm_call_service::LlmCallPurpose;
 use crate::support::js::{len16, slice16};
 use crate::support::now_ms;
@@ -972,7 +972,7 @@ fn earlier_thread_messages(messages: &[ModelMessage], initial_prompt: &str) -> S
         .collect();
 
     // A chat turn stores its memory blocks, a restart its resume notice, and an
-    // extension its hooks' context and reports, as USER rows after the message. None
+    // extension or a plugin its hooks' context and reports, as USER rows after the message. None
     // of them is the user talking, and three of them would push the user's request
     // out of the window.
     let earlier: Vec<&String> = texts
@@ -981,7 +981,7 @@ fn earlier_thread_messages(messages: &[ModelMessage], initial_prompt: &str) -> S
             text.as_str() != initial_prompt
                 && text.as_str() != RESUMED_REPLY_NOTICE
                 && !is_memory_block_content(text)
-                && !is_extension_text(text)
+                && !is_extension_or_plugin_text(text)
         })
         .collect();
 
@@ -1478,14 +1478,16 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_persons_request_in_the_earlier_messages_past_extension_text() {
-        // A new conversation can hold an extension's opening context, its context for the
-        // message and a turn-end report as USER rows. None of them is the person.
+    fn keeps_the_persons_request_in_the_earlier_messages_past_extension_and_plugin_text() {
+        // A new conversation can hold an extension's or a plugin's opening context, its
+        // context for the message and a turn-end report as USER rows. None of them is
+        // the person.
         use crate::prompts::task_notification_prompt::{
-            render_extension_context, render_extension_report,
+            render_extension_context, render_extension_report, render_plugin_context,
+            render_plugin_report,
         };
         let request = "Deploy the web app to staging.";
-        let report = render_extension_report("house-rules", "Review your last answer.");
+        let report = render_plugin_report("guard", "Run the tests before you finish.");
         let mut evidence_input = input(
             &report,
             vec![
@@ -1493,12 +1495,17 @@ mod tests {
                     "house-rules",
                     "Deploys run on Tuesdays.",
                 )),
+                ModelMessage::user(render_plugin_context("guard", "Releases need a tag.")),
                 ModelMessage::user(request),
                 ModelMessage::user(render_extension_context(
                     "house-rules",
                     "Staging is shared.",
                 )),
                 ModelMessage::assistant("Deployed."),
+                ModelMessage::user(render_extension_report(
+                    "house-rules",
+                    "Review your last answer.",
+                )),
                 ModelMessage::user(report.as_str()),
             ],
         );

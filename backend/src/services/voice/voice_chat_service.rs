@@ -48,7 +48,7 @@ use crate::services::computer::computer_tools::ComputerDesktop;
 use crate::services::computer::picture_stream::ScreenFrame;
 use crate::services::computer::supported::has_computer;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
-use crate::services::extensions::tool_hooks::with_extension_hooks;
+use crate::services::extensions::tool_hooks::with_tool_hooks;
 use crate::services::meeting::audio_playback::clock_ms;
 use crate::services::meeting::realtime_usage::{RealtimePurpose, RealtimeSpend};
 use crate::services::meeting::tool_bridge::{
@@ -555,6 +555,8 @@ impl VoiceChatService {
         }
 
         let thread_id = conversation_for(input).await?;
+        // The call's run, which every tool set of the call shares.
+        let hook_run = voice_hook_run(thread_id.clone());
         let conversation_cell = locals.conversation_cell.clone();
         let voice_channel: VoiceChannel = Arc::new(move || {
             conversation_cell
@@ -576,6 +578,7 @@ impl VoiceChatService {
                     origin_channel_id: None,
                 },
                 voice_channel.clone(),
+                hook_run.clone(),
             );
             locals.computer_use = Some(call_computer.current());
             locals.call_computer = Some(call_computer);
@@ -638,29 +641,32 @@ impl VoiceChatService {
         })
         .await?;
         // Bind computer tools to this voice session's ownership and image delivery.
-        let agent_tools = prepare_meeting_tools(MeetingToolBridgeInput {
-            user_id: input.user_id.clone(),
-            agent_id: input.agent_id.clone(),
-            thread_id: thread_id.clone(),
-            locked_in: voice.locked_in,
-            voice_chat: true,
-            // The sign-in reports success as a message in the conversation, which only a call
-            // that holds it hears. The card is pressed in the chat, so only a chat call offers it.
-            sign_in_thread_id: kept_thread_id
-                .clone()
-                .filter(|_| surface == VoiceChatSurface::Chat),
-        })
+        let agent_tools = prepare_meeting_tools(
+            MeetingToolBridgeInput {
+                user_id: input.user_id.clone(),
+                agent_id: input.agent_id.clone(),
+                thread_id: thread_id.clone(),
+                locked_in: voice.locked_in,
+                voice_chat: true,
+                // The sign-in reports success as a message in the conversation, which only a call
+                // that holds it hears. The card is pressed in the chat, so only a chat call offers it.
+                sign_in_thread_id: kept_thread_id
+                    .clone()
+                    .filter(|_| surface == VoiceChatSurface::Chat),
+            },
+            hook_run.clone(),
+        )
         .await?;
         let page_computer_tools = computer.as_ref().map(|_| {
             prepare_realtime_tools(
-                &with_extension_hooks(
+                &with_tool_hooks(
                     get_computer_tools(
                         locals.computer_use.clone(),
                         Some(voice_channel),
                         None,
                         true,
                     ),
-                    voice_hook_run(thread_id.clone()),
+                    hook_run.clone(),
                 ),
                 RealtimeToolsOptions {
                     label: "Computer".to_string(),

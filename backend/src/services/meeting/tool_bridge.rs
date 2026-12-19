@@ -33,7 +33,7 @@ use crate::lib::tool_search::plan::{PlanToolSearchInput, ToolSearchTelemetry, pl
 use crate::log_info;
 use crate::services::coding_agent_sign_in::coding_agent_account::installed_clis;
 use crate::services::conversation_search_service::SearchScope;
-use crate::services::extensions::tool_hooks::{ToolHookRun, with_extension_hooks};
+use crate::services::extensions::tool_hooks::{ToolHookRun, with_tool_hooks};
 use crate::services::voice::realtime_tools::{
     PreparedTools, RealtimeToolsOptions, prepare_realtime_tools,
 };
@@ -87,7 +87,10 @@ pub struct MeetingToolBridgeInput {
 /// `VOICE_TRUNCATION_GUIDANCE`. Logs
 /// `[Meeting] Collected {count} tool(s) for a live session`, with `, {n} deferred` when
 /// the plan deferred any.
-pub async fn prepare_meeting_tools(input: MeetingToolBridgeInput) -> anyhow::Result<PreparedTools> {
+pub async fn prepare_meeting_tools(
+    input: MeetingToolBridgeInput,
+    hook_run: ToolHookRun,
+) -> anyhow::Result<PreparedTools> {
     let collected = collect_tools(CollectToolsInput {
         computer_use: None,
         user_id: input.user_id.clone(),
@@ -123,18 +126,15 @@ pub async fn prepare_meeting_tools(input: MeetingToolBridgeInput) -> anyhow::Res
             &agents,
         ));
     }
-    let tools = with_extension_hooks(tools, voice_hook_run(input.thread_id.clone()));
+    let tools = with_tool_hooks(tools, hook_run);
     Ok(prepare_collected_tools(tools, collected.deferrable, &input).await)
 }
 
-/// What the extension hooks are told about a voice chat or a meeting: the people
-/// who speak in it are the source of its calls.
+/// What the tool hooks are told about a voice chat or a meeting: the people who
+/// speak in it are the source of its calls. A call makes one and gives it to each of
+/// its tool sets, so the plugins see the call as one session.
 pub fn voice_hook_run(thread_id: Option<String>) -> ToolHookRun {
-    ToolHookRun {
-        conversation_id: thread_id.unwrap_or_default(),
-        source: PromptSource::Person,
-        workspace_root: None,
-    }
+    ToolHookRun::new(thread_id, PromptSource::Person, None)
 }
 
 /// Plan the collected tools' deferral and adapt them for the Realtime API.

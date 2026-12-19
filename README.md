@@ -122,8 +122,8 @@ sign-in, model credentials and tools; see
 - **[Skills](docs/skills.md)** — reusable instructions in the open Agent Skills format,
   so skills written for other tools work unchanged. The agent loads one when a
   task matches.
-- **[Plugins](docs/plugins.md)** — skills and MCP tool servers packaged in one folder,
-  following the open Agent Plugins standard.
+- **[Plugins](docs/plugins.md)** — skills, MCP tool servers and hooks packaged in one
+  folder, following the open Agent Plugins standard.
 
 #### Talk to it
 

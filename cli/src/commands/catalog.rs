@@ -46,12 +46,19 @@ pub async fn plugins(c: &CommandContext) -> String {
             for p in plugins {
                 let version = p.version.map(|v| format!(" v{v}")).unwrap_or_default();
                 let description = p.description.filter(|d| !d.is_empty()).map(|d| format!(" — {d}")).unwrap_or_default();
-                lines.push(format!("  {}{version}{description}", p.id));
+                let title = match p.display_name {
+                    Some(name) => format!("{name} ({})", p.id),
+                    None => p.id,
+                };
+                lines.push(format!("  {title}{version}{description}"));
                 if !p.skills.is_empty() {
                     lines.push(format!("    skills: {}", p.skills.join(", ")));
                 }
                 if !p.mcp_servers.is_empty() {
                     lines.push(format!("    mcp servers: {}", p.mcp_servers.join(", ")));
+                }
+                if !p.hooks.is_empty() {
+                    lines.push(format!("    hooks: {}", p.hooks.join(", ")));
                 }
                 // A half-broken plugin shows here rather than only in the container logs.
                 for d in p.diagnostics {

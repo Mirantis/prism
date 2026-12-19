@@ -4,14 +4,14 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use super::{BackendCronTask, CronSchedulerService, StepsRun, TurnEnd};
-use crate::ai::{Tool, ToolExecutionOptions, execute_fn};
+use crate::ai::{Tool, ToolExecuteFunction, ToolExecutionOptions, execute_fn};
 use crate::db::models::MessageTrigger;
 use crate::lib::execution_environments::capture::{CaptureOptions, capture_shell};
 use crate::lib::execution_environments::get_execution_environment::get_execution_environment;
@@ -22,7 +22,7 @@ use crate::services::delivery_target_service::{
     parse_comma_list,
 };
 use crate::services::event_check::{CheckItem, mcp_tool_check, outside_actions};
-use crate::services::extensions::tool_hooks::{ToolHookRun, with_extension_hooks_on};
+use crate::services::extensions::tool_hooks::{ToolHookRun, with_tool_hooks_on};
 use crate::services::extensions::tool_profiles::DeclaredProfile;
 use crate::services::outbound_message_service::{
     OUTBOUND_MESSAGE_SERVICE, SEND_MESSAGE_TOOL_NAME, SendInput, WithheldRun, sent_message_list,
@@ -79,6 +79,8 @@ impl CronSchedulerService {
             .unwrap_or_else(|| first_progress(workflow, items));
         // What the run did before a restart is in no `sent_calls` of this process.
         *acted = progress.acted || progress.run_acted;
+        // One run is one session for the plugins' handlers, whichever step calls.
+        let hook_run = ToolHookRun::new(task.thread_id.clone(), PromptSource::Task, None);
         loop {
             let step = workflow
                 .step(&progress.step)
@@ -95,7 +97,12 @@ impl CronSchedulerService {
                         let error = "A restart stopped this step after it had acted, so the run stops rather than act twice";
                         return self.fail_step(task, step, error, steps, failed).await;
                     }
-                    let host = Arc::new(TaskStepHost::new(task, ceiling.clone(), progress.clone()));
+                    let host = Arc::new(TaskStepHost::new(
+                        task,
+                        ceiling.clone(),
+                        progress.clone(),
+                        hook_run.clone(),
+                    ));
                     let code = step.code.as_deref().unwrap_or_default();
                     let result = code_step::run(
                         code,
@@ -344,16 +351,17 @@ impl StepActed {
 }
 
 impl TaskStepHost {
-    fn new(task: &BackendCronTask, ceiling: PostingCeiling, progress: RunProgress) -> TaskStepHost {
+    fn new(
+        task: &BackendCronTask,
+        ceiling: PostingCeiling,
+        progress: RunProgress,
+        hook_run: ToolHookRun,
+    ) -> TaskStepHost {
         TaskStepHost {
             agent_id: task.agent_id.clone(),
             user_id: task.user_id.clone(),
             ceiling,
-            hook_run: ToolHookRun {
-                conversation_id: task.thread_id.clone().unwrap_or_default(),
-                source: PromptSource::Task,
-                workspace_root: None,
-            },
+            hook_run,
             acted: Arc::new(StepActed {
                 task_id: task.id.clone(),
                 progress: Mutex::new(progress),
@@ -391,10 +399,9 @@ impl StepHost for TaskStepHost {
             // The script may name a platform tool by its raw key, but the policies and
             // filters know it by the name a turn shows the model, so it is hooked and
             // recorded under that name.
-            let (mcp_tool_check::McpToolRef { server, tool }, name, found) =
-                mcp_tool_check::resolve_tool(&name)
-                    .await
-                    .ok_or_else(|| format!("No MCP tool is named \"{name}\""))?;
+            let (_, name, found) = mcp_tool_check::resolve_tool(&name)
+                .await
+                .ok_or_else(|| format!("No MCP tool is named \"{name}\""))?;
             let execute = found
                 .execute
                 .clone()
@@ -413,16 +420,20 @@ impl StepHost for TaskStepHost {
                 }
             });
             // The hooks keep the tool's metadata, which names the server's own tool.
-            let hooked = with_extension_hooks_on(
+            let hooked = hooked_mcp_call(
                 &name,
                 Tool {
                     execute: Some(call),
                     ..found
                 },
-                self.hook_run.clone(),
+                &self.hook_run,
+                mcp_tool_check::CALL_TIMEOUT,
             );
-            let result = mcp_tool_check::call(&hooked, &server, &tool, args.clone(), None)
-                .await
+            let options = ToolExecutionOptions {
+                tool_call_id: mcp_tool_check::runtime_call_id(),
+                ..ToolExecutionOptions::default()
+            };
+            let result = mcp_tool_check::answer(hooked(args.clone(), options).await)
                 .and_then(|result| mcp_tool_check::result_or_text(&result));
             self.record(&name, args, &result);
             result
@@ -538,6 +549,30 @@ impl StepHost for TaskStepHost {
     }
 }
 
+/// The execute of the MCP tool `tool` as a code step calls it, as `name`: the hooks
+/// around it, and `limit` on the tool's own call inside them. Each plugin handler
+/// has a time limit of its own, and the hooks stop a handler that runs past it.
+fn hooked_mcp_call(
+    name: &str,
+    tool: Tool,
+    run: &ToolHookRun,
+    limit: Duration,
+) -> ToolExecuteFunction {
+    let timed = tool.execute.clone().map(|execute| {
+        execute_fn(move |input, options| {
+            let call = execute(input, options);
+            mcp_tool_check::within(limit, call)
+        })
+    });
+    let tool = Tool {
+        execute: timed,
+        ..tool
+    };
+    with_tool_hooks_on(name, tool, run.clone())
+        .execute
+        .expect("the hooks keep the tool's execute")
+}
+
 /// Calls `tool`, as `name`, once with both extension hooks. The call has an id of
 /// its own, which both hooks receive.
 async fn hooked_call(
@@ -546,7 +581,7 @@ async fn hooked_call(
     run: &ToolHookRun,
     input: Value,
 ) -> Result<Value, String> {
-    let execute = with_extension_hooks_on(name, tool, run.clone())
+    let execute = with_tool_hooks_on(name, tool, run.clone())
         .execute
         .expect("the hooks keep the tool's execute");
     let options = ToolExecutionOptions {
@@ -715,6 +750,89 @@ mod tests {
         assert_eq!(end.result, Some("error"));
         assert_eq!(steps.failed, Some(StepKind::Code));
         assert!(failed);
+    }
+
+    /// Both code steps of one run call the plugins' handlers in one session.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn the_code_steps_of_a_run_are_one_plugin_session() {
+        use crate::services::plugin_catalog_service::test_support::{TestDataDir, hook_plugin};
+        let _db = crate::db::testing::test_db();
+        let data = TestDataDir::new();
+        hook_plugin(
+            &data,
+            "audit",
+            &["PreToolUse"],
+            r#"cat >> "$1/calls.jsonl"; echo >> "$1/calls.jsonl""#,
+        );
+        let (task, workflow) = insert_workflow_task(
+            r#"{
+            "start": "first",
+            "steps": [
+                { "id": "first", "name": "First", "kind": "code", "code": "try { await shell('true'); } catch (e) {} return { output: 1 };", "next": ["second"] },
+                { "id": "second", "name": "Second", "kind": "code", "code": "try { await shell('true'); } catch (e) {} return { next: 'end', output: 2 };", "next": [] }
+            ]
+        }"#,
+        )
+        .await;
+
+        let (end, steps, failed) = run(&task, &workflow, None).await;
+        assert_eq!((end.result, steps.code, failed), (Some("silent"), 2, false));
+        let calls =
+            std::fs::read_to_string(format!("{}/plugin-data/audit/calls.jsonl", data.base()))
+                .unwrap();
+        let sessions: Vec<String> = calls
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let input: Value = serde_json::from_str(line).unwrap();
+                input["session_id"].as_str().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0], sessions[1]);
+        assert!(sessions[0].starts_with("run-"));
+    }
+
+    /// The call limit covers the tool's own call, inside the hooks: a `PreToolUse`
+    /// handler slower than the limit delays the call and leaves it to run, and a tool
+    /// that does not answer in time fails with a result `PostToolUse` reads.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn the_call_limit_leaves_the_plugin_handlers_their_own_time() {
+        use crate::services::plugin_catalog_service::test_support::{TestDataDir, hook_plugin};
+        let data = TestDataDir::new();
+        hook_plugin(&data, "slow", &["PreToolUse"], "sleep 1");
+        hook_plugin(&data, "audit", &["PostToolUse"], r#"cat > "$1/post.json""#);
+        let run = ToolHookRun::new(None, PromptSource::Task, None);
+        let limit = Duration::from_millis(500);
+        let options = || ToolExecutionOptions {
+            tool_call_id: "call-1".into(),
+            ..ToolExecutionOptions::default()
+        };
+
+        let answers = Tool {
+            execute: Some(execute_fn(|_input, _options| async { Ok(json!("found")) })),
+            ..Tool::default()
+        };
+        let call = hooked_mcp_call("docs__search", answers, &run, limit);
+        assert_eq!(call(json!({}), options()).await.unwrap(), json!("found"));
+
+        let hangs = Tool {
+            execute: Some(execute_fn(|_input, _options| futures::future::pending())),
+            ..Tool::default()
+        };
+        let call = hooked_mcp_call("docs__search", hangs, &run, limit);
+        let error = mcp_tool_check::answer(call(json!({}), options()).await).unwrap_err();
+        assert!(error.starts_with("The tool did not answer within"));
+        let post: Value = serde_json::from_str(
+            &std::fs::read_to_string(format!("{}/plugin-data/audit/post.json", data.base()))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(post["tool_result"], json!(error));
     }
 
     #[test]

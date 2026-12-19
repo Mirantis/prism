@@ -86,10 +86,8 @@ use crate::services::conversation_service::{CONVERSATION_SERVICE, MessageInput};
 use crate::services::conversation_thread_activity_service::{
     CONVERSATION_THREAD_ACTIVITY_SERVICE, ThreadActivity,
 };
-use crate::services::extensions::hooks::{conversation_start, conversation_start_id};
-use crate::services::extensions::tool_hooks::{
-    ToolHookRun, with_extension_result_filter, with_extension_tool_policy,
-};
+use crate::services::extensions::hooks::{conversation_start, conversation_start_id, run_start};
+use crate::services::extensions::tool_hooks::{ToolHookRun, with_result_hooks, with_tool_checks};
 use crate::services::llm_call_service::LlmCallPurpose;
 use crate::services::program_status_service::{PROGRAM_STATUS_SERVICE, TurnEnding, TurnHandle};
 use crate::services::tool_ledger_service::{
@@ -1602,18 +1600,19 @@ async fn run_invocation(
     //
     // The gate sits outside the capture too: a rejected call produces no result, so
     // there is nothing to cut or save.
-    // The extension hooks sit at both ends: the result filters innermost, so the
-    // tool's events and its saved copy carry the filtered text, and the tool
-    // policies outermost, so a refused call reaches neither the risk gate nor the
-    // tool.
+    // The tool hooks sit at both ends: the result filters and result hooks
+    // innermost, so the tool's events and its saved copy carry the filtered text and
+    // the added context, and the tool policies and checks outermost, so a refused
+    // call reaches neither the risk gate nor the tool.
     // Only a chat turn has a prompt source. Every other run (a heartbeat, a scheduled
     // task, a webhook, a goal, a `Task` sub-run) is not a person's request.
-    let hook_run = ToolHookRun {
-        conversation_id: request.thread_id.clone().unwrap_or_default(),
-        source: request.prompt_source.unwrap_or(PromptSource::Task),
-        workspace_root: request.workspace_root.clone(),
-    };
-    let filtered_tools = with_extension_result_filter(collected.tools, hook_run.clone());
+    let hook_run = ToolHookRun::new(
+        request.thread_id.clone(),
+        request.prompt_source.unwrap_or(PromptSource::Task),
+        request.workspace_root.clone(),
+    );
+    let run_session = hook_run.session();
+    let filtered_tools = with_result_hooks(collected.tools, hook_run.clone());
     let steps_finished = Arc::new(AtomicUsize::new(0));
     let observed_tools = with_tool_lifecycle_events(
         filtered_tools,
@@ -1641,7 +1640,7 @@ async fn run_invocation(
             evaluate: None,
         },
     );
-    let gated_tools = with_extension_tool_policy(gated_tools, hook_run);
+    let gated_tools = with_tool_checks(gated_tools, hook_run);
 
     // A new conversation opens with what the agent recorded in the hours before it,
     // then every turn gets what its message matched in the memory store. Each block
@@ -1672,9 +1671,12 @@ async fn run_invocation(
         recent.as_ref().map(|recent| recent.entry_ids.as_slice()),
     )
     .await?;
-    // What the extensions' `conversation-start` hooks add opens a new conversation,
-    // once: its row's id names the conversation.
-    let started_by_extensions = match &recording_thread_id {
+    // What the extensions' `conversation-start` hooks and the plugins' `SessionStart`
+    // handlers add opens a new conversation, once: its row's id names the
+    // conversation. A run outside a conversation is a session of its own, which the
+    // plugins' handlers open in its request alone; nothing replays such a run. A
+    // sub-agent's run opens none.
+    let started_by_hooks = match &recording_thread_id {
         Some(thread_id)
             if is_new_conversation(context)
                 && !context
@@ -1682,11 +1684,14 @@ async fn run_invocation(
                     .iter()
                     .any(|m| m.id == conversation_start_id(thread_id)) =>
         {
-            conversation_start(thread_id).await
+            conversation_start(thread_id, request.abort_signal.as_ref()).await
+        }
+        None if request.thread_id.is_none() && request.mode != InvokeMode::Subagent => {
+            run_start(&run_session, request.abort_signal.as_ref()).await
         }
         _ => None,
     };
-    if let (Some(thread_id), Some(content)) = (&recording_thread_id, &started_by_extensions) {
+    if let (Some(thread_id), Some(content)) = (&recording_thread_id, &started_by_hooks) {
         let mut input = MessageInput::new(
             content.clone(),
             MessageRole::User,
@@ -1697,7 +1702,7 @@ async fn run_invocation(
         if let Err(err) = CONVERSATION_SERVICE.add_message(thread_id, input).await {
             log_warn!(
                 json!({ "err": err_json(&err) }),
-                "Failed to record the context extensions opened the conversation with"
+                "Failed to record the context the hooks opened the conversation with"
             );
         }
     }
@@ -1727,7 +1732,7 @@ async fn run_invocation(
             }
         }
     }
-    memory_blocks.splice(0..0, started_by_extensions);
+    memory_blocks.splice(0..0, started_by_hooks);
 
     let subagents: Vec<Subagent> = collected
         .subagents
