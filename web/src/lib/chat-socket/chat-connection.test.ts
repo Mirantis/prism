@@ -469,7 +469,7 @@ describe('ChatConnection', () => {
     const ws = await connect();
 
     ws.deliver({ type: 'voice_hello', payload: { format: { encoding: 'pcm16', sampleRate: 24_000, channels: 1 } } });
-    ws.deliver({ type: 'voice_state', payload: { state: 'live', desktop: true } });
+    ws.deliver({ type: 'voice_state', payload: { state: 'live' } });
     ws.deliver({ type: 'voice_error', payload: {} });
     ws.deliver({ type: 'dictation_delta', payload: { text: 'Mock dictation ' } });
     ws.deliver({ type: 'dictation_result', payload: { text: 'Mock dictation of 1000 ms.' } });
@@ -477,7 +477,7 @@ describe('ChatConnection', () => {
 
     expect(voice.mock.calls.map(([e]) => e)).toEqual([
       { type: 'hello', format: { encoding: 'pcm16', sampleRate: 24_000, channels: 1 } },
-      { type: 'state', state: 'live', desktop: true },
+      { type: 'state', state: 'live' },
       { type: 'error', error: 'The voice chat could not run.' },
     ]);
     expect(dictation.mock.calls.map(([e]) => e)).toEqual([

@@ -55,7 +55,7 @@ use crate::services::meeting::tool_bridge::{
     MeetingToolBridgeInput, prepare_meeting_tools, voice_hook_run,
 };
 use crate::services::voice::agent_voice::voice_for_agent;
-use crate::services::voice::call_computer::{CallComputer, desktop_size};
+use crate::services::voice::call_computer::{CallComputer, desktop_size, offers_user_screen};
 use crate::services::voice::realtime_tools::{RealtimeToolsOptions, prepare_realtime_tools};
 use crate::services::voice::screen_recording::{
     RecordingEndReason, RecordingResult, ScreenRecording, ScreenRecordingOptions, format_offset,
@@ -135,6 +135,10 @@ const RECORDING_LOST_NOTE: &str = concat!(
     "finished. The recording is gone and you will not be given it. You can hear them again ",
     "now, so carry on with them."
 );
+
+/// What the model is told when its user starts sharing their screen, and when they stop.
+const SHARE_STARTED_NOTE: &str = "Your user has just started sharing their screen with you. Call computer_user_screen whenever you want to look at it, and do look when they refer to something on it.";
+const SHARE_STOPPED_NOTE: &str = "Your user has stopped sharing their screen.";
 
 /// What the model is told a recording is, before the segments of it arrive.
 fn recording_note(result: &RecordingResult) -> String {
@@ -297,6 +301,9 @@ pub struct StartVoiceChatInput {
     pub screen: Option<ScreenRect>,
     /// Said as soon as the session is live. Left out, the agent waits to be spoken to.
     pub greeting: Option<String>,
+    /// The client can send pictures of its user's screen, so a call from the chat on a runtime
+    /// with a computer offers `computer_user_screen` and screen recordings.
+    pub user_screen: bool,
     /// The person on the call, as their connection names them.
     pub sender: Option<ForwardedSender>,
 }
@@ -343,7 +350,7 @@ struct VoiceChatServiceState {
     conversation: Option<Arc<dyn VoiceSession>>,
     computer: Option<Arc<AgentComputer>>,
     computer_use: Option<Arc<ComputerUse>>,
-    /// The user's recording of their own screen. Built for a session that has a page.
+    /// The user's recording of their own screen. Built for a call that can be shown that screen.
     recording: Option<Arc<Mutex<ScreenRecording>>>,
     /// Which client's socket the running recording came in on, so its loss is noticed.
     recording_client: Option<String>,
@@ -576,6 +583,7 @@ impl VoiceChatService {
                     origin_channel_id: None,
                 },
                 voice_channel.clone(),
+                input.user_screen,
             );
             locals.computer_use = Some(call_computer.current());
             locals.call_computer = Some(call_computer);
@@ -610,6 +618,7 @@ impl VoiceChatService {
             )
         });
         let computer = locals.computer.clone();
+        let user_screen = offers_user_screen(computer.is_some(), locals.call_computer.as_deref());
         let voice = build_voice_instructions(VoiceInstructionsInput {
             user_id: input.user_id.clone(),
             agent_id: input.agent_id.clone(),
@@ -631,9 +640,7 @@ impl VoiceChatService {
                     }),
                     (None, None) => None,
                 },
-                // Only a client that sends pictures of the user's screen can be asked to
-                // share one, and that is the same client that shows the computer.
-                user_screen: computer.is_some(),
+                user_screen,
             },
         })
         .await?;
@@ -750,9 +757,8 @@ impl VoiceChatService {
                 state.conversation = Some(conversation.clone());
                 state.computer = computer.clone();
                 state.computer_use = locals.computer_use.clone();
-                // Only a client that shows the computer has a screen to record, and it is the
-                // same client that sends the pictures.
-                state.recording = computer.as_ref().map(|_| {
+                // A call that can be shown the user's screen can be given a recording of it.
+                state.recording = user_screen.then(|| {
                     Arc::new(Mutex::new(ScreenRecording::new(ScreenRecordingOptions {
                         client_sample_rate: sample_rate,
                         user_id: input.user_id.clone(),
@@ -955,6 +961,22 @@ impl VoiceChatService {
                 self.state.lock().recording_client = None;
                 recording.lock().cancel();
             }
+        }
+    }
+
+    /// The user started or stopped sharing their screen. A call that can look at it is told.
+    pub fn screen_share_changed(&self, sharing: bool) {
+        let conversation = {
+            let state = self.state.lock();
+            // A call has a recording slot only when it offers the user's screen.
+            state.recording.as_ref().and(state.conversation.clone())
+        };
+        if let Some(conversation) = conversation {
+            conversation.notify(if sharing {
+                SHARE_STARTED_NOTE
+            } else {
+                SHARE_STOPPED_NOTE
+            });
         }
     }
 

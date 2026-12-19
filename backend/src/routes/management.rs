@@ -420,7 +420,7 @@ pub struct MeResponse {
     pub agent_id: String,
     pub user_id: String,
     pub name: String,
-    /// The Web UI leaves the Computer page out where this host has no desktop for one.
+    /// Whether this host has a desktop for the agent's own computer.
     pub has_computer: bool,
     /// `single`: clients offer no way to start or switch a conversation.
     pub thread_mode: ThreadMode,

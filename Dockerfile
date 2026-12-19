@@ -408,7 +408,7 @@ RUN mkdir -p /data /backup && chown node:node /data /backup
 RUN mkdir -p /etc/chromium/policies/managed /etc/opt/chrome/policies/managed \
  && chown node:node /etc/chromium/policies/managed /etc/opt/chrome/policies/managed
 
-# Managed policy for every Chromium the image runs. A person on the Computer page cannot
+# Managed policy for every Chromium the image runs. A person in control of the computer cannot
 # open DevTools, local files or page source in the browser that holds the signed-in
 # sessions, and the browser saves no password that the person types.
 COPY --chmod=0444 docker/chromium-hardening.json /etc/chromium/policies/managed/prism-hardening.json

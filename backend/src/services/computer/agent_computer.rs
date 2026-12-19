@@ -1591,11 +1591,6 @@ impl Computer for AgentComputer {
         match kind {
             "user_screen_started" => {
                 log_info!("[VoiceChat] User started sharing their screen");
-                if let Some(channel) = self.channel() {
-                    channel.notify(
-                        "Your user has just started sharing their screen with you. Call computer_user_screen whenever you want to look at it, and do look when they refer to something on it.",
-                    );
-                }
             }
             "user_screen" => {
                 let Some(data) = frame.get("data").and_then(Value::as_str) else {
@@ -1622,9 +1617,6 @@ impl Computer for AgentComputer {
             "user_screen_stopped" => {
                 log_info!("[VoiceChat] User stopped sharing their screen");
                 self.state.lock().user_screen = None;
-                if let Some(channel) = self.channel() {
-                    channel.notify("Your user has stopped sharing their screen.");
-                }
             }
             _ => {
                 let input = self.state.lock().input.clone();

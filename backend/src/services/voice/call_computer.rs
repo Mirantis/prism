@@ -1,5 +1,6 @@
 //! The computer a call started from the chat works on, the way a typed turn does: the call
 //! holds a use of it from the start, and the computer opens on the first tool that needs it.
+//! The call can also see the screen its user shares, when its client can share one.
 
 use std::sync::Arc;
 
@@ -24,6 +25,8 @@ const STOPPED: &str = "Your user stopped this computer task.";
 pub struct CallComputer {
     caller: ComputerCaller,
     voice_channel: VoiceChannel,
+    /// The call's client can share its user's screen, so the call offers `computer_user_screen`.
+    pub user_screen: bool,
     state: Mutex<State>,
 }
 
@@ -40,11 +43,16 @@ struct State {
 }
 
 impl CallComputer {
-    pub fn new(caller: ComputerCaller, voice_channel: VoiceChannel) -> Arc<Self> {
-        let current = bind(&caller, &voice_channel);
+    pub fn new(
+        caller: ComputerCaller,
+        voice_channel: VoiceChannel,
+        user_screen: bool,
+    ) -> Arc<Self> {
+        let current = bind(&caller, &voice_channel, user_screen);
         Arc::new(Self {
             caller,
             voice_channel,
+            user_screen,
             state: Mutex::new(State {
                 current,
                 stopped: false,
@@ -92,7 +100,7 @@ impl CallComputer {
     /// returned to be finished. When a computer tool ran in the answer the Stop interrupted,
     /// that answer's further calls are refused until it ends.
     pub fn renew(&self) -> (Arc<ComputerUse>, Arc<ComputerUse>) {
-        let next = bind(&self.caller, &self.voice_channel);
+        let next = bind(&self.caller, &self.voice_channel, self.user_screen);
         let new_use = next.0.clone();
         let mut state = self.state.lock();
         let (ended, _) = std::mem::replace(&mut state.current, next);
@@ -121,9 +129,16 @@ impl CallComputer {
     }
 }
 
+/// Whether a call is offered its user's screen and recordings of it. The Computer page's
+/// call always sends the screen; a call from the chat sends it when its client said it can.
+pub fn offers_user_screen(page_call: bool, call_computer: Option<&CallComputer>) -> bool {
+    page_call || call_computer.is_some_and(|call_computer| call_computer.user_screen)
+}
+
 fn bind(
     caller: &ComputerCaller,
     voice_channel: &VoiceChannel,
+    user_screen: bool,
 ) -> (Arc<ComputerUse>, PreparedTools) {
     let computer_use = COMPUTER_SERVICE.create_use(caller.clone(), None);
     let tools = with_extension_hooks(
@@ -131,7 +146,7 @@ fn bind(
             Some(computer_use.clone()),
             Some(voice_channel.clone()),
             None,
-            false,
+            user_screen,
         ),
         voice_hook_run(caller.thread_id.clone()),
     );
@@ -177,25 +192,81 @@ mod tests {
     }
 
     fn call_computer() -> Arc<CallComputer> {
-        CallComputer::new(caller(), Arc::new(|| None))
+        CallComputer::new(caller(), Arc::new(|| None), true)
+    }
+
+    fn tool_names(call_computer: &Arc<CallComputer>) -> Vec<String> {
+        call_computer
+            .tools()
+            .declarations()
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect()
     }
 
     #[test]
-    fn works_in_the_calls_conversation_without_the_user_screen() {
+    fn offers_the_user_screen_only_to_a_client_that_can_share_one() {
+        let offers = |call_computer: &Arc<CallComputer>| {
+            tool_names(call_computer)
+                .iter()
+                .any(|name| name == "computer_user_screen")
+        };
+        let sharing = call_computer();
+        let other = CallComputer::new(caller(), Arc::new(|| None), false);
+        assert!(offers(&sharing));
+        assert!(!offers(&other));
+        assert!(
+            tool_names(&other)
+                .iter()
+                .any(|name| name == "computer_screen")
+        );
+        assert!(offers_user_screen(false, Some(&sharing)));
+        assert!(!offers_user_screen(false, Some(&other)));
+        assert!(!offers_user_screen(false, None));
+        assert!(offers_user_screen(true, None));
+        // A Stop binds the tools again, with the same offer.
+        for (call_computer, offered) in [(&sharing, true), (&other, false)] {
+            let (ended, next) = call_computer.renew();
+            assert_eq!(offers(call_computer), offered);
+            COMPUTER_SERVICE.finish(&ended);
+            COMPUTER_SERVICE.finish(&next);
+        }
+    }
+
+    #[test]
+    fn works_in_the_calls_conversation() {
         let call_computer = call_computer();
         assert_eq!(
             call_computer.current().thread_id.as_deref(),
             Some("thread-1")
         );
-        let names: Vec<String> = call_computer
-            .tools()
-            .declarations()
-            .iter()
-            .map(|tool| tool.name.clone())
-            .collect();
-        assert!(names.iter().any(|name| name == "computer_screen"));
-        assert!(!names.iter().any(|name| name == "computer_user_screen"));
         COMPUTER_SERVICE.finish(&call_computer.current());
+    }
+
+    #[tokio::test]
+    async fn looks_at_the_user_screen_without_taking_the_computer_from_a_chat_turn() {
+        let turn = COMPUTER_SERVICE.create_use(
+            ComputerCaller {
+                mode: "chat".to_string(),
+                ..caller()
+            },
+            None,
+        );
+        COMPUTER_SERVICE.local.access.acquire(&turn).await.unwrap();
+        let call_computer = call_computer();
+        let result = call_computer
+            .tools()
+            .execute("computer_user_screen", "{}", None)
+            .await;
+        assert!(
+            result.output.contains("not sharing their screen"),
+            "{}",
+            result.output
+        );
+        let owner = COMPUTER_SERVICE.local.access.owner();
+        assert!(owner.is_some_and(|owner| Arc::ptr_eq(&owner, &turn)));
+        COMPUTER_SERVICE.finish(&call_computer.current());
+        COMPUTER_SERVICE.finish(&turn);
     }
 
     #[test]

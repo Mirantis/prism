@@ -1,8 +1,8 @@
 /**
  * What the mock voice model has seen, and the waits the voice steps are built from.
  *
- * Every voice surface — the chat header's call, the composer's voice message and the
- * Computer page's call — is driven through the real SPA against
+ * Every voice surface, the chat header's call and the composer's voice message, is driven
+ * through the real SPA against
  * `support/mock-realtime-server.ts`, and all of them read the same counters to tell what
  * crossed the wire from what is merely on screen. The counters run
  * for the life of the mock process, so a scenario takes a baseline and asserts on growth

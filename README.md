@@ -117,8 +117,8 @@ sign-in, model credentials and tools; see
   the end.
 - **[Web pages](docs/tools.md#reading-web-pages)** — read a public page's text without opening a browser.
 - **[Computer use](docs/computer.md)** — use websites and desktop apps on its own
-  desktop and browser, in chat, goals or scheduled tasks. Open **Computer** in
-  the Web UI to watch it work or take control. It needs the container image.
+  desktop and browser, in chat, goals or scheduled tasks. Open it beside the chat
+  in the Web UI to watch it work or take control. It needs the container image.
 - **[Skills](docs/skills.md)** — reusable instructions in the open Agent Skills format,
   so skills written for other tools work unchanged. The agent loads one when a
   task matches.

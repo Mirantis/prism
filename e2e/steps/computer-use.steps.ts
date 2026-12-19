@@ -30,8 +30,11 @@ After(async ({ context }) => {
   if ((await status()).paused) {
     for (const open of context.pages()) await open.close();
     const viewer = await context.newPage();
-    await viewer.goto('/computer');
-    await viewer.getByRole('button', { name: 'Return control', exact: true }).click();
+    await viewer.goto('/chat?computer=local');
+    await viewer
+      .getByLabel('Computer panel', { exact: true })
+      .getByRole('button', { name: 'Return control', exact: true })
+      .click();
     await expect.poll(async () => (await status()).paused).toBe(false);
     await viewer.close();
   }
@@ -245,17 +248,25 @@ Then('the live computer opens beside the chat', async ({ page, $testInfo }) => {
   await page.screenshot({ path: $testInfo.outputPath('computer-in-chat.png'), fullPage: true });
 });
 
-Then('the Computer page shows the same help beside the screen', async ({ page, context }) => {
-  const status = await (await page.request.get('/agents/computers/local')).json() as {
-    help?: { id: string; reason: string; status: string }[];
+/** The help request Prism is waiting on, from the runtime's own computer. */
+async function waitingHelp(page: Page): Promise<{ id: string; reason: string; threadId?: string }> {
+  const status = (await (await page.request.get('/agents/computers/local')).json()) as {
+    help?: { id: string; reason: string; status: string; threadId?: string }[];
   };
   const waiting = status.help?.find((item) => item.status === 'waiting');
-  expect(waiting).toBeDefined();
+  expect(waiting, 'Prism has no waiting help request').toBeDefined();
+  return waiting!;
+}
+
+Then("the help request's link opens the same help beside the screen", async ({ page, context }) => {
+  const waiting = await waitingHelp(page);
   const viewer = await context.newPage();
   try {
-    await viewer.goto(`/computer?help=${waiting!.id}`);
-    await expect(viewer.getByLabel('Computer assistance')).toContainText(waiting!.reason);
-    await expect(viewer.getByLabel("The agent's screen")).toBeVisible();
+    await viewer.goto(`/computer?help=${waiting.id}`);
+    await expect(viewer).toHaveURL(new RegExp(`/chat/${waiting.threadId}`));
+    const panel = viewer.getByLabel('Computer help panel');
+    await expect(panel).toContainText(waiting.reason, { timeout: 60_000 });
+    await expect(panel.getByLabel("The agent's screen")).toBeVisible({ timeout: 60_000 });
   } finally {
     await viewer.close();
   }
@@ -607,48 +618,30 @@ Then(
   },
 );
 
-Then('Computer opens without starting voice', async ({ page }) => {
-  await expect(page.getByRole('button', { name: 'Talk', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Mute sound' }))
-    .toHaveAttribute('aria-pressed', 'true');
-  // Sharing and recording show the agent something, so neither is offered while there is
-  // no call to show it to.
-  await expect(page.getByRole('button', { name: 'Share your screen', exact: true })).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Record your screen', exact: true })).toBeHidden();
-  await expect(page.getByLabel("The agent's screen")).toBeVisible({ timeout: 60_000 });
-  await expect.poll(() => page.getByLabel("The agent's screen").evaluate((canvas: HTMLCanvasElement) =>
-    ({ width: canvas.width, height: canvas.height })), { timeout: 60_000 })
-    .toEqual({ width: 1920, height: 1080 });
-  await expect(page.getByRole('button', { name: 'Take control', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'End voice', exact: true })).toHaveCount(0);
-});
-
-When('I start voice on Computer', async ({ page }) => {
-  await page.getByRole('button', { name: 'Talk', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'End voice', exact: true })).toBeVisible();
-  await expect(page.getByLabel('Computer controls').getByRole('button').last()).toHaveText('End voice');
-});
-
 let observer: Page;
 let queuedChat: Page;
 
-When('I take control of Computer and open another viewer', async ({ page, context }) => {
+/** The computer panel beside a chat, opened by a link to the runtime's own computer. */
+const watchPanel = (viewer: Page) => viewer.getByLabel('Computer panel', { exact: true });
+
+When('I take control of the computer beside a chat and open another viewer', async ({ page, context }) => {
   test.setTimeout(180_000);
   // Use native focus changes when switching between viewers.
   const session = await context.newCDPSession(page);
-  await page.goto('/computer');
+  await page.goto('/chat?computer=local');
   await session.send('Emulation.setFocusEmulationEnabled', { enabled: false });
-  await page.getByLabel("The agent's screen").click();
-  await expect(page.getByRole('status')).toContainText('You have control');
+  await watchPanel(page).getByLabel("The agent's screen").click();
+  await expect(watchPanel(page).getByRole('status')).toContainText('You have control');
   observer = await context.newPage();
-  await observer.goto('/computer');
+  await observer.goto('/chat?computer=local');
 });
 
 Then('the other viewer can watch but cannot take control', async () => {
-  await expect(observer.getByRole('status')).toContainText('Another viewer has control');
-  await observer.getByLabel("The agent's screen").click();
-  await expect(observer.getByRole('status')).toContainText('Another viewer has control');
-  await expect(observer.getByLabel("The agent's screen")).toBeVisible();
+  const panel = watchPanel(observer);
+  await expect(panel.getByRole('status')).toContainText('Another viewer has control');
+  await panel.getByLabel("The agent's screen").click();
+  await expect(panel.getByRole('status')).toContainText('Another viewer has control');
+  await expect(panel.getByLabel("The agent's screen")).toBeVisible();
 });
 
 When('I ask for the public notes in a chat while I have control', async ({ context }) => {
@@ -669,9 +662,9 @@ Then('the chat shows that it is waiting for the computer', async () => {
 
 When('I close the controlling viewer and continue from the other viewer', async ({ page }) => {
   await page.close();
-  await expect(observer.getByRole('status')).toContainText('Paused');
+  await expect(watchPanel(observer).getByRole('status')).toContainText('Paused');
   await expect(queuedChat.getByTestId('computer-waiting')).toContainText('Waiting for the computer');
-  await observer.getByRole('button', { name: 'Return control', exact: true }).click();
+  await watchPanel(observer).getByRole('button', { name: 'Return control', exact: true }).click();
 });
 
 Then('the queued chat reports the public notes', async () => {
@@ -829,38 +822,27 @@ Then('Prism requests computer help', async ({ page }) => {
   await expect(page.getByLabel('Computer help', { exact: true })).toBeVisible();
 });
 
-When('I open the help request on the Computer page', async ({ page }) => {
-  const status = (await (await page.request.get('/agents/computers/local')).json()) as {
-    help?: { id: string; status: string }[];
-  };
-  const waiting = status.help?.find((item) => item.status === 'waiting');
-  expect(waiting).toBeDefined();
-  await page.goto(`/computer?help=${waiting!.id}`);
-  await expect(page.getByLabel("The agent's screen")).toBeVisible({ timeout: 60_000 });
+When("I open the help request's link", async ({ page }) => {
+  const waiting = await waitingHelp(page);
+  await page.goto(`/computer?help=${waiting.id}`);
+  await expect(page).toHaveURL(new RegExp(`/chat/${waiting.threadId}`));
+  await expect(page.getByLabel('Computer help panel').getByLabel("The agent's screen")).toBeVisible({
+    timeout: 60_000,
+  });
 });
 
-/**
- * Open the request on the Computer page.
- *
- * In chat the marker slides the desktop in beside the conversation; this scenario is
- * about the page the request's own link names, which is where somebody arriving from
- * Slack lands.
- */
-When('I open the Computer help request', async ({ page }) => {
-  const { help } = await (await page.request.get('/agents/computers/local')).json();
-  const waiting = (help as { id: string; status: string }[]).find(
-    (item) => item.status === 'waiting',
-  );
-  expect(waiting, 'Prism has no waiting help request to open').toBeTruthy();
-  await page.goto(`/computer?help=${waiting!.id}`);
-  await expect(page.getByLabel("The agent's screen")).toBeVisible({ timeout: 60_000 });
-});
+/** The runtime's own computer as its status reports it. */
+const localComputer = async (page: Page) =>
+  (await (await page.request.get('/agents/computers/local')).json()) as {
+    secure: boolean;
+    controller: string | null;
+  };
 
 When('I take control for the help request and type a password', async ({ page, $testInfo }) => {
   test.setTimeout(420_000);
   page.setDefaultTimeout(15_000);
-  await page.getByLabel("The agent's screen").click();
-  await expect(page.getByRole('status')).toContainText('You have control', { timeout: 30_000 });
+  await page.getByLabel('Computer help panel').getByLabel("The agent's screen").click();
+  await expect.poll(async () => (await localComputer(page)).controller, { timeout: 30_000 }).toBeTruthy();
   await openSignInPage(page);
   await page.keyboard.type(SIGN_IN_PASSWORD, { delay: 60 });
   await expect.poll(() => site!.passwordLength(), { timeout: 15_000 }).toBeGreaterThan(0);
@@ -870,10 +852,9 @@ When('I take control for the help request and type a password', async ({ page, $
   });
 });
 
-Then('Computer says Prism is stopped, and a question in another chat goes unanswered', async ({
-  page,
-}) => {
-  await expect(page.getByRole('status')).toContainText('Prism is stopped');
+Then('Prism is stopped, and a question in another chat goes unanswered', async ({ page }) => {
+  // A takeover for a help request is secure: Prism is stopped for as long as it lasts.
+  expect((await localComputer(page)).secure).toBe(true);
   answersBeforeTakeover = await countAnswers();
   // A question needing no computer at all, asked on a socket of its own rather than in a
   // second tab: opening one takes this page's pointer lock, and the keyboard a takeover
@@ -927,7 +908,7 @@ When('I hand the computer back without signing in', async ({ page }) => {
   // Esc rather than the card's button: the screen holds the pointer, so it takes every
   // click on the page until this gives the pointer back.
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('status')).not.toContainText('You have control');
+  await expect.poll(async () => (await localComputer(page)).controller, { timeout: 30_000 }).toBeNull();
 });
 
 Then(
@@ -1007,11 +988,11 @@ Given("the voice model's next answer moves the computer's pointer", async () => 
   await callToolNext('computer_move', { x: 100, y: 100 });
 });
 
-Then('the call offers the agent its computer, but not my own screen', async () => {
+Then('the call offers the agent its computer and my own screen', async () => {
   await expect
     .poll(async () => (await readState()).declaredTools, { timeout: 30_000 })
     .toContain('computer_screen');
-  expect((await readState()).declaredTools).not.toContain('computer_user_screen');
+  expect((await readState()).declaredTools).toContain('computer_user_screen');
 });
 
 Then('the voice model got the moved pointer back', async () => {
@@ -1117,4 +1098,54 @@ Then("the computer refused the stopped answer's move", async () => {
 Then('the voice model got the pointer moved for the new request', async () => {
   await expect.poll(async () => (await pointerMoves()).length, { timeout: 120_000 }).toBe(3);
   expect((await pointerMoves())[2]).toContain('Moved the pointer to (100, 100)');
+});
+
+let otherTab: Page | undefined;
+
+After(async () => {
+  await otherTab?.close();
+  otherTab = undefined;
+});
+
+When("I open the help request's link in another tab", async ({ page, context }) => {
+  const waiting = await waitingHelp(page);
+  otherTab = await context.newPage();
+  await otherTab.goto(`/computer?help=${waiting.id}`);
+});
+
+Then('the help request opens beside its conversation', async ({ page }) => {
+  const waiting = await waitingHelp(page);
+  await expect(otherTab!).toHaveURL(new RegExp(`/chat/${waiting.threadId}$`));
+  const panel = otherTab!.getByLabel('Computer help panel');
+  await expect(panel).toHaveAttribute('data-state', 'open', { timeout: 60_000 });
+  await expect(panel).toContainText(CALL_HELP_REASON);
+});
+
+When('I open the computer beside another conversation', async () => {
+  const { threadId } = (await (
+    await fetch('http://localhost:3003/threads', { method: 'POST' })
+  ).json()) as { threadId: string };
+  await otherTab!.goto(`/chat/${threadId}?computer=local`);
+});
+
+Then('the computer panel lists the help request, with a link to its conversation', async ({ page }) => {
+  const waiting = await waitingHelp(page);
+  const requests = watchPanel(otherTab!).getByLabel('Waiting help requests');
+  await expect(requests).toContainText(CALL_HELP_REASON, { timeout: 60_000 });
+  // Answered in its own conversation, never from here.
+  await expect(requests.getByRole('button', { name: 'Help' })).toHaveCount(0);
+  await expect(requests.getByRole('link', { name: 'Open conversation' })).toHaveAttribute(
+    'href',
+    `/chat/${waiting.threadId}?help=${waiting.id}&computer=local`,
+  );
+});
+
+When('I open the link to the computer', async ({ page }) => {
+  await page.goto('/computer');
+});
+
+Then('the computer opens beside the chat', async ({ page }) => {
+  await expect(page).toHaveURL(/\/chat(\/[^?]*)?$/);
+  await expect(watchPanel(page)).toHaveAttribute('data-state', 'open', { timeout: 60_000 });
+  await expect(watchPanel(page).getByLabel("The agent's screen")).toBeVisible({ timeout: 60_000 });
 });

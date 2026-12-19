@@ -268,21 +268,22 @@ fn prompt_texts_match_the_typescript() {
             true,
         ),
     );
+    let in_chat = || {
+        Some(VoiceComputer {
+            desktop: Some(DesktopSize {
+                width: 1280,
+                height: 720,
+            }),
+            in_chat: true,
+        })
+    };
     check(
         "voiceChatInChat",
-        voice(
-            ResponseMode::Open,
-            Some(VoiceComputer {
-                desktop: Some(DesktopSize {
-                    width: 1280,
-                    height: 720,
-                }),
-                in_chat: true,
-            }),
-            false,
-            true,
-            true,
-        ),
+        voice(ResponseMode::Open, in_chat(), false, true, true),
+    );
+    check(
+        "voiceChatInChatUserScreen",
+        voice(ResponseMode::Open, in_chat(), true, true, true),
     );
     check(
         "voiceChatConversation",

@@ -15,12 +15,14 @@ function connectionLabel(computer: ComputerSummary): string {
 export function ComputerListItem({
   computer,
   selected,
+  selectDisabled,
   onSelect,
   onRename,
   onRemove,
 }: {
   computer: ComputerSummary;
   selected: boolean;
+  selectDisabled: boolean;
   onSelect: () => void;
   onRename: () => void;
   onRemove: () => void;
@@ -42,7 +44,9 @@ export function ComputerListItem({
       <button
         type="button"
         onClick={onSelect}
-        className="flex min-w-0 flex-1 items-start gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
+        disabled={selectDisabled && !selected}
+        aria-pressed={selected}
+        className="flex min-w-0 flex-1 items-start gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md disabled:opacity-60"
       >
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
           <Icon className="size-4" />
