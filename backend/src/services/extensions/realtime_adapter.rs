@@ -353,7 +353,9 @@ impl VoiceSession for ExtensionVoiceSession {
         *self.shared.stats.lock()
     }
 
+    /// Signals the tools still running, also after the session failed on its own.
     fn stop(&self) {
+        self.shared.tools.cancel();
         if self.shared.stopped.swap(true, Ordering::SeqCst) {
             return;
         }

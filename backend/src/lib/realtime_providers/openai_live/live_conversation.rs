@@ -654,9 +654,10 @@ impl VoiceSession for LiveConversation {
         }
     }
 
-    /// `silence()` sets `stopped` before the socket closes, so the `Closed` event that
-    /// follows does not fire `on_session_lost`.
+    /// Signals the tools still running. `silence()` sets `stopped` before the socket
+    /// closes, so the `Closed` event that follows does not fire `on_session_lost`.
     fn stop(&self) {
+        self.tools.cancel();
         if self.state.lock().stopped {
             return;
         }

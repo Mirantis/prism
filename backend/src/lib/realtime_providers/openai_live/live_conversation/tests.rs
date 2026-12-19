@@ -42,7 +42,7 @@ fn clock_tool(
     PreparedTools {
         declarations: Arc::new(move || declarations.clone()),
         count: 1,
-        execute: Arc::new(move |name: String, _args: String, _channel| {
+        execute: Arc::new(move |name: String, _args: String, _channel, _abort| {
             calls.lock().push(name);
             let release = release.clone();
             async move {

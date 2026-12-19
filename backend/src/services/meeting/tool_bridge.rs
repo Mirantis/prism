@@ -184,6 +184,7 @@ async fn prepare_collected_tools(
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
     use crate::ai::{Tool, execute_fn, json_schema, zod_schema};
@@ -271,7 +272,10 @@ mod tests {
             ),
         );
         let prepared = prepare(tools).await;
-        let output = prepared.execute("dump", "{}", None).await.output;
+        let output = prepared
+            .execute("dump", "{}", None, CancellationToken::new())
+            .await
+            .output;
         assert!(output.len() < 40_000);
         assert!(output.starts_with(&"x".repeat(1000)));
         assert!(output.ends_with("TAIL"));
@@ -293,7 +297,10 @@ mod tests {
         );
         let prepared = prepare(tools).await;
         assert_eq!(
-            prepared.execute("issue", "{}", None).await.output,
+            prepared
+                .execute("issue", "{}", None, CancellationToken::new())
+                .await
+                .output,
             "y".repeat(8_000)
         );
     }
@@ -311,7 +318,10 @@ mod tests {
         );
         let prepared = prepare(tools).await;
         assert_eq!(
-            prepared.execute("listing", "{}", None).await.output,
+            prepared
+                .execute("listing", "{}", None, CancellationToken::new())
+                .await
+                .output,
             "w".repeat(12_200)
         );
     }

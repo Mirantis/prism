@@ -1,6 +1,8 @@
 //! The conversation over a real local WebSocket server, so the frames that put the
 //! agent's voice in the room are checked as they go over the wire.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use base64::Engine;
 use futures::FutureExt;
 use serde_json::{Value, json};
@@ -32,7 +34,7 @@ fn no_tools() -> PreparedTools {
     PreparedTools {
         declarations: Arc::new(|| Arc::new(Vec::new())),
         count: 0,
-        execute: Arc::new(|_name: String, _args: String, _channel| {
+        execute: Arc::new(|_name: String, _args: String, _channel, _abort| {
             async { ToolRun::default() }.boxed()
         }),
         catalog: None,
@@ -561,7 +563,7 @@ async fn declares_what_a_load_tools_call_loaded_before_it_sends_the_calls_output
         declarations: Arc::new(move || read.lock().clone()),
         count: 2,
         catalog: Some("# Tool Catalog\n- gh__create_issue".into()),
-        execute: Arc::new(move |_name: String, _args: String, _channel| {
+        execute: Arc::new(move |_name: String, _args: String, _channel, _abort| {
             *write.lock() = Arc::new(vec![
                 declaration("gh__create_issue"),
                 declaration("load_tools"),
@@ -608,6 +610,48 @@ async fn declares_what_a_load_tools_call_loaded_before_it_sends_the_calls_output
 }
 
 #[tokio::test]
+async fn signals_a_running_tool_when_the_session_stops() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let signalled = Arc::new(AtomicBool::new(false));
+    let (start, seen) = (started.clone(), signalled.clone());
+    let tools = PreparedTools {
+        declarations: Arc::new(|| {
+            Arc::new(vec![RealtimeFunctionTool {
+                name: "shell_exec".into(),
+                description: "shell_exec".into(),
+                parameters: json!({}),
+            }])
+        }),
+        count: 1,
+        catalog: None,
+        execute: Arc::new(move |_name: String, _args: String, _channel, abort| {
+            let (start, seen) = (start.clone(), seen.clone());
+            async move {
+                start.notify_one();
+                abort.cancelled().await;
+                seen.store(true, Ordering::SeqCst);
+                ToolRun::failed("stopped")
+            }
+            .boxed()
+        }),
+    };
+    let h = harness_with(MEETING_SAMPLE_RATE, |o| o.tools = tools).await;
+    h.server.emit(json!({
+        "type": "response.function_call_arguments.done",
+        "call_id": "call-1",
+        "name": "shell_exec",
+        "arguments": "{}",
+    }));
+    started.notified().await;
+    assert!(!signalled.load(Ordering::SeqCst));
+    h.conversation.stop();
+    eventually("the tool was signalled", || {
+        signalled.load(Ordering::SeqCst)
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn closes_without_reporting_a_lost_session_and_answers_nothing_after() {
     let h = harness_with(MEETING_SAMPLE_RATE, |o| {
         o.response_mode = ResponseMode::Open
@@ -639,7 +683,7 @@ async fn runs_a_tool_inside_the_sessions_spend_context() {
         }),
         count: 1,
         catalog: None,
-        execute: Arc::new(move |_name: String, _args: String, _channel| {
+        execute: Arc::new(move |_name: String, _args: String, _channel, _abort| {
             let record = record.clone();
             async move {
                 *record.lock() = Some(current_spend_context());
@@ -1054,7 +1098,7 @@ async fn keeps_the_computer_when_someone_talks_over_an_answer_whose_call_still_r
     let waits = release.clone();
     let h = harness_with(MEETING_SAMPLE_RATE, move |o| {
         o.response_mode = ResponseMode::Open;
-        o.tools.execute = Arc::new(move |_name: String, _args: String, _channel| {
+        o.tools.execute = Arc::new(move |_name: String, _args: String, _channel, _abort| {
             let waits = waits.clone();
             async move {
                 waits.notified().await;

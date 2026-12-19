@@ -99,28 +99,30 @@ pub fn prepare_voice_chat_tools(
     let execute = {
         let base = base.clone();
         let computer = computer.clone();
-        Arc::new(move |name: String, arguments_json: String, channel| {
-            let record = record.clone();
-            if meeting_names.contains(&name) {
-                let refused = ToolRun::failed(format!("Unknown tool: {name}"));
-                if let Some(record) = record {
-                    record(call_record(&name, &arguments_json, &refused));
+        Arc::new(
+            move |name: String, arguments_json: String, channel, abort| {
+                let record = record.clone();
+                if meeting_names.contains(&name) {
+                    let refused = ToolRun::failed(format!("Unknown tool: {name}"));
+                    if let Some(record) = record {
+                        record(call_record(&name, &arguments_json, &refused));
+                    }
+                    return async move { refused }.boxed();
                 }
-                return async move { refused }.boxed();
-            }
-            let tools = match computer.clone() {
-                Some(computer) if computer_names.contains(&name) => computer,
-                _ => base.clone(),
-            };
-            async move {
-                let run = tools.execute(&name, &arguments_json, channel).await;
-                if let Some(record) = record {
-                    record(call_record(&name, &arguments_json, &run));
+                let tools = match computer.clone() {
+                    Some(computer) if computer_names.contains(&name) => computer,
+                    _ => base.clone(),
+                };
+                async move {
+                    let run = tools.execute(&name, &arguments_json, channel, abort).await;
+                    if let Some(record) = record {
+                        record(call_record(&name, &arguments_json, &run));
+                    }
+                    run
                 }
-                run
-            }
-            .boxed()
-        })
+                .boxed()
+            },
+        )
     };
 
     PreparedTools {
@@ -151,6 +153,7 @@ fn call_record(name: &str, arguments_json: &str, run: &ToolRun) -> ToolCallRecor
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
 
@@ -171,7 +174,7 @@ mod tests {
         let prepared = PreparedTools {
             declarations: Arc::new(move || declarations.clone()),
             count: names.len(),
-            execute: Arc::new(move |name: String, _arguments: String, _channel| {
+            execute: Arc::new(move |name: String, _arguments: String, _channel, _abort| {
                 record.lock().push(name.clone());
                 async move { ToolRun::succeeded(name) }.boxed()
             }),
@@ -207,7 +210,9 @@ mod tests {
         let tools = prepare_voice_chat_tools(base, None, None);
         assert_eq!(names(&tools), vec!["memory_search"]);
         assert_eq!(tools.count, 1);
-        let refused = tools.execute(MEETING_TOOL_NAMES[0], "{}", None).await;
+        let refused = tools
+            .execute(MEETING_TOOL_NAMES[0], "{}", None, CancellationToken::new())
+            .await;
         assert!(
             refused.output.contains("Unknown tool"),
             "{}",
@@ -228,7 +233,7 @@ mod tests {
         let base = PreparedTools {
             declarations: Arc::new(move || source.lock().clone()),
             count: 2,
-            execute: Arc::new(|_name: String, _arguments: String, _channel| {
+            execute: Arc::new(|_name: String, _arguments: String, _channel, _abort| {
                 async { ToolRun::default() }.boxed()
             }),
             catalog: None,
@@ -273,9 +278,13 @@ mod tests {
         let (base, base_ran) = set(&with_meeting_tools("memory_search"));
         let (computer, computer_ran) = set(&COMPUTER_NAMES);
         let tools = prepare_voice_chat_tools(base, Some(computer), None);
-        tools.execute("memory_search", "{}", None).await;
+        tools
+            .execute("memory_search", "{}", None, CancellationToken::new())
+            .await;
         for name in COMPUTER_NAMES {
-            tools.execute(name, "{}", None).await;
+            tools
+                .execute(name, "{}", None, CancellationToken::new())
+                .await;
         }
         assert_eq!(*base_ran.lock(), vec!["memory_search"]);
         assert_eq!(*computer_ran.lock(), COMPUTER_NAMES.to_vec());
@@ -286,7 +295,9 @@ mod tests {
         let (base, ran) = set(&["computer_inventory"]);
         let tools = prepare_voice_chat_tools(base, None, None);
         assert_eq!(names(&tools), vec!["computer_inventory"]);
-        tools.execute("computer_inventory", "{}", None).await;
+        tools
+            .execute("computer_inventory", "{}", None, CancellationToken::new())
+            .await;
         assert_eq!(*ran.lock(), vec!["computer_inventory"]);
     }
 
@@ -296,7 +307,9 @@ mod tests {
         let (computer, computer_ran) = set(&["computer_browse"]);
         let tools = prepare_voice_chat_tools(base, Some(computer), None);
         assert_eq!(names(&tools), vec!["computer_browse"]);
-        tools.execute("computer_browse", "{}", None).await;
+        tools
+            .execute("computer_browse", "{}", None, CancellationToken::new())
+            .await;
         assert!(base_ran.lock().is_empty());
         assert_eq!(*computer_ran.lock(), vec!["computer_browse"]);
     }
@@ -314,9 +327,16 @@ mod tests {
         let (record, records) = recorder();
         let tools = prepare_voice_chat_tools(base, Some(computer), Some(record));
         tools
-            .execute("memory_search", r#"{ "query": "release" }"#, None)
+            .execute(
+                "memory_search",
+                r#"{ "query": "release" }"#,
+                None,
+                CancellationToken::new(),
+            )
             .await;
-        tools.execute("computer_screen", "", None).await;
+        tools
+            .execute("computer_screen", "", None, CancellationToken::new())
+            .await;
         let records = records.lock();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].tool, "memory_search");
@@ -332,14 +352,16 @@ mod tests {
         let base = PreparedTools {
             declarations: Arc::new(|| Arc::new(Vec::new())),
             count: 1,
-            execute: Arc::new(|_name: String, _arguments: String, _channel| {
+            execute: Arc::new(|_name: String, _arguments: String, _channel, _abort| {
                 async { ToolRun::failed("no such page") }.boxed()
             }),
             catalog: None,
         };
         let (record, records) = recorder();
         let tools = prepare_voice_chat_tools(base, None, Some(record));
-        tools.execute("web_fetch", "{}", None).await;
+        tools
+            .execute("web_fetch", "{}", None, CancellationToken::new())
+            .await;
         let records = records.lock();
         assert_eq!(records[0].output, r#"{"error":"no such page"}"#);
         assert!(!records[0].success && !records[0].rendered);
@@ -350,8 +372,12 @@ mod tests {
         let (base, _) = set(&with_meeting_tools("load_tools"));
         let (record, records) = recorder();
         let tools = prepare_voice_chat_tools(base, None, Some(record));
-        tools.execute("load_tools", "{}", None).await;
-        tools.execute(MEETING_TOOL_NAMES[0], "{}", None).await;
+        tools
+            .execute("load_tools", "{}", None, CancellationToken::new())
+            .await;
+        tools
+            .execute(MEETING_TOOL_NAMES[0], "{}", None, CancellationToken::new())
+            .await;
         let records = records.lock();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].tool, "load_tools");
