@@ -66,6 +66,7 @@ export const REQUEST_KIND_LABEL: Record<RequestKind, string> = {
   'voice-chat': 'Voice chat',
   meeting: 'Meeting',
   dictation: 'Dictation',
+  call: 'Call',
   compaction: 'Compaction',
   other: 'Message',
 };
@@ -89,6 +90,8 @@ const PURPOSE_LABEL: Record<string, string> = {
   'voice-chat': 'Voice chat',
   meeting: 'Meeting',
   dictation: 'Dictation',
+  call: 'Call voice',
+  'call-run': 'Call requests',
   extension: 'Extensions',
 };
 

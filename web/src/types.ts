@@ -725,6 +725,7 @@ export type RequestKind =
   | 'voice-chat'
   | 'meeting'
   | 'dictation'
+  | 'call'
   | 'compaction'
   | 'other';
 

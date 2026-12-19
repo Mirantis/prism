@@ -24,9 +24,10 @@ pub enum SpendSourceKind {
     VoiceChat,
     Meeting,
     Dictation,
+    Call,
 }
 
-pub const SPEND_SOURCE_KINDS: [SpendSourceKind; 8] = [
+pub const SPEND_SOURCE_KINDS: [SpendSourceKind; 9] = [
     SpendSourceKind::Chat,
     SpendSourceKind::Heartbeat,
     SpendSourceKind::Cron,
@@ -35,6 +36,7 @@ pub const SPEND_SOURCE_KINDS: [SpendSourceKind; 8] = [
     SpendSourceKind::VoiceChat,
     SpendSourceKind::Meeting,
     SpendSourceKind::Dictation,
+    SpendSourceKind::Call,
 ];
 
 impl SpendSourceKind {
@@ -48,6 +50,7 @@ impl SpendSourceKind {
             Self::VoiceChat => "voice-chat",
             Self::Meeting => "meeting",
             Self::Dictation => "dictation",
+            Self::Call => "call",
         }
     }
 
@@ -67,6 +70,7 @@ impl SpendSourceKind {
             InvokeMode::Cron => Some(Self::Cron),
             InvokeMode::Goal => Some(Self::Goal),
             InvokeMode::Webhook => Some(Self::Webhook),
+            InvokeMode::Call => Some(Self::Call),
             InvokeMode::Subagent => None,
         }
     }

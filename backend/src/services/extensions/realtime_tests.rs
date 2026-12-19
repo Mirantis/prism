@@ -175,6 +175,7 @@ async fn an_extension_voice_session_plays_speech_and_runs_a_function() {
         spend: RealtimeSpend::new(RealtimePurpose::VoiceChat, None),
         on_session_lost: None,
         transcript: None,
+        client_delegation: None,
     };
     let session = provider.open_voice(options).unwrap();
     session.start().await.unwrap();

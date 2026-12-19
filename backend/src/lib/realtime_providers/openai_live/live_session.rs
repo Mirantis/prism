@@ -77,6 +77,10 @@ pub const MAX_IMAGE_BASE64_BYTES: usize = BACKEND_INPUT_BYTES - 2 * UNSEEN_INPUT
 /// that" without handing the request over.
 const DELEGATION_RULE: &str = "You act through your backend, which holds every tool named above. Hand it any request that needs a tool — remembering something, running a command, looking something up, changing a setting — instead of answering it yourself. Never say you have done something until the backend has done it.";
 
+/// `DELEGATION_RULE` for a session that delegates to the client: the backend is the
+/// agent's own run, and the voice is told no tool names.
+const CLIENT_DELEGATION_RULE: &str = "You act through your backend, which has your tools and your computer. Hand it any request that needs work — remembering something, running a command, looking something up, using your computer, changing a setting — instead of answering it yourself. Never say you have done something until the backend has done it.";
+
 /// The longest the voice model's instructions may be, in bytes. The Live API refuses more
 /// than 16,384 tokens and fails the session; three bytes a token keeps the estimate under it.
 const VOICE_INSTRUCTIONS_MAX_BYTES: usize = 16_384 * 3;
@@ -96,6 +100,9 @@ pub struct LiveSessionOptions {
     /// Injected in tests so they can point at a local mock server.
     pub endpoint_override: Option<RealtimeEndpoint>,
     pub spend: RealtimeSpend,
+    /// The session delegates to the client: the voice names each request it hands over
+    /// (`Delegated`), and the owner answers it with `append_for`. No backend runs here.
+    pub client_delegation: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +122,12 @@ pub enum LiveSessionEvent {
         start_ms: f64,
     },
     FunctionCall(RealtimeFunctionCall),
+    /// The voice handed a request to the client, `offset_ms` into the session when the
+    /// server says.
+    Delegated {
+        id: String,
+        offset_ms: Option<f64>,
+    },
     /// A backend response ended with nothing left to run.
     ResponseDone,
     /// A backend response failed or stopped incomplete, so its answer is missing or cut short.
@@ -369,7 +382,12 @@ impl LiveSession {
             "model".into(),
             Value::from(CONFIG.openai_live_model.clone()),
         );
-        let (instructions, cut) = voice_instructions(&self.options.instructions);
+        let rule = if self.options.client_delegation {
+            CLIENT_DELEGATION_RULE
+        } else {
+            DELEGATION_RULE
+        };
+        let (instructions, cut) = voice_instructions(&self.options.instructions, rule);
         if cut {
             log_warn!(
                 json!({ "bytes": self.options.instructions.len() }),
@@ -384,10 +402,12 @@ impl LiveSession {
                 "output": Value::Object(output),
             }),
         );
-        session.insert(
-            "delegation".into(),
-            json!({ "type": "responses", "responses": self.backend_config(tools) }),
-        );
+        let delegation = if self.options.client_delegation {
+            json!({ "type": "client" })
+        } else {
+            json!({ "type": "responses", "responses": self.backend_config(tools) })
+        };
+        session.insert("delegation".into(), delegation);
         if let Some(opening) = self
             .options
             .opening_context
@@ -482,6 +502,16 @@ impl LiveSession {
                 Vec::new()
             }
             "response.event" => self.apply_response_event(event),
+            "session.delegation.created" if self.options.client_delegation => event
+                .pointer("/delegation/id")
+                .and_then(Value::as_str)
+                .map(|id| {
+                    vec![LiveSessionEvent::Delegated {
+                        id: id.to_string(),
+                        offset_ms: event.get("offset_ms").and_then(Value::as_f64),
+                    }]
+                })
+                .unwrap_or_default(),
             "session.usage.updated" => {
                 self.record_seconds(event);
                 Vec::new()
@@ -630,9 +660,25 @@ impl LiveSession {
     }
 
     fn append(&self, kind: &str, text: &str) {
+        self.append_for(kind, text, None);
+    }
+
+    /// Tell the voice something about delegation `delegation_id`, or about the session
+    /// with none: `say` is a `session.commentary.append` it says now, otherwise a
+    /// `session.thinking.append` it knows.
+    pub fn append_to(&self, text: &str, delegation_id: Option<&str>, say: bool) {
+        let kind = if say {
+            "session.commentary.append"
+        } else {
+            "session.thinking.append"
+        };
+        self.append_for(kind, text, delegation_id);
+    }
+
+    fn append_for(&self, kind: &str, text: &str, delegation_id: Option<&str>) {
         self.state.lock().send(json!({
             "type": kind,
-            "delegation_id": Value::Null,
+            "delegation_id": delegation_id,
             "content": text,
         }));
     }
@@ -847,17 +893,15 @@ impl LiveSession {
     }
 }
 
-/// The voice model's instructions: the agent's, then `DELEGATION_RULE`, and whether they
+/// The voice model's instructions: the agent's, then the delegation `rule`, and whether they
 /// were cut. Over the budget, the middle is cut on whole lines, keeping the start, where
 /// the agent's identity is, and the end, where the call's own instructions are. The
 /// backend always has the whole text.
-fn voice_instructions(instructions: &str) -> (String, bool) {
-    let budget = VOICE_INSTRUCTIONS_MAX_BYTES
-        - DELEGATION_RULE.len()
-        - VOICE_INSTRUCTIONS_CUT.len()
-        - "\n\n\n\n".len();
+fn voice_instructions(instructions: &str, rule: &str) -> (String, bool) {
+    let budget =
+        VOICE_INSTRUCTIONS_MAX_BYTES - rule.len() - VOICE_INSTRUCTIONS_CUT.len() - "\n\n\n\n".len();
     if instructions.len() <= budget {
-        return (format!("{instructions}\n\n{DELEGATION_RULE}"), false);
+        return (format!("{instructions}\n\n{rule}"), false);
     }
     // Newline offsets are always character boundaries.
     let bytes = instructions.as_bytes();
@@ -871,7 +915,7 @@ fn voice_instructions(instructions: &str) -> (String, bool) {
         .position(|&b| b == b'\n')
         .map_or(bytes.len(), |at| tail_from + at + 1);
     let cut = format!(
-        "{}\n{VOICE_INSTRUCTIONS_CUT}\n{}\n\n{DELEGATION_RULE}",
+        "{}\n{VOICE_INSTRUCTIONS_CUT}\n{}\n\n{rule}",
         &instructions[..head_end],
         &instructions[tail_start..]
     );

@@ -297,3 +297,52 @@ async fn marks_only_a_chat_calls_request_as_asked_in_a_call() {
 async fn tells_no_call_of_a_dismissal_when_none_holds_the_conversation() {
     assert!(!VOICE_CHAT_SERVICE.tell_call_in("thread-1", "Dismissed"));
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn gives_a_call_run_its_calls_requests_and_no_conversations_or_broadcasts() {
+    let _db = crate::db::testing::test_db();
+    let mut broadcast = card("broadcast", HelpStatus::Waiting);
+    broadcast.broadcast = Some(true);
+    let (agent, _) = conversation(
+        "user-1",
+        vec![
+            json!([card("chat-thread", HelpStatus::Waiting)]),
+            json!([broadcast]),
+        ],
+    )
+    .await;
+    let service = ComputerHelpService::new();
+    let call_run = background_use("call");
+    service.voice.lock().insert(
+        voice_key(&call_run, "in-call"),
+        card("in-call", HelpStatus::Waiting),
+    );
+    // A Computer page voice chat's request is kept beside it, under its own use.
+    let page_call = background_use("voice");
+    service.voice.lock().insert(
+        voice_key(&page_call, "page-call"),
+        card("page-call", HelpStatus::Waiting),
+    );
+    let caller = |mode: &str| ComputerCaller {
+        user_id: "user-1".to_string(),
+        agent_id: agent.clone(),
+        thread_id: None,
+        mode: mode.to_string(),
+        origin_channel: None,
+        origin_channel_id: None,
+    };
+
+    // Another run of the same call sees the request, whichever use raised it.
+    let help = service.for_turn(&caller("call")).await.unwrap();
+    assert_eq!(ids(&help), vec!["in-call"]);
+    assert!(kept_for_the_call(&call_run));
+    assert!(!asked_in_call(&call_run));
+
+    service.end_call();
+    assert!(service.for_turn(&caller("call")).await.unwrap().is_empty());
+    assert_eq!(
+        ids(&service.voice.lock().values().cloned().collect::<Vec<_>>()),
+        vec!["page-call"]
+    );
+}

@@ -13,6 +13,9 @@
 use crate::db::models::ThreadSource;
 use crate::lib::realtime_providers::get_realtime_provider::model_takes_turns;
 use crate::lib::realtime_providers::voice_session::ResponseMode;
+use crate::prompts::call_prompt::{
+    CallDesktop, CallInstructionsInput, get_call_backend_instructions, get_call_voice_instructions,
+};
 use crate::prompts::context_builder::{
     ConversationMessage, PromptMode, build_recent_memories, build_system_prompt_parts,
     recent_memory_content,
@@ -61,6 +64,12 @@ pub enum VoiceCall {
         /// Whether what is said and done in the call is stored in that conversation.
         kept: bool,
     },
+    /// A call in an app on the agent's own desktop.
+    Call {
+        desktop: DesktopSize,
+        /// The voice hands its requests to agent runs, which hold the tools.
+        backend: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +94,8 @@ pub struct VoiceInstructions {
     /// from outside the prompt, so the session receives them as a user item and never as
     /// instructions.
     pub opening_context: Option<String>,
+    /// For a call whose voice hands its requests to agent runs: the rules every run gets.
+    pub session_instructions: Option<String>,
 }
 
 /// Build the instructions for one voice session.
@@ -92,7 +103,8 @@ pub struct VoiceInstructions {
 /// The agent context is read without its conversation, so the recent memories are always
 /// offered. The system prompt parts are built in `meeting` mode and joined with
 /// `\n\n---\n\n`, then the call's own instructions follow after the same separator: the
-/// meeting prompt for a meeting, the voice chat prompt for a voice chat. A voice chat is
+/// meeting prompt for a meeting, the voice chat prompt for a voice chat, the call prompt for
+/// a call, whose backend half is `session_instructions`. A voice chat is
 /// never `auto` — that mode resolves from a participant count, and one mixed microphone
 /// yields none — so anything but `addressed` is `open` there. The opening context is the
 /// conversation's history (a voice chat with a thread only) followed by the recent
@@ -114,7 +126,24 @@ pub async fn build_voice_instructions(
     let parts = build_system_prompt_parts(&context, PromptMode::Meeting, None, None).await?;
     // The context holds no conversation, so the recent memories are always offered.
     let recent = build_recent_memories(&context).await?;
+    let mut session_instructions = None;
     let call = match &input.call {
+        VoiceCall::Call { desktop, backend } => {
+            let call = CallInstructionsInput {
+                agent_name: context.agent_name.clone(),
+                desktop: CallDesktop {
+                    width: desktop.width,
+                    height: desktop.height,
+                },
+                response_mode: prompt_mode(input.response_mode),
+                model_takes_turns: model_takes_turns(),
+                backend: *backend,
+            };
+            if *backend {
+                session_instructions = Some(get_call_backend_instructions(&call));
+            }
+            get_call_voice_instructions(&call)
+        }
         VoiceCall::Meeting { platform } => get_meeting_instructions(&MeetingInstructionsInput {
             agent_name: context.agent_name.clone(),
             platform: platform.clone(),
@@ -176,6 +205,7 @@ pub async fn build_voice_instructions(
         } else {
             Some(opening.concat())
         },
+        session_instructions,
     })
 }
 

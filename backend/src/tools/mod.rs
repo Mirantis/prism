@@ -2,6 +2,7 @@
 pub mod agent_config;
 pub mod ask_questions;
 pub mod attachments;
+pub mod call;
 pub mod coding_agent_sign_in;
 pub mod computer;
 pub mod conversation_search;

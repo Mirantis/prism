@@ -382,9 +382,10 @@ fn category_of_source(source: SpendSourceKind) -> SpendCategory {
         SpendSourceKind::Cron => SpendCategory::ScheduledTasks,
         SpendSourceKind::Webhook => SpendCategory::Webhooks,
         SpendSourceKind::Goal => SpendCategory::Goals,
-        SpendSourceKind::VoiceChat | SpendSourceKind::Meeting | SpendSourceKind::Dictation => {
-            SpendCategory::Voice
-        }
+        SpendSourceKind::VoiceChat
+        | SpendSourceKind::Meeting
+        | SpendSourceKind::Dictation
+        | SpendSourceKind::Call => SpendCategory::Voice,
     }
 }
 

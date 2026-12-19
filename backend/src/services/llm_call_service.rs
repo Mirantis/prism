@@ -57,6 +57,10 @@ pub enum LlmCallPurpose {
     VoiceChat,
     Meeting,
     Dictation,
+    /// The voice in a call on the agent's computer.
+    Call,
+    /// A run the voice in such a call handed a request to.
+    CallRun,
     /// A chat platform's thread reply classifier, named for the platform
     /// (`<platform>-thread-gate`).
     ThreadGate(ChatPlatform),
@@ -86,6 +90,8 @@ impl LlmCallPurpose {
             LlmCallPurpose::VoiceChat => "voice-chat",
             LlmCallPurpose::Meeting => "meeting",
             LlmCallPurpose::Dictation => "dictation",
+            LlmCallPurpose::Call => "call",
+            LlmCallPurpose::CallRun => "call-run",
             LlmCallPurpose::Extension => "extension",
             LlmCallPurpose::ThreadGate(platform) => {
                 return Cow::Owned(format!("{}-thread-gate", platform.as_str()));
@@ -131,7 +137,7 @@ impl<'de> Deserialize<'de> for LlmCallPurpose {
 
 /// Every fixed purpose, so a test can assert the enum and the recorders agree.
 /// A value here with no recorder is spend nobody is counting.
-pub const LLM_CALL_PURPOSES: [LlmCallPurpose; 19] = [
+pub const LLM_CALL_PURPOSES: [LlmCallPurpose; 21] = [
     LlmCallPurpose::Chat,
     LlmCallPurpose::Heartbeat,
     LlmCallPurpose::Cron,
@@ -150,6 +156,8 @@ pub const LLM_CALL_PURPOSES: [LlmCallPurpose; 19] = [
     LlmCallPurpose::VoiceChat,
     LlmCallPurpose::Meeting,
     LlmCallPurpose::Dictation,
+    LlmCallPurpose::Call,
+    LlmCallPurpose::CallRun,
     LlmCallPurpose::Extension,
 ];
 
@@ -172,14 +180,15 @@ impl SpendKind {
     }
 }
 
-const VOICE_PURPOSES: [&str; 3] = ["voice-chat", "meeting", "dictation"];
+const VOICE_PURPOSES: [&str; 4] = ["voice-chat", "meeting", "dictation", "call"];
 
 /// The purposes whose calls are not the agent's own model's.
-pub const OTHER_MODEL_PURPOSES: [LlmCallPurpose; 4] = [
+pub const OTHER_MODEL_PURPOSES: [LlmCallPurpose; 5] = [
     LlmCallPurpose::CodingAgent,
     LlmCallPurpose::VoiceChat,
     LlmCallPurpose::Meeting,
     LlmCallPurpose::Dictation,
+    LlmCallPurpose::Call,
 ];
 
 pub fn spend_kind_of(purpose: &str) -> SpendKind {

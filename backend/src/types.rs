@@ -117,6 +117,8 @@ pub enum InvokeMode {
     Subagent,
     Goal,
     Webhook,
+    /// One request the voice in a call on the agent's computer handed over.
+    Call,
 }
 
 impl InvokeMode {
@@ -128,6 +130,7 @@ impl InvokeMode {
             Self::Subagent => "subagent",
             Self::Goal => "goal",
             Self::Webhook => "webhook",
+            Self::Call => "call",
         }
     }
 }
@@ -225,6 +228,9 @@ pub struct InvokeRequest {
     pub request_id: Option<String>,
     /// The scheduled task, webhook or goal an `invoke()` run serves, which its spending is listed under.
     pub source_id: Option<String>,
+    /// Rules fixed for a session of runs, appended to the cached system prompt: a call's
+    /// rules for each request its voice hands over.
+    pub session_instructions: Option<String>,
     /// The run starts work that a restart may have stopped part-way. The model is
     /// told in a message after the prompt, so the cached prefix before it holds.
     pub after_restart: bool,

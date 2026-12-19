@@ -47,6 +47,8 @@ use crate::support::js;
 
 pub const ALERT_THE_USER: &str = "The user may not be watching this conversation. If you have a notification tool for alerting them, call it now; do not message them through another service.";
 pub const ANOTHER_INVOCATION: &str = "Another invocation is using the computer. Use computer_screen to discuss it, or computer_instruct to relay the user’s instructions.";
+/// A call's computer tool finds the computer in another task's hands.
+pub const BUSY_IN_CALL: &str = "Another task is using the computer, so the call app cannot be used right now. Say that it will take a moment, and try again shortly.";
 pub const COMPUTER_SCREEN_DESCRIPTION: &str = "Inspect your current desktop and browser. Inspect it again after navigation or user help. During human takeover, set userRequested only when the user explicitly asks you to inspect the screen. Automatic inspection waits for hand-back. While the user completes a help request, every inspection waits for hand-back.";
 /// The literal parts of the `computer_help` description, around: `use && waitsForAnswer(use.mode) ? `This call waits up to ${WAIT_MINUTES} minutes for the user's answer, so do independent work first.` : 'Continue independent tasks; when only blocked work remains, end this turn and wait for the user.'`.
 pub const COMPUTER_HELP_DESCRIPTION_PARTS: [&str; 1] = [
@@ -404,13 +406,15 @@ impl Dispatch {
             Ok(session) => session,
             Err(message) => return Ok(T::refused(message)),
         };
-        if computer_use.mode == "voice"
-            && session
-                .access
-                .owner()
-                .is_some_and(|owner| !Arc::ptr_eq(&owner, computer_use))
-        {
+        let held_by_another = session
+            .access
+            .owner()
+            .is_some_and(|owner| !Arc::ptr_eq(&owner, computer_use));
+        if held_by_another && computer_use.mode == "voice" {
             return Ok(T::refused(ANOTHER_INVOCATION.to_string()));
+        }
+        if held_by_another && computer_use.mode == "call" {
+            return Ok(T::refused(BUSY_IN_CALL.to_string()));
         }
         let channel = Arc::new(ToolChannel {
             voice: self.voice_channel.clone(),
@@ -809,13 +813,18 @@ pub fn get_computer_tools(
                     };
                     let input: ComputerContinueInput = serde_json::from_value(input)?;
                     let (agent_id, user_id) = (&computer_use.agent_id, &computer_use.user_id);
+                    // A call answers only its own requests: anyone in it can speak.
+                    let askable = if computer_use.mode == "call" {
+                        COMPUTER_HELP_SERVICE.call_help()
+                    } else {
+                        COMPUTER_HELP_SERVICE.list(agent_id, user_id, None).await?
+                    };
+                    let asked = askable.into_iter().find(|help| help.id == input.help_id);
+                    if asked.is_none() && computer_use.mode == "call" {
+                        return Ok(outcome(false, "This call raised no help request with that id."));
+                    }
                     // Refused before the request is resolved, so a request is never closed on a
                     // computer that is still in the hands of the person at it.
-                    let asked = COMPUTER_HELP_SERVICE
-                        .list(agent_id, user_id, None)
-                        .await?
-                        .into_iter()
-                        .find(|help| help.id == input.help_id);
                     let asked_computer = asked.as_ref().and_then(|help| help.computer_id.as_deref());
                     if !input.dismiss
                         && COMPUTER_HELP_SERVICE.session_of(asked_computer).controller()
@@ -866,7 +875,8 @@ pub fn get_computer_tools(
         }),
     );
 
-    if voice_channel.is_some() {
+    // A call in an app has no chat turn to relay to: what anyone in it says stays in the call.
+    if voice_channel.is_some() && mode.as_deref() != Some("call") {
         result.insert(
             "computer_instruct".to_string(),
             tool(Tool {

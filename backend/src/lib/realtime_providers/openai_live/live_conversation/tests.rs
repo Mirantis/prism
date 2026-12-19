@@ -93,6 +93,14 @@ async fn harness_keeping(
     release: Option<Arc<tokio::sync::Notify>>,
     transcript: Option<Arc<dyn VoiceTranscript>>,
 ) -> Harness {
+    harness_full(release, transcript, None).await
+}
+
+async fn harness_full(
+    release: Option<Arc<tokio::sync::Notify>>,
+    transcript: Option<Arc<dyn VoiceTranscript>>,
+    client_delegation: Option<Arc<dyn ClientDelegate>>,
+) -> Harness {
     let server = MockServer::start().await;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let lost = Arc::new(Mutex::new(Vec::new()));
@@ -111,6 +119,7 @@ async fn harness_keeping(
             spend: spend(),
             on_session_lost: Some(Arc::new(move |reason: String| record.lock().push(reason))),
             transcript,
+            client_delegation,
         },
         Some(server.endpoint()),
     )
@@ -169,6 +178,67 @@ fn reading(name: &str) -> SpeakerReading {
         is_self: false,
         who: SpeakerDetails::Person { name: name.into() },
     }
+}
+
+/// What an owner that does the session's work was told.
+#[derive(Default)]
+struct Delegate {
+    heard: Mutex<Vec<(bool, String, Option<f64>)>>,
+    delegated: Mutex<Vec<(String, Option<f64>)>>,
+}
+
+impl ClientDelegate for Delegate {
+    fn hear(&self, agent: bool, text: &str, start_ms: Option<f64>) {
+        self.heard.lock().push((agent, text.to_string(), start_ms));
+    }
+    fn delegated(&self, delegation_id: &str, offset_ms: Option<f64>) {
+        self.delegated
+            .lock()
+            .push((delegation_id.to_string(), offset_ms));
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn hands_the_owner_the_calls_words_and_its_requests_and_declares_no_tools() {
+    let delegate = Arc::new(Delegate::default());
+    let h = harness_full(None, None, Some(delegate.clone())).await;
+    let start = &h.of_type("session.start")[0]["session"];
+    assert_eq!(start["delegation"], json!({ "type": "client" }));
+
+    h.server.emit(json!({ "type": "session.input_transcript.delta", "delta": "Emma, what time is it?", "start_ms": 1200 }));
+    h.server.emit(json!({ "type": "session.delegation.created", "offset_ms": 2600, "delegation": { "id": "del_1" } }));
+    h.server.emit(json!({ "type": "session.output_transcript.delta", "delta": "One moment.", "start_ms": 2700 }));
+    h.handled(4).await;
+    assert_eq!(
+        *delegate.heard.lock(),
+        vec![
+            (false, "Emma, what time is it?".to_string(), Some(1200.0)),
+            (true, "One moment.".to_string(), Some(2700.0)),
+        ]
+    );
+    assert_eq!(
+        *delegate.delegated.lock(),
+        vec![("del_1".to_string(), Some(2600.0))]
+    );
+
+    h.conversation
+        .answer_delegation(Some("del_1"), "It is five past two.", true);
+    eventually("the answer", || {
+        !h.of_type("session.commentary.append").is_empty()
+    })
+    .await;
+    assert_eq!(
+        h.of_type("session.commentary.append")[0]["delegation_id"],
+        "del_1"
+    );
+    assert!(h.calls.lock().is_empty());
+
+    // Nothing reaches the owner once the call is over.
+    h.conversation.stop();
+    h.server
+        .emit(json!({ "type": "session.delegation.created", "delegation": { "id": "del_2" } }));
+    assert_eq!(delegate.delegated.lock().len(), 1);
 }
 
 #[tokio::test]

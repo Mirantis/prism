@@ -26,6 +26,11 @@ pub trait RealtimeProvider: Send + Sync {
     /// Whether a voice session tells its transcript what each side says, which is what
     /// keeps a voice chat in its conversation.
     fn transcribes(&self) -> bool;
+    /// Whether a voice session hands the requests that need work to its owner's
+    /// `client_delegation` instead of running the tools it was given.
+    fn delegates_to_client(&self) -> bool {
+        false
+    }
     /// Build a voice session; `VoiceSession::start` opens it.
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>>;
     /// Build a dictation; `Dictation::start` opens it.

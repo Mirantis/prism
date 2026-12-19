@@ -68,6 +68,9 @@ pub struct MeetingToolBridgeInput {
     /// The stored conversation a voice chat continues, where the call can post a coding
     /// agent sign-in card.
     pub sign_in_thread_id: Option<String>,
+    /// A call in an app on the computer, whose voice holds the tools itself: `call` mode,
+    /// searching no conversation.
+    pub call: bool,
 }
 
 /// Collect the agent's tools in `meeting` mode and adapt them for the Realtime API.
@@ -93,7 +96,7 @@ pub async fn prepare_meeting_tools(input: MeetingToolBridgeInput) -> anyhow::Res
         user_id: input.user_id.clone(),
         agent_id: input.agent_id.clone(),
         thread_id: input.thread_id.clone(),
-        mode: "meeting".to_string(),
+        mode: if input.call { "call" } else { "meeting" }.to_string(),
         origin_channel: None,
         origin_channel_id: None,
         posting_ceiling: None,
@@ -205,6 +208,7 @@ mod tests {
             locked_in: false,
             voice_chat: false,
             sign_in_thread_id: None,
+            call: false,
         }
     }
 

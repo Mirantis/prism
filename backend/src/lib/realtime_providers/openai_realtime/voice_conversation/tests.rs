@@ -58,6 +58,7 @@ fn options(sample_rate: u32) -> VoiceSessionOptions {
         },
         on_session_lost: None,
         transcript: None,
+        client_delegation: None,
     }
 }
 

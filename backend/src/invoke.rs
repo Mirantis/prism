@@ -159,6 +159,15 @@ pub async fn build_turn_request(
                 .push_str(&get_task_tool_instructions(subagents));
         }
 
+        if let Some(rules) = request
+            .session_instructions
+            .as_deref()
+            .filter(|rules| !rules.is_empty())
+        {
+            stable_part.text.push_str("\n\n");
+            stable_part.text.push_str(rules);
+        }
+
         if let Some(catalog) = tool_search
             .and_then(|search| search.catalog.as_deref())
             .filter(|catalog| !catalog.is_empty())
@@ -504,6 +513,7 @@ fn purpose_for(mode: InvokeMode) -> LlmCallPurpose {
         InvokeMode::Subagent => LlmCallPurpose::Subagent,
         InvokeMode::Goal => LlmCallPurpose::Goal,
         InvokeMode::Webhook => LlmCallPurpose::Webhook,
+        InvokeMode::Call => LlmCallPurpose::CallRun,
     }
 }
 
@@ -2000,7 +2010,7 @@ fn step_tool_calls(step: &StepResult) -> Vec<ToolCallRecord> {
 
 /// The spend context of an `invoke()` run: its own request, started by its mode. A
 /// subagent runs inside its parent's request.
-fn spend_context_for(request: &InvokeRequest) -> SpendContext {
+pub(crate) fn spend_context_for(request: &InvokeRequest) -> SpendContext {
     let parent = current_spend_context();
     let Some(kind) = SpendSourceKind::of_mode(request.mode) else {
         return parent.unwrap_or_else(|| SpendContext {

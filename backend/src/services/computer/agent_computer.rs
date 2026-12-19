@@ -45,6 +45,7 @@ use super::video_stream::VideoStream;
 use crate::lib::data_dir::resolve_data_dir;
 use crate::lib::has_binary::{has_binaries, missing_binary};
 use crate::lib::log_redaction::err_json;
+use crate::services::call::call_audio::{CallAudio, DesktopAudio};
 use crate::services::meeting::audio_stack::{AudioStack, AudioStackHandles, AudioStackOptions};
 use crate::services::meeting::browser_control::{
     BrowserAction, BrowserCommand, BrowserReading, BrowserResult, capture, normalize_url, read,
@@ -495,7 +496,8 @@ impl AgentComputer {
             })
             .await?;
         let env = handles.browser_env.clone();
-        // A meeting ends on this; here the desktop's sound just stops reaching the page.
+        // A call ends on this through a handler of its own; here the desktop's sound just
+        // stops reaching the page.
         (handles.on_lost)(Arc::new(|reason: String| {
             log_warn!("[VoiceChat] Desktop audio capture lost: {}", reason);
         }));
@@ -647,6 +649,15 @@ impl AgentComputer {
             }
         }));
         true
+    }
+
+    /// The desktop's sound devices, for a call: what every program plays, the microphone
+    /// every program records, and which program records it. `None` for a computer that
+    /// never opened.
+    pub fn call_audio(&self) -> Option<Arc<dyn CallAudio>> {
+        let state = self.state.lock();
+        let (handles, stack) = (state.audio_handles.clone()?, state.display.clone()?);
+        Some(Arc::new(DesktopAudio { handles, stack }))
     }
 
     /// Whether the computer tools have a desktop to act on.

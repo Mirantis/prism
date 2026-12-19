@@ -24,6 +24,7 @@ use crate::db::models::{ConversationMessage, MessageTrigger};
 use crate::db::sql_types::PrismaJson;
 use crate::lib::log_redaction::err_json;
 use crate::lib::telemetry::track_event;
+use crate::services::call::call_service::CALL_SERVICE;
 use crate::services::channel_adapter_interface::ChannelName;
 use crate::services::conversation_engine_service::{
     CONVERSATION_ENGINE_SERVICE, ChatInput, ChatMetadata,
@@ -182,9 +183,25 @@ fn message_trigger(mode: &str) -> MessageTrigger {
 }
 
 /// A call from the Computer page has no conversation, so its cards last for the call. A call
-/// from the chat stores its cards in that conversation, as a chat turn does.
+/// from the chat stores its cards in that conversation, as a chat turn does. A call in an app
+/// on the computer has no conversation either.
 fn kept_for_the_call(use_: &ComputerUse) -> bool {
-    use_.mode == "voice" && use_.thread_id.is_none()
+    (use_.mode == "voice" || use_.mode == CALL_MODE) && use_.thread_id.is_none()
+}
+
+/// The mode of a call in an app on the computer, and of the runs its voice hands work to.
+const CALL_MODE: &str = "call";
+
+/// Where a call in an app keeps its cards in the voice map: under one prefix for the whole
+/// call, since each of its runs is a use of its own.
+const CALL_KEY_PREFIX: &str = "call/";
+
+fn voice_key(use_: &ComputerUse, help_id: &str) -> String {
+    if use_.mode == CALL_MODE {
+        format!("{CALL_KEY_PREFIX}{help_id}")
+    } else {
+        format!("{}/{help_id}", use_.id)
+    }
 }
 
 /// A call from the chat asks in its conversation and hears the answer itself.
@@ -388,7 +405,7 @@ impl ComputerHelpService {
         if kept_for_the_call(use_) {
             self.voice
                 .lock()
-                .insert(format!("{}/{}", use_.id, help.id), help.clone());
+                .insert(voice_key(use_, &help.id), help.clone());
         } else {
             let thread_id = match &help.thread_id {
                 Some(thread_id) => thread_id.clone(),
@@ -579,8 +596,12 @@ impl ComputerHelpService {
 
     /// A turn's help: its own conversation's, and every broadcast request still waiting. A
     /// run that asks every channel gets none, since its `computer_help` call joins a waiting
-    /// request and waits for the answer.
+    /// request and waits for the answer. A run of a call in an app gets the call's own.
     pub async fn for_turn(&self, caller: &ComputerCaller) -> anyhow::Result<Vec<ComputerHelp>> {
+        // Anyone in a call can speak, so its runs see the call's own requests and no other.
+        if caller.mode == CALL_MODE {
+            return Ok(self.call_help());
+        }
         if asks_every_channel(&caller.mode, caller.thread_id.as_deref()) {
             return Ok(Vec::new());
         }
@@ -782,6 +803,7 @@ impl ComputerHelpService {
             HelpAction::Continue => HelpStatus::Continued,
             HelpAction::Dismiss => HelpStatus::Dismissed,
         };
+        let call_help = self.call_help().iter().any(|help| help.id == id);
         let Some(resolved) = self.resolve(agent_id, user_id, id, status).await? else {
             return Ok(());
         };
@@ -791,8 +813,11 @@ impl ComputerHelpService {
                 "Your user dismissed the help request: {}. Do not retry that step unless they ask.",
                 serde_json::to_string(&help.reason)?
             );
-            // A card with no conversation is a Computer page call's.
+            // A card with no conversation is a call's: one in an app, or a Computer page call.
             match help.thread_id.as_deref() {
+                None if call_help => {
+                    CALL_SERVICE.tell(&dismissed);
+                }
                 None => {
                     VOICE_CHAT_SERVICE.tell_call(&dismissed);
                 }
@@ -816,7 +841,11 @@ impl ComputerHelpService {
         }
         let help = resolved.help;
         let Some(thread_id) = help.thread_id.clone() else {
-            VOICE_CHAT_SERVICE.continue_computer(&help.reason);
+            if call_help {
+                CALL_SERVICE.continue_computer(&help.reason);
+            } else {
+                VOICE_CHAT_SERVICE.continue_computer(&help.reason);
+            }
             return Ok(());
         };
         // A call's own request goes to the call. A goal its card paused resumes either way.
@@ -910,6 +939,24 @@ impl ComputerHelpService {
         COMPUTER_SERVICE
             .session(computer_id.unwrap_or(LOCAL_COMPUTER_ID))
             .unwrap_or_else(|| COMPUTER_SERVICE.local.clone())
+    }
+
+    /// The requests a call in an app raised, oldest first.
+    pub fn call_help(&self) -> Vec<ComputerHelp> {
+        self.voice
+            .lock()
+            .iter()
+            .filter(|(key, _)| key.starts_with(CALL_KEY_PREFIX))
+            .map(|(_, help)| help.clone())
+            .collect()
+    }
+
+    /// The call in an app ended: its requests go with it.
+    pub fn end_call(&self) {
+        self.voice
+            .lock()
+            .retain(|key, _| !key.starts_with(CALL_KEY_PREFIX));
+        COMPUTER_SERVICE.emit_change();
     }
 
     pub fn end_voice(&self, use_: &ComputerUse) {

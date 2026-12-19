@@ -52,6 +52,7 @@ use crate::server::{
     ServerHandle, create_agent_messages_server, create_app, listen_for_agent_messages, listen_on,
     spawn_server,
 };
+use crate::services::call::call_service::CALL_SERVICE;
 use crate::services::channel_adapter_interface::{
     ChannelAdapter, ChannelContext, ChannelDestination, ChannelName, DefaultDestination,
     DeliverableMessage, LinkedTarget, PostedMessage,
@@ -941,6 +942,8 @@ async fn shutdown(signal: &'static str, servers: Arc<Mutex<Option<Servers>>>) {
 
     WEB_SOCKET_GATEWAY_SERVICE.close_all();
     COMPUTER_ENDPOINT.close();
+    // A call's voice uses the computer's sound devices, so it ends before the computer closes.
+    CALL_SERVICE.shutdown().await;
     COMPUTER_SERVICE.close().await;
     COMPUTER_LINK_ENDPOINT.close();
     // Leave any live call before the process goes: otherwise the browser and audio

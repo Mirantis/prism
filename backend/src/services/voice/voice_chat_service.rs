@@ -428,6 +428,8 @@ impl VoiceChatService {
             input.signal.error(
                 if VOICE_SESSION_LOCK.holder() == Some(VoiceSessionKind::Meeting) {
                     "I'm in a meeting call right now. That has to end before I can talk here."
+                } else if VOICE_SESSION_LOCK.holder() == Some(VoiceSessionKind::Call) {
+                    "I'm in a call on my computer right now. That has to end before I can talk here."
                 } else if ending {
                     "I'm still writing up the last voice chat. Try again in a few seconds."
                 } else {
@@ -649,6 +651,7 @@ impl VoiceChatService {
             sign_in_thread_id: kept_thread_id
                 .clone()
                 .filter(|_| surface == VoiceChatSurface::Chat),
+            call: false,
         })
         .await?;
         let page_computer_tools = computer.as_ref().map(|_| {
@@ -731,6 +734,7 @@ impl VoiceChatService {
                 })
             })),
             transcript: turns.clone().map(|turns| turns as Arc<dyn VoiceTranscript>),
+            client_delegation: None,
         })?;
         *locals.conversation_cell.lock() = Some(Arc::downgrade(&conversation));
         locals.conversation = Some(conversation.clone());

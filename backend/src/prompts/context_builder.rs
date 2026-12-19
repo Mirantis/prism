@@ -135,6 +135,7 @@ pub enum PromptMode {
     Goal,
     Webhook,
     Meeting,
+    Call,
 }
 
 impl PromptMode {
@@ -147,6 +148,7 @@ impl PromptMode {
             Self::Goal => "goal",
             Self::Webhook => "webhook",
             Self::Meeting => "meeting",
+            Self::Call => "call",
         }
     }
 }
@@ -160,6 +162,7 @@ impl From<InvokeMode> for PromptMode {
             InvokeMode::Subagent => Self::Subagent,
             InvokeMode::Goal => Self::Goal,
             InvokeMode::Webhook => Self::Webhook,
+            InvokeMode::Call => Self::Call,
         }
     }
 }
@@ -312,6 +315,8 @@ pub async fn build_system_prompt_parts(
         // paragraphs). `prompts/meeting_prompt` is authoritative there and the
         // meeting service appends it.
         PromptMode::Meeting => {}
+        // A call's rules are the session's own and arrive as `session_instructions`.
+        PromptMode::Call => {}
         // A subagent answers its parent agent, not the user, so it gets no chat section.
         PromptMode::Subagent => stable_sections.push(get_subagent_instructions()),
         PromptMode::Chat => stable_sections.push(get_chat_instructions()),
@@ -1406,9 +1411,9 @@ pub(crate) fn parse_tool_calls(msg: &ConversationMessage) -> Vec<ParsedToolCall>
 // Mode-Specific Instructions
 // ============================================================================
 
-/// The rules every mode shares. Meeting mode, which calls and voice chats use, gets no
-/// memory line, because `meeting_prompt` and `voice_chat_prompt` set what a call may
-/// write. Heartbeat mode gets none either: it runs every interval, and a note stored on
+/// The rules every mode shares. Meeting mode, which meetings and voice chats use, and call
+/// mode get no memory line, because `meeting_prompt`, `voice_chat_prompt` and `call_prompt`
+/// set what a call may write. Heartbeat mode gets none either: it runs every interval, and a note stored on
 /// each run can change the important memories in the cached prefix.
 fn get_working_rules(mode: PromptMode) -> String {
     let mut rules = vec![
@@ -1418,7 +1423,10 @@ fn get_working_rules(mode: PromptMode) -> String {
     if mode != PromptMode::Meeting {
         rules.push(format!("- One turn can use at most {STEP_LIMIT} model steps. Fit long work into that, or finish a part and say what remains."));
     }
-    if mode != PromptMode::Meeting && mode != PromptMode::Heartbeat {
+    if !matches!(
+        mode,
+        PromptMode::Meeting | PromptMode::Heartbeat | PromptMode::Call
+    ) {
         rules.push("- Keep what you learn in memory.".to_string());
     }
     format!("# Working Rules\n\n{}", rules.join("\n"))
