@@ -98,6 +98,7 @@ use crate::services::tool_ledger_service::{
 };
 use crate::support::js::{self, len16};
 use crate::support::{now_iso, now_ms};
+use crate::tools::call::guard_chat_calls;
 use crate::tools::share_file::SHARE_FILE_TOOL_NAME;
 use crate::types::{
     AgentContext, InvokeError, InvokeErrorType, InvokeMode, InvokeRequest, InvokeResponse,
@@ -1624,7 +1625,11 @@ async fn run_invocation(
         source: request.prompt_source.unwrap_or(PromptSource::Task),
         workspace_root: request.workspace_root.clone(),
     };
-    let filtered_tools = with_extension_result_filter(collected.tools, hook_run.clone());
+    let mut tools = collected.tools;
+    if request.mode == InvokeMode::Chat {
+        guard_chat_calls(&mut tools, hook_run.source);
+    }
+    let filtered_tools = with_extension_result_filter(tools, hook_run.clone());
     let steps_finished = Arc::new(AtomicUsize::new(0));
     let observed_tools = with_tool_lifecycle_events(
         filtered_tools,
