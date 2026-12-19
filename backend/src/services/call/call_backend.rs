@@ -12,12 +12,13 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use parking_lot::Mutex;
 use serde_json::json;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::lib::log_redaction::err_json;
@@ -34,8 +35,7 @@ const TRANSCRIPT_MAX_CHARS: usize = 12_000;
 const EARLIER_ANSWERS: usize = 10;
 /// One earlier answer in that reminder, and the highlighted request, are cut at this length.
 const EARLIER_ANSWER_MAX_CHARS: usize = 400;
-/// How long a run waits after the voice hands a request over before it reads the
-/// transcript: the last words of the request can arrive just after the delegation.
+/// The transcript can arrive just after the voice hands over a request.
 const TRANSCRIPT_GRACE_MS: u64 = 500;
 /// What the voice is handed to say is one context append, which takes 500 tokens. An answer
 /// is cut at a sentence near this length, since two appends would read as two answers.
@@ -113,20 +113,47 @@ impl Line {
 }
 
 /// One piece of work: a delegation from the voice, or a request of the runtime's own.
-#[derive(Debug, Clone)]
 struct Job {
     delegation_id: Option<String>,
     /// Where on the session's timeline the voice handed it over.
     offset_ms: Option<f64>,
     /// The request in words, for work the runtime asks for itself.
     request: Option<String>,
+    ready_at: Instant,
+    conversation: String,
+    asked: Option<String>,
+}
+
+impl Job {
+    fn capture(&mut self, lines: &[Line], update_request: bool) {
+        if update_request {
+            self.asked = asked_line(lines, self.offset_ms)
+                .map(|text| tail(text.trim(), EARLIER_ANSWER_MAX_CHARS));
+        }
+        self.conversation = lines
+            .iter()
+            .map(|line| {
+                format!(
+                    "{}{}: {}",
+                    stamp(line.start_ms()),
+                    if line.side == Side::Input {
+                        "Them"
+                    } else {
+                        "You"
+                    },
+                    line.text().trim()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
 }
 
 #[derive(Default)]
 struct State {
     lines: Vec<Line>,
-    /// Where the voice handed requests over, so words after a hand-over start a line.
-    handovers: Vec<f64>,
+    /// Each handover starts a new line with the first fragment after it.
+    handovers: Vec<Option<f64>>,
     answers: VecDeque<(Option<f64>, String)>,
     queue: VecDeque<Job>,
     running: bool,
@@ -159,11 +186,7 @@ impl CallBackend {
     /// Work the runtime asks for itself, answered to the voice with no delegation: a help
     /// request the user finished.
     pub fn ask(&self, request: String) {
-        self.enqueue(Job {
-            delegation_id: None,
-            offset_ms: None,
-            request: Some(request),
-        });
+        self.enqueue(None, None, Some(request));
     }
 
     /// Stop the run in progress and drop the queue. The call is over.
@@ -185,18 +208,38 @@ impl CallBackend {
         }
     }
 
-    fn enqueue(&self, job: Job) {
-        if self.abort.is_cancelled() {
-            return;
-        }
+    fn enqueue(
+        &self,
+        delegation_id: Option<&str>,
+        offset_ms: Option<f64>,
+        request: Option<String>,
+    ) {
         let busy = {
             let mut state = self.state.lock();
-            state.queue.push_back(job.clone());
+            if self.abort.is_cancelled() {
+                return;
+            }
+            let mut ready_at = Instant::now();
+            if delegation_id.is_some() {
+                state.stats.delegations += 1;
+                state.handovers.push(offset_ms);
+                ready_at += Duration::from_millis(TRANSCRIPT_GRACE_MS);
+            }
+            let mut job = Job {
+                delegation_id: delegation_id.map(str::to_string),
+                offset_ms,
+                request,
+                ready_at,
+                conversation: String::new(),
+                asked: None,
+            };
+            job.capture(&state.lines, delegation_id.is_some());
+            state.queue.push_back(job);
             std::mem::replace(&mut state.running, true)
         };
         if busy {
             self.say(
-                job.delegation_id.as_deref(),
+                delegation_id,
                 "Your backend is still on the previous request; this one is next.",
                 false,
             );
@@ -208,18 +251,29 @@ impl CallBackend {
         tokio::spawn(async move { this.drain().await });
     }
 
-    async fn drain(self: Arc<Self>) {
+    /// Keep a job in the queue while it can still receive late transcript fragments.
+    async fn next_job(&self) -> Option<Job> {
         loop {
-            let job = {
+            let ready_at = {
                 let mut state = self.state.lock();
-                match state.queue.pop_front() {
-                    Some(job) if !self.abort.is_cancelled() => job,
-                    _ => {
-                        state.running = false;
-                        return;
-                    }
+                let Some(job) = state.queue.front() else {
+                    state.running = false;
+                    return None;
+                };
+                if job.ready_at <= Instant::now() {
+                    return state.queue.pop_front();
                 }
+                job.ready_at
             };
+            tokio::select! {
+                _ = tokio::time::sleep_until(ready_at) => {}
+                _ = self.abort.cancelled() => return None,
+            }
+        }
+    }
+
+    async fn drain(self: Arc<Self>) {
+        while let Some(job) = self.next_job().await {
             if let Err(err) = self.run_job(&job).await {
                 log_error!(
                     json!({ "err": err_json(&err) }),
@@ -233,11 +287,8 @@ impl CallBackend {
     }
 
     async fn run_job(&self, job: &Job) -> anyhow::Result<()> {
-        if job.delegation_id.is_some() {
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(TRANSCRIPT_GRACE_MS)) => {}
-                _ = self.abort.cancelled() => return Ok(()),
-            }
+        if self.abort.is_cancelled() {
+            return Ok(());
         }
         let prompt = self.prompt(job);
         let progress = self.progress_listener(job.delegation_id.clone());
@@ -349,23 +400,6 @@ impl CallBackend {
     /// recall read the end of the message most closely.
     fn prompt(&self, job: &Job) -> String {
         let state = self.state.lock();
-        let conversation = state
-            .lines
-            .iter()
-            .map(|line| {
-                format!(
-                    "{}{}: {}",
-                    stamp(line.start_ms()),
-                    if line.side == Side::Input {
-                        "Them"
-                    } else {
-                        "You"
-                    },
-                    line.text().trim()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
         let earlier = state
             .answers
             .iter()
@@ -384,11 +418,8 @@ impl CallBackend {
                 let mut request = format!(
                     "Your voice handed over a request{at}: the last thing asked of you in the conversation above. Lines after that were said while this ran. Do what was asked, then write what your voice should say."
                 );
-                if let Some(asked) = asked_line(&state.lines, job.offset_ms) {
-                    request.push_str(&format!(
-                        "\n\nThe last thing they said: \"{}\"",
-                        tail(asked.trim(), EARLIER_ANSWER_MAX_CHARS)
-                    ));
+                if let Some(asked) = &job.asked {
+                    request.push_str(&format!("\n\nThe last thing they said: \"{asked}\""));
                 }
                 request
             }
@@ -399,10 +430,10 @@ impl CallBackend {
                 "What you answered earlier in this call, oldest first:\n{earlier}"
             ));
         }
-        let conversation = if conversation.is_empty() {
-            "(nothing said yet)".to_string()
+        let conversation = if job.conversation.is_empty() {
+            "(nothing said yet)"
         } else {
-            conversation
+            &job.conversation
         };
         parts.push(format!(
             "The conversation so far, oldest first. \"Them\" is what the call said, \"You\" is what your voice said.\n{conversation}"
@@ -440,14 +471,23 @@ impl ClientDelegate for CallBackend {
         let side = if agent { Side::Output } else { Side::Input };
         let mut state = self.state.lock();
         let State {
-            lines, handovers, ..
+            lines,
+            handovers,
+            queue,
+            ..
         } = &mut *state;
-        let split = match (start_ms, lines.last().and_then(Line::last_ms)) {
-            (Some(start), Some(last)) => {
-                start - last > LINE_GAP_MS || handovers.iter().any(|at| last <= *at && *at < start)
+        let last_ms = lines.last().and_then(Line::last_ms);
+        let mut split = start_ms
+            .zip(last_ms)
+            .is_some_and(|(start, last)| start - last > LINE_GAP_MS);
+        handovers.retain(|offset| match (*offset, start_ms, last_ms) {
+            (Some(at), Some(start), _) if start <= at => true,
+            (Some(at), _, Some(last)) if last > at => false,
+            _ => {
+                split = true;
+                false
             }
-            _ => false,
-        };
+        });
         match lines.last_mut() {
             Some(last) if last.side == side && !split => {
                 last.fragments.push((start_ms, text.to_string()));
@@ -458,50 +498,46 @@ impl ClientDelegate for CallBackend {
             }),
         }
         Self::trim_transcript(lines);
+
+        // Each request has its own grace period, even while an earlier run uses the desktop.
+        let now = Instant::now();
+        for job in queue
+            .iter_mut()
+            .rev()
+            .filter(|job| job.delegation_id.is_some())
+        {
+            if job.ready_at <= now {
+                break;
+            }
+            // Without times, the handover itself separates one request from the next.
+            match job.offset_ms.zip(start_ms) {
+                Some((end, start)) => job.capture(lines, !agent && start <= end),
+                None if job.asked.is_none() && !agent => job.capture(lines, true),
+                None => {}
+            }
+        }
     }
 
     fn delegated(&self, delegation_id: &str, offset_ms: Option<f64>) {
-        {
-            let mut state = self.state.lock();
-            state.stats.delegations += 1;
-            if let Some(offset) = offset_ms {
-                state.handovers.push(offset);
-            }
-        }
-        self.enqueue(Job {
-            delegation_id: Some(delegation_id.to_string()),
-            offset_ms,
-            request: None,
-        });
+        self.enqueue(Some(delegation_id), offset_ms, None);
     }
 }
 
-/// The request a delegation highlights: what the call said last by the time the voice
-/// handed it over. Words that began after the hand-over are remarks made while the run
-/// waited, so with the hand-over and the words' times known, the request is the last line
-/// the call said up to it, without its later fragments, and nothing when no words began by
-/// then. Without those times it is the last line the call said.
+/// The latest question at handover. Fragments without times use their order of arrival.
 fn asked_line(lines: &[Line], offset_ms: Option<f64>) -> Option<String> {
-    let said: Vec<&Line> = lines
+    lines
         .iter()
         .rev()
         .filter(|line| line.side == Side::Input)
-        .collect();
-    let timed = said
-        .iter()
-        .any(|line| line.fragments.iter().any(|(start, _)| start.is_some()));
-    let Some(offset) = offset_ms.filter(|_| timed) else {
-        return said.first().map(|line| line.text());
-    };
-    said.iter().find_map(|line| {
-        let before: String = line
-            .fragments
-            .iter()
-            .filter(|(start, _)| start.is_some_and(|start| start <= offset))
-            .map(|(_, text)| text.as_str())
-            .collect();
-        (!before.is_empty()).then_some(before)
-    })
+        .find_map(|line| {
+            let before: String = line
+                .fragments
+                .iter()
+                .filter(|(start, _)| start.zip(offset_ms).is_none_or(|(start, end)| start <= end))
+                .map(|(_, text)| text.as_str())
+                .collect();
+            (!before.is_empty()).then_some(before)
+        })
 }
 
 /// `[1:05] ` for a known time on the session's timeline, nothing otherwise.

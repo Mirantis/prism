@@ -113,13 +113,13 @@ pub enum LiveSessionEvent {
     /// session's audio clock in ms.
     Heard {
         text: String,
-        start_ms: f64,
+        start_ms: Option<f64>,
     },
     /// A piece of what the agent said, and where it starts on the same clock. It arrives
     /// after its audio.
     Said {
         text: String,
-        start_ms: f64,
+        start_ms: Option<f64>,
     },
     FunctionCall(RealtimeFunctionCall),
     /// The voice handed a request to the client, `offset_ms` into the session when the
@@ -938,9 +938,8 @@ fn tools_config(tools: &[RealtimeFunctionTool]) -> Value {
     )
 }
 
-/// A transcript piece's `start_ms`, or 0 when it has none.
-fn start_ms(event: &Value) -> f64 {
-    event.get("start_ms").and_then(Value::as_f64).unwrap_or(0.0)
+fn start_ms(event: &Value) -> Option<f64> {
+    event.get("start_ms").and_then(Value::as_f64)
 }
 
 fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

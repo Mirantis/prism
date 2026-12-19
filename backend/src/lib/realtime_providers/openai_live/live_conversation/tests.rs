@@ -209,12 +209,15 @@ async fn hands_the_owner_the_calls_words_and_its_requests_and_declares_no_tools(
     h.server.emit(json!({ "type": "session.input_transcript.delta", "delta": "Emma, what time is it?", "start_ms": 1200 }));
     h.server.emit(json!({ "type": "session.delegation.created", "offset_ms": 2600, "delegation": { "id": "del_1" } }));
     h.server.emit(json!({ "type": "session.output_transcript.delta", "delta": "One moment.", "start_ms": 2700 }));
-    h.handled(4).await;
+    h.server
+        .emit(json!({ "type": "session.input_transcript.delta", "delta": "Thanks." }));
+    h.handled(5).await;
     assert_eq!(
         *delegate.heard.lock(),
         vec![
             (false, "Emma, what time is it?".to_string(), Some(1200.0)),
             (true, "One moment.".to_string(), Some(2700.0)),
+            (false, "Thanks.".to_string(), None),
         ]
     );
     assert_eq!(

@@ -188,13 +188,13 @@ impl LiveConversation {
             }
             LiveSessionEvent::Heard { text, start_ms } => {
                 self.on_heard(text);
-                self.transcribe(Floor::Room, text, *start_ms);
-                self.tell_delegate(|delegate| delegate.hear(false, text, Some(*start_ms)));
+                self.transcribe(Floor::Room, text, start_ms.unwrap_or_default());
+                self.tell_delegate(|delegate| delegate.hear(false, text, *start_ms));
             }
             LiveSessionEvent::Said { text, start_ms } => {
                 self.on_said();
-                self.transcribe(Floor::Agent, text, *start_ms);
-                self.tell_delegate(|delegate| delegate.hear(true, text, Some(*start_ms)));
+                self.transcribe(Floor::Agent, text, start_ms.unwrap_or_default());
+                self.tell_delegate(|delegate| delegate.hear(true, text, *start_ms));
             }
             LiveSessionEvent::FunctionCall(call) => self.on_function_call(call),
             LiveSessionEvent::Delegated { id, offset_ms } => {

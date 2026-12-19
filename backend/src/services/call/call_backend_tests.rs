@@ -254,6 +254,76 @@ async fn serves_requests_one_at_a_time_in_order_and_reminds_each_of_earlier_answ
 }
 
 #[tokio::test(start_paused = true)]
+async fn separates_consecutive_requests_without_timestamps() {
+    let h = harness(vec![step("Done.")], None);
+    h.backend.hear(false, "First.", None);
+    h.backend.delegated("del_1", None);
+    h.backend.hear(false, "Second.", None);
+    h.backend.delegated("del_2", None);
+    h.backend.hear(false, "A later remark.", None);
+    h.answered(2).await;
+
+    assert!(
+        h.prompt(0)
+            .ends_with("The last thing they said: \"First.\"")
+    );
+    assert!(
+        h.prompt(1)
+            .ends_with("The last thing they said: \"Second.\"")
+    );
+    assert!(h.prompt(1).contains("Them: First.\nThem: Second."));
+}
+
+#[tokio::test(start_paused = true)]
+async fn separates_untimed_words_even_when_the_voice_times_its_handovers() {
+    let h = harness(vec![step("Done.")], None);
+    h.backend.hear(false, "First.", Some(0.0));
+    h.backend.delegated("del_1", Some(200.0));
+    h.backend.hear(false, "Second.", None);
+    h.backend.delegated("del_2", Some(600.0));
+    h.backend.hear(false, "A later remark.", None);
+    h.backend.hear(false, " And another.", Some(800.0));
+    h.answered(2).await;
+
+    assert!(
+        h.prompt(0)
+            .ends_with("The last thing they said: \"First.\"")
+    );
+    assert!(
+        h.prompt(1)
+            .ends_with("The last thing they said: \"Second.\"")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_a_queued_request_and_its_late_words_when_the_live_transcript_rolls_over() {
+    let gate = Arc::new(Notify::new());
+    let h = harness(vec![step("Done.")], Some(gate.clone()));
+    h.backend.hear(false, "First.", Some(50.0));
+    h.backend.delegated("del_1", Some(100.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    h.backend.hear(false, "Check the", Some(1100.0));
+    h.backend.delegated("del_2", Some(1600.0));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    h.backend.hear(false, " calendar.", Some(1400.0));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    h.backend
+        .hear(false, &"x".repeat(TRANSCRIPT_MAX_CHARS + 1), Some(2000.0));
+    assert_eq!(h.requests.lock().len(), 1);
+    gate.notify_one();
+    h.answered(1).await;
+    assert_eq!(h.requests.lock().len(), 2);
+    assert!(
+        h.prompt(1)
+            .ends_with("The last thing they said: \"Check the calendar.\"")
+    );
+    assert!(h.prompt(1).contains("[0:00] Done."));
+    assert!(!h.prompt(1).contains("xxxx"));
+    gate.notify_one();
+    h.answered(2).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn says_a_plain_failure_and_never_the_runs_error_text() {
     let h = harness(
         vec![InvokeStep {
