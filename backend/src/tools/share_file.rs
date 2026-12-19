@@ -172,7 +172,9 @@ async fn run_share_file(
             name => name.to_string(),
         },
     };
-    let media_type = detect_media_type(&data, &filename, None);
+    // The file on disk names the type, so a display name without an extension
+    // still gives a video its video type.
+    let media_type = detect_media_type(&data, basename(&full_path), None);
     let category = classify_media_type(&media_type);
     let size_bytes = data.len() as i64;
 
@@ -489,6 +491,25 @@ mod tests {
         );
         assert_eq!(result.filename, "report.csv");
         assert_eq!(result.category, "text");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn takes_the_type_from_the_file_on_disk_under_any_display_name() {
+        let f = Fixture::new();
+        let mp4_head: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2\xff\xfe";
+        std::fs::write(f.file("clip.mp4"), mp4_head).unwrap();
+        let input = ShareFileInput {
+            path: "clip.mp4".to_string(),
+            filename: Some("Demo recording".to_string()),
+        };
+        let result = shared(
+            run_share_file(input, Some(&f.workspace()), Default::default())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(result.filename, "Demo recording");
+        assert_eq!(result.media_type, "video/mp4");
     }
 
     // The model asked for the edit and the share in one assistant message, the
