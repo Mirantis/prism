@@ -67,11 +67,11 @@ impl CallComputer {
         PreparedTools {
             declarations: first.declarations.clone(),
             count: first.count,
-            execute: Arc::new(move |name, arguments_json, channel| {
+            execute: Arc::new(move |name, arguments_json, channel, abort| {
                 let Some(tools) = this.next_call() else {
                     return async { ToolRun::failed(STOPPED) }.boxed();
                 };
-                async move { tools.execute(&name, &arguments_json, channel).await }.boxed()
+                async move { tools.execute(&name, &arguments_json, channel, abort).await }.boxed()
             }),
             catalog: None,
         }
@@ -164,6 +164,7 @@ pub fn desktop_size() -> Option<DesktopSize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio_util::sync::CancellationToken;
 
     fn caller() -> ComputerCaller {
         ComputerCaller {
@@ -219,7 +220,10 @@ mod tests {
         call_computer.current().controller.cancel();
         let (ended, next) = call_computer.renew();
         for name in ["computer_move", "computer_continue", "computer_instruct"] {
-            let refused = call_computer.tools().execute(name, "{}", None).await;
+            let refused = call_computer
+                .tools()
+                .execute(name, "{}", None, CancellationToken::new())
+                .await;
             assert!(!refused.success, "{name}");
             assert!(refused.output.contains(STOPPED), "{name}");
         }

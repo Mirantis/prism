@@ -24,6 +24,7 @@ use crate::db::models::{MemoryEntry, NewMemoryEntry};
 use crate::db::schema::memory_entries::dsl as m;
 use crate::db::sql_types::DbDateTime;
 use crate::lib::log_redaction::err_json;
+use crate::lib::spend_context::carried;
 use crate::log_warn;
 use crate::services::embedding_service::EMBEDDING_SERVICE;
 use crate::services::memory_store::SearchOptions;
@@ -284,11 +285,12 @@ impl MemoryManagerService {
         })
         .await?;
 
-        // Generate embedding in background — entry exists even if this fails
+        // Generate embedding in background — entry exists even if this fails. The task
+        // keeps the caller's spend context, which also decides whether its trace keeps content.
         let agent_id = agent_id.to_string();
         let entry_id = entry.id.clone();
         let content = input.content.clone();
-        tokio::spawn(async move {
+        tokio::spawn(carried(async move {
             if let Err(err) = EMBEDDING_SERVICE
                 .generate_and_store_embedding(&agent_id, &entry_id, &content)
                 .await
@@ -298,7 +300,7 @@ impl MemoryManagerService {
                     "Failed to generate embedding for memory entry"
                 );
             }
-        });
+        }));
 
         Ok(entry)
     }

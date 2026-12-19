@@ -44,7 +44,8 @@ use crate::lib::model_call::{ModelCallMeta, apply_telemetry, call_model};
 use crate::lib::model_routing::{RoutedRequest, select_turn_model};
 use crate::lib::pending_file_writes::{PendingFileWrites, create_pending_file_writes};
 use crate::lib::spend_context::{
-    SpendContext, SpendSource, SpendSourceKind, carried, current_spend_context, with_spend_context,
+    SpendContext, SpendSource, SpendSourceKind, carried, current_spend_context, spent_on_call,
+    with_spend_context,
 };
 use crate::lib::step_usage::{fold_step_usage, to_step_usage};
 use crate::lib::task_tool::{Invoker, Subagent};
@@ -97,6 +98,7 @@ use crate::services::tool_ledger_service::{
 };
 use crate::support::js::{self, len16};
 use crate::support::{now_iso, now_ms};
+use crate::tools::call::guard_chat_calls;
 use crate::tools::share_file::SHARE_FILE_TOOL_NAME;
 use crate::types::{
     AgentContext, InvokeError, InvokeErrorType, InvokeMode, InvokeRequest, InvokeResponse,
@@ -157,6 +159,15 @@ pub async fn build_turn_request(
             stable_part
                 .text
                 .push_str(&get_task_tool_instructions(subagents));
+        }
+
+        if let Some(rules) = request
+            .session_instructions
+            .as_deref()
+            .filter(|rules| !rules.is_empty())
+        {
+            stable_part.text.push_str("\n\n");
+            stable_part.text.push_str(rules);
         }
 
         if let Some(catalog) = tool_search
@@ -504,6 +515,7 @@ fn purpose_for(mode: InvokeMode) -> LlmCallPurpose {
         InvokeMode::Subagent => LlmCallPurpose::Subagent,
         InvokeMode::Goal => LlmCallPurpose::Goal,
         InvokeMode::Webhook => LlmCallPurpose::Webhook,
+        InvokeMode::Call => LlmCallPurpose::CallRun,
     }
 }
 
@@ -1613,7 +1625,11 @@ async fn run_invocation(
         source: request.prompt_source.unwrap_or(PromptSource::Task),
         workspace_root: request.workspace_root.clone(),
     };
-    let filtered_tools = with_extension_result_filter(collected.tools, hook_run.clone());
+    let mut tools = collected.tools;
+    if request.mode == InvokeMode::Chat {
+        guard_chat_calls(&mut tools, hook_run.source);
+    }
+    let filtered_tools = with_extension_result_filter(tools, hook_run.clone());
     let steps_finished = Arc::new(AtomicUsize::new(0));
     let observed_tools = with_tool_lifecycle_events(
         filtered_tools,
@@ -1666,12 +1682,18 @@ async fn run_invocation(
         Some(_) => build_recent_memories(context).await?,
         None => None,
     };
-    let recalled = build_recalled_memories(
-        context,
-        Some(&request.prompt),
-        recent.as_ref().map(|recent| recent.entry_ids.as_slice()),
-    )
-    .await?;
+    // A call's question is anyone's in the room, so neither its run nor a subagent working on
+    // it pulls memory in; the agent searches its memory with a tool when it chooses to.
+    let recalled = if spent_on_call() {
+        None
+    } else {
+        build_recalled_memories(
+            context,
+            Some(&request.prompt),
+            recent.as_ref().map(|recent| recent.entry_ids.as_slice()),
+        )
+        .await?
+    };
     // What the extensions' `conversation-start` hooks add opens a new conversation,
     // once: its row's id names the conversation.
     let started_by_extensions = match &recording_thread_id {
@@ -2000,7 +2022,7 @@ fn step_tool_calls(step: &StepResult) -> Vec<ToolCallRecord> {
 
 /// The spend context of an `invoke()` run: its own request, started by its mode. A
 /// subagent runs inside its parent's request.
-fn spend_context_for(request: &InvokeRequest) -> SpendContext {
+pub(crate) fn spend_context_for(request: &InvokeRequest) -> SpendContext {
     let parent = current_spend_context();
     let Some(kind) = SpendSourceKind::of_mode(request.mode) else {
         return parent.unwrap_or_else(|| SpendContext {

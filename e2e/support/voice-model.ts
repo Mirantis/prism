@@ -37,6 +37,8 @@ export interface MockState {
   recordingImages: number;
   recordingAudioMs: number;
   dictationsTranscribed: number;
+  /** Times the addressed gate asked whether the room spoke to the agent. */
+  addressedVerdicts: number;
   /** The text-only items the newest session was given, joined by newlines. */
   contextText: string;
   /** The voice the newest session asked to speak with, or empty when it named none. */
@@ -62,6 +64,7 @@ let baseline: MockState = {
   recordingImages: 0,
   recordingAudioMs: 0,
   dictationsTranscribed: 0,
+  addressedVerdicts: 0,
   contextText: '',
   voice: '',
   declaredTools: [],
@@ -101,6 +104,7 @@ export function describeExchange(state: MockState): string {
     `(${state.recordingImages - baseline.recordingImages} pictures, ` +
     `${Math.round(state.recordingAudioMs - baseline.recordingAudioMs)}ms of narration), ` +
     `dictations transcribed=${state.dictationsTranscribed - baseline.dictationsTranscribed}, ` +
+    `addressed verdicts=${state.addressedVerdicts - baseline.addressedVerdicts}, ` +
     `voice=${state.voice || 'none'} ` +
     `(counted since this scenario started)`
   );

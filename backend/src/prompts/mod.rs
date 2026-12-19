@@ -1,5 +1,6 @@
 // @generated-modules-start
 pub mod agent_message_prompt;
+pub mod call_prompt;
 pub mod channel_prompt;
 pub mod compaction_prompt;
 pub mod computer_prompt;

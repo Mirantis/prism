@@ -149,7 +149,7 @@ async fn an_extension_voice_session_plays_speech_and_runs_a_function() {
         PreparedTools {
             declarations: Arc::new(|| Arc::new(Vec::new())),
             count: 0,
-            execute: Arc::new(move |name, arguments, _channel| {
+            execute: Arc::new(move |name, arguments, _channel, _abort| {
                 calls.lock().push((name, arguments));
                 Box::pin(async { ToolRun::succeeded("42".to_string()) })
             }),
@@ -175,6 +175,7 @@ async fn an_extension_voice_session_plays_speech_and_runs_a_function() {
         spend: RealtimeSpend::new(RealtimePurpose::VoiceChat, None),
         on_session_lost: None,
         transcript: None,
+        client_delegation: None,
     };
     let session = provider.open_voice(options).unwrap();
     session.start().await.unwrap();

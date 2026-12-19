@@ -1030,11 +1030,13 @@ impl VoiceSession for VoiceConversation {
         }
     }
 
-    /// Tear down the session, playback timer and pending barge-in timer.
+    /// Tear down the session, playback timer and pending barge-in timer, and signal the
+    /// tools still running.
     ///
     /// `silence()` sets `stopped` before the socket closes, so the `Closed` event that
     /// follows does not fire `on_session_lost`.
     fn stop(&self) {
+        self.tools.cancel();
         if self.state.lock().stopped {
             return;
         }

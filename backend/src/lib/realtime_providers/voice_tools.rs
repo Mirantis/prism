@@ -1,5 +1,7 @@
 //! The agent's tools in a voice session: each call runs on a task of its own in the
 //! session's spend context, and a finished response can wait for the calls still running.
+//! Stopping the session signals every call still running, as a Stop signals a chat turn's
+//! tools: a tool that honours its abort signal ends its work, and its answer goes nowhere.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -7,6 +9,7 @@ use std::sync::Arc;
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
 use parking_lot::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::lib::inference_gate::INFERENCE_GATE;
 use crate::lib::realtime_providers::voice_session::RealtimeFunctionTool;
@@ -38,6 +41,8 @@ pub struct VoiceTools {
     /// The declarations the session has; a `load_tools` call replaces them.
     declared: Mutex<Arc<Vec<RealtimeFunctionTool>>>,
     runs: Mutex<Runs>,
+    /// Cancelled when the session stops; each call's abort signal is a child of it.
+    cancel: CancellationToken,
 }
 
 impl VoiceTools {
@@ -48,7 +53,14 @@ impl VoiceTools {
             spend,
             declared: Mutex::new(declared),
             runs: Mutex::new(Runs::default()),
+            cancel: CancellationToken::new(),
         })
+    }
+
+    /// Signal every call running now or started later to stop. The session calls this as
+    /// it stops.
+    pub fn cancel(&self) {
+        self.cancel.cancel();
     }
 
     /// The declarations the session opens with.
@@ -81,6 +93,7 @@ impl VoiceTools {
         answer: impl FnOnce(CallOutcome) + Send + 'static,
     ) {
         let this = self.clone();
+        let abort = self.cancel.child_token();
         let run: Shared<BoxFuture<'static, ()>> = async move {
             if held {
                 answer(CallOutcome {
@@ -91,7 +104,7 @@ impl VoiceTools {
             }
             let output = with_spend_context(
                 this.spend.context(),
-                this.tools.execute(&name, &arguments_json, channel),
+                this.tools.execute(&name, &arguments_json, channel, abort),
             )
             .await
             .output;
@@ -139,5 +152,138 @@ impl VoiceTools {
         }
         *declared = declarations.clone();
         Some(declarations)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use tokio::sync::{Notify, mpsc};
+
+    use super::*;
+    use crate::ai::{Tool, ToolSet, execute_fn, zod_schema};
+    use crate::lib::task_tool::{Invoker, create_task_tool};
+    use crate::services::agent_workspace_service::SubagentInfo;
+    use crate::services::conversation_search_service::SearchScope;
+    use crate::services::meeting::realtime_usage::RealtimePurpose;
+    use crate::services::voice::realtime_tools::{RealtimeToolsOptions, prepare_realtime_tools};
+    use crate::types::InvokeResponse;
+
+    fn tool(execute: crate::ai::tool::ToolExecuteFunction) -> Tool {
+        Tool {
+            description: Some("A tool".into()),
+            input_schema: zod_schema(json!({ "type": "object", "properties": {} })),
+            execute: Some(execute),
+            ..Default::default()
+        }
+    }
+
+    /// A command that runs until its abort signal fires, and a leave that ignores its
+    /// signal and returns once `leave` lets it.
+    fn session_tools(leave: Arc<Notify>, extra: ToolSet) -> Arc<VoiceTools> {
+        let mut tools = extra;
+        tools.insert(
+            "shell_exec".into(),
+            tool(execute_fn(|_input, options| async move {
+                options.abort_signal.expect("a signal").cancelled().await;
+                Ok(json!("stopped"))
+            })),
+        );
+        tools.insert(
+            "leave_call".into(),
+            tool(execute_fn(move |_input, _options| {
+                let leave = leave.clone();
+                async move {
+                    leave.notified().await;
+                    Ok(json!("left"))
+                }
+            })),
+        );
+        VoiceTools::new(
+            prepare_realtime_tools(&tools, RealtimeToolsOptions::default()),
+            RealtimeSpend::new(RealtimePurpose::Call, None),
+        )
+    }
+
+    fn call(tools: &Arc<VoiceTools>, name: &str, answers: &mpsc::UnboundedSender<String>) {
+        let (answers, called) = (answers.clone(), name.to_string());
+        tools.start(name.into(), "{}".into(), None, move |outcome| {
+            let _ = answers.send(format!("{called}: {}", outcome.output));
+        });
+    }
+
+    #[tokio::test]
+    async fn stopping_signals_every_running_call_and_lets_one_that_ignores_it_finish() {
+        let leave = Arc::new(Notify::new());
+        let tools = session_tools(leave.clone(), ToolSet::new());
+        let (answers, mut answered) = mpsc::unbounded_channel();
+        call(&tools, "shell_exec", &answers);
+        call(&tools, "shell_exec", &answers);
+        call(&tools, "leave_call", &answers);
+        tokio::task::yield_now().await;
+        assert!(answered.try_recv().is_err());
+
+        tools.cancel();
+        let mut stopped = vec![
+            answered.recv().await.unwrap(),
+            answered.recv().await.unwrap(),
+        ];
+        stopped.sort();
+        assert_eq!(stopped, vec!["shell_exec: stopped", "shell_exec: stopped"]);
+        assert!(tools.running());
+
+        leave.notify_one();
+        assert_eq!(answered.recv().await.unwrap(), "leave_call: left");
+        let (done, finished) = tokio::sync::oneshot::channel();
+        tools.after_running(Box::new(move || {
+            let _ = done.send(());
+        }));
+        finished.await.unwrap();
+        assert!(!tools.running());
+
+        // A call the model makes after the stop is signalled from its start.
+        call(&tools, "shell_exec", &answers);
+        assert_eq!(answered.recv().await.unwrap(), "shell_exec: stopped");
+    }
+
+    #[tokio::test]
+    async fn stopping_stops_a_subagent_a_call_is_waiting_for() {
+        let invoker: Invoker = Arc::new(|request| {
+            Box::pin(async move {
+                request.abort_signal.expect("a signal").cancelled().await;
+                Ok(InvokeResponse {
+                    response: "Stopped.".into(),
+                    ..Default::default()
+                })
+            })
+        });
+        let subagent = SubagentInfo {
+            id: "subagent-1".into(),
+            name: "Research Bot".into(),
+            description: "Researches.".into(),
+        };
+        let mut extra = ToolSet::new();
+        extra.insert(
+            "Task".into(),
+            create_task_tool(
+                vec![subagent],
+                "user-1".into(),
+                SearchScope::Current,
+                invoker,
+            ),
+        );
+        let tools = session_tools(Arc::new(Notify::new()), extra);
+        let (answers, mut answered) = mpsc::unbounded_channel();
+        let input = json!({ "description": "d", "prompt": "p", "subagent_type": "Research Bot" });
+        let sender = answers.clone();
+        tools.start("Task".into(), input.to_string(), None, move |outcome| {
+            let _ = sender.send(outcome.output);
+        });
+        tokio::task::yield_now().await;
+        assert!(answered.try_recv().is_err());
+
+        tools.cancel();
+        let output: Value = serde_json::from_str(&answered.recv().await.unwrap()).unwrap();
+        assert_eq!(output["response"], "Stopped.");
     }
 }

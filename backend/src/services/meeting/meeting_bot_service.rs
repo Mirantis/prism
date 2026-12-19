@@ -990,7 +990,12 @@ impl MeetingBotService {
         // held for exactly as long as this service is not `idle`.
         if !VOICE_SESSION_LOCK.try_acquire(VoiceSessionKind::Meeting) {
             return idle_answer(
-                "I'm in a voice chat right now. End that first and I'll join the call.".to_string(),
+                if VOICE_SESSION_LOCK.holder() == Some(VoiceSessionKind::Call) {
+                    "I'm in a call on my computer right now. Leave it first and I'll join this one."
+                } else {
+                    "I'm in a voice chat right now. End that first and I'll join the call."
+                }
+                .to_string(),
             );
         }
 
@@ -1076,6 +1081,7 @@ impl MeetingBotService {
             locked_in: instructions.locked_in,
             voice_chat: false,
             sign_in_thread_id: None,
+            call: false,
         })
         .await?;
 
@@ -1106,6 +1112,7 @@ impl MeetingBotService {
             spend: RealtimeSpend::new(RealtimePurpose::Meeting, None),
             on_session_lost: Some(Arc::new(move |reason| self.on_session_lost(epoch, reason))),
             transcript: None,
+            client_delegation: None,
         })?;
         locals.conversation = Some(conversation.clone());
         conversation.start().await?;

@@ -39,6 +39,9 @@ use crate::services::task_notification_service::TaskNotificationTarget;
 use crate::tools::agent_config::get_agent_config_tools;
 use crate::tools::ask_questions::get_ask_questions_tools;
 use crate::tools::attachments::get_attachment_tools;
+use crate::tools::call::{
+    CALL_TOOL_NAMES, CallToolsInput, LEAVE_CALL_TOOL_NAME, get_call_tools, is_call_supported,
+};
 use crate::tools::coding_agent_sign_in::get_coding_agent_sign_in_tools;
 use crate::tools::computer::get_computer_tools;
 use crate::tools::conversation_search::{
@@ -49,6 +52,7 @@ use crate::tools::feedback::get_feedback_tools;
 use crate::tools::goals::get_goal_tools;
 use crate::tools::meeting::{
     MEETING_MEMBERSHIP_TOOL_NAMES, MEETING_READ_TOOL_NAME, MEETING_SCREEN_TOOL_NAMES,
+    MEETING_TOOL_NAMES,
 };
 use crate::tools::meeting::{MeetingToolsInput, get_meeting_tools, is_meeting_supported};
 use crate::tools::memory::get_memory_tools;
@@ -159,7 +163,7 @@ pub struct CollectedTools {
 ///    agent config, shell, share file, send message (left out when the posting
 ///    ceiling reaches nowhere: neither web chat nor any target), attachments, web fetch, conversation
 ///    search (scoped by `conversation_search_scope`), skills, meeting (when
-///    available; `in_meeting_session` is `mode == "meeting"`).
+///    available; `in_meeting_session` is `mode == "meeting"`), call (when supported).
 /// 3. Fetches the platform MCP tools (`CONFIG.nexus_mcp_url`), the plugin tools and
 ///    the extension tools, and merges each after the built-ins without overriding a
 ///    taken name, logging `[${source}] dropping tool "${name}" — that name is already
@@ -318,7 +322,7 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
             user_id: input.user_id.clone(),
             thread_id: thread_id.map(str::to_string),
             workspace_root: workspace_root.map(str::to_string),
-            scope: search_scope,
+            scope: search_scope.clone(),
         },
         input.image_limit,
     ));
@@ -336,6 +340,13 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
             // `see_screen` delivers its picture into the meeting's Realtime session,
             // so it has to know whether the model asking for it is the one in the call.
             in_meeting_session: Some(mode == "meeting"),
+        }));
+    }
+    // A call in an app on the computer. Empty without a voice provider or a desktop.
+    if is_call_supported() {
+        built_in_tools.extend(get_call_tools(CallToolsInput {
+            user_id: input.user_id.clone(),
+            agent_id: input.agent_id.clone(),
         }));
     }
 
@@ -427,12 +438,14 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
 
     // Add the Task tool when subagents are configured.
     if !subagents.is_empty() && mode != "subagent" {
+        let task_search_scope = search_scope.clone();
         log_info!("Adding Task tool for {} subagent(s)", subagents.len());
         filtered_tools.insert(
             "Task".to_string(),
             create_task_tool(
                 subagents.clone(),
                 input.user_id.clone(),
+                task_search_scope,
                 input.task_invoker.clone(),
             ),
         );
@@ -572,8 +585,8 @@ fn omit(tools: ToolSet, names: &HashSet<&str>) -> ToolSet {
 }
 
 /// The conversations a run may search: the audience of the run sees what it finds.
-/// A webhook run, whose payload anyone can write, and a heartbeat run that channel
-/// messages triggered, whose prompt holds what any member of the channel wrote,
+/// A webhook run, whose payload anyone can write, a call's run, which acts on what anyone in
+/// the call says, and a heartbeat run that channel messages triggered, whose prompt holds what any member of the channel wrote,
 /// reach only their own conversation (a heartbeat has none, so the tool says so). A
 /// timer heartbeat with no trigger messages follows only the owner's checks. A run
 /// in a channel's conversation, or one a channel started, reaches that channel's
@@ -591,7 +604,8 @@ async fn conversation_search_scope(
     origin_channel_id: Option<&str>,
     limit: SearchScope,
 ) -> anyhow::Result<SearchScope> {
-    if mode == "webhook" || (mode == "heartbeat" && heartbeat_triggered) {
+    // A call's runs act on what anyone in the call says.
+    if mode == "webhook" || mode == "call" || (mode == "heartbeat" && heartbeat_triggered) {
         return Ok(SearchScope::Current);
     }
     let held_in = match thread_id {
@@ -674,9 +688,11 @@ pub fn filter_tools_by_mode(tools: ToolSet, mode: &str) -> ToolSet {
     // agreed in a call can change the agent for every future turn on every channel.
     // Treat a meeting link as conferring the agent's authority over itself and keep
     // it private. `docs/voice-meetings.md` says so plainly.
+    // A voice chat or a meeting holds the runtime's voice, so it drops the call tools too.
     if mode == "meeting" {
         let mut names: HashSet<&str> = HashSet::from([SHARE_FILE_TOOL_NAME]);
         names.extend(MESSAGE_TOOL_NAMES);
+        names.extend(CALL_TOOL_NAMES);
         return omit(tools, &names);
     }
 
@@ -691,6 +707,20 @@ pub fn filter_tools_by_mode(tools: ToolSet, mode: &str) -> ToolSet {
     // And the chat read, for the reason the chat branch above drops it: every mode
     // below stores its tool results.
     membership_tool_names.insert(MEETING_READ_TOOL_NAME);
+    membership_tool_names.extend(CALL_TOOL_NAMES);
+
+    // A call in an app on the computer is a room, as a meeting is, and keeps a meeting's
+    // surface except the meeting's own tools. It stores nothing, so the goals, which live in
+    // a conversation, go too. It keeps `leave_call`, which is how it ends.
+    if mode == "call" {
+        let mut names: HashSet<&str> = HashSet::from([SHARE_FILE_TOOL_NAME]);
+        names.extend(MESSAGE_TOOL_NAMES);
+        names.extend(goal_tool_names);
+        names.extend(MEETING_TOOL_NAMES);
+        names.extend(membership_tool_names.iter().copied());
+        names.remove(LEAVE_CALL_TOOL_NAME);
+        return omit(tools, &names);
+    }
 
     // Subagents return their result as text to the parent invocation (via the Task
     // tool) — they have no direct channel to the user, so a file they "shared" would
@@ -968,6 +998,46 @@ mod tests {
         assert!(tools.iter().any(|n| n == "join_meeting"));
         assert!(!tools.iter().any(|n| n == MEETING_READ_TOOL_NAME));
         assert_eq!(tools.len(), ALL.len() + 1);
+    }
+
+    #[test]
+    fn only_a_persons_chat_joins_a_call_and_a_call_keeps_only_its_way_out() {
+        let extra = [
+            "join_call",
+            "leave_call",
+            "join_meeting",
+            "send_meeting_chat",
+            MEETING_READ_TOOL_NAME,
+            "create_goal",
+        ];
+        let chat = kept("chat", &extra);
+        assert!(chat.iter().any(|n| n == "join_call"));
+        assert!(chat.iter().any(|n| n == "leave_call"));
+        let call = kept("call", &extra);
+        for gone in [
+            "join_call",
+            "join_meeting",
+            "send_meeting_chat",
+            MEETING_READ_TOOL_NAME,
+            "create_goal",
+            "share_file",
+        ] {
+            assert!(!call.iter().any(|n| n == gone), "{gone}");
+        }
+        assert!(call.iter().any(|n| n == "leave_call"));
+        assert!(call.iter().any(|n| n == "schedule_task"));
+        for mode in [
+            "meeting",
+            "heartbeat",
+            "cron",
+            "webhook",
+            "goal",
+            "subagent",
+            "compaction",
+        ] {
+            let tools = kept(mode, &extra);
+            assert!(!tools.iter().any(|n| n.ends_with("_call")), "{mode}");
+        }
     }
 
     #[test]

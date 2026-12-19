@@ -54,6 +54,20 @@ const SPEAKER_LABEL: &str = "Built-in Audio Analog Stereo";
 const SPEECH_SINK_LABEL: &str = "Built-in Audio Digital Stereo (HDMI)";
 const MICROPHONE_LABEL: &str = "Built-in Audio Analog Stereo";
 
+/// The `pactl` arguments that load the sink the model's speech plays into, `norewinds=1`
+/// last so an older daemon can load it without.
+fn speech_sink_arguments(rate: &str) -> Vec<String> {
+    vec![
+        "load-module".to_string(),
+        "module-null-sink".to_string(),
+        format!("sink_name={BOT_SPEAK_SINK}"),
+        description_property("sink_properties", SPEECH_SINK_LABEL),
+        rate.to_string(),
+        "channels=1".to_string(),
+        "norewinds=1".to_string(),
+    ]
+}
+
 /// A `sink_properties` or `source_properties` argument that sets `device.description`.
 /// The module argument and the property list each split on spaces, so both are quoted.
 fn description_property(key: &str, label: &str) -> String {
@@ -112,14 +126,72 @@ pub type CaptureHandler = Arc<dyn Fn(Bytes) + Send + Sync>;
 /// Receives the reason capture or playback died.
 pub type LostHandler = Arc<dyn Fn(String) + Send + Sync>;
 
+/// One handler added with `on_capture` or `on_lost`. The handler stays until `cancel`.
+pub struct AudioSubscription {
+    id: u64,
+    state: std::sync::Weak<Mutex<AudioStackState>>,
+}
+
+impl AudioSubscription {
+    /// Remove the handler.
+    pub fn cancel(self) {
+        if let Some(state) = self.state.upgrade() {
+            let mut state = state.lock();
+            state.capture_handlers.shift_remove(&self.id);
+            state.lost_handlers.shift_remove(&self.id);
+        }
+    }
+}
+
+/// The program recording `source_name`, per `pactl list short sources` and
+/// `pactl list source-outputs`, or `None` when nothing records it.
+///
+/// A source output names its source by index, which the short list maps to a name. The
+/// program is the output's `application.name`, else its `application.process.binary`.
+pub fn source_client_name(
+    pactl_short_sources: &str,
+    pactl_source_outputs: &str,
+    source_name: &str,
+) -> Option<String> {
+    let index = pactl_short_sources.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        (fields.len() >= 2 && fields[1] == source_name).then(|| fields[0].to_string())
+    })?;
+    for block in pactl_source_outputs.split("Source Output #").skip(1) {
+        let source = block.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix("Source:")
+                .map(|value| value.trim().to_string())
+        });
+        if source.as_deref() != Some(index.as_str()) {
+            continue;
+        }
+        let property = |key: &str| {
+            block.lines().find_map(|line| {
+                let value = line.trim().strip_prefix(key)?.trim_start();
+                let value = value.strip_prefix('=')?.trim();
+                Some(value.trim_matches('"').to_string())
+            })
+        };
+        if let Some(name) = property("application.name")
+            .or_else(|| property("application.process.binary"))
+            .filter(|name| !name.is_empty())
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
 #[derive(Clone)]
 pub struct AudioStackHandles {
     /// Env vars Chrome needs to use the virtual devices and display: `DISPLAY`,
     /// `XDG_RUNTIME_DIR`, `PULSE_RUNTIME_PATH`, `PULSE_SINK` (`meet_out`, which Chrome
     /// plays into) and `PULSE_SOURCE` (`bot_mic`, which it records from).
     pub browser_env: IndexMap<String, String>,
-    /// Meeting audio, 48 kHz pcm16 mono — feed to the conversation.
-    pub on_capture: Arc<dyn Fn(CaptureHandler) + Send + Sync>,
+    /// Everything the display plays, 48 kHz pcm16 mono, silence included. Each handler
+    /// gets every chunk.
+    pub on_capture: Arc<dyn Fn(CaptureHandler) -> AudioSubscription + Send + Sync>,
     /// Called once if capture or playback dies while the stack is meant to be running.
     ///
     /// There is no recovery inside the stack: a dead `parec` means nothing the room
@@ -127,7 +199,7 @@ pub struct AudioStackHandles {
     /// says will ever be heard, so the owner ends the call rather than leave a
     /// participant that has silently stopped taking part. Fires immediately if the
     /// loss happened before a handler was registered.
-    pub on_lost: Arc<dyn Fn(LostHandler) + Send + Sync>,
+    pub on_lost: Arc<dyn Fn(LostHandler) -> AudioSubscription + Send + Sync>,
     /// Sink for the model's speech, 48 kHz pcm16 mono.
     ///
     /// No backpressure handling needed: `AudioPlayback` paces writes to stay a fixed,
@@ -211,8 +283,10 @@ struct AudioStackState {
     playback: Option<mpsc::UnboundedSender<Bytes>>,
     runtime_dir: Option<PathBuf>,
     display: Option<String>,
-    capture_handler: Option<CaptureHandler>,
-    lost_handler: Option<LostHandler>,
+    capture_handlers: IndexMap<u64, CaptureHandler>,
+    lost_handlers: IndexMap<u64, LostHandler>,
+    /// The id the next handler gets.
+    next_handler: u64,
     /// Kept so a loss that beats the handler's registration still gets reported.
     lost_reason: Option<String>,
     stopped: bool,
@@ -255,17 +329,49 @@ impl PlaybackSink for PacatSink {
 /// teardown already under way must not be told twice about a stack it is
 /// dismantling. Logs `[Meeting] Audio stack lost: {reason}` at error.
 fn note_loss(state: &Mutex<AudioStackState>, reason: String) {
-    let handler = {
+    let handlers: Vec<LostHandler> = {
         let mut state = state.lock();
         if state.stopped || state.lost_reason.is_some() {
             return;
         }
         state.lost_reason = Some(reason.clone());
-        state.lost_handler.clone()
+        state.lost_handlers.values().cloned().collect()
     };
-    log_error!("[Meeting] Audio stack lost: {}", reason);
-    if let Some(handler) = handler {
+    log_error!("[Audio] Audio stack lost: {}", reason);
+    for handler in handlers {
+        handler(reason.clone());
+    }
+}
+
+fn subscribe_capture(
+    state: &Arc<Mutex<AudioStackState>>,
+    handler: CaptureHandler,
+) -> AudioSubscription {
+    let mut locked = state.lock();
+    let id = locked.next_handler;
+    locked.next_handler += 1;
+    locked.capture_handlers.insert(id, handler);
+    AudioSubscription {
+        id,
+        state: Arc::downgrade(state),
+    }
+}
+
+/// Add a loss handler; one added after the loss hears of it at once.
+fn subscribe_lost(state: &Arc<Mutex<AudioStackState>>, handler: LostHandler) -> AudioSubscription {
+    let (id, reason) = {
+        let mut locked = state.lock();
+        let id = locked.next_handler;
+        locked.next_handler += 1;
+        locked.lost_handlers.insert(id, handler.clone());
+        (id, locked.lost_reason.clone())
+    };
+    if let Some(reason) = reason {
         handler(reason);
+    }
+    AudioSubscription {
+        id,
+        state: Arc::downgrade(state),
     }
 }
 
@@ -280,8 +386,9 @@ impl AudioStack {
                 playback: None,
                 runtime_dir: None,
                 display: None,
-                capture_handler: None,
-                lost_handler: None,
+                capture_handlers: IndexMap::new(),
+                lost_handlers: IndexMap::new(),
+                next_handler: 0,
                 lost_reason: None,
                 stopped: false,
                 screen: VIRTUAL_DISPLAY_SIZE.to_string(),
@@ -342,19 +449,8 @@ impl AudioStack {
         let lost_state = self.state.clone();
         Ok(AudioStackHandles {
             browser_env,
-            on_capture: Arc::new(move |handler| {
-                capture_state.lock().capture_handler = Some(handler);
-            }),
-            on_lost: Arc::new(move |handler| {
-                let reason = {
-                    let mut state = lost_state.lock();
-                    state.lost_handler = Some(handler.clone());
-                    state.lost_reason.clone()
-                };
-                if let Some(reason) = reason {
-                    handler(reason);
-                }
-            }),
+            on_capture: Arc::new(move |handler| subscribe_capture(&capture_state, handler)),
+            on_lost: Arc::new(move |handler| subscribe_lost(&lost_state, handler)),
             playback_sink: Arc::new(PacatSink {
                 state: self.state.clone(),
             }),
@@ -549,15 +645,18 @@ impl AudioStack {
             "channels=1",
         ])
         .await?;
-        self.pactl(&[
-            "load-module",
-            "module-null-sink",
-            &format!("sink_name={BOT_SPEAK_SINK}"),
-            &description_property("sink_properties", SPEECH_SINK_LABEL),
-            &rate,
-            "channels=1",
-        ])
-        .await?;
+        // A null-sink that can rewind keeps a 2 s block, so speech played into an idle
+        // microphone reaches a call app about 2 s late; `norewinds=1` keeps it at
+        // 50 ms. A daemon that refuses the argument loads the sink without it.
+        let speech_sink = speech_sink_arguments(&rate);
+        let speech_sink: Vec<&str> = speech_sink.iter().map(String::as_str).collect();
+        if let Err(err) = self.pactl(&speech_sink).await {
+            log_warn!(
+                json!({ "err": err_json(&err) }),
+                "[Audio] The speech sink was loaded without norewinds"
+            );
+            self.pactl(&speech_sink[..speech_sink.len() - 1]).await?;
+        }
         self.pactl(&[
             "load-module",
             "module-remap-source",
@@ -610,9 +709,11 @@ impl AudioStack {
                     match stdout.read(&mut buffer).await {
                         Ok(0) | Err(_) => break,
                         Ok(read) => {
-                            let handler = state.lock().capture_handler.clone();
-                            if let Some(handler) = handler {
-                                handler(Bytes::copy_from_slice(&buffer[..read]));
+                            let handlers: Vec<CaptureHandler> =
+                                state.lock().capture_handlers.values().cloned().collect();
+                            let chunk = Bytes::copy_from_slice(&buffer[..read]);
+                            for handler in handlers {
+                                handler(chunk.clone());
                             }
                         }
                     }
@@ -750,6 +851,28 @@ impl AudioStack {
         self.read_mic_capture().await.0
     }
 
+    /// The program recording `bot_mic`, which is the call app, or `None` when none is.
+    pub async fn mic_client(&self) -> Option<String> {
+        if self.state.lock().stopped {
+            return None;
+        }
+        let read = async {
+            let sources = self.pactl(&["list", "short", "sources"]).await?;
+            let outputs = self.pactl(&["list", "source-outputs"]).await?;
+            anyhow::Ok(source_client_name(&sources, &outputs, BOT_MIC_SOURCE))
+        };
+        match read.await {
+            Ok(name) => name,
+            Err(err) => {
+                log_warn!(
+                    "[Call] Could not read which program records the microphone: {}",
+                    err
+                );
+                None
+            }
+        }
+    }
+
     /// Is anything reading `bot_mic` right now, and if the question failed, why.
     ///
     /// A failure is anomalous rather than expected: `start()` already ran a dozen `pactl`
@@ -789,9 +912,9 @@ impl AudioStack {
         let processes: Vec<StackProcess> = {
             let mut state = self.state.lock();
             state.stopped = true;
-            state.capture_handler = None;
+            state.capture_handlers.clear();
             // The owner is already ending the call — the deaths below are its own doing.
-            state.lost_handler = None;
+            state.lost_handlers.clear();
             state.playback = None;
             [
                 state.parec.take(),
@@ -837,6 +960,18 @@ pub const AUDIO_STACK_BINARIES: [&str; 5] = ["Xvfb", "pulseaudio", "pactl", "par
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_for_a_speech_sink_without_rewinds_last_so_it_can_be_dropped() {
+        let arguments = speech_sink_arguments("rate=48000");
+        assert_eq!(arguments.last().map(String::as_str), Some("norewinds=1"));
+        assert!(arguments.contains(&format!("sink_name={BOT_SPEAK_SINK}")));
+        assert!(
+            !arguments[..arguments.len() - 1]
+                .iter()
+                .any(|a| a.contains("norewinds"))
+        );
+    }
 
     /// Tab-separated, as `pactl` writes it — the mic open, the meeting monitor idle.
     const CAPTURING: &str = "0\tmeet_out.monitor\tmodule-null-sink.c\ts16le 1ch 48000Hz\tIDLE\n1\tbot_speak.monitor\tmodule-null-sink.c\ts16le 1ch 48000Hz\tRUNNING\n2\tbot_mic\tmodule-remap-source.c\ts16le 1ch 48000Hz\tRUNNING";
@@ -915,18 +1050,82 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
         let recorder = seen.clone();
         let handler: LostHandler = Arc::new(move |reason| recorder.lock().push(reason));
-        // What `on_lost` does with a handler that arrives after the loss.
-        let reason = {
-            let mut state = stack.state.lock();
-            state.lost_handler = Some(handler.clone());
-            state.lost_reason.clone()
-        };
-        if let Some(reason) = reason {
-            handler(reason);
-        }
+        subscribe_lost(&stack.state, handler);
         assert_eq!(
             *seen.lock(),
             vec!["the capture process exited (code 1)".to_string()]
         );
+    }
+
+    #[test]
+    fn tells_every_loss_handler_until_it_cancels() {
+        let stack = AudioStack::new();
+        let seen = Arc::new(Mutex::new(Vec::<&str>::new()));
+        let (first, second) = (seen.clone(), seen.clone());
+        subscribe_lost(&stack.state, Arc::new(move |_| first.lock().push("page")));
+        let call = subscribe_lost(&stack.state, Arc::new(move |_| second.lock().push("call")));
+        call.cancel();
+        note_loss(&stack.state, "the playback process exited (code 1)".into());
+        assert_eq!(*seen.lock(), vec!["page"]);
+    }
+
+    #[test]
+    fn hands_each_capture_handler_every_chunk_until_it_cancels() {
+        let stack = AudioStack::new();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (page, call) = (seen.clone(), seen.clone());
+        subscribe_capture(
+            &stack.state,
+            Arc::new(move |pcm| page.lock().push(format!("page {}", pcm.len()))),
+        );
+        let subscription = subscribe_capture(
+            &stack.state,
+            Arc::new(move |pcm| call.lock().push(format!("call {}", pcm.len()))),
+        );
+        let deliver = |len: usize| {
+            let handlers: Vec<CaptureHandler> = stack
+                .state
+                .lock()
+                .capture_handlers
+                .values()
+                .cloned()
+                .collect();
+            for handler in handlers {
+                handler(Bytes::from(vec![0u8; len]));
+            }
+        };
+        deliver(4);
+        subscription.cancel();
+        deliver(2);
+        assert_eq!(*seen.lock(), vec!["page 4", "call 4", "page 2"]);
+    }
+
+    /// `pactl list short sources` and `pactl list source-outputs` from a desktop whose
+    /// browser records the microphone, trimmed to the fields that matter.
+    const SOURCES: &str = "0\tmeet_out.monitor\tmodule-null-sink.c\ts16le 1ch 48000Hz\tRUNNING\n1\tbot_speak.monitor\tmodule-null-sink.c\ts16le 1ch 48000Hz\tRUNNING\n2\tbot_mic\tmodule-remap-source.c\ts16le 1ch 48000Hz\tRUNNING\n";
+    const OUTPUTS: &str = "Source Output #0\n\tDriver: protocol-native.c\n\tOwner Module: 9\n\tClient: 3\n\tSource: 0\n\tProperties:\n\t\tapplication.name = \"parec\"\n\t\tapplication.process.binary = \"parec\"\n\nSource Output #4\n\tDriver: protocol-native.c\n\tClient: 7\n\tSource: 2\n\tProperties:\n\t\tmedia.name = \"RecordStream\"\n\t\tapplication.name = \"Chromium input\"\n\t\tapplication.process.binary = \"chromium\"\n";
+
+    #[test]
+    fn names_the_program_that_records_the_microphone() {
+        assert_eq!(
+            source_client_name(SOURCES, OUTPUTS, "bot_mic").as_deref(),
+            Some("Chromium input")
+        );
+        assert_eq!(
+            source_client_name(SOURCES, OUTPUTS, "meet_out.monitor").as_deref(),
+            Some("parec")
+        );
+    }
+
+    #[test]
+    fn falls_back_to_the_binary_and_names_nobody_when_nothing_records() {
+        let binary_only = OUTPUTS.replace("\t\tapplication.name = \"Chromium input\"\n", "");
+        assert_eq!(
+            source_client_name(SOURCES, &binary_only, "bot_mic").as_deref(),
+            Some("chromium")
+        );
+        let page_only = OUTPUTS.split("\nSource Output #4").next().unwrap();
+        assert_eq!(source_client_name(SOURCES, page_only, "bot_mic"), None);
+        assert_eq!(source_client_name("", OUTPUTS, "bot_mic"), None);
     }
 }

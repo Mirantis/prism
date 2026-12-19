@@ -1,8 +1,8 @@
 //! The one live voice session in the runtime.
 //!
-//! The agent has one voice, so a Google Meet call and a browser voice chat exclude each
-//! other. Both owners take this lock rather than keeping a guard each, which is what makes
-//! the refusal correct in both directions.
+//! The agent has one voice, so a meeting, a call on the agent's computer and a browser voice
+//! chat exclude each other. Every owner takes this lock rather than keeping a guard of its
+//! own, which is what makes the refusal correct in every direction.
 
 use std::sync::LazyLock;
 
@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 pub enum VoiceSessionKind {
     Meeting,
     VoiceChat,
+    Call,
 }
 
 impl VoiceSessionKind {
@@ -20,6 +21,7 @@ impl VoiceSessionKind {
         match self {
             VoiceSessionKind::Meeting => "meeting",
             VoiceSessionKind::VoiceChat => "voice-chat",
+            VoiceSessionKind::Call => "call",
         }
     }
 }

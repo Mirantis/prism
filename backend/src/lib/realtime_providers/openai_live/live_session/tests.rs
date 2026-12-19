@@ -143,6 +143,7 @@ fn options() -> LiveSessionOptions {
         opening_context: None,
         endpoint_override: None,
         spend: spend(),
+        client_delegation: false,
     }
 }
 
@@ -181,6 +182,82 @@ async fn starts_the_session_with_the_voice_model_its_backend_and_the_agents_tool
     assert_eq!(
         start["input"],
         json!([{ "role": "user", "content": [{ "type": "input_text", "text": "Context: the user is Sam." }] }])
+    );
+}
+
+#[tokio::test]
+async fn starts_a_client_delegation_with_no_backend_and_answers_each_delegation_by_its_id() {
+    let h = harness_with(LiveSessionOptions {
+        client_delegation: true,
+        ..options()
+    })
+    .await;
+    let start = &h.of_type("session.start")[0]["session"];
+    assert_eq!(start["delegation"], json!({ "type": "client" }));
+    assert_eq!(
+        start["instructions"],
+        format!("You are Emma.\n\n{CLIENT_DELEGATION_RULE}")
+    );
+
+    // A delegation as gpt-live-1.1 names it, and one the server names no time for.
+    h.server.emit(json!({
+        "type": "session.delegation.created",
+        "offset_ms": 4200,
+        "delegation": { "id": "del_7", "status": "in_progress" },
+    }));
+    h.server
+        .emit(json!({ "type": "session.delegation.created", "delegation": { "id": "del_8" } }));
+    h.server
+        .emit(json!({ "type": "session.delegation.created", "delegation": {} }));
+    h.handled(4).await;
+    let delegated: Vec<(String, Option<f64>)> = h
+        .events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            LiveSessionEvent::Delegated { id, offset_ms } => Some((id.clone(), *offset_ms)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        delegated,
+        vec![
+            ("del_7".to_string(), Some(4200.0)),
+            ("del_8".to_string(), None)
+        ]
+    );
+
+    h.session
+        .append_to("It is ten past four.", Some("del_7"), true);
+    h.session.append_to("Still looking.", Some("del_8"), false);
+    h.session.append_to("The help request is done.", None, true);
+    eventually("the appends", || h.server.sent().len() >= 4).await;
+    assert_eq!(
+        h.of_type("session.commentary.append"),
+        vec![
+            json!({ "type": "session.commentary.append", "delegation_id": "del_7", "content": "It is ten past four." }),
+            json!({ "type": "session.commentary.append", "delegation_id": null, "content": "The help request is done." }),
+        ]
+    );
+    assert_eq!(
+        h.of_type("session.thinking.append"),
+        vec![
+            json!({ "type": "session.thinking.append", "delegation_id": "del_8", "content": "Still looking." })
+        ]
+    );
+}
+
+#[tokio::test]
+async fn ignores_a_delegation_event_in_a_session_its_backend_serves() {
+    let h = harness().await;
+    h.server
+        .emit(json!({ "type": "session.delegation.created", "delegation": { "id": "del_1" } }));
+    h.handled(2).await;
+    assert!(
+        !h.events
+            .lock()
+            .iter()
+            .any(|e| matches!(e, LiveSessionEvent::Delegated { .. }))
     );
 }
 
@@ -456,7 +533,7 @@ async fn asks_the_server_to_close_the_session_and_reads_the_billed_seconds() {
 fn gives_the_voice_the_start_and_end_of_instructions_over_its_limit() {
     let middle = "Prefer the staging cluster — ä rule.\n".repeat(5_000);
     let long = format!("You are Emma.\n{middle}Speak in short sentences.");
-    let (voice, cut) = voice_instructions(&long);
+    let (voice, cut) = voice_instructions(&long, DELEGATION_RULE);
     assert!(cut);
     assert!(voice.len() <= VOICE_INSTRUCTIONS_MAX_BYTES);
     assert!(voice.starts_with("You are Emma.\n"));
@@ -466,14 +543,14 @@ fn gives_the_voice_the_start_and_end_of_instructions_over_its_limit() {
 
 #[test]
 fn reports_a_cut_of_instructions_just_over_the_budget() {
-    assert!(!voice_instructions("You are Emma.").1);
+    assert!(!voice_instructions("You are Emma.", DELEGATION_RULE).1);
     let budget = VOICE_INSTRUCTIONS_MAX_BYTES
         - DELEGATION_RULE.len()
         - VOICE_INSTRUCTIONS_CUT.len()
         - "\n\n\n\n".len();
     // Cut, yet longer than the input once the cut note and the delegation rule are in.
     let just_over = "Be brief.\n".repeat(budget / 10 + 1);
-    let (voice, cut) = voice_instructions(&just_over);
+    let (voice, cut) = voice_instructions(&just_over, DELEGATION_RULE);
     assert!(cut);
     assert!(voice.len() > just_over.len());
 }

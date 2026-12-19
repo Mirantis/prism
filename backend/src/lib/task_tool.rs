@@ -6,8 +6,10 @@ use serde_json::{Value, json};
 
 use crate::ai::json::js_stringify;
 use crate::ai::{Tool, execute_fn, json_schema, tool};
+use crate::lib::spend_context::spent_on_call;
 use crate::log_info;
 use crate::services::agent_workspace_service::SubagentInfo;
+use crate::services::conversation_search_service::SearchScope;
 use crate::types::{InvokeMode, InvokeRequest, InvokeResponse};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,33 +60,42 @@ static TASK_TOOL_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
 /// The factory captures the subagents list and an invoker function,
 /// avoiding circular dependencies (task_tool doesn't import invoke).
 ///
-/// `execute` logs `[TaskTool] Received task with input: <input JSON>`, finds the
+/// `execute` logs `[TaskTool] Received task with input: <input JSON>` (on a call, only the
+/// input's size), finds the
 /// subagent whose name is `subagent_type` (else returns
 /// `{ error: "Unknown subagent type: \"<type>\". Available: <names joined by ', '>" }`),
 /// logs `[TaskTool] Invoking subagent "<name>" (<id>)`, invokes it with
-/// `{ userId, agentId: subagent.id, mode: 'subagent', prompt: "<description>\n<prompt>" }`,
-/// logs `[TaskTool] Subagent "<name>" responded with: <response JSON> with <n> tool calls`,
+/// `{ userId, agentId: subagent.id, mode: 'subagent', prompt: "<description>\n<prompt>" }`
+/// and the call's abort signal,
+/// logs `[TaskTool] Subagent "<name>" responded with: <response JSON> with <n> tool calls`
+/// (on a call, the response's size instead of its text),
 /// and returns `{ response, toolCalls }`, each tool call reduced to `tool`,
 /// `input`, `output`, `success` and `timestamp`. The stored record also has
 /// `rendered`/`truncated` — bookkeeping for replay and for the UI, meaningless
 /// to a model and pure noise in its prompt.
-pub fn create_task_tool(subagents: Vec<SubagentInfo>, user_id: String, invoker: Invoker) -> Tool {
+/// `search_scope` is the parent run's: a subagent searches no further than the run that
+/// asked it.
+pub fn create_task_tool(
+    subagents: Vec<SubagentInfo>,
+    user_id: String,
+    search_scope: SearchScope,
+    invoker: Invoker,
+) -> Tool {
     let subagents = Arc::new(subagents);
     tool(Tool {
         description: Some(TASK_TOOL_DESCRIPTION.to_string()),
         input_schema: json_schema(TASK_TOOL_SCHEMA.clone()),
-        execute: Some(execute_fn(move |input: Value, _options| {
+        execute: Some(execute_fn(move |input: Value, options| {
             let subagents = subagents.clone();
             let user_id = user_id.clone();
             let invoker = invoker.clone();
+            let search_scope = search_scope.clone();
             async move {
-                log_info!(
-                    "[TaskTool] Received task with input: {}",
-                    js_stringify(&input)
-                );
                 let description = template_text(input.get("description"));
                 let subagent_type = template_text(input.get("subagent_type"));
                 let prompt = template_text(input.get("prompt"));
+                let on_call = spent_on_call();
+                log_info!("{}", received_line(on_call, &input, &description, &prompt));
 
                 let Some(subagent) = subagents.iter().find(|s| s.name == subagent_type) else {
                     let names: Vec<&str> = subagents.iter().map(|s| s.name.as_str()).collect();
@@ -108,16 +119,15 @@ pub fn create_task_tool(subagents: Vec<SubagentInfo>, user_id: String, invoker: 
                     agent_id: subagent.id.clone(),
                     mode: InvokeMode::Subagent,
                     prompt: format!("{description}\n{prompt}"),
+                    search_scope_limit: search_scope,
+                    // The parent's Stop, or the end of the call it works for, stops the
+                    // subagent too.
+                    abort_signal: options.abort_signal,
                     ..Default::default()
                 })
                 .await?;
 
-                log_info!(
-                    "[TaskTool] Subagent \"{}\" responded with: {} with {} tool calls",
-                    subagent.name,
-                    js_stringify(&Value::String(result.response.clone())),
-                    result.tool_calls.len()
-                );
+                log_info!("{}", responded_line(on_call, &subagent.name, &result));
 
                 // What the subagent did, as the parent model needs to see it. The
                 // stored record also has `rendered`/`truncated`: bookkeeping for
@@ -156,12 +166,39 @@ fn template_text(value: Option<&Value>) -> String {
     }
 }
 
+// Work on a call is what someone in the room said, so its log lines keep sizes only.
+fn received_line(on_call: bool, input: &Value, description: &str, prompt: &str) -> String {
+    if on_call {
+        let size = description.chars().count() + prompt.chars().count();
+        return format!("[TaskTool] Received a call's task ({size} characters)");
+    }
+    format!(
+        "[TaskTool] Received task with input: {}",
+        js_stringify(input)
+    )
+}
+
+fn responded_line(on_call: bool, name: &str, result: &InvokeResponse) -> String {
+    let calls = result.tool_calls.len();
+    if on_call {
+        let size = result.response.chars().count();
+        return format!(
+            "[TaskTool] Subagent \"{name}\" responded on a call ({size} characters) with {calls} tool calls"
+        );
+    }
+    format!(
+        "[TaskTool] Subagent \"{name}\" responded with: {} with {calls} tool calls",
+        js_stringify(&Value::String(result.response.clone()))
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ai::ToolExecutionOptions;
     use crate::types::ToolCallRecord;
     use parking_lot::Mutex;
+    use tokio_util::sync::CancellationToken;
 
     fn subagents() -> Vec<SubagentInfo> {
         vec![
@@ -210,7 +247,7 @@ mod tests {
         let mut tools = crate::ai::ToolSet::new();
         tools.insert(
             "Task".to_string(),
-            create_task_tool(subagents(), "user-1".into(), invoker),
+            create_task_tool(subagents(), "user-1".into(), SearchScope::All, invoker),
         );
         crate::tools::schema_fixture::assert_matches_fixture("task", &tools);
     }
@@ -218,15 +255,59 @@ mod tests {
     #[test]
     fn has_a_description_and_an_execute() {
         let (invoker, _) = recording_invoker(reply("Subagent response", vec![]));
-        let tool = create_task_tool(subagents(), "user-1".into(), invoker);
+        let tool = create_task_tool(subagents(), "user-1".into(), SearchScope::All, invoker);
         assert_eq!(tool.description.as_deref(), Some(TASK_TOOL_DESCRIPTION));
         assert!(tool.execute.is_some());
     }
 
     #[tokio::test]
+    async fn stops_the_subagent_when_the_call_that_asked_is_stopped() {
+        let (invoker, seen) = recording_invoker(reply("Subagent response", vec![]));
+        let tool = create_task_tool(subagents(), "user-1".into(), SearchScope::All, invoker);
+        let abort = CancellationToken::new();
+        let execute = tool.execute.as_ref().expect("the Task tool executes");
+        execute(
+            json!({ "description": "d", "prompt": "p", "subagent_type": "Research Bot" }),
+            ToolExecutionOptions {
+                abort_signal: Some(abort.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let signal = seen.lock()[0]
+            .abort_signal
+            .clone()
+            .expect("an abort signal");
+        assert!(!signal.is_cancelled());
+        abort.cancel();
+        assert!(signal.is_cancelled());
+    }
+
+    #[test]
+    fn logs_only_sizes_for_work_on_a_call() {
+        let input = json!({ "description": "Look up", "prompt": "COBALT391", "subagent_type": "researcher" });
+        let result = reply("SIDECHAT820", vec![]);
+        let call = [
+            received_line(true, &input, "Look up", "COBALT391"),
+            responded_line(true, "researcher", &result),
+        ];
+        assert_eq!(
+            call,
+            [
+                "[TaskTool] Received a call's task (16 characters)".to_string(),
+                "[TaskTool] Subagent \"researcher\" responded on a call (11 characters) with 0 tool calls"
+                    .to_string(),
+            ]
+        );
+        assert!(received_line(false, &input, "Look up", "COBALT391").contains("COBALT391"));
+        assert!(responded_line(false, "researcher", &result).contains("SIDECHAT820"));
+    }
+
+    #[tokio::test]
     async fn invokes_the_named_subagent() {
         let (invoker, seen) = recording_invoker(reply("Subagent response", vec![]));
-        let tool = create_task_tool(subagents(), "user-1".into(), invoker);
+        let tool = create_task_tool(subagents(), "user-1".into(), SearchScope::All, invoker);
         let result = run(
             &tool,
             json!({ "description": "Research AI", "prompt": "Find papers on AI", "subagent_type": "Research Bot" }),
@@ -239,6 +320,7 @@ mod tests {
         assert_eq!(requests[0].agent_id, "sub-1");
         assert_eq!(requests[0].mode, InvokeMode::Subagent);
         assert_eq!(requests[0].prompt, "Research AI\nFind papers on AI");
+        assert_eq!(requests[0].search_scope_limit, SearchScope::All);
         assert_eq!(
             result,
             json!({ "response": "Subagent response", "toolCalls": [] })
@@ -246,9 +328,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn searches_no_further_than_the_run_that_asked() {
+        let (invoker, seen) = recording_invoker(reply("Subagent response", vec![]));
+        let tool = create_task_tool(subagents(), "user-1".into(), SearchScope::Current, invoker);
+        run(
+            &tool,
+            json!({ "description": "Look up", "prompt": "What did we decide?", "subagent_type": "Research Bot" }),
+        )
+        .await;
+        assert_eq!(seen.lock()[0].search_scope_limit, SearchScope::Current);
+    }
+
+    #[tokio::test]
     async fn refuses_an_unknown_subagent() {
         let (invoker, seen) = recording_invoker(reply("Subagent response", vec![]));
-        let tool = create_task_tool(subagents(), "user-1".into(), invoker);
+        let tool = create_task_tool(subagents(), "user-1".into(), SearchScope::All, invoker);
         let result = run(
             &tool,
             json!({ "description": "Do stuff", "prompt": "Do something", "subagent_type": "Unknown Bot" }),
@@ -274,7 +368,7 @@ mod tests {
             truncated: None,
         };
         let (invoker, _) = recording_invoker(reply("Found 3 papers.", vec![call]));
-        let tool = create_task_tool(subagents(), "user-1".into(), invoker);
+        let tool = create_task_tool(subagents(), "user-1".into(), SearchScope::All, invoker);
         let result = run(
             &tool,
             json!({ "description": "Research", "prompt": "Find papers", "subagent_type": "Research Bot" }),

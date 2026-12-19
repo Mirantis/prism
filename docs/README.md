@@ -77,6 +77,8 @@ What the agent can do.
   other agents and answers them.
 - **[Voice meetings](voice-meetings.md)** — the agent joins a Google Meet call and
   takes part by voice, listening, speaking and using its tools live.
+- **[Voice calls](voice-calls.md)** — the agent joins a call in an app on its own
+  computer and takes part by voice.
 - **[Voice chat](voice-chat.md)** — a direct voice conversation with the agent, with
   no meeting in it, over the connection chat already uses.
 - **[Dictation](dictation.md)** — speak a message instead of typing it; the words
