@@ -65,7 +65,8 @@ static TASK_TOOL_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
 /// subagent whose name is `subagent_type` (else returns
 /// `{ error: "Unknown subagent type: \"<type>\". Available: <names joined by ', '>" }`),
 /// logs `[TaskTool] Invoking subagent "<name>" (<id>)`, invokes it with
-/// `{ userId, agentId: subagent.id, mode: 'subagent', prompt: "<description>\n<prompt>" }`,
+/// `{ userId, agentId: subagent.id, mode: 'subagent', prompt: "<description>\n<prompt>" }`
+/// and the call's abort signal,
 /// logs `[TaskTool] Subagent "<name>" responded with: <response JSON> with <n> tool calls`
 /// (on a call, the response's size instead of its text),
 /// and returns `{ response, toolCalls }`, each tool call reduced to `tool`,
@@ -84,7 +85,7 @@ pub fn create_task_tool(
     tool(Tool {
         description: Some(TASK_TOOL_DESCRIPTION.to_string()),
         input_schema: json_schema(TASK_TOOL_SCHEMA.clone()),
-        execute: Some(execute_fn(move |input: Value, _options| {
+        execute: Some(execute_fn(move |input: Value, options| {
             let subagents = subagents.clone();
             let user_id = user_id.clone();
             let invoker = invoker.clone();
@@ -119,6 +120,9 @@ pub fn create_task_tool(
                     mode: InvokeMode::Subagent,
                     prompt: format!("{description}\n{prompt}"),
                     search_scope_limit: search_scope,
+                    // The parent's Stop, or the end of the call it works for, stops the
+                    // subagent too.
+                    abort_signal: options.abort_signal,
                     ..Default::default()
                 })
                 .await?;
@@ -194,6 +198,7 @@ mod tests {
     use crate::ai::ToolExecutionOptions;
     use crate::types::ToolCallRecord;
     use parking_lot::Mutex;
+    use tokio_util::sync::CancellationToken;
 
     fn subagents() -> Vec<SubagentInfo> {
         vec![
@@ -253,6 +258,30 @@ mod tests {
         let tool = create_task_tool(subagents(), "user-1".into(), SearchScope::All, invoker);
         assert_eq!(tool.description.as_deref(), Some(TASK_TOOL_DESCRIPTION));
         assert!(tool.execute.is_some());
+    }
+
+    #[tokio::test]
+    async fn stops_the_subagent_when_the_call_that_asked_is_stopped() {
+        let (invoker, seen) = recording_invoker(reply("Subagent response", vec![]));
+        let tool = create_task_tool(subagents(), "user-1".into(), SearchScope::All, invoker);
+        let abort = CancellationToken::new();
+        let execute = tool.execute.as_ref().expect("the Task tool executes");
+        execute(
+            json!({ "description": "d", "prompt": "p", "subagent_type": "Research Bot" }),
+            ToolExecutionOptions {
+                abort_signal: Some(abort.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let signal = seen.lock()[0]
+            .abort_signal
+            .clone()
+            .expect("an abort signal");
+        assert!(!signal.is_cancelled());
+        abort.cancel();
+        assert!(signal.is_cancelled());
     }
 
     #[test]
