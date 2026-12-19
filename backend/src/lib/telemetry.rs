@@ -27,7 +27,7 @@ use crate::ai::TelemetryOptions;
 use crate::config::{CONFIG, Config};
 use crate::lib::langfuse::is_langfuse_enabled;
 use crate::lib::local_owner::LOCAL_OWNER_USER_ID;
-use crate::lib::spend_context::{SpendSourceKind, current_spend_context};
+use crate::lib::spend_context::spent_on_call;
 use crate::services::runtime_state_service::{RUNTIME_STATE_SERVICE, TELEMETRY_NOTICE_LOGGED};
 use crate::support::iso;
 use crate::{log_debug, log_info, log_warn};
@@ -657,10 +657,7 @@ pub fn langfuse_embed_telemetry(function_id: &str) -> LangfuseEmbedTelemetry {
 /// a call in an app on the computer records none: a call is a room, and its speech is the
 /// prompt of every run it hands work to, their subagents' and their embeddings'.
 fn recorded(record_content: Option<bool>) -> (Option<bool>, Option<bool>) {
-    let in_call = current_spend_context()
-        .and_then(|context| context.source)
-        .is_some_and(|source| source.kind == SpendSourceKind::Call);
-    if record_content == Some(false) || in_call {
+    if record_content == Some(false) || spent_on_call() {
         (Some(false), Some(false))
     } else {
         (None, None)
@@ -675,7 +672,9 @@ mod tests {
 
     #[tokio::test]
     async fn records_no_content_for_work_spent_on_a_call_or_its_subagents() {
-        use crate::lib::spend_context::{SpendContext, SpendSource, with_spend_context};
+        use crate::lib::spend_context::{
+            SpendContext, SpendSource, SpendSourceKind, with_spend_context,
+        };
         use crate::types::{InvokeMode, InvokeRequest};
         assert_eq!(recorded(None), (None, None));
         assert_eq!(recorded(Some(false)), (Some(false), Some(false)));

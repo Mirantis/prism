@@ -646,9 +646,8 @@ impl AudioStack {
         ])
         .await?;
         // A null-sink that can rewind keeps a 2 s block, so speech played into an idle
-        // microphone reaches a call app about 2 s late; `norewinds=1` (PulseAudio 15 and
-        // later) keeps it at 50 ms. An older daemon refuses the argument and loads the sink
-        // without it.
+        // microphone reaches a call app about 2 s late; `norewinds=1` keeps it at
+        // 50 ms. A daemon that refuses the argument loads the sink without it.
         let speech_sink = speech_sink_arguments(&rate);
         let speech_sink: Vec<&str> = speech_sink.iter().map(String::as_str).collect();
         if let Err(err) = self.pactl(&speech_sink).await {

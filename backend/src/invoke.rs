@@ -44,7 +44,8 @@ use crate::lib::model_call::{ModelCallMeta, apply_telemetry, call_model};
 use crate::lib::model_routing::{RoutedRequest, select_turn_model};
 use crate::lib::pending_file_writes::{PendingFileWrites, create_pending_file_writes};
 use crate::lib::spend_context::{
-    SpendContext, SpendSource, SpendSourceKind, carried, current_spend_context, with_spend_context,
+    SpendContext, SpendSource, SpendSourceKind, carried, current_spend_context, spent_on_call,
+    with_spend_context,
 };
 use crate::lib::step_usage::{fold_step_usage, to_step_usage};
 use crate::lib::task_tool::{Invoker, Subagent};
@@ -1676,12 +1677,18 @@ async fn run_invocation(
         Some(_) => build_recent_memories(context).await?,
         None => None,
     };
-    let recalled = build_recalled_memories(
-        context,
-        Some(&request.prompt),
-        recent.as_ref().map(|recent| recent.entry_ids.as_slice()),
-    )
-    .await?;
+    // A call's question is anyone's in the room, so neither its run nor a subagent working on
+    // it pulls memory in; the agent searches its memory with a tool when it chooses to.
+    let recalled = if spent_on_call() {
+        None
+    } else {
+        build_recalled_memories(
+            context,
+            Some(&request.prompt),
+            recent.as_ref().map(|recent| recent.entry_ids.as_slice()),
+        )
+        .await?
+    };
     // What the extensions' `conversation-start` hooks add opens a new conversation,
     // once: its row's id names the conversation.
     let started_by_extensions = match &recording_thread_id {

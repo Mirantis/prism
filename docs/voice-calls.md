@@ -21,8 +21,9 @@ The agent has one voice, so a call, a [voice chat](voice-chat.md) and a
    Computer page and sign in once yourself. Other people in the call see that account's
    name, so use a dedicated one.
 
-Call apps carry their audio over UDP. If your deployment filters outbound traffic, open
-the ports your call app documents, or the agent joins and hears nothing.
+Each call app carries its audio its own way: some over UDP, others over a WebSocket. If
+your deployment filters outbound traffic, allow what your call app documents, or the
+agent joins and hears nothing.
 
 ## In the call
 
@@ -35,13 +36,16 @@ nobody hears the agent: ask it to unmute, or choose that microphone in the app y
   and it reads important details back before it acts on them.
 - **In a group it answers when it is spoken to.** Say its name, or ask it a direct
   question. With other agents in the call, address each one by name. With
-  `REALTIME_PROVIDER=openai-realtime` the agent waits for its name, every time. With the
-  default provider it decides for itself, so two agents can still both answer.
+  `REALTIME_PROVIDER=openai-realtime` the agent answers when it is named, and a follow-up
+  to its own last answer, and stays quiet otherwise. With the default provider it decides
+  for itself, so two agents can still both answer.
 - **With the default provider, its voice hands each request to the agent**, which works
   on its chat model with its tools while the voice keeps talking. Requests run one at a
   time, in the order you make them.
 - **It uses the call app's own controls** through its computer: mute, camera, chat,
-  screen sharing and the leave button. A screen share shows the whole desktop.
+  screen sharing and the leave button. A screen share shows the whole desktop, so the
+  agent stops sharing before it asks you for help. Stop the share yourself before you
+  take control on the Computer page.
 
 ## What it can do, and what it asks first
 
@@ -71,11 +75,28 @@ The voice also ends by itself when:
 
 ## Privacy
 
-Nothing about a call is stored: no recording, no transcript and no message in your
-conversation. The call's audio goes to the voice provider, and each request goes to the
-agent's chat model. LLM traces of a call record no prompts or answers.
-`MEETING_TRANSCRIPT_LOGGING` decides whether the log holds what was said, as for
-[voice meetings](voice-meetings.md#what-ends-up-in-the-log).
+By default Prism keeps no recording and no transcript of a call, and what is said in the
+call never becomes a message in your conversation. It keeps:
+
+- the chat turn that asked the agent to join, including which app took its microphone;
+- the cost of the call's voice and of its requests, on the [Spending](spending.md) page;
+- what the agent does with its tools, as from chat: a memory it saves, a scheduled task
+  it creates and that task's result in your chat, a file it writes, and a help request on
+  the Computer page until the call ends;
+- LLM traces with no prompts or answers, and logs with no words said in the call unless
+  `MEETING_TRANSCRIPT_LOGGING=full`, as for
+  [voice meetings](voice-meetings.md#what-ends-up-in-the-log).
+
+Where the call goes depends on the provider:
+
+- **Default provider:** the call's audio goes to the voice provider. For each request the
+  voice hands over, the agent's chat model receives what was said in the call up to that
+  request and the agent's earlier answers in this call.
+- **`REALTIME_PROVIDER=openai-realtime`:** the call's audio goes to the voice provider,
+  and the voice uses the agent's tools itself.
+
+The agent does not bring its memories into a call on its own: it searches them only when
+it chooses to, and anyone in the call can ask it to.
 
 Tell the other participants that the agent is in the call and what it is for.
 

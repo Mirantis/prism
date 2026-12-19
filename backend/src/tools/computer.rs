@@ -608,7 +608,9 @@ fn inspects(
     let voice_look = computer_use.mode == "voice"
         && !paused
         && (computer_use.thread_id.is_none() || held_by_another);
-    !secure && (user_requested || voice_look)
+    // In a call anyone can ask, so the user's own takeover is never looked at early.
+    let asked = user_requested && computer_use.mode != "call";
+    !secure && (asked || voice_look)
 }
 
 /// Schemas stay fixed for a mode and for the set of computers; the calling
@@ -975,7 +977,9 @@ mod tests {
         let page_call = create("voice", None);
         let chat_call = create("voice", Some("thread-1"));
         let chat_turn = create("chat", Some("thread-1"));
+        let call_run = create("call", None);
 
+        assert!(!inspects(&call_run, None, true, false, true));
         assert!(inspects(&page_call, None, false, false, false));
         assert!(!inspects(&chat_call, None, false, false, false));
         assert!(!inspects(&chat_call, Some(&chat_call), false, false, false));
@@ -984,7 +988,7 @@ mod tests {
         assert!(!inspects(&chat_call, Some(&chat_turn), false, true, false));
         assert!(inspects(&chat_turn, None, true, false, true));
         assert!(!inspects(&chat_turn, None, false, false, false));
-        for use_ in [page_call, chat_call, chat_turn] {
+        for use_ in [page_call, chat_call, chat_turn, call_run] {
             crate::services::computer::computer_service::COMPUTER_SERVICE.finish(&use_);
         }
     }
@@ -1008,6 +1012,17 @@ mod tests {
         let tools = get_computer_tools(None, None, None, false);
         let description = tools["computer_click"].description.clone().unwrap();
         assert!(description.contains("1280 by 720"), "{description}");
+    }
+
+    #[test]
+    fn gives_a_call_no_way_to_relay_into_a_chat() {
+        let voice: VoiceChannel = Arc::new(|| None);
+        let tools = get_computer_tools(None, Some(voice), Some("call"), false);
+        assert!(tools.contains_key("computer_screen"));
+        assert!(!tools.contains_key("computer_instruct"));
+        assert!(
+            !get_computer_tools(None, None, Some("call"), false).contains_key("computer_instruct")
+        );
     }
 
     #[test]

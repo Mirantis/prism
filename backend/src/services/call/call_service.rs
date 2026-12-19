@@ -263,6 +263,9 @@ impl CallService {
         let joined = tokio::spawn(self.run_start(user_id, epoch, cancel, start))
             .await
             .unwrap_or_else(|err| {
+                // A start that panicked released nothing. The voice lock is still this
+                // join's, so no other call's state is here to clear.
+                mark_idle(&mut self.state.lock());
                 refusal(&format!("Could not connect your voice to the call: {err}"))
             });
         guard.armed = false;
@@ -417,6 +420,8 @@ impl CallService {
 
         let call_computer = locals.call_computer.clone();
         let agent_voice = voice_for_agent(&voice.agent_name).await;
+        let session_lost: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let seen_session = session_lost.clone();
         let conversation = provider.open_voice(VoiceSessionOptions {
             instructions: voice.instructions.clone(),
             // A call is a room, so it opens with nothing the agent recorded elsewhere.
@@ -428,8 +433,12 @@ impl CallService {
             agent_name: voice.agent_name.clone(),
             voice: Some(agent_voice.voice.clone()),
             spend: RealtimeSpend::new(RealtimePurpose::Call, None),
+            // As with the audio: a session lost while the call starts fails the start.
             on_session_lost: Some(Arc::new(move |reason: String| {
-                tokio::spawn(CALL_SERVICE.end(epoch, CallEndStatus::Error, reason));
+                *seen_session.lock() = Some(reason.clone());
+                if CALL_SERVICE.is_live(epoch) {
+                    tokio::spawn(CALL_SERVICE.end(epoch, CallEndStatus::Error, reason));
+                }
             })),
             // The use is read when the answer ends: a Stop while its tools finish renews the
             // use, and the new one belongs to whatever is asked next.
@@ -461,6 +470,9 @@ impl CallService {
             return Ok(None);
         }
         check_audio()?;
+        if let Some(reason) = session_lost.lock().clone() {
+            anyhow::bail!("The voice session closed: {reason}");
+        }
 
         let live = conversation.clone();
         locals
@@ -481,6 +493,10 @@ impl CallService {
                 watch: watch.clone(),
             });
             state.phase = Phase::Live;
+        }
+        // A loss between the last check and going live ended nothing, so it ends the call now.
+        if let Some(reason) = lost.lock().clone().or_else(|| session_lost.lock().clone()) {
+            tokio::spawn(self.end(epoch, CallEndStatus::Error, reason));
         }
         tokio::spawn(self.watch(epoch, audio, mic_captured, watch));
         if let Some(call_computer) = self.call_computer(epoch) {

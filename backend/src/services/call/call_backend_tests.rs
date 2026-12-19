@@ -14,6 +14,8 @@ struct Harness {
     backend: Arc<CallBackend>,
     requests: Arc<Mutex<Vec<InvokeRequest>>>,
     told: Told,
+    /// Whether each run, as it ran, was spent on the call.
+    on_call: Arc<Mutex<Vec<bool>>>,
 }
 
 fn step(text: &str) -> InvokeStep {
@@ -27,14 +29,20 @@ fn step(text: &str) -> InvokeStep {
 fn harness(steps: Vec<InvokeStep>, gate: Option<Arc<Notify>>) -> Harness {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = requests.clone();
+    let on_call = Arc::new(Mutex::new(Vec::new()));
+    let spent = on_call.clone();
     let run: CallRunner = Arc::new(move |request| {
         seen.lock().push(request);
         let steps = steps.clone();
         let gate = gate.clone();
+        let spent = spent.clone();
         futures::stream::once(async move {
             if let Some(gate) = gate {
                 gate.notified().await;
             }
+            spent
+                .lock()
+                .push(crate::lib::spend_context::spent_on_call());
             futures::stream::iter(steps.into_iter().map(anyhow::Ok))
         })
         .flatten()
@@ -58,6 +66,7 @@ fn harness(steps: Vec<InvokeStep>, gate: Option<Arc<Notify>>) -> Harness {
         backend,
         requests,
         told,
+        on_call,
     }
 }
 
@@ -182,6 +191,7 @@ async fn runs_each_request_as_a_call_run_spent_on_the_call_and_answers_it_by_its
     assert_eq!(request.request_id.as_deref(), Some("call-request-1"));
     assert_eq!(request.search_scope_limit, SearchScope::Current);
     assert_eq!(request.thread_id, None);
+    assert_eq!(*h.on_call.lock(), vec![true]);
     assert_eq!(
         request.prompt_source,
         Some(crate::types::PromptSource::Person)

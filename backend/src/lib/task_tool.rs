@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::ai::json::js_stringify;
 use crate::ai::{Tool, execute_fn, json_schema, tool};
+use crate::lib::spend_context::spent_on_call;
 use crate::log_info;
 use crate::services::agent_workspace_service::SubagentInfo;
 use crate::services::conversation_search_service::SearchScope;
@@ -59,12 +60,14 @@ static TASK_TOOL_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
 /// The factory captures the subagents list and an invoker function,
 /// avoiding circular dependencies (task_tool doesn't import invoke).
 ///
-/// `execute` logs `[TaskTool] Received task with input: <input JSON>`, finds the
+/// `execute` logs `[TaskTool] Received task with input: <input JSON>` (on a call, only the
+/// input's size), finds the
 /// subagent whose name is `subagent_type` (else returns
 /// `{ error: "Unknown subagent type: \"<type>\". Available: <names joined by ', '>" }`),
 /// logs `[TaskTool] Invoking subagent "<name>" (<id>)`, invokes it with
 /// `{ userId, agentId: subagent.id, mode: 'subagent', prompt: "<description>\n<prompt>" }`,
-/// logs `[TaskTool] Subagent "<name>" responded with: <response JSON> with <n> tool calls`,
+/// logs `[TaskTool] Subagent "<name>" responded with: <response JSON> with <n> tool calls`
+/// (on a call, the response's size instead of its text),
 /// and returns `{ response, toolCalls }`, each tool call reduced to `tool`,
 /// `input`, `output`, `success` and `timestamp`. The stored record also has
 /// `rendered`/`truncated` — bookkeeping for replay and for the UI, meaningless
@@ -87,13 +90,11 @@ pub fn create_task_tool(
             let invoker = invoker.clone();
             let search_scope = search_scope.clone();
             async move {
-                log_info!(
-                    "[TaskTool] Received task with input: {}",
-                    js_stringify(&input)
-                );
                 let description = template_text(input.get("description"));
                 let subagent_type = template_text(input.get("subagent_type"));
                 let prompt = template_text(input.get("prompt"));
+                let on_call = spent_on_call();
+                log_info!("{}", received_line(on_call, &input, &description, &prompt));
 
                 let Some(subagent) = subagents.iter().find(|s| s.name == subagent_type) else {
                     let names: Vec<&str> = subagents.iter().map(|s| s.name.as_str()).collect();
@@ -122,12 +123,7 @@ pub fn create_task_tool(
                 })
                 .await?;
 
-                log_info!(
-                    "[TaskTool] Subagent \"{}\" responded with: {} with {} tool calls",
-                    subagent.name,
-                    js_stringify(&Value::String(result.response.clone())),
-                    result.tool_calls.len()
-                );
+                log_info!("{}", responded_line(on_call, &subagent.name, &result));
 
                 // What the subagent did, as the parent model needs to see it. The
                 // stored record also has `rendered`/`truncated`: bookkeeping for
@@ -164,6 +160,32 @@ fn template_text(value: Option<&Value>) -> String {
         Some(Value::Null) => "null".to_string(),
         Some(other) => other.to_string(),
     }
+}
+
+// Work on a call is what someone in the room said, so its log lines keep sizes only.
+fn received_line(on_call: bool, input: &Value, description: &str, prompt: &str) -> String {
+    if on_call {
+        let size = description.chars().count() + prompt.chars().count();
+        return format!("[TaskTool] Received a call's task ({size} characters)");
+    }
+    format!(
+        "[TaskTool] Received task with input: {}",
+        js_stringify(input)
+    )
+}
+
+fn responded_line(on_call: bool, name: &str, result: &InvokeResponse) -> String {
+    let calls = result.tool_calls.len();
+    if on_call {
+        let size = result.response.chars().count();
+        return format!(
+            "[TaskTool] Subagent \"{name}\" responded on a call ({size} characters) with {calls} tool calls"
+        );
+    }
+    format!(
+        "[TaskTool] Subagent \"{name}\" responded with: {} with {calls} tool calls",
+        js_stringify(&Value::String(result.response.clone()))
+    )
 }
 
 #[cfg(test)]
@@ -231,6 +253,26 @@ mod tests {
         let tool = create_task_tool(subagents(), "user-1".into(), SearchScope::All, invoker);
         assert_eq!(tool.description.as_deref(), Some(TASK_TOOL_DESCRIPTION));
         assert!(tool.execute.is_some());
+    }
+
+    #[test]
+    fn logs_only_sizes_for_work_on_a_call() {
+        let input = json!({ "description": "Look up", "prompt": "COBALT391", "subagent_type": "researcher" });
+        let result = reply("SIDECHAT820", vec![]);
+        let call = [
+            received_line(true, &input, "Look up", "COBALT391"),
+            responded_line(true, "researcher", &result),
+        ];
+        assert_eq!(
+            call,
+            [
+                "[TaskTool] Received a call's task (16 characters)".to_string(),
+                "[TaskTool] Subagent \"researcher\" responded on a call (11 characters) with 0 tool calls"
+                    .to_string(),
+            ]
+        );
+        assert!(received_line(false, &input, "Look up", "COBALT391").contains("COBALT391"));
+        assert!(responded_line(false, "researcher", &result).contains("SIDECHAT820"));
     }
 
     #[tokio::test]
