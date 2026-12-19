@@ -369,12 +369,13 @@ impl CallService {
         check_audio()?;
 
         let session_cell: Arc<Mutex<Option<Weak<dyn VoiceSession>>>> = Arc::new(Mutex::new(None));
+        let spend = RealtimeSpend::new(RealtimePurpose::Call, None);
         let (tools, client_delegation) = if delegated {
             let backend = CallBackend::new(CallBackendOptions {
                 user_id: input.user_id.clone(),
                 agent_id: input.agent_id.clone(),
                 session_instructions: voice.session_instructions.clone().unwrap_or_default(),
-                request_id: uuid::Uuid::new_v4().to_string(),
+                request_id: spend.request_id.clone(),
                 run: Arc::new(|request| crate::invoke::invoke_stream(request).boxed()),
             });
             locals.backend = Some(backend.clone());
@@ -432,7 +433,7 @@ impl CallService {
             response_mode: ResponseMode::Auto,
             agent_name: voice.agent_name.clone(),
             voice: Some(agent_voice.voice.clone()),
-            spend: RealtimeSpend::new(RealtimePurpose::Call, None),
+            spend,
             // As with the audio: a session lost while the call starts fails the start.
             on_session_lost: Some(Arc::new(move |reason: String| {
                 *seen_session.lock() = Some(reason.clone());
