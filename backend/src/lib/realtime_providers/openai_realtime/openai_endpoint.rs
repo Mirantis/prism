@@ -21,6 +21,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+use crate::ai::providers::azure::is_azure_resource_host;
 use crate::config::CONFIG;
 use crate::support::js::encode_uri_component;
 use crate::{log_info, log_warn};
@@ -193,6 +194,11 @@ fn resolve_endpoint_from(settings: &EndpointSettings<'_>) -> anyhow::Result<Real
     // preview models required is no longer sent.
     let mut headers = IndexMap::new();
     headers.insert("Authorization".to_string(), format!("Bearer {api_key}"));
+    // An Azure resource reads its key from `api-key`. Sent a bearer alone, it answers with a
+    // redirect to a URL that holds the key and never starts the session.
+    if target.host_str().is_some_and(is_azure_resource_host) {
+        headers.insert("api-key".to_string(), api_key.to_string());
+    }
 
     // Mirrors lib/proxy_dispatcher.rs: outbound calls normally traverse the
     // transparent MITM directly, and only an EXPLICIT HTTPS_PROXY needs tunnelling.
@@ -621,6 +627,37 @@ mod tests {
             Some("Bearer __nexus_cred:0d1a-uuid__")
         );
         assert!(!endpoint.url.contains("nexus_cred"));
+    }
+
+    #[test]
+    fn sends_an_azure_resource_its_key_as_api_key_on_realtime_and_live() {
+        let realtime = "wss://example-resource.openai.azure.com/openai/v1/realtime";
+        for url in [realtime.to_string(), live_url_from(Some(realtime))] {
+            let endpoint = resolve_endpoint_from(&settings(Some(&url), Some("azure-key"))).unwrap();
+            assert_eq!(
+                endpoint.headers.keys().cloned().collect::<Vec<_>>(),
+                vec!["Authorization".to_string(), "api-key".to_string()],
+                "{url}"
+            );
+            assert_eq!(endpoint.headers["api-key"], "azure-key");
+            assert!(!endpoint.url.contains("azure-key"));
+        }
+        assert!(live_url_from(Some(realtime)).ends_with("/openai/v1/live/sessions"));
+        let foundry = "wss://example-resource.services.ai.azure.com/openai/v1/realtime";
+        let endpoint = resolve_endpoint_from(&settings(Some(foundry), Some("azure-key"))).unwrap();
+        assert!(endpoint.headers.contains_key("api-key"));
+    }
+
+    #[test]
+    fn sends_no_api_key_to_a_host_that_only_looks_like_azure() {
+        for url in [
+            "wss://openai.azure.com.example.net/v1/realtime",
+            "wss://exampleopenai.azure.com/v1/realtime",
+            "wss://lens.example/v1/projects/p/llm/azure/openai/v1/realtime",
+        ] {
+            let endpoint = resolve_endpoint_from(&settings(Some(url), Some("k"))).unwrap();
+            assert!(!endpoint.headers.contains_key("api-key"), "{url}");
+        }
     }
 
     #[test]
