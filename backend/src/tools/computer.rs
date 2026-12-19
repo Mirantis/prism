@@ -25,7 +25,7 @@ use crate::services::computer::computer::Computer;
 use crate::services::computer::computer_access::ComputerUse;
 use crate::services::computer::computer_help_service::{
     COMPUTER_HELP_SERVICE, HELP_ANSWER_WAIT_MS, HelpAnswer, HelpStatus, computer_link,
-    waits_for_answer,
+    from_desktop_call, waits_for_answer,
 };
 use crate::services::computer::computer_service::COMPUTER_SERVICE;
 use crate::services::computer::computer_session::{ComputerSession, Controller, HELD_LOCALLY};
@@ -413,7 +413,7 @@ impl Dispatch {
         if held_by_another && computer_use.mode == "voice" {
             return Ok(T::refused(ANOTHER_INVOCATION.to_string()));
         }
-        if held_by_another && computer_use.mode == "call" {
+        if held_by_another && from_desktop_call(&computer_use.mode) {
             return Ok(T::refused(BUSY_IN_CALL.to_string()));
         }
         let channel = Arc::new(ToolChannel {
@@ -609,7 +609,7 @@ fn inspects(
         && !paused
         && (computer_use.thread_id.is_none() || held_by_another);
     // In a call anyone can ask, so the user's own takeover is never looked at early.
-    let asked = user_requested && computer_use.mode != "call";
+    let asked = user_requested && !from_desktop_call(&computer_use.mode);
     !secure && (asked || voice_look)
 }
 
@@ -816,13 +816,14 @@ pub fn get_computer_tools(
                     let input: ComputerContinueInput = serde_json::from_value(input)?;
                     let (agent_id, user_id) = (&computer_use.agent_id, &computer_use.user_id);
                     // A call answers only its own requests: anyone in it can speak.
-                    let askable = if computer_use.mode == "call" {
+                    let on_call = from_desktop_call(&computer_use.mode);
+                    let askable = if on_call {
                         COMPUTER_HELP_SERVICE.call_help()
                     } else {
                         COMPUTER_HELP_SERVICE.list(agent_id, user_id, None).await?
                     };
                     let asked = askable.into_iter().find(|help| help.id == input.help_id);
-                    if asked.is_none() && computer_use.mode == "call" {
+                    if asked.is_none() && on_call {
                         return Ok(outcome(false, "This call raised no help request with that id."));
                     }
                     // Refused before the request is resolved, so a request is never closed on a

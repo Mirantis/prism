@@ -23,6 +23,7 @@ use crate::config::CONFIG;
 use crate::db::models::{ConversationMessage, MessageTrigger};
 use crate::db::sql_types::PrismaJson;
 use crate::lib::log_redaction::err_json;
+use crate::lib::spend_context::spent_on_call;
 use crate::lib::telemetry::track_event;
 use crate::services::call::call_service::CALL_SERVICE;
 use crate::services::channel_adapter_interface::ChannelName;
@@ -186,18 +187,20 @@ fn message_trigger(mode: &str) -> MessageTrigger {
 /// from the chat stores its cards in that conversation, as a chat turn does. A call in an app
 /// on the computer has no conversation either.
 fn kept_for_the_call(use_: &ComputerUse) -> bool {
-    (use_.mode == "voice" || use_.mode == CALL_MODE) && use_.thread_id.is_none()
+    from_desktop_call(&use_.mode) || (use_.mode == "voice" && use_.thread_id.is_none())
 }
 
-/// The mode of a call in an app on the computer, and of the runs its voice hands work to.
-const CALL_MODE: &str = "call";
+/// A task started on a call inherits the call's access to help requests.
+pub(crate) fn from_desktop_call(mode: &str) -> bool {
+    mode == "call" || (mode == "subagent" && spent_on_call())
+}
 
 /// Where a call in an app keeps its cards in the voice map: under one prefix for the whole
 /// call, since each of its runs is a use of its own.
 const CALL_KEY_PREFIX: &str = "call/";
 
 fn voice_key(use_: &ComputerUse, help_id: &str) -> String {
-    if use_.mode == CALL_MODE {
+    if from_desktop_call(&use_.mode) {
         format!("{CALL_KEY_PREFIX}{help_id}")
     } else {
         format!("{}/{help_id}", use_.id)
@@ -599,7 +602,7 @@ impl ComputerHelpService {
     /// request and waits for the answer. A run of a call in an app gets the call's own.
     pub async fn for_turn(&self, caller: &ComputerCaller) -> anyhow::Result<Vec<ComputerHelp>> {
         // Anyone in a call can speak, so its runs see the call's own requests and no other.
-        if caller.mode == CALL_MODE {
+        if from_desktop_call(&caller.mode) {
             return Ok(self.call_help());
         }
         if asks_every_channel(&caller.mode, caller.thread_id.as_deref()) {
@@ -676,13 +679,20 @@ impl ComputerHelpService {
         status: HelpStatus,
     ) -> anyhow::Result<Option<ResolvedHelp>> {
         let voice = {
+            let on_call = spent_on_call();
             let mut voice = self.voice.lock();
-            match voice.values_mut().find(|help| help.id == id) {
+            let request = if on_call {
+                voice.get_mut(&format!("{CALL_KEY_PREFIX}{id}"))
+            } else {
+                voice.values_mut().find(|help| help.id == id)
+            };
+            match request {
                 Some(help) if help.status != HelpStatus::Waiting => return Ok(None),
                 Some(help) => {
                     help.status = status;
                     Some(help.clone())
                 }
+                None if on_call => anyhow::bail!("Help request not found."),
                 None => None,
             }
         };

@@ -339,6 +339,41 @@ async fn gives_a_call_run_its_calls_requests_and_no_conversations_or_broadcasts(
     assert!(kept_for_the_call(&call_run));
     assert!(!asked_in_call(&call_run));
 
+    use crate::lib::spend_context::{
+        SpendContext, SpendSource, SpendSourceKind, with_spend_context,
+    };
+    let task = background_use("subagent");
+    assert!(!kept_for_the_call(&task));
+    let context = SpendContext {
+        request_id: "call-1".into(),
+        thread_id: None,
+        source: Some(SpendSource::of(SpendSourceKind::Call)),
+    };
+    with_spend_context(context, async {
+        assert!(kept_for_the_call(&task));
+        assert_eq!(voice_key(&task, "in-call"), voice_key(&call_run, "in-call"));
+        let help = service.for_turn(&caller("subagent")).await.unwrap();
+        assert_eq!(ids(&help), vec!["in-call"]);
+        for id in ["chat-thread", "broadcast", "page-call"] {
+            let err = service
+                .resolve(&agent, "user-1", id, HelpStatus::Dismissed)
+                .await
+                .unwrap_err();
+            assert_eq!(err.to_string(), "Help request not found.");
+        }
+        let resolved = service
+            .resolve(&agent, "user-1", "in-call", HelpStatus::Continued)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.help.status, HelpStatus::Continued);
+    })
+    .await;
+    assert_eq!(
+        ids(&service.waiting(&agent, "user-1").await.unwrap()),
+        vec!["chat-thread", "broadcast", "page-call"]
+    );
+
     service.end_call();
     assert!(service.for_turn(&caller("call")).await.unwrap().is_empty());
     assert_eq!(
