@@ -1,111 +1,83 @@
 # Voice calls
 
-Prism can take part by voice in a call that runs on [its computer](computer.md): a web
-meeting in its browser, or a call app installed on its desktop. Ask it in chat:
+Ask Prism in chat to join a call in the browser or a desktop app on
+[its computer](computer.md).
 
-> Join the call at `https://meet.example.com/abc-defg-hij` and take part by voice.
+> Join the call at `https://meet.example.com/team` and take part by voice.
 
-The agent opens the call with its computer, turns its camera off, joins, and connects its
-voice. Open **Computer** in the [Web UI](web-ui.md) to watch it. Only a person in chat can
-ask the agent into a call. A scheduled task, a heartbeat or a webhook cannot.
-
-The agent has one voice, so a call, a [voice chat](voice-chat.md) and a
-[voice meeting](voice-meetings.md) exclude each other.
+Open **Computer** in the [web app](web-ui.md) to watch the agent join with its camera
+off. Ask it to hang up when you want it to leave the app and disconnect its voice.
 
 ## What you need
 
-1. **The agent's computer**, which the published container image includes.
-2. **A voice credential**, the same one voice chat uses. See
-   [Configuration](configuration.md#voice-chat).
-3. **A signed-in call app, when the app needs an account.** Take control on the
-   Computer page and sign in once yourself. Other people in the call see that account's
-   name, so use a dedicated one.
-
-Each call app carries its audio its own way: some over UDP, others over a WebSocket. If
-your deployment filters outbound traffic, allow what your call app documents, or the
-agent joins and hears nothing.
+- Use the published container image for the agent's desktop. Configure the same
+  [voice credential](configuration.md#voice-chat) as for voice chat.
+- If the call app requires an account, take control on the Computer page and sign in
+  once. Use a dedicated account. Other participants see its name.
+- If your deployment filters outbound traffic, allow the connections the call app
+  requires for audio.
+- Start the call from chat. The agent can take part in one call,
+  [voice chat](voice-chat.md) or [voice meeting](voice-meetings.md) at a time.
 
 ## In the call
 
-The agent speaks through the desktop's microphone, **Built-in Audio Analog Stereo**.
-After it joins, it says whether the call app is using that microphone. If it is not,
-nobody hears the agent: ask it to unmute, or choose that microphone in the app yourself.
+Say the agent's name before your question, especially when several agents are present.
+With `REALTIME_PROVIDER=openai-realtime`, the agent listens for its name and for
+follow-ups to its replies. With the default provider, each agent chooses when to speak.
+Two agents can answer the same question.
 
-- **It hears the call as one stream**, and every sound the desktop plays, a video in
-  another tab included. It is not told who is speaking, so it asks when a name matters,
-  and it reads important details back before it acts on them.
-- **In a group it answers when it is spoken to.** Say its name, or ask it a direct
-  question. With other agents in the call, address each one by name. With
-  `REALTIME_PROVIDER=openai-realtime` the agent answers when it is named, and a follow-up
-  to its own last answer, and stays quiet otherwise. With the default provider it decides
-  for itself, so two agents can still both answer.
-- **With the default provider, its voice hands each request to the agent**, which works
-  on its chat model with its tools while the voice keeps talking. Requests run one at a
-  time, in the order you make them.
-- **It uses the call app's own controls** through its computer: mute, camera, chat,
-  screen sharing and the leave button. A screen share shows the whole desktop, so the
-  agent stops sharing before it asks you for help. Stop the share yourself before you
-  take control on the Computer page.
+The agent hears all sound from its desktop in one stream. Pause audio in other tabs and
+say who you are when it matters. The agent can use the call app to mute itself, type in
+the call chat or share its screen.
 
-## What it can do, and what it asks first
+**A screen share shows the entire desktop.** Ask the agent to stop sharing before you
+take control. Check that sharing has ended before you sign in or answer a
+[help request](computer.md#when-prism-needs-help).
 
-The agent has its tools in a call except file sharing, sending messages, goals and the
-meeting tools. It does not search your conversations from a call. When a website needs
-you, it sends a [help request](computer.md#when-prism-needs-help) to the Computer page,
-and only the call can continue its own requests. Work that needs more time becomes a
-one-off [scheduled task](scheduled-tasks.md) whose result arrives in your chat.
+## Permissions
 
-**A call is not an authenticated channel.** Anyone in the call can speak, and the agent
-cannot verify who they are. The only guardrail is an instruction to get an explicit
-spoken "yes" before anything that deletes, deploys, spends money, grants access or
-changes its own configuration, and anyone in the call can give that "yes". Treat a call
-as handing the agent's authority to everyone in it.
+**Only invite the agent to a call with people you trust to use its tools.** Anyone can
+speak. The agent has instructions to ask for confirmation before it makes lasting changes,
+deploys, spends money or grants access. Anyone in the call can say yes.
+Limit the agent's tools to what everyone in the call may use.
 
-## When the call ends
-
-Ask the agent to leave: it presses the app's leave button and disconnects its voice.
-The voice also ends by itself when:
-
-- the call app has released the microphone for about two minutes, whatever else the
-  desktop still plays;
-- no app has used the microphone for 15 minutes since it joined;
-- the call reaches `MEETING_TIMEOUT_MINUTES` (60 by default);
-- the voice connection or the computer's audio is lost;
-- you press **Stop** while the agent is still joining.
+The agent uses its usual profile, workspace instructions and important memories.
+A question in a call skips automatic memory search. A participant can still ask the
+agent to search. The agent can respond only to computer help requests from this call.
+You can ask it to [schedule work](scheduled-tasks.md) and get the result in chat.
 
 ## Privacy
 
-By default Prism keeps no recording and no transcript of a call, and what is said in the
-call never becomes a message in your conversation. It keeps:
+Tell everyone what the agent will do before it joins. The voice provider receives the
+desktop audio. With the default provider, GPT-Live sends requests to the agent's
+chat model with recent parts of the conversation. The agent handles one request at a
+time while you continue talking. With `REALTIME_PROVIDER=openai-realtime`, the voice
+model uses the tools directly.
 
-- the chat turn that asked the agent to join, including which app took its microphone;
-- the cost of the call's voice and of its requests, on the [Spending](spending.md) page;
-- what the agent does with its tools, as from chat: a memory it saves, a scheduled task
-  it creates and that task's result in your chat, a file it writes, and a help request on
-  the Computer page until the call ends;
-- LLM traces with no prompts or answers, and logs with no words said in the call unless
-  `MEETING_TRANSCRIPT_LOGGING=full`, as for
-  [voice meetings](voice-meetings.md#what-ends-up-in-the-log).
+Prism keeps the chat messages about joining and leaving, saved files and scheduled
+tasks. It keeps coding task instructions until the agent reads the result. Check the
+cost on the [Spending page](spending.md).
 
-Where the call goes depends on the provider:
+The call transcript stays out of chat. With
+`MEETING_TRANSCRIPT_LOGGING=full`, operators can read spoken words in the
+[transcript log](voice-meetings.md#what-ends-up-in-the-log).
 
-- **Default provider:** the call's audio goes to the voice provider. For each request the
-  voice hands over, the agent's chat model receives what was said in the call up to that
-  request and the agent's earlier answers in this call.
-- **`REALTIME_PROVIDER=openai-realtime`:** the call's audio goes to the voice provider,
-  and the voice uses the agent's tools itself.
+## When the call ends
 
-The agent does not bring its memories into a call on its own: it searches them only when
-it chooses to, and anyone in the call can ask it to.
+Press **Stop** to cancel while the agent is joining. Once it joins, ask it to leave.
+If the app releases the microphone, Prism disconnects the voice after about two minutes.
+The agent can still hear desktop audio during that time. If the app never opens the
+microphone, Prism disconnects after 15 minutes.
 
-Tell the other participants that the agent is in the call and what it is for.
+A loss of the audio devices or the voice connection also ends the session.
+`MEETING_TIMEOUT_MINUTES` limits the whole session to 60 minutes by default.
 
-## When it doesn't work
+## Troubleshooting
 
-- **The agent does not offer to join.** The runtime has no computer or no voice
-  credential.
-- **Nobody hears the agent.** The call app is muted or uses another microphone.
-- **The agent hears nothing.** The other participants are muted, or the app plays
-  through a device other than the desktop's default speaker.
-- **The voice left mid-call.** The voice connection or the computer's audio was lost.
-  Ask the agent to connect its voice again.
+- **The agent cannot join.** Check that the agent has a desktop and a voice credential.
+  End any other voice session first.
+- **Nobody hears the agent.** Ask the agent to unmute or select **Built-in Audio Analog
+  Stereo** as the microphone in the call app.
+- **The agent hears nothing.** Check that the call app uses the desktop's default speaker.
+- **The voice disconnected.** If the call is still open, ask the agent to reconnect its
+  voice.
