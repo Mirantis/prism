@@ -120,11 +120,17 @@ describe('AttachmentViewer', () => {
     expect(screen.getByRole('link', { name: 'Download' }).getAttribute('href')).toBe('/agents/attachments/att-clip.mp4');
   });
 
-  it('offers the download when the browser cannot draw the image', async () => {
+  it('loads the image again after it failed to load', async () => {
     stubFetch();
     open(svg, 'image');
-    fireEvent.error(screen.getByRole('img', { name: 'chart.svg' }));
-    expect(await screen.findByText(/This file cannot be shown here/)).toBeTruthy();
+    const first = screen.getByRole('img', { name: 'chart.svg' });
+    fireEvent.error(first);
+    expect((await screen.findByRole('alert')).textContent).toContain('The file could not be loaded.');
     expect(screen.getByRole('link', { name: 'Download' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    const second = screen.getByRole('img', { name: 'chart.svg' });
+    expect(second).not.toBe(first);
+    expect(second.getAttribute('src')).toBe('/agents/attachments/att-chart.svg');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
