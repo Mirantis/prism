@@ -210,4 +210,48 @@ describe('ChatGptAuthCard', () => {
     expect(await screen.findByText('Not signed in')).toBeTruthy();
     expect(screen.queryByLabelText('Address of the page after sign-in')).toBeNull();
   });
+
+  it('drops the paste field and the link in the tab that started the sign-in when the runtime ends it', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    const signedOut = { enabled: true, signedIn: false, email: null, expiresAt: null, signInPending: false };
+    mockApi.chatGptAuthStatus.mockResolvedValue(signedOut);
+    mockApi.startChatGptSignIn.mockResolvedValue({
+      authorizeUrl: 'https://auth.openai.com/api/accounts/authorize?state=xyz',
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    renderCard(client);
+    fireEvent.click(await screen.findByRole('button', { name: /Sign in with ChatGPT/i }));
+    expect(await screen.findByRole('link', { name: /open the ChatGPT sign-in page/i })).toBeTruthy();
+    await client.refetchQueries({ queryKey: ['chatgpt-auth-status'] });
+
+    expect(await screen.findByText('Not signed in')).toBeTruthy();
+    expect(screen.queryByLabelText('Address of the page after sign-in')).toBeNull();
+    expect(screen.queryByRole('link', { name: /open the ChatGPT sign-in page/i })).toBeNull();
+  });
+
+  it('keeps the paste field when a status read from before the start answers after it', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    const signedOut = { enabled: true, signedIn: false, email: null, expiresAt: null, signInPending: false };
+    let answerPoll: (status: typeof signedOut) => void = () => {};
+    mockApi.chatGptAuthStatus
+      .mockResolvedValueOnce(signedOut)
+      .mockReturnValueOnce(new Promise((resolve) => (answerPoll = resolve)))
+      .mockResolvedValue({ ...signedOut, signInPending: true });
+    mockApi.startChatGptSignIn.mockResolvedValue({
+      authorizeUrl: 'https://auth.openai.com/api/accounts/authorize?state=xyz',
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    renderCard(client);
+    const button = await screen.findByRole('button', { name: /Sign in with ChatGPT/i });
+    void client.refetchQueries({ queryKey: ['chatgpt-auth-status'] });
+    fireEvent.click(button);
+    expect(await screen.findByLabelText('Address of the page after sign-in')).toBeTruthy();
+    answerPoll(signedOut);
+
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.getByText('Waiting for browser sign-in')).toBeTruthy();
+    expect(screen.getByLabelText('Address of the page after sign-in')).toBeTruthy();
+  });
 });

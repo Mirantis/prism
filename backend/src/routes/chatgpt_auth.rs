@@ -4,7 +4,7 @@
 //!   POST /agents/chatgpt-auth/start    — `{ authorizeUrl }`
 //!   GET  /auth/callback                — the OAuth 2.0 PKCE browser callback
 //!   POST /agents/chatgpt-auth/complete — `{ callbackUrl }`, the callback address pasted by hand
-//!   POST /agents/chatgpt-auth/sign-out — clears the stored tokens
+//!   POST /agents/chatgpt-auth/sign-out — clears the stored tokens and ends pending sign-in attempts
 //!
 //! OpenAI accepts only `http://127.0.0.1:<port>/auth/callback` as the redirect URI, on any
 //! port (https://developers.openai.com/siwc/token-sharing-open-source/sign-in). The callback

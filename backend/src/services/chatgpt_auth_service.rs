@@ -97,6 +97,21 @@ struct PendingAttempt {
     is_dynamic_registration: bool,
     generation: u64,
     created_at: i64,
+    /// A callback is exchanging this attempt's code, so it is still pending and no other
+    /// callback may use it.
+    exchanging: bool,
+}
+
+/// Removes an attempt when the callback that took it ends, on every return path.
+struct ExchangeClaim<'a> {
+    service: &'a ChatGptAuthService,
+    key: &'a str,
+}
+
+impl Drop for ExchangeClaim<'_> {
+    fn drop(&mut self) {
+        self.service.state.lock().pending.shift_remove(self.key);
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -240,9 +255,8 @@ impl ChatGptAuthService {
         let (tokens, sign_in_pending) = {
             let state = self.state.lock();
             let now = now_ms();
-            // `handle_callback` completes only an unexpired attempt of the current generation.
             let pending = state.pending.values().any(|attempt| {
-                attempt.generation == state.generation && Self::is_unexpired(attempt, now)
+                attempt.exchanging || Self::completable(attempt, state.generation, now)
             });
             (state.tokens.clone().filter(|_| signed_in), pending)
         };
@@ -282,10 +296,16 @@ impl ChatGptAuthService {
         now - attempt.created_at <= CHATGPT_PENDING_TTL_MS
     }
 
+    /// An attempt that a callback can take: unexpired, of the current generation, and not
+    /// taken by another callback.
+    fn completable(attempt: &PendingAttempt, generation: u64, now: i64) -> bool {
+        !attempt.exchanging && attempt.generation == generation && Self::is_unexpired(attempt, now)
+    }
+
     fn prune_pending(state: &mut State, now: i64) {
         state
             .pending
-            .retain(|_, attempt| Self::is_unexpired(attempt, now));
+            .retain(|_, attempt| attempt.exchanging || Self::is_unexpired(attempt, now));
     }
 
     /// Start a PKCE flow and return the browser authorization URL.
@@ -315,6 +335,7 @@ impl ChatGptAuthService {
                     is_dynamic_registration,
                     generation,
                     created_at: now_ms(),
+                    exchanging: false,
                 },
             );
         }
@@ -381,9 +402,17 @@ impl ChatGptAuthService {
         let state_param = params.state.as_deref().map(str::trim).unwrap_or("");
         let attempt = {
             let mut state = self.state.lock();
-            Self::prune_pending(&mut state, now_ms());
-            let attempt = state.pending.shift_remove(state_param);
-            attempt.filter(|attempt| attempt.generation == state.generation)
+            let now = now_ms();
+            Self::prune_pending(&mut state, now);
+            let generation = state.generation;
+            state
+                .pending
+                .get_mut(state_param)
+                .filter(|attempt| Self::completable(attempt, generation, now))
+                .map(|attempt| {
+                    attempt.exchanging = true;
+                    attempt.clone()
+                })
         };
         let Some(attempt) = attempt.filter(|_| !state_param.is_empty()) else {
             fail("invalid_state");
@@ -391,6 +420,10 @@ impl ChatGptAuthService {
                 "This sign-in link has expired or is invalid. Start sign-in again.",
                 400,
             ));
+        };
+        let _exchange = ExchangeClaim {
+            service: self,
+            key: state_param,
         };
         if let Some(error) = &params.error {
             fail("provider_error");

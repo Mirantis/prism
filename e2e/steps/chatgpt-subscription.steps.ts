@@ -38,6 +38,12 @@ Given(
     const status = await fetchStatus(page);
     test.skip(!status.enabled, 'Runtime is not configured with LLM_PROVIDER=chatgpt.');
     test.skip(status.signedIn, 'Runtime already holds a ChatGPT sign-in.');
+    // The scenarios share one runtime. Sign-out ends the attempt an earlier scenario left pending.
+    if (status.signInPending) {
+      const response = await page.request.post('/agents/chatgpt-auth/sign-out');
+      expect(response.ok()).toBe(true);
+      expect((await fetchStatus(page)).signInPending).toBe(false);
+    }
   },
 );
 
