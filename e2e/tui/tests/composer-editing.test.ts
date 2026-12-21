@@ -35,6 +35,9 @@ const SEQ = {
   META_B: '\x1bb',
   CTRL_LEFT: '\x1b[1;5D',
   CTRL_J: '\n',
+  // Shift+Enter as a terminal with the kitty keyboard protocol reports it.
+  SHIFT_ENTER: '\x1b[13;2u',
+  OPTION_ENTER: '\x1b\r',
 } as const;
 
 let env: RuntimeTestEnv;
@@ -106,6 +109,20 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     Then('the runtime stores "Halpha beta WgammaE\\nAdelta CMepsilon"', async () => {
       await waitForStoredMessage(env.dbPath, 'USER', 'Adelta CMepsilon', 30_000);
       expect(storedUserTexts()).toEqual(['Halpha beta WgammaE\nAdelta CMepsilon']);
+    });
+  });
+
+  Scenario('Shift+Enter and Option+Enter start a new line', ({ When, And, Then }) => {
+    When('I type "one", Shift+Enter, "two", Option+Enter and "three"', async () => {
+      await press('one', SEQ.SHIFT_ENTER, 'two', SEQ.OPTION_ENTER, 'three');
+      await session.waitForFrame('three', 5_000);
+    });
+    And('I press Enter', async () => {
+      await press(KEYS.ENTER);
+    });
+    Then('the runtime stores "one\\ntwo\\nthree"', async () => {
+      await waitForStoredMessage(env.dbPath, 'USER', 'three', 30_000);
+      expect(storedUserTexts()).toEqual(['one\ntwo\nthree']);
     });
   });
 

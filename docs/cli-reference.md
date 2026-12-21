@@ -80,6 +80,7 @@ or **Enter** to complete the selection, then **Enter** to run.
 | Key | Action |
 |-----|--------|
 | `Enter` | Send the message (or run the slash command). While the command popup is open, Enter completes the selection instead of sending. Works while the agent is responding — the message is handed to the running turn. |
+| `Shift+Enter`, `Option+Enter`, `Ctrl+J` | Start a new line in the input. Where the terminal sends Shift+Enter as a plain Enter, use `Ctrl+J`. |
 | `Esc` | Cancel the in-flight response while the agent is thinking. Leaves what you have typed alone. |
 | `Ctrl+O` | Expand the thinking and tool calls in the latest agent message that has any. When it has no tool calls, press again for the latest tool calls. Press again to collapse. |
 | `Up` / `Down` | Move one row up or down in the input. On the first row, Up goes back through your message history; on the last row, Down goes forward. Down past the newest message brings back what you were typing. |

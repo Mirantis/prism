@@ -3,7 +3,9 @@
 //!
 //! A chunk of plain text stays one event, as a paste does in Ink; backspace and
 //! Ctrl+C bytes are split out of it. A lone Escape waits briefly for the rest of
-//! a sequence before it counts as the Escape key.
+//! a sequence before it counts as the Escape key. A key the terminal reports in
+//! the kitty keyboard protocol or in xterm's modifyOtherKeys form reads as the
+//! bytes it sends without them, keeping the Shift and Ctrl those bytes cannot hold.
 
 use std::sync::LazyLock;
 
@@ -382,6 +384,51 @@ fn parse_keypress(s: &str) -> Keypress {
     k
 }
 
+/// A key in the kitty keyboard protocol (`CSI code ; modifiers u`) or in xterm's
+/// modifyOtherKeys form (`CSI 27 ; modifiers ; code ~`).
+static EXTENDED_KEY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\x1b\[(?:(\d+)(?:;(\d+))?u|27;(\d+);(\d+)~)$").unwrap());
+
+/// The kitty protocol's code for the keypad's Enter.
+const KP_ENTER: u32 = 57414;
+
+/// An extended key report, parsed as the bytes the same key sends in legacy mode.
+fn parse_extended_keypress(event: &str) -> Option<Keypress> {
+    let caps = EXTENDED_KEY.captures(event)?;
+    let number = |i: usize| caps.get(i).and_then(|m| m.as_str().parse::<u32>().ok());
+    let (code, modifier) = match number(1) {
+        Some(code) => (code, number(2).unwrap_or(1)),
+        None => (number(4)?, number(3)?),
+    };
+    let modifier = modifier.saturating_sub(1);
+    let (shift, alt, ctrl) = (modifier & 1 != 0, modifier & 2 != 0, modifier & 4 != 0);
+    let base = match code {
+        13 | KP_ENTER => '\r',
+        9 if shift => return Some(parse_keypress("\x1b[Z")),
+        32 if ctrl => '\0',
+        // The protocol's codes for the other keys that type no text, as the keypad's.
+        0xe000..=0xf8ff => return None,
+        _ => {
+            let c = char::from_u32(code)?;
+            match c {
+                'a'..='z' if ctrl => char::from(c as u8 & 0x1f),
+                'a'..='z' if shift => c.to_ascii_uppercase(),
+                _ => c,
+            }
+        }
+    };
+    let legacy = if alt {
+        format!("{ESC}{base}")
+    } else {
+        base.to_string()
+    };
+    let mut press = parse_keypress(&legacy);
+    press.shift |= shift;
+    // Ctrl on a key that types text keeps the key a chord, so it is never typed.
+    press.ctrl |= ctrl && !base.is_control();
+    Some(press)
+}
+
 /// Whether `event` is exactly one complete CSI, SS3 or string sequence.
 fn is_complete_control_sequence(event: &str) -> bool {
     let chars: Vec<char> = event.chars().collect();
@@ -394,7 +441,7 @@ fn is_complete_control_sequence(event: &str) -> bool {
 
 /// The key an input event stands for, or `None` for a terminal reply that maps to no key.
 pub fn key_event(event: &str) -> Option<KeyEvent> {
-    let press = parse_keypress(event);
+    let press = parse_extended_keypress(event).unwrap_or_else(|| parse_keypress(event));
     if is_complete_control_sequence(event) && press.name.is_empty() {
         return None;
     }
@@ -479,6 +526,31 @@ mod tests {
         let shift_tab = key_event("\x1b[Z").unwrap();
         assert!(shift_tab.key.tab && shift_tab.key.shift);
         assert_eq!(key_event("x").unwrap().input, "x");
+    }
+
+    #[test]
+    fn reads_an_extended_key_report_as_its_legacy_key() {
+        let pairs = [
+            ("\x1b[99;5u", "\x03"),
+            ("\x1b[27;5;99~", "\x03"),
+            ("\x1b[27u", "\x1b"),
+            ("\x1b[98;3u", "\x1bb"),
+            ("\x1b[97;4u", "\x1bA"),
+            ("\x1b[9;2u", "\x1b[Z"),
+            ("\x1b[127;3u", "\x1b\x7f"),
+            ("\x1b[13;3u", "\x1b\r"),
+            ("\x1b[32;5u", "\0"),
+            ("\x1b[57414u", "\r"),
+        ];
+        for (extended, legacy) in pairs {
+            assert_eq!(key_event(extended), key_event(legacy), "{extended:?}");
+        }
+        for shift_enter in ["\x1b[13;2u", "\x1b[27;2;13~"] {
+            let ev = key_event(shift_enter).unwrap();
+            assert!(ev.key.ret && ev.key.shift, "{shift_enter:?}");
+            assert_eq!(ev.input, "\r");
+        }
+        assert_eq!(key_event("\x1b[57399u"), None);
     }
 
     #[test]
