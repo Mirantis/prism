@@ -18,17 +18,21 @@ let watched: string[] = [];
 
 // A monitor outlives its scenario, and a running command keeps the agent working,
 // so every later scenario that waits for an idle agent would time out. The e2e
-// runtime runs commands on this host: stop the watch, then let the turn its last
-// notice starts finish here.
+// runtime runs commands on this host. A stopped watch sends a notice, and the turn
+// that answers it can start a new watch, so each poll stops every watch until the
+// agent is idle.
 After(async ({ page }) => {
   if (watched.length === 0) return;
-  for (const name of watched) spawnSync('pkill', ['-f', name]);
+  const names = watched;
   watched = [];
   await expect
-    .poll(async () => ((await (await page.request.get('/agents/state')).json()) as { state: string }).state, {
-      timeout: 120_000,
-      intervals: [1_000],
-    })
+    .poll(
+      async () => {
+        for (const name of names) spawnSync('pkill', ['-f', name]);
+        return ((await (await page.request.get('/agents/state')).json()) as { state: string }).state;
+      },
+      { timeout: 120_000, intervals: [1_000] },
+    )
     .toBe('idle');
 });
 
