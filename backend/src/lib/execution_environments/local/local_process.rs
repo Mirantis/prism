@@ -76,17 +76,20 @@ pub fn run_local_program(
     }
     match cmd.spawn() {
         Ok(child) => LocalProcess::start(child, process_group),
-        Err(err) => LocalProcess::failed(spawn_error(command, err), options.stdin),
+        Err(err) => LocalProcess::failed(spawn_error(command, &options.cwd, err), options.stdin),
     }
 }
 
-/// Node's words for a spawn that failed: `spawn <command> <CODE>`.
-fn spawn_error(command: &str, err: io::Error) -> anyhow::Error {
+/// Node's words for a spawn that failed: `spawn <command> <CODE>`. A missing cwd
+/// fails with the same ENOENT as a missing program, so the message names the cwd.
+fn spawn_error(command: &str, cwd: &str, err: io::Error) -> anyhow::Error {
     let (code, _) = errno_text(&err);
-    anyhow::Error::new(io::Error::new(
-        err.kind(),
-        format!("spawn {command} {code}"),
-    ))
+    let message = if err.kind() == io::ErrorKind::NotFound && !std::path::Path::new(cwd).is_dir() {
+        format!("spawn {command} {code}: the working directory {cwd} does not exist")
+    } else {
+        format!("spawn {command} {code}")
+    };
+    anyhow::Error::new(io::Error::new(err.kind(), message))
 }
 
 /// What a running process reports while it runs and once it ends.

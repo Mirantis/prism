@@ -213,6 +213,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn names_a_missing_working_directory_in_the_launch_failure() {
+        let (_guard, dir) = temp();
+        let missing = format!("{dir}/gone");
+        let environment = create_local_environment();
+        let proc = run(&environment, &missing, "true");
+        let end = proc.ended().await;
+        assert_eq!(
+            end.error.unwrap().to_string(),
+            format!("spawn /bin/bash ENOENT: the working directory {missing} does not exist")
+        );
+    }
+
+    #[tokio::test]
     async fn ends_before_it_closes_when_a_grandchild_still_holds_the_pipes() {
         // The shell exits at once; the background child keeps stdout open. Exit
         // accounting reads `ended` precisely so it does not wait for that child.

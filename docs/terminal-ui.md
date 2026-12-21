@@ -19,7 +19,9 @@ When your provider needs setup, `prism` lists its requirements under **Connect a
 ## Starting and resuming conversations
 
 - **Fresh start.** Running `prism` with no flags creates a new conversation
-  thread and drops you into the chat view.
+  thread and drops you into the chat view. The agent's commands run in the
+  directory you start `prism` in, or in the agent's workspace when the agent
+  runs on a machine that does not have that directory.
 - **Resume.** Run `prism --resume` to pick a previous conversation from a
   list. The picker shows each thread's title, how long ago it was active, and
   the working directory (and git branch) it was started in. Select one with the

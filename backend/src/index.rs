@@ -443,9 +443,8 @@ async fn initialize() -> anyhow::Result<()> {
     log_info!("[Startup] skills dir: {}", dirs.skills_dir);
 
     // Ensure the shell tools' workspace dir exists before any invocation can spawn
-    // a command there — a missing cwd surfaces as a spawn ENOENT, which masquerades
-    // as a missing shell. It is a host directory in either environment, so it is
-    // made before one is chosen.
+    // a command there, since a spawn in a missing cwd fails. It is a host directory
+    // in either environment, so it is made before one is chosen.
     let ws = get_execution_environment().prepare_workspace();
     match &ws.fell_back_from {
         Some(fell_back_from) => log_warn!(
