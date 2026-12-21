@@ -81,3 +81,8 @@ Feature: CLI management commands
   Scenario: /heartbeat with an unknown subcommand shows usage
     When I run "/heartbeat wat"
     Then I see "Usage: /heartbeat"
+
+  Scenario: /usage says what each coding agent runs on
+    When I run "/usage"
+    Then I see "Subscription usage"
+    And the report names each coding agent installed here and what it runs on

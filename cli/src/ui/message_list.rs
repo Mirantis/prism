@@ -11,6 +11,7 @@ use super::context_report::{CONTEXT_REPORT, report_lines};
 use super::layout::{El, col};
 use super::render_cache::{CACHED_MESSAGES, ImageStore, MarkdownCache};
 use super::tool_call::{call_rows, count, fit, parse_calls};
+use super::usage_report::{USAGE_REPORT, report_lines as usage_report_lines};
 use crate::attachments::format_file_size;
 use crate::images::bitmap::{MAX_IMAGE_ROWS, image_columns};
 use crate::images::graphics::{Cell, TerminalGraphics};
@@ -499,9 +500,12 @@ fn agent_row(
 }
 
 fn system_row(message: &TuiMessage, screen: &Screen<'_>, width: usize) -> Vec<Line> {
-    if message.triggered_by == CONTEXT_REPORT
-        && let Some(lines) = report_lines(message, screen, width.saturating_sub(GUTTER))
-    {
+    let report = match message.triggered_by.as_str() {
+        CONTEXT_REPORT => report_lines(message, screen, width.saturating_sub(GUTTER)),
+        USAGE_REPORT => usage_report_lines(message, width.saturating_sub(GUTTER)),
+        _ => None,
+    };
+    if let Some(lines) = report {
         let margin = " ".repeat(GUTTER);
         return lines
             .into_iter()

@@ -20,3 +20,4 @@ pub mod text_input;
 pub mod theme_editor;
 pub mod theme_picker;
 pub mod tool_call;
+pub mod usage_report;

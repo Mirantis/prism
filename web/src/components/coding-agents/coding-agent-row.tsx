@@ -13,15 +13,21 @@ import {
 import { Button } from '@/components/ui/button';
 import { runtimeApi } from '@/api/runtime-client';
 import { CODING_AGENT_PROVIDER, CODING_AGENTS_QUERY_KEY } from '@/lib/coding-agents';
+import { cn } from '@/lib/utils';
 import type { CodingAgentSummary } from '@/types';
 import { CodingAgentMark } from './coding-agent-mark';
 
-/** One coding agent on the Profile page: what its coding tasks run on, and how to change it. */
+/**
+ * One coding agent on the Profile page: what its coding tasks run on, and how to change it.
+ * `usedPercent` is how much of the signed-in plan's usage limit is used, when the runtime knows it.
+ */
 export function CodingAgentRow({
   row,
+  usedPercent,
   onSignIn,
 }: {
   row: CodingAgentSummary;
+  usedPercent?: number;
   onSignIn: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -78,7 +84,19 @@ export function CodingAgentRow({
     >
       <CodingAgentMark agent={row.agent} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-sm font-medium">{row.name}</span>
+        <span className="flex flex-wrap items-baseline gap-x-2">
+          <span className="text-sm font-medium whitespace-nowrap">{row.name}</span>
+          {usedPercent !== undefined && (
+            <span
+              className={cn(
+                'text-xs whitespace-nowrap tabular-nums',
+                usedPercent >= 100 ? 'font-medium text-destructive' : 'text-muted-foreground',
+              )}
+            >
+              {usedPercent}% used
+            </span>
+          )}
+        </span>
         <span className="text-sm break-words text-muted-foreground">{status}</span>
         {signOut.error && (
           <span role="alert" className="text-xs text-destructive">

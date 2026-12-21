@@ -63,6 +63,7 @@ use crate::ui::text_input::TextInput;
 use crate::ui::theme_editor::ThemeEditor;
 use crate::ui::theme_picker::ThemePicker;
 use crate::ui::tool_call::count;
+use crate::ui::usage_report::{USAGE_REPORT, report_text as usage_report_text};
 
 /// What the agent's model reads as while Auto mode picks one per turn.
 const AUTO_MODELS: &str = "Auto models";
@@ -800,6 +801,12 @@ impl App {
                 let mut message = system_message(&report_text(&breakdown));
                 message.triggered_by = CONTEXT_REPORT.into();
                 message.blocks = serde_json::to_value(&breakdown).unwrap_or_default();
+                append_local(&mut self.entries, message);
+            }
+            AppEvent::UsageReport(rows) => {
+                let mut message = system_message(&usage_report_text(&rows));
+                message.triggered_by = USAGE_REPORT.into();
+                message.blocks = serde_json::to_value(&rows).unwrap_or_default();
                 append_local(&mut self.entries, message);
             }
             AppEvent::ToggleDiff => {
