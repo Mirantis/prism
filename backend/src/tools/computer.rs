@@ -21,7 +21,7 @@ use crate::ai::{
 };
 use crate::lib::tool_output_limiter::{RenderToolResultOptions, render_tool_result};
 use crate::services::computer::agent_computer::ModelChannel;
-use crate::services::computer::computer::Computer;
+use crate::services::computer::computer::{Computer, with_model_channel};
 use crate::services::computer::computer_access::ComputerUse;
 use crate::services::computer::computer_help_service::{
     COMPUTER_HELP_SERVICE, HELP_ANSWER_WAIT_MS, HelpAnswer, HelpStatus, computer_link,
@@ -288,16 +288,11 @@ fn computer_named(input: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The computer a call names, or a refusal the model reads. The user's shared screen
-/// arrives on the runtime's own Computer page, so that tool always asks the runtime's own.
+/// The computer a call names, or a refusal the model reads.
 fn session_for(
     computer_use: &ComputerUse,
     name: Option<&str>,
-    property: &str,
 ) -> Result<Arc<ComputerSession>, String> {
-    if property == "lookAtUserScreen" {
-        return Ok(Arc::clone(&COMPUTER_SERVICE.local));
-    }
     COMPUTER_SERVICE
         .resolve(computer_use, name)
         .map_err(|error| error.to_string())
@@ -388,7 +383,7 @@ struct Dispatch {
 }
 
 impl Dispatch {
-    async fn run<T, F, Fut>(&self, property: &str, action: F) -> anyhow::Result<T>
+    async fn run<T, F, Fut>(&self, action: F) -> anyhow::Result<T>
     where
         T: Refused + Send,
         F: FnOnce(Arc<dyn Computer>) -> Fut + Send,
@@ -400,7 +395,7 @@ impl Dispatch {
         let (name, images) = CALL
             .try_with(|call| (call.computer.clone(), Arc::clone(&call.images)))
             .unwrap_or_default();
-        let session = match session_for(computer_use, name.as_deref(), property) {
+        let session = match session_for(computer_use, name.as_deref()) {
             Ok(session) => session,
             Err(message) => return Ok(T::refused(message)),
         };
@@ -426,17 +421,13 @@ impl Dispatch {
 #[async_trait]
 impl ComputerBrowser for Dispatch {
     async fn browse(&self, command: BrowserCommand) -> anyhow::Result<BrowserResult> {
-        self.run("browse", move |computer| async move {
-            computer.browse(command).await
-        })
-        .await
+        self.run(move |computer| async move { computer.browse(command).await })
+            .await
     }
 
     async fn look_at_screen(&self) -> anyhow::Result<ScreenLook> {
-        self.run("lookAtScreen", |computer| async move {
-            computer.look_at_screen().await
-        })
-        .await
+        self.run(|computer| async move { computer.look_at_screen().await })
+            .await
     }
 }
 
@@ -451,90 +442,99 @@ impl ComputerDesktop for Dispatch {
     }
 
     async fn list_elements(&self, input: ListElementsInput) -> anyhow::Result<DesktopActionResult> {
-        self.run("listElements", move |computer| async move {
-            computer.list_elements(input).await
-        })
-        .await
+        self.run(move |computer| async move { computer.list_elements(input).await })
+            .await
     }
 
     async fn list_windows(&self) -> anyhow::Result<DesktopActionResult> {
-        self.run("listWindows", |computer| async move {
-            computer.list_windows().await
-        })
-        .await
+        self.run(|computer| async move { computer.list_windows().await })
+            .await
     }
 
     async fn window_action(&self, input: WindowActionInput) -> anyhow::Result<DesktopActionResult> {
-        self.run("windowAction", move |computer| async move {
-            computer.window_action(input).await
-        })
-        .await
+        self.run(move |computer| async move { computer.window_action(input).await })
+            .await
     }
 
     async fn find_text(&self, input: FindTextInput) -> anyhow::Result<FindTextResult> {
-        self.run("findText", move |computer| async move {
-            computer.find_text(input).await
-        })
-        .await
+        self.run(move |computer| async move { computer.find_text(input).await })
+            .await
     }
 
     async fn click_text(&self, input: ClickTextInput) -> anyhow::Result<DesktopActionResult> {
-        self.run("clickText", move |computer| async move {
-            computer.click_text(input).await
-        })
-        .await
+        self.run(move |computer| async move { computer.click_text(input).await })
+            .await
     }
 
     async fn move_pointer(&self, input: MoveInput) -> anyhow::Result<DesktopActionResult> {
-        self.run("move", move |computer| async move {
-            computer.move_pointer(input).await
-        })
-        .await
+        self.run(move |computer| async move { computer.move_pointer(input).await })
+            .await
     }
 
     async fn click(&self, input: ClickInput) -> anyhow::Result<DesktopActionResult> {
-        self.run("click", move |computer| async move {
-            computer.click(input).await
-        })
-        .await
+        self.run(move |computer| async move { computer.click(input).await })
+            .await
     }
 
     async fn drag(&self, input: DragInput) -> anyhow::Result<DesktopActionResult> {
-        self.run(
-            "drag",
-            move |computer| async move { computer.drag(input).await },
-        )
-        .await
+        self.run(move |computer| async move { computer.drag(input).await })
+            .await
     }
 
     async fn type_text(&self, input: TypeInput) -> anyhow::Result<DesktopActionResult> {
-        self.run("type", move |computer| async move {
-            computer.type_text(input).await
-        })
-        .await
+        self.run(move |computer| async move { computer.type_text(input).await })
+            .await
     }
 
     async fn key(&self, input: KeyInput) -> anyhow::Result<DesktopActionResult> {
-        self.run(
-            "key",
-            move |computer| async move { computer.key(input).await },
-        )
-        .await
+        self.run(move |computer| async move { computer.key(input).await })
+            .await
     }
 
     async fn scroll(&self, input: ScrollInput) -> anyhow::Result<DesktopActionResult> {
-        self.run("scroll", move |computer| async move {
-            computer.scroll(input).await
-        })
-        .await
+        self.run(move |computer| async move { computer.scroll(input).await })
+            .await
     }
+}
+
+/// What `computer_user_screen` answers while the runtime's own desktop is not open, which
+/// is where the user's shared screen arrives.
+const NOT_SHARING: &str =
+    "Your user is not sharing their screen right now. Ask them to press the share button.";
+
+/// What `computer_user_screen` answers while a person answers a help request at the keyboard.
+const SCREEN_PRIVATE: &str = "Your user is entering something private on the computer. Their screen is not shown until they hand the computer back.";
+
+/// The open desktop the user's shared screen arrives on, or why it cannot be read now: a
+/// secure takeover keeps it theirs alone.
+fn user_screen_source<T>(secure: bool, desktop: Option<T>) -> Result<T, &'static str> {
+    if secure {
+        return Err(SCREEN_PRIVATE);
+    }
+    desktop.ok_or(NOT_SHARING)
 }
 
 #[async_trait]
 impl ComputerUserScreen for Dispatch {
+    /// The user's shared screen belongs to their call, not to the run that holds the
+    /// desktop it arrives on, so it is read without that desktop's hold or queue.
     async fn look_at_user_screen(&self) -> anyhow::Result<UserScreenResult> {
-        self.run("lookAtUserScreen", |computer| async move {
-            computer.look_at_user_screen().await
+        let local = &COMPUTER_SERVICE.local;
+        let computer = match user_screen_source(local.access.secure(), local.computer()) {
+            Ok(computer) => computer,
+            Err(refusal) => return Ok(UserScreenResult::refused(refusal.to_string())),
+        };
+        let images = CALL
+            .try_with(|call| Arc::clone(&call.images))
+            .unwrap_or_default();
+        let channel = Arc::new(ToolChannel {
+            voice: self.voice_channel.clone(),
+            images,
+            narrate: true,
+        });
+        let target = Arc::clone(&computer);
+        with_model_channel(&*computer, channel, async move {
+            target.look_at_user_screen().await
         })
         .await
     }
@@ -676,12 +676,10 @@ pub fn get_computer_tools(
                         anyhow::bail!("Screen inspection requires an active invocation.");
                     };
                     let input: ComputerScreenInput = serde_json::from_value(input)?;
-                    let session =
-                        match session_for(&computer_use, input.computer.as_deref(), "lookAtScreen")
-                        {
-                            Ok(session) => session,
-                            Err(message) => return Ok(outcome(false, &message)),
-                        };
+                    let session = match session_for(&computer_use, input.computer.as_deref()) {
+                        Ok(session) => session,
+                        Err(message) => return Ok(outcome(false, &message)),
+                    };
                     let images = Arc::new(Mutex::new(Vec::new()));
                     let channel = Arc::new(ToolChannel {
                         voice,
@@ -944,6 +942,13 @@ mod tests {
             .unwrap();
         let tools = get_computer_tools(None, None, Some("chat"), false);
         crate::tools::schema_fixture::assert_matches_fixture("computer:chat", &tools);
+    }
+
+    #[test]
+    fn keeps_the_user_screen_private_during_a_secure_takeover() {
+        assert_eq!(user_screen_source(true, Some(())), Err(SCREEN_PRIVATE));
+        assert_eq!(user_screen_source(false, None::<()>), Err(NOT_SHARING));
+        assert_eq!(user_screen_source(false, Some(())), Ok(()));
     }
 
     #[test]

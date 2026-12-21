@@ -371,7 +371,7 @@ By default the runtime is reachable from this machine only.
 - While it listens on `127.0.0.1`, a browser request that comes from another
   site is answered with 403.
 - `PRISM_ALLOWED_ORIGINS` lets pages on the sites it lists use the runtime:
-  its API, the chat connection and the Computer desktop. Those pages then act
+  its API, the chat connection and the computer's screen. Those pages then act
   with the access of whoever signed in to the proxy, so set it only with an
   authenticating proxy in front. The runtime refuses it only while it listens
   on a loopback address; in Docker it listens on `0.0.0.0` whatever host port
@@ -837,8 +837,8 @@ client already uses for chat, so a voice chat works wherever chat works and need
 no relay and no browser. A voice meeting cannot run in the installed binary; this
 can.
 
-The web UI starts a call from the phone at the top right of its chat page, or
-from **Talk** on its Computer page. Its chat composer's microphone records a
+The web UI starts a call from the phone at the top right of its chat page. Its
+chat composer's microphone records a
 [voice message](dictation.md). The terminal UI
 has no voice control, and any other client needs the runtime's voice frames —
 see [Voice chat](voice-chat.md#starting-a-call).

@@ -90,7 +90,7 @@ try {
   mkdirSync(OUT, { recursive: true });
   writeFileSync(join(OUT, 'app.css'), css);
   writeFileSync(join(OUT, 'properties.css'), properties);
-  for (const [name, html] of Object.entries(pages)) writeFileSync(join(OUT, `${name}.html`), adaptHtml(name, html));
+  for (const [name, html] of Object.entries(pages)) writeFileSync(join(OUT, `${name}.html`), adaptHtml(html));
   console.log(`Wrote ${Object.keys(pages).length} pages to ${OUT}`);
 } finally {
   runtime.kill();

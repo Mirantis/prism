@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useChatSocket } from '@/hooks/use-chat-socket';
-import { useComputerVoice } from '@/hooks/use-computer-voice';
 import { UpdateRequiredBanner } from '@/components/layout/update-required-banner';
 import type { ConversationThread } from '@/types';
 import { ChatConnectionProvider } from './chat-connection-context';
@@ -21,9 +20,10 @@ function Presence() {
   return <span data-testid="presence">{Object.keys(turns).length > 0 ? 'busy' : 'idle'}</span>;
 }
 
-function ComputerCall() {
-  const call = useComputerVoice();
-  return <span data-testid="call">{call.status}</span>;
+/** A second surface with handlers of its own, as a call has. */
+function CallSurface() {
+  const { status } = useChatSocket({ voice: () => {} });
+  return <span data-testid="call">{status}</span>;
 }
 
 describe('ChatConnectionProvider', () => {
@@ -46,7 +46,7 @@ describe('ChatConnectionProvider', () => {
         <ChatConnectionProvider>
           <UpdateRequiredBanner />
           <Presence />
-          <ComputerCall />
+          <CallSurface />
         </ChatConnectionProvider>
       </QueryClientProvider>,
     );
@@ -64,7 +64,7 @@ describe('ChatConnectionProvider', () => {
     expect(FakeWebSocket.instances).toHaveLength(1);
     act(() => ws.deliver({ type: 'turn', seq: 1, payload: { threadId: 't1', state: 'running' } }));
     await waitFor(() => expect(screen.getByTestId('presence').textContent).toBe('busy'));
-    expect(screen.getByTestId('call').textContent).toBe('idle');
+    expect(screen.getByTestId('call').textContent).toBe('connected');
   });
 
   it('lists a thread created elsewhere and follows its new title', async () => {

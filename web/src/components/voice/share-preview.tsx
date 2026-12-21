@@ -20,7 +20,7 @@ export function SharePreview({ stream }: SharePreviewProps) {
   }, [stream]);
 
   return (
-    <div className="overflow-hidden rounded-md bg-black ring-2 ring-sky-400 shadow-lg">
+    <div className="overflow-hidden rounded-md bg-black ring-2 ring-sky-400">
       <video ref={videoRef} muted playsInline className="block w-44 bg-black" />
       <p className="bg-sky-500 px-2 py-0.5 text-center text-xs font-medium text-white">
         You're sharing your screen

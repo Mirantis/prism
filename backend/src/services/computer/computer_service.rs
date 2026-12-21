@@ -22,6 +22,7 @@ use super::remote::remote_computer::RemoteComputer;
 use super::remote::remote_computer_service::REMOTE_COMPUTER_SERVICE;
 use super::screen_size::{DEFAULT_SCREEN, ScreenSize};
 use super::supported::{has_computer, uses_remote_computers};
+use crate::services::channel_adapter_interface::ChannelName;
 use crate::support::iso;
 
 pub use super::computer_session::{ComputerViewer, SignInOutcome};
@@ -44,6 +45,9 @@ pub struct ComputerOwner {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
     pub mode: String,
+    /// The channel the invocation came from. A web client opens only a web thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_channel: Option<ChannelName>,
 }
 
 /// One computer as the list shows it.
@@ -596,6 +600,7 @@ impl ComputerService {
         let owner = session.access.owner().map(|owner| ComputerOwner {
             thread_id: owner.thread_id.clone(),
             mode: owner.mode.clone(),
+            origin_channel: owner.origin_channel,
         });
         (owner, session.controller())
     }

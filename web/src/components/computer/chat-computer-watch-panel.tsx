@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Play, Square, Volume2, VolumeX } from 'lucide-react';
+import { Link } from '@tanstack/react-router';
+import { MessageSquare, Play, Square, Volume2, VolumeX } from 'lucide-react';
 import { computerAction } from '@/api/computer';
 import { Button } from '@/components/ui/button';
 import { ScreenView } from '@/components/voice/screen-view';
@@ -10,7 +11,10 @@ import { useComputerStatus } from '@/hooks/use-computer-status';
 import { useComputers } from '@/hooks/use-computers';
 import { SIDE_PANEL_TRANSITION_MS } from '@/lib/side-panel-context';
 import { cn } from '@/lib/utils';
+import { webThreadId, type ComputerHelp } from '@/types';
 import { ComputerControlHint } from './computer-control-hint';
+import { ComputerList } from './computer-list';
+import { ComputerWaitingHelp } from './computer-waiting-help';
 import { ComputerPanelShell } from './computer-panel-shell';
 import { computerStatus, STATUS_DOT } from './computer-status';
 import { noScreenNotice } from './no-screen-notice';
@@ -20,16 +24,28 @@ import { noScreenNotice } from './no-screen-notice';
  * header. The reader watches the agent work, or clicks the screen to take the mouse and
  * keyboard and presses Esc to hand them back. It stays open after the turn until the reader
  * closes it; closing it hands control back first.
+ *
+ * With more than one computer, or a remote one, the panel lists them to choose from, rename
+ * or remove. It lists the help requests waiting on the shown computer, and links to the
+ * conversation using it.
  */
 export function ChatComputerWatchPanel({
   computerId,
   agentName,
+  threadId,
+  onSelectComputer,
+  onOpenHelp,
   onClosed,
   onLayoutChange,
   onResizingChange,
 }: {
   computerId: string;
   agentName: string;
+  /** The conversation on screen. */
+  threadId?: string;
+  onSelectComputer: (computerId: string) => void;
+  /** Open a waiting help request beside the chat. */
+  onOpenHelp: (help: ComputerHelp) => void;
   /** Called once the panel has slid out, so its owner can unmount it. */
   onClosed: () => void;
   onLayoutChange: (width: string | null) => void;
@@ -38,6 +54,8 @@ export function ChatComputerWatchPanel({
   const [open, setOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const [width, setWidth] = useState<number | null>(null);
+  // The help request this viewer's takeover answers.
+  const [answeringId, setAnsweringId] = useState<string | undefined>(undefined);
   // The desktop's sound starts off beside a chat, which has a call of its own.
   const audio = useComputerAudio(true);
   const screen = useComputerScreen({ enabled: true, computerId, onAudio: audio.enqueue });
@@ -57,6 +75,7 @@ export function ChatComputerWatchPanel({
   // Whether this viewer holds the computer, from the takeover's answer until the screen's
   // state says otherwise.
   const holding = useRef(false);
+  const waitingHelpRef = useRef<ComputerHelp[]>([]);
   const viewer = useRef({ computerId, clientId: screen.clientId });
   viewer.current = { computerId, clientId: screen.clientId };
   const sharing = connected && screen.state?.screen !== false;
@@ -109,14 +128,23 @@ export function ChatComputerWatchPanel({
     [],
   );
 
+  // A takeover answers the first waiting request that has a Help button here, as that Help
+  // does. A request of another web conversation is answered there.
   const takeControl = async () => {
-    const taken = await control.action('control');
-    if (taken) holding.current = true;
+    const help = waitingHelpRef.current.find((item) => {
+      const helpThreadId = webThreadId(item);
+      return helpThreadId === undefined || helpThreadId === threadId;
+    });
+    const taken = await control.action('control', help?.id);
+    if (taken) {
+      holding.current = true;
+      setAnsweringId(help?.id);
+    }
     return taken;
   };
 
   const handBack = async () => {
-    const handed = await control.action('continue');
+    const handed = await control.handBack(waitingHelpRef.current);
     if (handed) holding.current = false;
     return handed;
   };
@@ -140,6 +168,10 @@ export function ChatComputerWatchPanel({
 
   const noScreen = noScreenNotice(screen.state);
   const problem = control.error || screen.message || audio.error;
+  const waitingHelp = data?.help?.filter((help) => help.status === 'waiting') ?? [];
+  waitingHelpRef.current = waitingHelp;
+  const waitingCount = state?.waiting.length ?? 0;
+  const ownerThreadId = state?.owner ? webThreadId(state.owner) : undefined;
 
   return (
     <ComputerPanelShell
@@ -157,6 +189,17 @@ export function ChatComputerWatchPanel({
       closeDisabled={control.busy}
     >
       <div className="space-y-3">
+        {computers && (computers.length > 1 || remote) && (
+          <ComputerList
+            computers={computers}
+            selectedId={computerId}
+            selectDisabled={ownControl || control.busy}
+            onSelect={onSelectComputer}
+            onEmpty={() => void close()}
+            // The reader gives a computer they hold back before it goes.
+            beforeRemove={async (id) => id !== computerId || !holding.current || handBack()}
+          />
+        )}
         <ScreenView
           screenRef={screen.screenRef}
           hasScreen={screen.hasScreen}
@@ -169,9 +212,25 @@ export function ChatComputerWatchPanel({
           unavailable={noScreen}
         />
         <div aria-label="Computer controls" className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-medium" role="status">
-            <span className={cn('size-2 shrink-0 rounded-full', STATUS_DOT[status.tone])} />
-            {status.label}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 text-sm font-medium" role="status">
+              <span className={cn('size-2 shrink-0 rounded-full', STATUS_DOT[status.tone])} />
+              {status.label}
+              {waitingCount > 0 && (
+                <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground">
+                  {waitingCount} waiting
+                </span>
+              )}
+            </div>
+            {ownerThreadId && ownerThreadId !== threadId && (
+              <Link
+                to="/chat/$threadId"
+                params={{ threadId: ownerThreadId }}
+                className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <MessageSquare className="size-3.5" /> Open conversation
+              </Link>
+            )}
           </div>
           <div className="ml-auto flex items-center gap-1">
             {state?.owner && (
@@ -215,8 +274,15 @@ export function ChatComputerWatchPanel({
             controller={state?.controller}
             ownControl={ownControl}
             anotherController={anotherController}
+            helpReason={waitingHelp.find((help) => help.id === answeringId)?.reason}
           />
         )}
+        <ComputerWaitingHelp
+          requests={waitingHelp}
+          threadId={threadId}
+          disabled={ownControl || control.busy || closing}
+          onOpen={onOpenHelp}
+        />
         {problem && (
           <p role="alert" className="text-sm text-destructive">
             {problem}

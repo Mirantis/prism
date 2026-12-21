@@ -111,7 +111,7 @@ runs:
         key: ${{ steps.browsers.outputs.cache-primary-key }}
 
     # The agent's computer is a desktop the runtime builds for itself, so the runner needs
-    # what the container image installs for it. Without these the Computer page is not
+    # what the container image installs for it. Without these the agent's computer is not
     # offered at all and its scenarios cannot run. The Playwright step above has just run
     # `apt-get update`.
     - if: inputs.web == 'true'

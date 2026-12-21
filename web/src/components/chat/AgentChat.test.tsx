@@ -98,7 +98,27 @@ vi.mock('@/api/runtime-client', () => ({
   webSocketUrl: () => 'ws://test/api/ws',
 }));
 
-vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn() }));
+const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }));
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }));
+// The help panel lists what it was given and which request it was asked to open.
+vi.mock('@/components/computer/chat-computer-panel', () => ({
+  ChatComputerPanel: ({
+    requests,
+    reopenRequest,
+  }: {
+    requests: { id: string; reason: string }[];
+    reopenRequest?: { id: string };
+  }) => (
+    <div data-testid="help-panel" data-open={reopenRequest?.id}>
+      {requests.map((request) => request.reason).join('|')}
+    </div>
+  ),
+}));
+vi.mock('@/components/computer/chat-computer-watch-panel', () => ({
+  ChatComputerWatchPanel: ({ computerId }: { computerId: string }) => (
+    <div data-testid="watch-panel">{computerId}</div>
+  ),
+}));
 
 // Render messages as plain `id:threadId[:delivery]` tokens, and their contents in a second
 // span, so a test can assert what's on screen without the full message/markdown renderer.
@@ -224,16 +244,18 @@ describe('AgentChat', () => {
   /** Render the chat on the tab's socket, and let the runtime welcome it. */
   async function renderChat(ui: ReactNode = <AgentChat threadId="t1" />) {
     qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={qc}>
+    const client = qc;
+    const tree = (node: ReactNode) => (
+      <QueryClientProvider client={client}>
         <ChatConnectionProvider>
           <HeaderActionsProvider>
             <HeaderActionsSlot />
-            {ui}
+            {node}
           </HeaderActionsProvider>
         </ChatConnectionProvider>
-      </QueryClientProvider>,
+      </QueryClientProvider>
     );
+    const { rerender } = render(tree(ui));
     ws = FakeWebSocket.latest();
     act(() => {
       ws.open();
@@ -241,6 +263,7 @@ describe('AgentChat', () => {
     });
     // The welcome's reload holds the stream until it is done.
     await waitFor(() => expect(mockGetThread).toHaveBeenCalled());
+    return { rerender: (node: ReactNode) => rerender(tree(node)) };
   }
 
   const sentFrames = (type: string) => ws.frames.filter((f) => f.type === type);
@@ -526,6 +549,71 @@ describe('AgentChat', () => {
     });
   });
 
+  describe('a link to the computer', () => {
+    it('opens the computer it names beside the conversation, then leaves the address', async () => {
+      await renderChat(<AgentChat threadId="t1" computerSearch={{ computer: 'local' }} />);
+
+      await waitFor(() => expect(screen.getByTestId('watch-panel').textContent).toBe('local'));
+      expect(navigate).toHaveBeenCalledWith({ to: '.', search: {}, replace: true });
+    });
+
+    it('says why nothing opened', async () => {
+      await renderChat(<AgentChat threadId="t1" computerSearch={{ notice: 'no-computers' }} />);
+
+      await waitFor(() => expect(screen.getByTestId('texts').textContent).toContain('No computers yet.'));
+      expect(screen.queryByTestId('watch-panel')).toBeNull();
+    });
+
+    it('opens a linked request the loaded messages leave out, read from its computer', async () => {
+      const idle = mockComputerRequest.getMockImplementation();
+      mockComputerRequest.mockImplementation(async () => ({
+        ...idleComputer,
+        help: [{ type: 'computer_help', id: 'help-old', reason: 'Approve the device', status: 'waiting' }],
+      }) as never);
+      try {
+        await renderChat(<AgentChat threadId="t1" computerSearch={{ help: 'help-old', computer: 'local' }} />);
+
+        await waitFor(() => expect(screen.getByTestId('help-panel').getAttribute('data-open')).toBe('help-old'));
+        expect(screen.getByTestId('help-panel').textContent).toBe('Approve the device');
+      } finally {
+        mockComputerRequest.mockImplementation(idle!);
+      }
+    });
+
+    it('says a linked request is gone when its computer no longer lists it', async () => {
+      await renderChat(<AgentChat threadId="t1" computerSearch={{ help: 'help-old' }} />);
+
+      await waitFor(() =>
+        expect(screen.getByTestId('texts').textContent).toContain('That help request is no longer open.'),
+      );
+    });
+
+    it('applies the same link again once the address has let go of it', async () => {
+      const link = <AgentChat threadId="t1" computerSearch={{ notice: 'help-gone' }} />;
+      const { rerender } = await renderChat(link);
+      const notices = () => screen.getByTestId('texts').textContent!.split('That help request is no longer open.').length - 1;
+      await waitFor(() => expect(notices()).toBe(1));
+
+      rerender(<AgentChat threadId="t1" computerSearch={{}} />);
+      rerender(link);
+      await waitFor(() => expect(notices()).toBe(2));
+    });
+
+    it('waits for the conversation the address names before applying its link', async () => {
+      const { rerender } = await renderChat();
+      await waitFor(() => expect(qc.getQueryData(['thread', 'a1', 't1'])).toBeDefined());
+      navigate.mockClear();
+      mockGetThread.mockImplementation(async (_agentId: string, _userId: string, threadId: string) => ({
+        id: threadId,
+        messages: [],
+      }));
+
+      rerender(<AgentChat threadId="t2" computerSearch={{ computer: 'local' }} />);
+      await waitFor(() => expect(screen.getByTestId('watch-panel').textContent).toBe('local'));
+      expect(navigate).toHaveBeenCalledWith({ to: '.', search: {}, replace: true });
+    });
+  });
+
   it('sends a dictated transcript as the user message on the thread being viewed', async () => {
     await renderChat();
 
@@ -555,7 +643,7 @@ describe('AgentChat', () => {
       await renderChat();
 
       fireEvent.click(screen.getByTestId('voice-call-button'));
-      await waitFor(() => expect(sentFrames('voice_start').map((f) => f.payload)).toEqual([{ threadId: 't1' }]));
+      await waitFor(() => expect(sentFrames('voice_start').map((f) => f.payload)).toEqual([{ threadId: 't1', userScreen: false }]));
 
       act(() => ws.deliver({ type: 'voice_state', payload: { state: 'live' } }));
       expect(screen.getByTestId('voice-call-indicator')).toBeTruthy();

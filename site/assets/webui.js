@@ -9,7 +9,7 @@ export const CHAT_ACTIONS = () =>
 const NAV = [
   ['Workspace', [['overview', 'Overview', 'layout-dashboard'], ['chat', 'Chat', 'message-square']]],
   ['Automation', [['channels', 'Channels', 'messages-square'], ['cron', 'Tasks', 'clock'], ['webhooks', 'Webhooks', 'webhook']]],
-  ['Agent', [['profile', 'Profile', 'bot'], ['computer', 'Computer', 'monitor-play'], ['extensions', 'Extensions', 'puzzle'], ['activity', 'Activity', 'activity'], ['spending', 'Spending', 'circle-dollar-sign']]],
+  ['Agent', [['profile', 'Profile', 'bot'], ['extensions', 'Extensions', 'puzzle'], ['activity', 'Activity', 'activity'], ['spending', 'Spending', 'circle-dollar-sign']]],
 ];
 
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -181,6 +181,16 @@ export class WebUI {
     this.pointer.style.transform = `translate(${x}px, ${y}px)`;
     void this.pointer.offsetWidth;
     this.pointer.style.transition = '';
+  }
+
+  // ---- Computer panel ----
+  // Opens the computer panel beside the chat (web/src/components/computer/chat-computer-watch-panel.tsx).
+  computerPanel(html) {
+    this.view.setAttribute('data-split', '');
+    const panel = el(`<aside class="pw-cpanel"><div class="pw-cpanel-head"><span class="pw-cpanel-t"><b>Computer</b><small>Atlas's screen, live</small></span>
+      <span class="pw-iconbtn">${icon('x', 16)}</span></div><div class="pw-cpanel-body">${html}</div></aside>`);
+    this.view.append(panel);
+    return panel;
   }
 
   // ---- Pages ----

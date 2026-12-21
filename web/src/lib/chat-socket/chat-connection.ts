@@ -435,7 +435,7 @@ export class ChatConnection {
       }
       case 'voice_state':
         if (payload.state !== 'live' && payload.state !== 'ended') return;
-        this.emit('voice', { type: 'state', state: payload.state, desktop: payload.desktop === true });
+        this.emit('voice', { type: 'state', state: payload.state });
         return;
       case 'voice_clear':
         this.emit('voice', { type: 'clear' });

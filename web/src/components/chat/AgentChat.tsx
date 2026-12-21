@@ -10,6 +10,7 @@ import { ApiError } from '@/api/errors';
 import { useAgent } from '@/lib/agent-context';
 import { useSidePanelSetters } from '@/lib/side-panel-context';
 import { EXTENSION_COMMANDS_QUERY_KEY } from '@/lib/extensions';
+import { computerNoticeText, type ChatComputerSearch } from '@/lib/chat-computer-search';
 import { buildTranscript, compareMessages, type TranscriptNote } from '@/lib/chat-socket/transcript';
 import { useChatSocket } from '@/hooks/use-chat-socket';
 import { useOlderMessages, useThread } from '@/hooks/use-thread';
@@ -20,9 +21,12 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   type Attachment,
   type CompactionEvent,
+  type ComputerHelp,
   type ContextUsage,
   computerHelpBlocks,
+  LOCAL_COMPUTER_ID,
 } from '@/types';
+import { fetchComputerStatus } from '@/api/computer';
 import ChatMessageList from './ChatMessageList';
 import ChatInput from './ChatInput';
 import VoiceCallBar from './voice-call-bar';
@@ -41,7 +45,14 @@ import {
 let attachmentSeq = 0;
 let noteSeq = 0;
 
-export default function AgentChat({ threadId }: { threadId?: string }) {
+export default function AgentChat({
+  threadId,
+  computerSearch,
+}: {
+  threadId?: string;
+  /** A link's request to open a computer or a help request, or to say why neither opened. */
+  computerSearch?: ChatComputerSearch;
+}) {
   const agent = useAgent();
   const navigate = useNavigate();
   const [message, setMessage] = useState('');
@@ -195,12 +206,29 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
   );
 
   const computerHelp = transcript.flatMap(computerHelpBlocks);
-  // A sign-in is answered in the message itself, so it never opens the live desktop beside
-  // the chat.
-  const desktopHelp = computerHelp.filter((help) => !help.credentials);
+  const computerHelpRef = useRef(computerHelp);
+  computerHelpRef.current = computerHelp;
+  // Requests opened from the computer panel or a link that the loaded messages leave out:
+  // older ones, a channel's, one with no conversation, and a sign-in to finish on the desktop.
+  const [openedHelp, setOpenedHelp] = useState<ComputerHelp[]>([]);
+  useEffect(() => setOpenedHelp([]), [activeThreadId]);
+  // A sign-in is answered in the message itself, so it opens the live desktop beside the
+  // chat only when the reader asks for it.
+  const ownDesktopHelp = computerHelp.filter((help) => !help.credentials);
+  const desktopHelp = [
+    ...ownDesktopHelp,
+    ...openedHelp.filter((help) => !ownDesktopHelp.some((item) => item.id === help.id)),
+  ];
   const openComputerPanel = useCallback((id: string) => {
     setComputerPanelRequest((current) => ({ id, token: (current?.token ?? 0) + 1 }));
   }, []);
+  const openHelpRequest = useCallback(
+    (help: ComputerHelp) => {
+      setOpenedHelp((current) => (current.some((item) => item.id === help.id) ? current : [...current, help]));
+      openComputerPanel(help.id);
+    },
+    [openComputerPanel],
+  );
   // A help request takes the side of the window over from a computer opened to watch.
   const changeHelpPanelWidth = useCallback((width: string | null) => {
     setComputerPanelWidth(width);
@@ -219,6 +247,10 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
     [computerPanelWidth, watchPanelWidth],
   );
   const closeWatchedComputer = useCallback(() => setWatchRequest(undefined), []);
+  const selectWatchedComputer = useCallback(
+    (computerId: string) => setWatchRequest((current) => current && { ...current, computerId }),
+    [],
+  );
   // The layout follows a drag of either panel's edge without easing.
   const setSidePanelResizing = useSidePanelSetters()?.setResizing;
   useEffect(() => setSidePanelResizing?.(computerPanelResizing), [setSidePanelResizing, computerPanelResizing]);
@@ -253,6 +285,61 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
     if (!activeThreadId || !isWorking) return;
     if (connection.cancel(activeThreadId)) appendNote('stopped', 'Response stopped');
   }, [activeThreadId, isWorking, connection, appendNote]);
+
+  // A linked request is read from its computer when the loaded messages leave it out. An
+  // answer that arrives after the reader moved to another conversation opens nothing.
+  const shownThreadId = useRef(activeThreadId);
+  shownThreadId.current = activeThreadId;
+  const openLinkedHelp = useCallback(
+    async (helpId: string, computerId?: string) => {
+      const known = computerHelpRef.current.find((help) => help.id === helpId);
+      if (known) {
+        openHelpRequest(known);
+        return;
+      }
+      const linkedIn = shownThreadId.current;
+      const status = await fetchComputerStatus(computerId ?? LOCAL_COMPUTER_ID).catch(() => undefined);
+      if (shownThreadId.current !== linkedIn) return;
+      const help = status?.help?.find((item) => item.id === helpId && item.status === 'waiting');
+      if (help) openHelpRequest(help);
+      else appendSystemMessage(computerNoticeText(status ? 'help-gone' : 'unreachable', agent.name));
+    },
+    [openHelpRequest, appendSystemMessage, agent.name],
+  );
+
+  // A link's request is applied once the conversation it names is on screen, after the
+  // switch to it has closed the panels, and then taken out of the address.
+  const linkedComputer = computerSearch?.computer;
+  const linkedHelp = computerSearch?.help;
+  const linkedNotice = computerSearch?.notice;
+  const routeThreadId = threadId ?? latestThread?.id;
+  const threadLoaded = Boolean(activeThreadId) && thread?.id === activeThreadId && routeThreadId === activeThreadId;
+  const appliedLink = useRef<string | null>(null);
+  useEffect(() => {
+    if (!(linkedComputer || linkedHelp || linkedNotice)) {
+      appliedLink.current = null;
+      return;
+    }
+    if (!threadLoaded) return;
+    const link = JSON.stringify([activeThreadId, linkedComputer, linkedHelp, linkedNotice]);
+    if (appliedLink.current === link) return;
+    appliedLink.current = link;
+    if (linkedHelp) void openLinkedHelp(linkedHelp, linkedComputer);
+    else if (linkedComputer) openWatchedComputer(linkedComputer);
+    if (linkedNotice) appendSystemMessage(computerNoticeText(linkedNotice, agent.name));
+    void navigate({ to: '.', search: {}, replace: true });
+  }, [
+    threadLoaded,
+    activeThreadId,
+    linkedComputer,
+    linkedHelp,
+    linkedNotice,
+    openLinkedHelp,
+    openWatchedComputer,
+    appendSystemMessage,
+    agent.name,
+    navigate,
+  ]);
 
   useEffect(() => {
     if (!turnError) return;
@@ -538,6 +625,9 @@ export default function AgentChat({ threadId }: { threadId?: string }) {
           key={watchRequest.token}
           computerId={watchRequest.computerId}
           agentName={agent.name}
+          threadId={activeThreadId}
+          onSelectComputer={selectWatchedComputer}
+          onOpenHelp={openHelpRequest}
           onClosed={closeWatchedComputer}
           onLayoutChange={setWatchPanelWidth}
           onResizingChange={setComputerPanelResizing}

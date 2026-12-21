@@ -17,6 +17,9 @@ const FIRST_FRAME_MS = 300;
 export const MAX_WIDTH = 1280;
 export const JPEG_QUALITY = 0.6;
 
+/** Whether this browser can share a screen. Most phone browsers cannot. */
+export const canShareScreen = () => typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+
 interface ShareSession {
   stream: MediaStream;
   video: HTMLVideoElement;

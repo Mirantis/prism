@@ -21,6 +21,7 @@ use super::sign_in_form::SignInCredentials;
 use super::supported::has_computer;
 use crate::lib::log_redaction::err_json;
 use crate::lib::telemetry::track_event;
+use crate::services::channel_adapter_interface::ChannelName;
 use crate::support::now_ms;
 use crate::{log_error, log_warn};
 
@@ -80,6 +81,9 @@ pub struct UseSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
     pub mode: String,
+    /// The channel the invocation came from. A web client opens only a web thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_channel: Option<ChannelName>,
 }
 
 /// A session's status, as the REST routes and the chat socket send it.
@@ -165,6 +169,7 @@ fn describe(use_: &ComputerUse) -> UseSummary {
         id: use_.id.clone(),
         thread_id: use_.thread_id.clone(),
         mode: use_.mode.clone(),
+        origin_channel: use_.origin_channel,
     }
 }
 
@@ -505,11 +510,11 @@ impl ComputerSession {
         }
     }
 
-    /// A takeover answering a help request is secure: pass that request. Fails with `Open
-    /// Computer before taking control.` for a client that is not a viewer.
+    /// A takeover answering a help request is secure: pass that request. Fails with `Open the
+    /// computer before taking control.` for a client that is not a viewer.
     pub async fn take_control(&self, id: &str, help: Option<&HelpTarget>) -> anyhow::Result<()> {
         if !self.state.lock().viewers.contains_key(id) {
-            anyhow::bail!("Open Computer before taking control.");
+            anyhow::bail!("Open the computer before taking control.");
         }
         self.access
             .take_control(id, help.map(|help| help.id.as_str()))
@@ -627,11 +632,11 @@ impl ComputerSession {
         }
     }
 
-    /// Fails with `Open Computer before continuing.` for a client that is not a viewer, and
+    /// Fails with `Open the computer before continuing.` for a client that is not a viewer, and
     /// as `ComputerAccess::assert_can_hand_back` does.
     pub fn assert_can_hand_back(&self, id: &str) -> anyhow::Result<()> {
         if !self.state.lock().viewers.contains_key(id) {
-            anyhow::bail!("Open Computer before continuing.");
+            anyhow::bail!("Open the computer before continuing.");
         }
         self.access.assert_can_hand_back(id)
     }
@@ -660,27 +665,28 @@ impl ComputerSession {
         self.access.hand_back(&id).await
     }
 
-    /// A text frame from viewer `id`.
-    pub fn input(&self, id: &str, text: &str) {
+    /// A text frame from viewer `id`, and whether an open computer took it. A picture of the
+    /// user's screen sent during a secure takeover is dropped, so none outlives it.
+    pub fn input(&self, id: &str, text: &str) -> bool {
         let Ok(frame) = serde_json::from_str::<Value>(text) else {
-            return;
+            return false;
         };
         let kind = frame.get("type").and_then(Value::as_str);
         if kind == Some("viewport") {
-            return;
+            return false;
         }
-        if kind.is_some_and(|kind| kind.starts_with("user_screen")) {
-            if let Some(computer) = self.computer() {
-                computer.handle_input(text);
-            }
-            return;
-        }
-        if self.access.human().as_deref() == Some(id)
-            && self.access.paused()
-            && let Some(computer) = self.computer()
+        if kind == Some("user_screen")
+            && (self.access.secure() || frame.get("data").and_then(Value::as_str).is_none())
         {
-            computer.handle_input(text);
+            return false;
         }
+        let takes = kind.is_some_and(|kind| kind.starts_with("user_screen"))
+            || (self.access.human().as_deref() == Some(id) && self.access.paused());
+        let Some(computer) = self.computer().filter(|_| takes) else {
+            return false;
+        };
+        computer.handle_input(text);
+        true
     }
 
     pub async fn close(&self) {

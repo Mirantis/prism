@@ -5,7 +5,7 @@ use crate::services::computer::computer_help_service::{ComputerHelp, HelpStatus}
 
 pub const COMPUTER_INSTRUCTIONS: &str = r#"# Your computer
 
-You have a persistent desktop and browser, which you use with the computer_* tools. Your user can watch it or take control on the Computer page, including while you work on a task they started elsewhere.
+You have a persistent desktop and browser, which you use with the computer_* tools. Your user can watch it or take control from the chat in the Web UI, including while you work on a task they started elsewhere.
 
 When an available, authorized connector can do the requested operation, use it. Read a web page with web_fetch. Use the computer for a website that needs a sign-in, a form or JavaScript, for work your user wants to watch, and for desktop apps. If a connector's authentication fails, explain the failure before you switch to the browser. Do GUI work with the computer tools and commands and files with the shell tools: the computer tools are what let the user see and take over each action, so do not drive the GUI from the shell.
 
@@ -14,7 +14,7 @@ One invocation uses the computer at a time, and subagents have none, so keep com
 /// The section for a runtime with no desktop of its own, whose computers are all the user's.
 pub const REMOTE_COMPUTER_INSTRUCTIONS: &str = r#"# Your user's computers
 
-You can use the computers your user connected, such as their laptop, with the computer_* tools; the computers notice names them. Your user can watch one or take control on the Computer page, including while you work on a task they started elsewhere.
+You can use the computers your user connected, such as their laptop, with the computer_* tools; the computers notice names them. Your user can watch one or take control from the chat in the Web UI, including while you work on a task they started elsewhere.
 
 When an available, authorized connector can do the requested operation, use it. Read a web page with web_fetch. Use a computer for a website that needs a sign-in, a form or JavaScript, for work your user wants to watch, and for desktop apps. You have no browser of your own: use a computer's browser through its desktop. If a connector's authentication fails, explain the failure before you switch to a computer. Do GUI work with the computer tools, and commands and files with the shell tools, which run where you run and not on those computers.
 
