@@ -1302,6 +1302,9 @@ impl VoiceChatService {
             "gate_latency_ms",
             mean_gate_latency_ms(Some(&stats)).to_string(),
         );
+        put("backend_input_bytes", stats.backend_input_bytes.to_string());
+        put("backend_input_items", stats.backend_input_items.to_string());
+        put("backend_refused", stats.backend_refused.to_string());
         put("kept", ended.turns.is_some().to_string());
         track_event("voice chat ended", Some(user_id), Some(props));
     }

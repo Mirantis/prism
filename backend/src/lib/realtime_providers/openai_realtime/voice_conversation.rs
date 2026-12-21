@@ -1027,6 +1027,7 @@ impl VoiceSession for VoiceConversation {
             responses_failed: state.responses_failed,
             attributed_utterances: state.attributed_utterances,
             unattributed_utterances: state.unattributed_utterances,
+            ..VoiceSessionStats::default()
         }
     }
 

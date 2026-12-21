@@ -320,9 +320,12 @@ async fn hands_a_picture_to_the_backend_after_the_outputs_its_call_waits_for() {
     h.complete("d1");
     h.handled(3).await;
 
-    assert!(!h.session.send_backend_message(vec![
-        json!({ "type": "input_image", "image_url": "data:image/png;base64,AAAA" }),
-    ]));
+    assert_eq!(
+        h.session.send_screen_picture(vec![
+            json!({ "type": "input_image", "image_url": "data:image/png;base64,AAAA" }),
+        ]),
+        Some(false)
+    );
     h.session
         .send_function_output("call_a", "Captured the screen.");
     eventually("the continuation", || {
@@ -355,7 +358,8 @@ async fn refuses_a_picture_that_does_not_fit_beside_the_backends_input() {
     let h = harness().await;
     assert!(
         h.session
-            .offer_backend_message(picture(MAX_IMAGE_BASE64_BYTES))
+            .send_screen_picture(picture(MAX_IMAGE_BASE64_BYTES))
+            .is_some()
     );
     h.complete("d1");
     // The backend's own answer counts too.
@@ -365,12 +369,170 @@ async fn refuses_a_picture_that_does_not_fit_beside_the_backends_input() {
     );
     h.handled(3).await;
 
-    assert!(!h.session.offer_backend_message(picture(UNSEEN_INPUT_BYTES)));
-    assert!(h.session.offer_backend_message(picture(1_024)));
+    assert_eq!(
+        h.session.send_screen_picture(picture(UNSEEN_INPUT_BYTES)),
+        None
+    );
+    assert!(h.session.send_screen_picture(picture(1_024)).is_some());
     eventually("both pictures", || {
         h.of_type("response.item.create").len() == 2
     })
     .await;
+}
+
+fn words(text: &str) -> Vec<Value> {
+    vec![json!({ "type": "input_text", "text": text })]
+}
+
+/// Send a frame of our own and wait for it, so every frame sent before it has arrived.
+async fn settle(h: &Harness) {
+    h.session.send_context("settled");
+    eventually("the marker", || {
+        h.of_type("session.thinking.append")
+            .iter()
+            .any(|f| f["content"] == "settled")
+    })
+    .await;
+}
+
+fn notices(h: &Harness, kind: &str) -> Vec<Value> {
+    h.of_type(kind)
+        .into_iter()
+        .filter(|f| f["content"] != "settled")
+        .map(|f| f["content"].clone())
+        .collect()
+}
+
+/// The backend's input also holds 128 items per session, the voice model's requests and
+/// the backend's own answers included.
+#[tokio::test]
+async fn refuses_a_message_once_the_backends_input_holds_its_items() {
+    let h = harness().await;
+    // One delegation: the voice model's request, and the backend's answer.
+    h.backend(
+        "d1",
+        json!({ "type": "response.output_item.done", "item": { "type": "message", "content": [{ "type": "output_text", "text": "Done." }] } }),
+    );
+    h.complete("d1");
+    h.handled(3).await;
+    let room = BACKEND_INPUT_ITEMS - UNSEEN_INPUT_ITEMS - 2;
+    for n in 0..room {
+        assert!(
+            h.session
+                .send_screen_picture(words(&format!("note {n}")))
+                .is_some(),
+            "item {n}"
+        );
+    }
+
+    assert_eq!(h.session.send_screen_picture(words("one too many")), None);
+    settle(&h).await;
+    assert_eq!(
+        h.session.backend_input().1,
+        BACKEND_INPUT_ITEMS - UNSEEN_INPUT_ITEMS
+    );
+    assert_eq!(h.session.backend_input().2, 1);
+    assert_eq!(
+        notices(&h, "session.instructions.append"),
+        vec![json!(NO_ROOM_FOR_REQUESTS)]
+    );
+    assert!(notices(&h, "session.thinking.append").is_empty());
+}
+
+/// A spoken request reaches the backend without passing the session, so the voice model is
+/// told once the requests and answers alone fill the input.
+#[tokio::test]
+async fn tells_the_voice_model_when_spoken_requests_fill_the_backends_input() {
+    let h = harness().await;
+    let delegations = (BACKEND_INPUT_ITEMS - UNSEEN_INPUT_ITEMS) / 2;
+    for n in 0..delegations {
+        h.backend(
+            &format!("d{n}"),
+            json!({ "type": "response.output_item.done", "item": { "type": "message", "content": [{ "type": "output_text", "text": "Done." }] } }),
+        );
+    }
+    h.handled(1 + delegations).await;
+    settle(&h).await;
+
+    assert_eq!(
+        h.session.backend_input().1,
+        BACKEND_INPUT_ITEMS - UNSEEN_INPUT_ITEMS
+    );
+    assert_eq!(
+        notices(&h, "session.instructions.append"),
+        vec![json!(NO_ROOM_FOR_REQUESTS)]
+    );
+}
+
+/// A running call's output always goes to the backend, so the room for it is kept before a
+/// picture is taken.
+#[tokio::test]
+async fn keeps_room_for_the_output_a_running_call_owes() {
+    let h = harness().await;
+    h.call("d1", "call_a", "computer_screenshot");
+    h.handled(2).await;
+    // The request and the call are in the input, and the call owes its output.
+    let room = BACKEND_INPUT_ITEMS - UNSEEN_INPUT_ITEMS - 3;
+    for n in 0..room {
+        assert_eq!(
+            h.session.send_screen_picture(words(&format!("held {n}"))),
+            Some(false),
+            "item {n}"
+        );
+    }
+    assert_eq!(h.session.send_screen_picture(words("one too many")), None);
+
+    h.session
+        .send_function_output("call_a", "Captured the screen.");
+    h.complete("d1");
+    eventually("the continuation", || {
+        h.of_type("response.create").len() == 1
+    })
+    .await;
+    let items = h.of_type("response.item.create");
+    assert_eq!(items[0]["item"]["type"], "function_call_output");
+    assert_eq!(items.len(), room + 1);
+    assert_eq!(
+        h.session.backend_input().1,
+        BACKEND_INPUT_ITEMS - UNSEEN_INPUT_ITEMS
+    );
+}
+
+/// The voice model hears once that its backend has no room for pictures, and once that it
+/// has none for requests, so it tells the person rather than trying again.
+#[tokio::test]
+async fn tells_the_voice_model_once_when_the_backend_has_no_room() {
+    let h = harness().await;
+    assert!(
+        h.session
+            .send_screen_picture(picture(MAX_IMAGE_BASE64_BYTES))
+            .is_some()
+    );
+
+    for _ in 0..2 {
+        assert_eq!(
+            h.session.send_screen_picture(picture(UNSEEN_INPUT_BYTES)),
+            None
+        );
+    }
+    for _ in 0..2 {
+        assert!(
+            !h.session
+                .ask_backend(words(&"x".repeat(UNSEEN_INPUT_BYTES)), false)
+        );
+    }
+    settle(&h).await;
+
+    assert_eq!(
+        notices(&h, "session.thinking.append"),
+        vec![json!(NO_ROOM_FOR_PICTURES)]
+    );
+    assert_eq!(
+        notices(&h, "session.instructions.append"),
+        vec![json!(NO_ROOM_FOR_REQUESTS)]
+    );
+    assert!(h.of_type("response.create").is_empty());
+    assert_eq!(h.session.backend_input().2, 4);
 }
 
 #[tokio::test]
