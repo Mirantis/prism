@@ -40,6 +40,7 @@ describe('ChatGptAuthCard', () => {
       signedIn: false,
       email: null,
       expiresAt: null,
+      signInPending: false,
     });
     const { container } = renderCard();
     await waitFor(() => expect(mockApi.chatGptAuthStatus).toHaveBeenCalled());
@@ -53,6 +54,7 @@ describe('ChatGptAuthCard', () => {
       signedIn: false,
       email: null,
       expiresAt: null,
+      signInPending: false,
     });
     mockApi.startChatGptSignIn.mockResolvedValue({
       authorizeUrl: 'https://auth.openai.com/api/accounts/authorize?state=xyz',
@@ -82,12 +84,14 @@ describe('ChatGptAuthCard', () => {
       signedIn: true,
       email: 'user@example.com',
       expiresAt: Date.now() + 3600_000,
+      signInPending: false,
     });
     mockApi.signOutChatGpt.mockResolvedValue({
       enabled: true,
       signedIn: false,
       email: null,
       expiresAt: null,
+      signInPending: false,
     });
 
     renderCard();
@@ -105,6 +109,7 @@ describe('ChatGptAuthCard', () => {
       signedIn: false,
       email: null,
       expiresAt: null,
+      signInPending: false,
     });
     mockApi.startChatGptSignIn.mockResolvedValue({
       authorizeUrl: 'https://auth.openai.com/api/accounts/authorize?state=xyz',
@@ -114,6 +119,7 @@ describe('ChatGptAuthCard', () => {
       signedIn: true,
       email: 'user@example.com',
       expiresAt: Date.now() + 3600_000,
+      signInPending: false,
     });
 
     renderCard();
@@ -129,7 +135,7 @@ describe('ChatGptAuthCard', () => {
 
   it('keeps the sign-in when an older status poll answers after it', async () => {
     vi.spyOn(window, 'open').mockReturnValue(null);
-    const signedOut = { enabled: true, signedIn: false, email: null, expiresAt: null };
+    const signedOut = { enabled: true, signedIn: false, email: null, expiresAt: null, signInPending: false };
     let answerPoll: (status: typeof signedOut) => void = () => {};
     mockApi.chatGptAuthStatus
       .mockResolvedValueOnce(signedOut)
@@ -142,6 +148,7 @@ describe('ChatGptAuthCard', () => {
       signedIn: true,
       email: 'user@example.com',
       expiresAt: Date.now() + 3600_000,
+      signInPending: false,
     });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -157,5 +164,50 @@ describe('ChatGptAuthCard', () => {
     answerPoll(signedOut);
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(screen.getByText('user@example.com')).toBeTruthy();
+  });
+
+  it('keeps the paste field after a reload and finishes sign-in from it', async () => {
+    mockApi.chatGptAuthStatus.mockResolvedValue({
+      enabled: true,
+      signedIn: false,
+      email: null,
+      expiresAt: null,
+      signInPending: true,
+    });
+    mockApi.completeChatGptSignIn.mockResolvedValue({
+      enabled: true,
+      signedIn: true,
+      email: 'user@example.com',
+      expiresAt: Date.now() + 3600_000,
+      signInPending: false,
+    });
+
+    renderCard();
+    expect(await screen.findByText('Waiting for browser sign-in')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /open the ChatGPT sign-in page/i })).toBeNull();
+    const pasted = 'http://127.0.0.1:3003/auth/callback?code=c1&state=xyz';
+    fireEvent.change(screen.getByLabelText('Address of the page after sign-in'), {
+      target: { value: pasted },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Finish sign-in' }));
+
+    await waitFor(() => expect(mockApi.completeChatGptSignIn).toHaveBeenCalledWith(pasted));
+    expect(await screen.findByText('user@example.com')).toBeTruthy();
+    expect(screen.queryByLabelText('Address of the page after sign-in')).toBeNull();
+  });
+
+  it('leaves the waiting state when the runtime reports the attempt expired', async () => {
+    const pending = { enabled: true, signedIn: false, email: null, expiresAt: null, signInPending: true };
+    mockApi.chatGptAuthStatus
+      .mockResolvedValueOnce(pending)
+      .mockResolvedValue({ ...pending, signInPending: false });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    renderCard(client);
+    expect(await screen.findByLabelText('Address of the page after sign-in')).toBeTruthy();
+    await client.refetchQueries({ queryKey: ['chatgpt-auth-status'] });
+
+    expect(await screen.findByText('Not signed in')).toBeTruthy();
+    expect(screen.queryByLabelText('Address of the page after sign-in')).toBeNull();
   });
 });

@@ -911,6 +911,8 @@ export interface ChatGptAuthStatus {
   signedIn: boolean;
   email: string | null;
   expiresAt: number | null;
+  /** A sign-in attempt that a pasted callback address can still complete. */
+  signInPending: boolean;
 }
 
 /** Response of `POST /agents/chatgpt-auth/start`. */

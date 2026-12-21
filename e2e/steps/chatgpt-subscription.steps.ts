@@ -4,7 +4,8 @@
  * Interactive browser sign-in requires a real ChatGPT account, so the active
  * provider scenarios verify the real Profile card, the OAuth 2.0 + PKCE
  * authorization URL returned by `POST /agents/chatgpt-auth/start`, and the
- * refusal of a pasted address that `POST /agents/chatgpt-auth/complete` returns.
+ * refusal of a pasted address that `POST /agents/chatgpt-auth/complete` returns,
+ * also after a reload of the Profile page during a sign-in.
  */
 
 import { createBdd } from 'playwright-bdd';
@@ -17,6 +18,7 @@ interface ChatGptAuthStatus {
   signedIn: boolean;
   email: string | null;
   expiresAt: number | null;
+  signInPending: boolean;
 }
 
 async function fetchStatus(page: Page): Promise<ChatGptAuthStatus> {
@@ -69,6 +71,12 @@ Then(
     expect(url.searchParams.get('redirect_uri')).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/);
   },
 );
+
+Then('the ChatGPT subscription card waits for the address of the page after sign-in', async ({ page }) => {
+  await expect(page.getByText('Waiting for browser sign-in')).toBeVisible();
+  await expect(page.getByLabel('Address of the page after sign-in')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Finish sign-in' })).toBeVisible();
+});
 
 When('I paste a sign-in page address with an unknown state', async ({ page }) => {
   await page

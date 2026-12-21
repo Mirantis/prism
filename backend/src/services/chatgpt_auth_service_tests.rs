@@ -184,8 +184,55 @@ async fn a_sign_out_cancels_a_sign_in_in_progress() {
     let _db = test_db();
     let (auth, _server) = service(vec![]).await;
     let state = query(&auth.start_sign_in("http://cb").await.unwrap())["state"].clone();
+    assert!(auth.status().sign_in_pending);
     let status = auth.sign_out().await.unwrap();
     assert!(!status.signed_in);
+    assert!(!status.sign_in_pending);
+    assert_eq!(
+        status_of(&auth.handle_callback(callback(&state)).await.unwrap_err()),
+        400
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn status_reports_a_sign_in_that_a_paste_can_still_complete() {
+    let _db = test_db();
+    let (auth, _server) = service(vec![(
+        200,
+        json!({
+            "access_token": "at-1",
+            "refresh_token": "rt-1",
+            "expires_in": 3600,
+            "scope": "openid chatgpt.tokens.use.direct",
+            "client_id": "oaiapp_issued",
+        }),
+    )])
+    .await;
+    assert!(!auth.status().sign_in_pending);
+
+    let first = query(&auth.start_sign_in("http://cb").await.unwrap())["state"].clone();
+    let _second = auth.start_sign_in("http://cb").await.unwrap();
+    assert!(auth.status().sign_in_pending);
+
+    let status = auth.handle_callback(callback(&first)).await.unwrap();
+    assert!(status.signed_in);
+    assert!(!status.sign_in_pending);
+
+    // The second attempt is from the generation before the sign-in, so no paste completes it.
+    auth.state.lock().tokens = None;
+    assert!(!auth.is_signed_in());
+    assert!(!auth.status().sign_in_pending);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn status_drops_an_expired_sign_in_attempt() {
+    let _db = test_db();
+    let (auth, _server) = service(vec![]).await;
+    let state = query(&auth.start_sign_in("http://cb").await.unwrap())["state"].clone();
+    auth.state.lock().pending[&state].created_at = now_ms() - CHATGPT_PENDING_TTL_MS - 1;
+    assert!(!auth.status().sign_in_pending);
     assert_eq!(
         status_of(&auth.handle_callback(callback(&state)).await.unwrap_err()),
         400

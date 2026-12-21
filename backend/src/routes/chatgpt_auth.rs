@@ -1,6 +1,6 @@
 //! Sign in with ChatGPT routes:
 //!
-//!   GET  /agents/chatgpt-auth/status   — `{ enabled, signedIn, email, expiresAt }`
+//!   GET  /agents/chatgpt-auth/status   — `{ enabled, signedIn, email, expiresAt, signInPending }`
 //!   POST /agents/chatgpt-auth/start    — `{ authorizeUrl }`
 //!   GET  /auth/callback                — the OAuth 2.0 PKCE browser callback
 //!   POST /agents/chatgpt-auth/complete — `{ callbackUrl }`, the callback address pasted by hand
