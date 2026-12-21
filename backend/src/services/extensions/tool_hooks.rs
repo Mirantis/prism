@@ -7,8 +7,9 @@
 //! may add context. All of them run before the result is stored. The checks read the
 //! extensions and plugins when the call starts, and the result hooks read them when
 //! the result arrives. An extension's hook fails closed; a plugin's handler that
-//! fails answers nothing (`plugin_hook_service`).
+//! fails answers nothing (`plugin_hook_service`). The call's stop ends each of them.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use futures::future::join_all;
@@ -237,8 +238,8 @@ fn checked(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunction
 }
 
 /// Why the first extension or plugin that refuses the call refuses it, or `None`
-/// when every one passes it. They are asked at the same time, and `stop` kills the
-/// plugins' handlers.
+/// when every one passes it. They are asked at the same time. `stop` ends the
+/// extensions' checks and kills the plugins' handlers.
 async fn refusal(
     site: &Site,
     input: &Value,
@@ -254,10 +255,21 @@ async fn refusal(
         .collect();
     let plugins = plugin_hooks::handlers(HookEvent::PreToolUse).await;
     let (by_extensions, by_plugins) = tokio::join!(
-        extension_refusal(site, &extensions, input, call_id),
+        unless_stopped(stop, extension_refusal(site, &extensions, input, call_id)),
         plugin_refusal(site, &plugins, input, call_id, stop),
     );
-    by_extensions.or(by_plugins)
+    by_extensions.flatten().or(by_plugins)
+}
+
+/// `work`'s output, or `None` when `stop` fires first, which drops `work`.
+async fn unless_stopped<T>(
+    stop: Option<&CancellationToken>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    match stop {
+        Some(stop) => stop.run_until_cancelled(work).await,
+        None => Some(work.await),
+    }
 }
 
 async fn plugin_refusal(
@@ -375,11 +387,13 @@ fn filtered(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunctio
             if extensions.is_empty() && plugins.is_empty() {
                 return result;
             }
-            let (result, mut contexts) =
-                match after(&site, &extensions, &arguments, &call_id, result).await {
-                    Ok(after) => after,
-                    Err(Withheld) => return Err(anyhow::anyhow!(WITHHELD)),
-                };
+            let after = after(&site, &extensions, &arguments, &call_id, result);
+            let (result, mut contexts) = match unless_stopped(stop.as_ref(), after).await {
+                Some(Ok(after)) => after,
+                Some(Err(Withheld)) => return Err(anyhow::anyhow!(WITHHELD)),
+                // A stop ends the filters, and the call ends as stopped.
+                None => return Err(anyhow::Error::new(AbortError::operation())),
+            };
             if !plugins.is_empty() {
                 let call = site.tool_use(&arguments, &call_id);
                 contexts.extend(after_plugins(&site, &plugins, call, &result, stop.as_ref()).await);

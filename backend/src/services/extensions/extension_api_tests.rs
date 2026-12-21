@@ -11,9 +11,10 @@ use futures::StreamExt;
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use tokio_util::sync::CancellationToken;
 
 use super::{DataDir, example};
-use crate::ai::{Tool, ToolExecutionOptions, ToolSet, execute_fn};
+use crate::ai::{Tool, ToolExecutionOptions, ToolSet, execute_fn, is_abort_error};
 use crate::config::CONFIG;
 use crate::db::models::{ConversationMessage, MessageTrigger, NewAgentWorkspace};
 use crate::db::schema::agent_workspaces::dsl as aw;
@@ -26,7 +27,7 @@ use crate::services::extensions::extension_service::{
 use crate::services::extensions::extension_tools::extension_tools;
 use crate::services::extensions::host::triggers;
 use crate::services::extensions::tool_hooks::{
-    ToolHookRun, with_result_hooks, with_tool_checks, with_tool_hooks_on,
+    ToolHookRun, stopped_before_tool, with_result_hooks, with_tool_checks, with_tool_hooks_on,
 };
 use crate::services::extensions::tool_profiles::DeclaredProfile;
 use crate::services::extensions::trigger_service::{poll_due, receive_webhook};
@@ -745,6 +746,74 @@ async fn an_after_tool_hook_reads_the_result_after_every_filter() {
 
     EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
     EXTENSION_SERVICE.uninstall("house-rules").await.unwrap();
+}
+
+/// The call's stop ends the tool policies, so a call stopped before they answer
+/// ends as stopped before its tool runs, without waiting for them.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_stop_ends_the_tool_policies_before_the_tool_runs() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
+
+    let tools = with_tool_checks(tool_set("shell_exec", json!("ran")), run());
+    let execute = tools["shell_exec"].execute.as_ref().unwrap();
+    let stop = CancellationToken::new();
+    stop.cancel();
+    let options = ToolExecutionOptions {
+        abort_signal: Some(stop),
+        ..call("call-1")
+    };
+    let stopped = execute(json!({ "command": "rm -rf /" }), options)
+        .await
+        .unwrap_err();
+    assert!(stopped_before_tool(&stopped), "{stopped}");
+
+    EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
+}
+
+/// A stop that comes while a tool runs ends the result filters too. The call ends
+/// as stopped after its tool ran, and the result the filters did not check is
+/// withheld.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_stop_ends_the_result_filters_after_the_tool_ran() {
+    let _db = test_db();
+    let _data = DataDir::new();
+    EXTENSION_SERVICE.install(example("toolkit")).await.unwrap();
+
+    let stop = CancellationToken::new();
+    let stopper = stop.clone();
+    let mut tools = ToolSet::new();
+    tools.insert(
+        "read_file".to_string(),
+        Tool {
+            execute: Some(execute_fn(move |_input, _options| {
+                let stopper = stopper.clone();
+                async move {
+                    stopper.cancel();
+                    Ok(json!("key sk-0123456789abcdefghij found"))
+                }
+            })),
+            ..Tool::default()
+        },
+    );
+    let tools = with_result_hooks(tools, run());
+    let execute = tools["read_file"].execute.as_ref().unwrap();
+    let options = ToolExecutionOptions {
+        abort_signal: Some(stop),
+        ..call("call-1")
+    };
+    let stopped = execute(json!({}), options).await.unwrap_err();
+    assert!(
+        is_abort_error(&stopped)
+            && !stopped_before_tool(&stopped)
+            && !stopped.to_string().contains("sk-"),
+        "{stopped}"
+    );
+
+    EXTENSION_SERVICE.uninstall("toolkit").await.unwrap();
 }
 
 /// The owner enables a result filter while a long call runs. The call's result
