@@ -69,8 +69,8 @@ const BACKEND_INPUT_ITEMS: usize = 128;
 /// session does not see.
 const UNSEEN_INPUT_BYTES: usize = 64 * 1024;
 
-/// Items kept free in the backend's input for what the session has to send whatever the
-/// room: the outputs of the calls still running, and the next request from the voice model.
+/// Items kept free in the backend's input beyond the outputs the running calls owe: what a
+/// continuation adds (reasoning, a message, the next call) and the next spoken request.
 const UNSEEN_INPUT_ITEMS: usize = 8;
 
 /// Told to the voice model the first time the backend's input has no room for a picture.
@@ -201,23 +201,27 @@ impl SessionState {
         let Some(outbound) = &self.outbound else {
             return;
         };
-        let counted = payload
+        let item = payload
             .get("item")
-            .filter(|_| payload["type"] == "response.item.create")
-            .is_some_and(|item| {
-                self.input_bytes
-                    .set(self.input_bytes.get() + item.to_string().len());
-                self.input_items.set(self.input_items.get() + 1);
-                true
-            });
+            .filter(|_| payload["type"] == "response.item.create");
+        if let Some(item) = item {
+            self.count(item);
+        }
         if outbound.send(Message::text(payload.to_string())).is_ok() {
             #[cfg(test)]
             self.frames_sent
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
-        if counted {
+        if item.is_some() {
             self.check_room();
         }
+    }
+
+    /// Count an item added to the backend's input, by the session or by a backend response.
+    fn count(&self, item: &Value) {
+        self.input_bytes
+            .set(self.input_bytes.get() + item.to_string().len());
+        self.input_items.set(self.input_items.get() + 1);
     }
 
     /// Continue the backend response that waits on `delegation_id` once every call it made
@@ -256,30 +260,30 @@ impl SessionState {
 
     /// Which limit of the backend's input `item` would pass, with what the session already
     /// gave it and the outputs its running calls still owe.
-    fn room_for(&self, item: &Value) -> Room {
+    fn room_for(&self, item: &Value) -> Result<(), NoRoom> {
         let held: usize = self.held_items.iter().map(|i| i.to_string().len()).sum();
         let bytes = self.input_bytes.get() + held + item.to_string().len();
         let items =
             self.input_items.get() + self.held_items.len() + self.call_delegations.len() + 1;
         if items + UNSEEN_INPUT_ITEMS > BACKEND_INPUT_ITEMS {
-            return Room::NoItems;
+            return Err(NoRoom::Items);
         }
         if bytes + UNSEEN_INPUT_BYTES > BACKEND_INPUT_BYTES {
-            return Room::NoBytes;
+            return Err(NoRoom::Bytes);
         }
-        Room::Fits
+        Ok(())
     }
 
     /// Count a message the backend's input has no room for, and tell the voice model which
-    /// room ran out. A recording refused for its bytes is told by its caller, in words about
-    /// the recording. A request refused for its bytes is told as no room for requests,
-    /// although a shorter one may still fit: only a long typed message near the end of the
-    /// input meets that case.
-    fn refuse(&self, room: Room, refused: Refused) {
+    /// room ran out. A refused recording is told by its caller, in words about the
+    /// recording. A request refused for its bytes is told as no room for requests, although
+    /// a shorter one may still fit: only a long typed message near the end of the input
+    /// meets that case.
+    fn refuse(&self, room: NoRoom, refused: Refused) {
         self.refused.set(self.refused.get() + 1);
         match (room, refused) {
-            (Room::NoBytes, Refused::Screen) => self.tell_no_pictures(),
-            (Room::NoBytes, Refused::Recording) => {}
+            (_, Refused::Recording) => {}
+            (NoRoom::Bytes, Refused::Screen) => self.tell_no_pictures(),
             _ => self.tell_no_requests(),
         }
     }
@@ -330,10 +334,9 @@ impl SessionState {
 
 /// Which limit of the backend's input a message would pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Room {
-    Fits,
-    NoBytes,
-    NoItems,
+pub enum NoRoom {
+    Bytes,
+    Items,
 }
 
 /// What the backend's input had no room for.
@@ -650,10 +653,7 @@ impl LiveSession {
     /// Count an item a backend response added to the backend's input.
     fn note_backend_item(&self, item: &Value) {
         let state = self.state.lock();
-        state
-            .input_bytes
-            .set(state.input_bytes.get() + item.to_string().len());
-        state.input_items.set(state.input_items.get() + 1);
+        state.count(item);
         state.check_room();
     }
 
@@ -774,24 +774,23 @@ impl LiveSession {
     /// does not fit, since the backend refuses an input over its limit; otherwise whether it
     /// was sent now.
     pub fn send_screen_picture(&self, content: Vec<Value>) -> Option<bool> {
-        self.send_pictures(content, Refused::Screen)
+        self.send_pictures(content, Refused::Screen).ok()
     }
 
-    /// `send_screen_picture` for the pictures of a recording, whose refusal its caller tells
-    /// the voice model about.
-    pub fn send_recording(&self, content: Vec<Value>) -> Option<bool> {
+    /// `send_screen_picture` for the pictures of a recording. A refusal answers which room
+    /// ran out, for the caller to tell the voice model about.
+    pub fn send_recording(&self, content: Vec<Value>) -> Result<bool, NoRoom> {
         self.send_pictures(content, Refused::Recording)
     }
 
-    fn send_pictures(&self, content: Vec<Value>, kind: Refused) -> Option<bool> {
+    fn send_pictures(&self, content: Vec<Value>, kind: Refused) -> Result<bool, NoRoom> {
         let item = json!({ "type": "message", "role": "user", "content": content });
         let mut state = self.state.lock();
-        let room = state.room_for(&item);
-        if room != Room::Fits {
+        if let Err(room) = state.room_for(&item) {
             state.refuse(room, kind);
-            return None;
+            return Err(room);
         }
-        Some(Self::add_backend_item(&mut state, item))
+        Ok(Self::add_backend_item(&mut state, item))
     }
 
     /// Give the backend a user message as a request and ask it to answer. Answers false, and
@@ -802,8 +801,7 @@ impl LiveSession {
     pub fn ask_backend(&self, content: Vec<Value>, held: bool) -> bool {
         let item = json!({ "type": "message", "role": "user", "content": content });
         let mut state = self.state.lock();
-        let room = state.room_for(&item);
-        if room != Room::Fits {
+        if let Err(room) = state.room_for(&item) {
             state.refuse(room, Refused::Request);
             return false;
         }
