@@ -182,6 +182,19 @@ pub fn format_local_time(iso: &str) -> Option<String> {
     Some(t.format("%-m/%-d/%Y, %-I:%M:%S %p").to_string())
 }
 
+/// A context whose requests reach no runtime, for a test of what a panel holds
+/// when it sends one.
+#[cfg(test)]
+pub fn offline_ctx() -> Ctx {
+    let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+    Ctx {
+        api: std::sync::Arc::new(crate::api::ApiClient::new("http://localhost:1")),
+        tx,
+        interactive: false,
+        open_panel: Default::default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

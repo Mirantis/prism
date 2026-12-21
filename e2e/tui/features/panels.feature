@@ -23,6 +23,14 @@ Feature: CLI interactive panels
     Then I see "Tasks"
     And the task "E2E Daily Report" is saved with the instruction "noop edited"
 
+  Scenario: /tasks saves the form on Shift+Enter with the fields as typed
+    Given a cron task "E2E Daily Report" exists
+    When I open the tasks panel
+    Then I see "E2E Daily Report"
+    When I edit the selected task, add " edited" to its instruction, move back one character and press Shift+Enter
+    Then I see "Tasks"
+    And the task "E2E Daily Report" is saved with the instruction "noop edited"
+
   Scenario: /tasks shows an event-triggered task's check in its edit form
     Given an event-triggered task "E2E Order watch" runs "cat orders.jsonl" every 10 minutes
     When I open the tasks panel

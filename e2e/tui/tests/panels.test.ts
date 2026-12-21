@@ -78,6 +78,17 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       const tasks = await runtimeRequest<unknown[]>(env.port, 'GET', '/agents/cron-tasks');
       expect(tasks).toEqual([]);
     });
+    Step('the task {string} is saved with the instruction {string}', async (_ctx, name: string, instruction: string) => {
+      await expect
+        .poll(
+          async () =>
+            (await runtimeRequest<Array<{ name: string; instruction: string }>>(env.port, 'GET', '/agents/cron-tasks')).map(
+              (task) => ({ name: task.name, instruction: task.instruction }),
+            ),
+          { timeout: 10_000 },
+        )
+        .toEqual([{ name, instruction }]);
+    });
   });
 
   Scenario('/tasks opens an empty panel', () => {
@@ -94,32 +105,37 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     // "Then I see …" and "And no cron tasks remain" come from the shared steps.
   });
 
-  Scenario('/tasks edits the selected task', ({ When, And }) => {
+  /** Open the selected task's form and add `suffix` to its instruction. */
+  async function addToInstruction(suffix: string): Promise<void> {
+    // One seeded row → it's selected; the form opens on its stored fields.
+    session.send('e');
+    await session.waitForFrame(new RegExp(`Edit task[\\s\\S]*Name\\s+${SEEDED_TASK}`), 5_000);
+    session.send(KEYS.DOWN);
+    await sleep(300);
+    session.send(KEYS.DOWN);
+    await sleep(300);
+    // The cursor starts at the end of the stored text.
+    session.send(suffix);
+    await session.waitForFrame(new RegExp(`Instruction\\s+noop${suffix}`), 5_000);
+  }
+
+  Scenario('/tasks edits the selected task', ({ When }) => {
     When('I edit the selected task and add {string} to its instruction', async (_ctx, suffix: string) => {
-      // One seeded row → it's selected; the form opens on its stored fields.
-      session.send('e');
-      await session.waitForFrame(new RegExp(`Edit task[\\s\\S]*Name\\s+${SEEDED_TASK}`), 5_000);
-      session.send(KEYS.DOWN);
-      await sleep(300);
-      session.send(KEYS.DOWN);
-      await sleep(300);
-      // The cursor starts at the end of the stored text.
-      session.send(suffix);
-      await session.waitForFrame(new RegExp(`Instruction\\s+noop${suffix}`), 5_000);
+      await addToInstruction(suffix);
       session.send(KEYS.ENTER);
     });
-    And(
-      'the task {string} is saved with the instruction {string}',
-      async (_ctx, name: string, instruction: string) => {
-        await expect
-          .poll(
-            async () =>
-              (await runtimeRequest<Array<{ name: string; instruction: string }>>(env.port, 'GET', '/agents/cron-tasks')).map(
-                (task) => ({ name: task.name, instruction: task.instruction }),
-              ),
-            { timeout: 10_000 },
-          )
-          .toEqual([{ name, instruction }]);
+  });
+
+  Scenario('/tasks saves the form on Shift+Enter with the fields as typed', ({ When }) => {
+    When(
+      'I edit the selected task, add " edited" to its instruction, move back one character and press Shift+Enter',
+      async () => {
+        await addToInstruction(' edited');
+        // The cursor sits inside the text, where a typed newline would stay after the trim.
+        session.send(KEYS.LEFT);
+        await sleep(300);
+        // Shift+Enter as a terminal with the kitty keyboard protocol reports it.
+        session.send('\x1b[13;2u');
       },
     );
   });
