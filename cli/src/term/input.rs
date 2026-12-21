@@ -459,7 +459,8 @@ fn parse_extended_keypress(event: &str) -> Option<Keypress> {
         _ => {
             let c = char::from_u32(code)?;
             match c {
-                'a'..='z' if ctrl => char::from(c as u8 & 0x1f),
+                // As in legacy mode, where Ctrl+[ is Escape and Ctrl+@ is NUL.
+                '@' | '['..='_' | 'a'..='z' if ctrl => char::from(c as u8 & 0x1f),
                 'a'..='z' if shift => c.to_ascii_uppercase(),
                 _ => c,
             }
@@ -594,6 +595,14 @@ mod tests {
             ("\x1b[13;3u", "\x1b\r"),
             ("\x1b[32;5u", "\0"),
             ("\x1b[57414u", "\r"),
+            ("\x1b[91;5u", "\x1b"),
+            ("\x1b[27;5;91~", "\x1b"),
+            ("\x1b[91;7u", "\x1b\x1b"),
+            ("\x1b[92;5u", "\x1c"),
+            ("\x1b[93;5u", "\x1d"),
+            ("\x1b[94;5u", "\x1e"),
+            ("\x1b[95;5u", "\x1f"),
+            ("\x1b[64;5u", "\0"),
         ];
         for (extended, legacy) in pairs {
             assert_eq!(key_event(extended), key_event(legacy), "{extended:?}");
@@ -603,6 +612,7 @@ mod tests {
             assert!(ev.key.ret && ev.key.shift, "{shift_enter:?}");
             assert_eq!(ev.input, "\r");
         }
+        assert!(key_event("\x1b[91;5u").unwrap().key.escape);
     }
 
     #[test]
