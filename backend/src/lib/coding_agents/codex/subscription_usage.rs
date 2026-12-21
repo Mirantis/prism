@@ -3,20 +3,10 @@
 
 use serde::Deserialize;
 
+use super::credentials::read_saved_chatgpt_tokens;
 use crate::lib::execution_environments::execution_environment::ExecutionEnvironment;
 
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
-
-#[derive(Deserialize)]
-struct SavedLogin {
-    tokens: Option<SavedTokens>,
-}
-
-#[derive(Deserialize)]
-struct SavedTokens {
-    access_token: String,
-    account_id: Option<String>,
-}
 
 /// The usage request for the ChatGPT login in `<codex home>/auth.json`, or `None`
 /// when the home holds none.
@@ -24,14 +14,8 @@ pub async fn usage_request(
     environment: &dyn ExecutionEnvironment,
     client: &reqwest::Client,
 ) -> Option<reqwest::RequestBuilder> {
-    let path = format!("{}/auth.json", environment.paths().codex_home);
-    let text = environment
-        .files()
-        .read_text(&path, Some(64 * 1024))
-        .await
-        .ok()?;
-    let tokens = serde_json::from_str::<SavedLogin>(&text).ok()?.tokens?;
-    let request = client.get(USAGE_URL).bearer_auth(tokens.access_token);
+    let tokens = read_saved_chatgpt_tokens(environment).await?;
+    let request = client.get(USAGE_URL).bearer_auth(tokens.access_token?);
     Some(match tokens.account_id {
         Some(account_id) => request.header("ChatGPT-Account-Id", account_id),
         None => request,

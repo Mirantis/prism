@@ -129,7 +129,7 @@ name runs it at once, unless the command needs an argument. The available comman
 | `/diff` | Show or hide the uncommitted changes in the conversation's folder beside the chat; **PageUp** and **PageDown** scroll them |
 | `/tasks` | Open the tasks panel |
 | `/webhooks` | Open the webhooks panel |
-| `/usage` | Show what each coding agent runs on and how much of your plan's usage limit is used, in red once the limit is reached |
+| `/usage` | Show what Claude Code and Codex run on and how much of your plan's usage limit is used, in red once the limit is reached |
 | `/config` | Open the identity/config viewer panel |
 | `/theme` | Choose the colour theme — see [Themes](#themes) |
 | `/feedback` | Write to the Prism team or report a bug; listed when this install sends feedback — see [Tools](tools.md#feedback) |

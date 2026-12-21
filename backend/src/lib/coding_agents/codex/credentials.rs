@@ -90,6 +90,35 @@ pub async fn has_saved_codex_login(environment: &dyn ExecutionEnvironment) -> bo
         .is_ok()
 }
 
+/// The tokens of the ChatGPT login saved in Codex's home.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SavedChatgptTokens {
+    /// Its claims name the account's email and plan.
+    pub id_token: Option<String>,
+    pub access_token: Option<String>,
+    pub account_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SavedAuthFile {
+    tokens: Option<SavedChatgptTokens>,
+}
+
+/// The ChatGPT login's tokens in `<codex home>/auth.json` (read up to 64 KiB).
+/// `None` when the file is missing, unreadable or not a login, or holds no
+/// tokens, as for an API key login.
+pub async fn read_saved_chatgpt_tokens(
+    environment: &dyn ExecutionEnvironment,
+) -> Option<SavedChatgptTokens> {
+    let path = format!("{}/auth.json", environment.paths().codex_home);
+    let text = environment
+        .files()
+        .read_text(&path, Some(64 * 1024))
+        .await
+        .ok()?;
+    serde_json::from_str::<SavedAuthFile>(&text).ok()?.tokens
+}
+
 /// `CODEX_API_KEY`, else `OPENAI_API_KEY`.
 pub fn codex_api_key(env: &ProcessEnv) -> Option<String> {
     env.get("CODEX_API_KEY")

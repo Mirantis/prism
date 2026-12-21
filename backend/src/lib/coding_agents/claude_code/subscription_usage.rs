@@ -45,11 +45,16 @@ pub async fn usage_request(
     )
 }
 
-/// The plan's limits that count every model: the five-hour session and the week.
+/// The plan's limits a task can reach: the five-hour session and the week, which
+/// count every model, and the week's own limits for Opus and for Sonnet, the
+/// models tasks run on. A task on a model whose limit is reached fails even when
+/// the other limits have room.
 #[derive(Deserialize)]
 struct PlanUsage {
     five_hour: Option<UsageWindow>,
     seven_day: Option<UsageWindow>,
+    seven_day_opus: Option<UsageWindow>,
+    seven_day_sonnet: Option<UsageWindow>,
 }
 
 #[derive(Deserialize)]
@@ -60,11 +65,16 @@ struct UsageWindow {
 /// The highest percentage of a limit used, from the endpoint's answer.
 pub fn used_percent(body: &str) -> anyhow::Result<Option<f64>> {
     let usage: PlanUsage = serde_json::from_str(body)?;
-    Ok([usage.five_hour, usage.seven_day]
-        .into_iter()
-        .flatten()
-        .filter_map(|window| window.utilization)
-        .reduce(f64::max))
+    Ok([
+        usage.five_hour,
+        usage.seven_day,
+        usage.seven_day_opus,
+        usage.seven_day_sonnet,
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|window| window.utilization)
+    .reduce(f64::max))
 }
 
 #[cfg(test)]
@@ -129,7 +139,21 @@ mod tests {
 
     #[test]
     fn reads_the_higher_of_the_session_and_the_week() {
+        let body = r#"{"five_hour":{"utilization":16.0,"resets_at":"2026-12-21T15:00:00.000000+00:00"},"seven_day":{"utilization":9.0,"resets_at":"2026-12-24T08:00:00.000000+00:00"},"seven_day_oauth_apps":null,"seven_day_opus":null,"extra_usage":{"is_enabled":false,"utilization":null}}"#;
+        assert_eq!(used_percent(body).unwrap(), Some(16.0));
+    }
+
+    #[test]
+    fn counts_a_reached_opus_or_sonnet_limit() {
         let body = r#"{"five_hour":{"utilization":16.0,"resets_at":"2026-12-21T15:00:00.000000+00:00"},"seven_day":{"utilization":9.0,"resets_at":"2026-12-24T08:00:00.000000+00:00"},"seven_day_oauth_apps":null,"seven_day_opus":{"utilization":100.0,"resets_at":null},"extra_usage":{"is_enabled":false,"utilization":null}}"#;
+        assert_eq!(used_percent(body).unwrap(), Some(100.0));
+        let body = r#"{"five_hour":{"utilization":16.0},"seven_day":{"utilization":9.0},"seven_day_opus":null,"seven_day_sonnet":{"utilization":41.0}}"#;
+        assert_eq!(used_percent(body).unwrap(), Some(41.0));
+    }
+
+    #[test]
+    fn leaves_out_the_limits_tasks_do_not_reach() {
+        let body = r#"{"five_hour":{"utilization":16.0},"seven_day":{"utilization":9.0},"seven_day_oauth_apps":{"utilization":80.0},"extra_usage":{"is_enabled":true,"utilization":90.0}}"#;
         assert_eq!(used_percent(body).unwrap(), Some(16.0));
     }
 

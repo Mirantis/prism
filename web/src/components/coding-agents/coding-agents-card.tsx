@@ -10,6 +10,9 @@ import { CodingAgentRow } from './coding-agent-row';
 import { CodingAgentSignInDialog } from './coding-agent-sign-in-dialog';
 import { CodingAgentTerms } from './coding-agent-terms';
 
+/** How often the card asks the runtime for the plans' usage. */
+export const USAGE_REFRESH_MS = 60_000;
+
 /**
  * The Profile page's coding agents, each signed in to the person's own subscription or on
  * the deployment's models. `signIn` opens one's sign-in, as a link to it does.
@@ -30,8 +33,10 @@ export function CodingAgentsCard({
     queryKey: [...CODING_AGENTS_QUERY_KEY, 'usage', signedIn],
     queryFn: () => runtimeApi.codingAgentUsage(),
     enabled: signedIn.length > 0,
-    // The runtime asks the provider at most once in five minutes.
-    staleTime: 5 * 60_000,
+    // The runtime asks the provider at most once in five minutes. Asking the runtime
+    // each minute shows its next reading within a minute, while the card stays open.
+    staleTime: USAGE_REFRESH_MS,
+    refetchInterval: USAGE_REFRESH_MS,
   });
   // The dialog resumes the sign-in under way for the agent, or starts one.
   const [dialog, setDialog] = useState<CodingAgentId | null>(signIn?.agent ?? null);

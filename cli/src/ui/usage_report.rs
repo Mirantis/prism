@@ -79,7 +79,7 @@ pub fn report_text(rows: &[UsageRow]) -> String {
         }
         lines.push(line);
     }
-    lines.push(footer(rows).to_string());
+    lines.extend(footer(rows).map(str::to_string));
     lines.join("\n")
 }
 
@@ -96,8 +96,16 @@ fn lines(rows: &[UsageRow], width: usize) -> Vec<Line> {
         .map(|r| str_width(&runs_on_text(&r.runs_on)))
         .max()
         .unwrap_or(0);
+    // The figure follows what the agent runs on when it fits there. On a narrower
+    // terminal it goes on a line of its own, under what the agent runs on.
+    let beside = name_width + GAP + runs_on_width + GAP;
+    let start = if beside + FIGURE_WIDTH <= width {
+        beside
+    } else {
+        name_width + GAP
+    };
     let meter_width = width
-        .saturating_sub(name_width + GAP + runs_on_width + GAP + 1 + FIGURE_WIDTH)
+        .saturating_sub(start + 1 + FIGURE_WIDTH)
         .min(METER_WIDTH);
 
     let mut out = vec![
@@ -116,7 +124,11 @@ fn lines(rows: &[UsageRow], width: usize) -> Vec<Line> {
             ..
         } = row.runs_on
         {
-            line.pad_to(name_width + GAP + runs_on_width + GAP);
+            if start != beside {
+                out.push(line);
+                line = Line::new();
+            }
+            line.pad_to(start);
             if meter_width >= MIN_METER_WIDTH {
                 line.append(meter(percent, meter_width));
                 line.push(Span::plain(" "));
@@ -125,8 +137,10 @@ fn lines(rows: &[UsageRow], width: usize) -> Vec<Line> {
         }
         out.push(line);
     }
-    out.push(Line::new());
-    out.push(Line::styled(footer(rows), theme::dim()));
+    if let Some(footer) = footer(rows) {
+        out.push(Line::new());
+        out.push(Line::styled(footer, theme::dim()));
+    }
     out
 }
 
@@ -180,17 +194,32 @@ fn figure(percent: u8) -> Line {
     ])
 }
 
-fn footer(rows: &[UsageRow]) -> &'static str {
+/// The line under the rows. `None` when a row is on a plan and no row shows a
+/// figure.
+fn footer(rows: &[UsageRow]) -> Option<&'static str> {
+    // The runtime lists the coding agents that can run on a subscription. Another
+    // one, such as Antigravity CLI, may be installed and run tasks.
     if rows.is_empty() {
-        return "No coding agent is installed where the agent runs its commands.";
+        return Some(
+            "No coding agent that can run on your own plan is installed where the agent runs its commands.",
+        );
     }
-    if rows
+    let plans: Vec<Option<u8>> = rows
         .iter()
-        .any(|r| matches!(r.runs_on, RunsOn::Plan { .. }))
-    {
-        return "Each figure is the most-used limit of the plan.";
+        .filter_map(|r| match r.runs_on {
+            RunsOn::Plan { used_percent, .. } => Some(used_percent),
+            _ => None,
+        })
+        .collect();
+    if plans.is_empty() {
+        return Some(
+            "Sign in from Profile → Coding agents in the web UI to run coding tasks on your own plan.",
+        );
     }
-    "Sign in from Profile → Coding agents in the web UI to run coding tasks on your own plan."
+    plans
+        .iter()
+        .any(Option::is_some)
+        .then_some("Each figure is the most-used limit of the plan.")
 }
 
 #[cfg(test)]
@@ -249,6 +278,46 @@ mod tests {
     }
 
     #[test]
+    fn names_no_plan_when_no_subscription_agent_is_installed() {
+        // On an install with only Antigravity CLI, the runtime lists Claude Code and
+        // Codex as not installed.
+        let agents = vec![
+            CodingAgent {
+                available: false,
+                ..agent("claude-code", "Claude Code", None)
+            },
+            CodingAgent {
+                available: false,
+                ..agent("codex", "Codex", None)
+            },
+        ];
+        assert_eq!(
+            report_text(&usage_rows(agents, &[])),
+            "Subscription usage\n\
+No coding agent that can run on your own plan is installed where the agent runs its commands."
+        );
+    }
+
+    #[test]
+    fn says_nothing_of_figures_when_no_plan_has_one() {
+        let rows = usage_rows(
+            vec![
+                agent("claude-code", "Claude Code", Some("Claude Max")),
+                agent("codex", "Codex", None),
+            ],
+            &[],
+        );
+        assert_eq!(
+            report_text(&rows),
+            "Subscription usage\n\
+Claude Code · Claude Max\n\
+Codex · The deployment's models"
+        );
+        let text: Vec<String> = lines(&rows, 100).iter().map(Line::text).collect();
+        assert_eq!(text.len(), 4, "{text:?}");
+    }
+
+    #[test]
     fn writes_the_report_as_text() {
         assert_eq!(
             report_text(&rows()),
@@ -292,6 +361,23 @@ Each figure is the most-used limit of the plan."
         let text: Vec<String> = lines(&rows(), 60).iter().map(Line::text).collect();
         assert!(text[2].ends_with("  16% used"), "{}", text[2]);
         assert!(!text[2].contains('━'));
+    }
+
+    #[test]
+    fn puts_the_figure_under_the_row_when_it_does_not_fit_beside_it() {
+        // "Antigravity CLI" and "Signed out, so its tasks fail" leave 9 of 58 cells.
+        let text: Vec<String> = lines(&rows(), 58).iter().map(Line::text).collect();
+        assert_eq!(
+            text[2],
+            format!("Claude Code{}Claude Max", " ".repeat(4 + 3))
+        );
+        assert_eq!(
+            text[3],
+            format!("{}{}  16% used", " ".repeat(18), "━".repeat(24))
+        );
+        assert_eq!(text[4], format!("Codex{}ChatGPT Plus", " ".repeat(10 + 3)));
+        let narrow: Vec<String> = lines(&rows(), 30).iter().map(Line::text).collect();
+        assert_eq!(narrow[3], format!("{} 16% used", " ".repeat(18)));
     }
 
     #[test]

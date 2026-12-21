@@ -19,7 +19,9 @@ use crate::lib::coding_agents::claude_code::authenticated_home::{
     SavedLogin, read_auth_status, subscription_environment as claude_subscription_environment,
 };
 use crate::lib::coding_agents::cli_probe::probe_cli;
-use crate::lib::coding_agents::codex::credentials::subscription_environment as codex_subscription_environment;
+use crate::lib::coding_agents::codex::credentials::{
+    read_saved_chatgpt_tokens, subscription_environment as codex_subscription_environment,
+};
 use crate::lib::execution_environments::execution_environment::{ExecutionEnvironment, ProcessEnv};
 use crate::lib::log_redaction::err_json;
 use crate::log_warn;
@@ -182,30 +184,17 @@ struct CodexAuthClaims {
     chatgpt_plan_type: Value,
 }
 
-/// The ChatGPT login in `<codex home>/auth.json` (read up to 64 KiB): the email
-/// and plan from its id token's claims. `None` when the file is missing or
-/// unreadable, or holds no id token.
+/// The ChatGPT login in `<codex home>/auth.json`: the email and plan from its id
+/// token's claims. `None` when the home holds no id token.
 async fn read_codex_account(
     environment: &dyn ExecutionEnvironment,
 ) -> anyhow::Result<Option<SubscriptionAccount>> {
-    let path = format!("{}/auth.json", environment.paths().codex_home);
-    let Ok(text) = environment.files().read_text(&path, Some(64 * 1024)).await else {
+    let Some(id_token) = read_saved_chatgpt_tokens(environment)
+        .await
+        .and_then(|tokens| tokens.id_token)
+    else {
         return Ok(None);
     };
-    let Ok(saved) = serde_json::from_str::<Value>(&text) else {
-        return Ok(None);
-    };
-    let id_token = saved
-        .get("tokens")
-        .filter(|tokens| !tokens.is_null())
-        .and_then(|tokens| tokens.get("id_token"))
-        .filter(|token| !token.is_null());
-    let Some(id_token) = id_token else {
-        return Ok(None);
-    };
-    let id_token = id_token
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("saved.tokens.id_token.split is not a function"))?;
     let Some(payload) = id_token.split('.').nth(1).filter(|part| !part.is_empty()) else {
         return Ok(None);
     };
