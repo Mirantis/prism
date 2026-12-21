@@ -532,7 +532,10 @@ mod tests {
         let proc = run_local_program(
             "definitely-not-docker-x9",
             &[],
-            options(StdinMode::Ignore, &[]),
+            RunOptions {
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                ..options(StdinMode::Ignore, &[])
+            },
             false,
         );
         let end = proc.ended().await;

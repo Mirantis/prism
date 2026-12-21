@@ -183,13 +183,15 @@ mod tests {
 
     #[test]
     fn a_file_path_is_resolved_from_the_workspace() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().to_string_lossy().into_owned();
         let input = json!({ "path": "src/main.rs", "old_string": "a", "new_string": "b" });
         let metadata = DeclaredProfile::FileEdit.metadata();
-        let profile = profile_of(metadata.as_ref(), &input, Some("/repo")).unwrap();
+        let profile = profile_of(metadata.as_ref(), &input, Some(&root)).unwrap();
         assert_eq!(profile.name, ProfileName::FileModify);
         assert_eq!(
             profile.input,
-            json!({ "operations": [{ "kind": "edit", "path": "/repo/src/main.rs" }] })
+            json!({ "operations": [{ "kind": "edit", "path": format!("{root}/src/main.rs") }] })
         );
     }
 

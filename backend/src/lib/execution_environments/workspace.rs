@@ -1,16 +1,122 @@
 //! The single owner of the per-thread-vs-default workspace fallback: returns the
-//! given thread workspace root when it's a non-empty path, otherwise the
-//! environment's own root. Every shell-tool invocation resolves its cwd through
-//! here, as do the attachment and share-file tools, so the fallback lives in
-//! exactly one place and a relative path means the same file to all of them.
+//! given thread workspace root when it is a directory this deployment has,
+//! otherwise the environment's own root. Every shell-tool invocation resolves its
+//! cwd through here, as do the attachment and share-file tools, so the fallback
+//! lives in exactly one place and a relative path means the same file to all of them.
+//!
+//! A client on another machine records its own directory as the thread's root.
+//! That path stays on the thread, which is how the client finds the conversation
+//! again, but the thread's commands run in the environment's root.
 
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use parking_lot::Mutex;
+use serde_json::json;
+
+use super::execution_environment::ExecutionEnvironmentName;
 use super::get_execution_environment::get_execution_environment;
+use crate::log_info;
+
+/// Said once per path: a turn resolves its workspace many times.
+static REPORTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 pub fn resolve_workspace(workspace_root: Option<&str>) -> String {
-    match workspace_root.map(str::trim) {
-        Some(trimmed) if !trimmed.is_empty() => path_resolve(trimmed),
-        _ => get_execution_environment().workspace_root(),
+    let default_root = || get_execution_environment().workspace_root();
+    let Some(root) = workspace_root
+        .map(str::trim)
+        .filter(|root| !root.is_empty())
+    else {
+        return default_root();
+    };
+    let root = path_resolve(root);
+    if has_directory(&root) {
+        return root;
     }
+    let fallback = default_root();
+    report_missing(&root, &fallback);
+    fallback
+}
+
+/// Whether this deployment has `root` as a directory. A path the container serves
+/// is taken as present: checking it costs a `docker exec` on every call, and the
+/// roots a client records are paths on the client's machine.
+fn has_directory(root: &str) -> bool {
+    let environment = get_execution_environment();
+    if environment.id() != ExecutionEnvironmentName::Local && environment.serves_path(root) {
+        return true;
+    }
+    std::path::Path::new(root).is_dir()
+}
+
+fn report_missing(root: &str, fallback: &str) {
+    if !REPORTED.lock().insert(root.to_string()) {
+        return;
+    }
+    log_info!(
+        json!({ "workspaceRoot": root, "cwd": fallback }),
+        "[Workspace] the thread's directory is not on this machine; its commands run in the agent's workspace"
+    );
 }
 
 pub(crate) use crate::support::path::resolve as path_resolve;
+
+#[cfg(test)]
+mod tests {
+    //! These cases stand a fake in for the deployment's environment, so they run
+    //! serialized with every case that reads or swaps it.
+
+    use super::*;
+    use crate::lib::coding_agents::testing::FakeEnvironment;
+    use crate::lib::execution_environments::get_execution_environment::set_execution_environment_for_tests;
+
+    const AGENT_ROOT: &str = "/agent/workspace";
+
+    struct Restore;
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_execution_environment_for_tests(None);
+        }
+    }
+
+    fn local_environment() -> Restore {
+        set_execution_environment_for_tests(Some(
+            FakeEnvironment {
+                workspace_root: AGENT_ROOT.to_string(),
+                ..Default::default()
+            }
+            .arc(),
+        ));
+        Restore
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn keeps_a_thread_root_that_exists() {
+        let _restore = local_environment();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+
+        assert_eq!(resolve_workspace(Some(&root)), path_resolve(&root));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn runs_in_the_agent_workspace_when_the_thread_root_is_not_on_this_machine() {
+        let _restore = local_environment();
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = format!("{}/Users/someone/dev/example-product", dir.path().display());
+
+        assert_eq!(resolve_workspace(Some(&elsewhere)), AGENT_ROOT);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn uses_the_agent_workspace_without_a_thread_root() {
+        let _restore = local_environment();
+
+        assert_eq!(resolve_workspace(None), AGENT_ROOT);
+        assert_eq!(resolve_workspace(Some("   ")), AGENT_ROOT);
+    }
+}
