@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::{BackendCronTask, CronSchedulerService, StepsRun, TurnEnd};
-use crate::ai::{Tool, ToolExecuteFunction, ToolExecutionOptions, execute_fn};
+use crate::ai::{AbortError, Tool, ToolExecuteFunction, ToolExecutionOptions, execute_fn};
 use crate::db::models::MessageTrigger;
 use crate::lib::execution_environments::capture::{CaptureOptions, capture_shell};
 use crate::lib::execution_environments::get_execution_environment::get_execution_environment;
@@ -24,7 +24,7 @@ use crate::services::delivery_target_service::{
 };
 use crate::services::event_check::{CheckItem, mcp_tool_check, outside_actions};
 use crate::services::extensions::tool_hooks::{
-    ToolHookRun, stopped_before_tool, with_tool_hooks_on,
+    StoppedBeforeTool, ToolHookRun, stopped_before_tool, with_tool_hooks_on,
 };
 use crate::services::extensions::tool_profiles::DeclaredProfile;
 use crate::services::outbound_message_service::{
@@ -408,10 +408,13 @@ impl StepHost for TaskStepHost {
             // One listing of the tools finds the tool and how to call it.
             // The script may name a platform tool by its raw key, but the policies and
             // filters know it by the name a turn shows the model, so it is hooked and
-            // recorded under that name.
-            let (_, name, found) = mcp_tool_check::resolve_tool(&name)
+            // recorded under that name. The stop ends the listing too.
+            let resolved = stop
+                .run_until_cancelled(mcp_tool_check::resolve_tool(&name))
                 .await
-                .ok_or_else(|| format!("No MCP tool is named \"{name}\""))?;
+                .ok_or_else(|| AbortError::operation().to_string())?;
+            let (_, name, found) =
+                resolved.ok_or_else(|| format!("No MCP tool is named \"{name}\""))?;
             let execute = found
                 .execute
                 .clone()
@@ -533,7 +536,7 @@ impl StepHost for TaskStepHost {
                 self.user_id.clone(),
                 self.ceiling.clone(),
             );
-            let send = execute_fn(move |input: Value, _options| {
+            let send = execute_fn(move |input: Value, options: ToolExecutionOptions| {
                 let acted = acted.clone();
                 let (agent_id, user_id, ceiling) =
                     (agent_id.clone(), user_id.clone(), ceiling.clone());
@@ -546,18 +549,29 @@ impl StepHost for TaskStepHost {
                             .to_string()
                     };
                     acted.act().await;
-                    let sent = OUTBOUND_MESSAGE_SERVICE
-                        .send(SendInput {
-                            agent_id,
-                            user_id,
-                            target: field("target"),
-                            thread: None,
-                            text: field("text"),
-                            trigger: MessageTrigger::CronTask,
-                            origin: None,
-                            ceiling: Some(ceiling),
-                        })
-                        .await?;
+                    // A stop before the delivery starts sends nothing, so the call is
+                    // `not_run`. A stop during it can come after the channel took the
+                    // message, so `acted_outside` still counts that call.
+                    let stop = options.abort_signal.unwrap_or_default();
+                    if stop.is_cancelled() {
+                        return Err(
+                            anyhow::Error::new(AbortError::operation()).context(StoppedBeforeTool)
+                        );
+                    }
+                    let delivery = OUTBOUND_MESSAGE_SERVICE.send(SendInput {
+                        agent_id,
+                        user_id,
+                        target: field("target"),
+                        thread: None,
+                        text: field("text"),
+                        trigger: MessageTrigger::CronTask,
+                        origin: None,
+                        ceiling: Some(ceiling),
+                    });
+                    let sent = stop
+                        .run_until_cancelled(delivery)
+                        .await
+                        .ok_or_else(|| anyhow::Error::new(AbortError::operation()))??;
                     Ok(json!({
                         "sent": true,
                         "target": sent.key,
