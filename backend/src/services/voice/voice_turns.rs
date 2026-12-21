@@ -780,6 +780,7 @@ mod tests {
             timestamp: "2026-12-16T00:00:00.000Z".to_string(),
             rendered: true,
             truncated: None,
+            not_run: false,
         }
     }
 

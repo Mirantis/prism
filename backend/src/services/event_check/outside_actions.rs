@@ -30,10 +30,11 @@ const READ_ONLY_TOOLS: [&str; 15] = [
 /// Whether the run's tool calls may have acted outside the runtime: any call to a
 /// tool not known to only read. An MCP tool only reads when its server marks it
 /// `readOnlyHint: true`, as for a check. A call that failed counts too, since a
-/// tool can fail after it acted (a timeout after the post went out).
+/// tool can fail after it acted (a timeout after the post went out). A call a stop
+/// ended before its tool ran (`not_run`) did nothing.
 pub async fn acted_outside(calls: &[ToolCallRecord]) -> bool {
     for call in calls {
-        if READ_ONLY_TOOLS.contains(&call.tool.as_str()) {
+        if call.not_run || READ_ONLY_TOOLS.contains(&call.tool.as_str()) {
             continue;
         }
         if !mcp_tool_check::marked_read_only(&call.tool).await {
@@ -56,6 +57,7 @@ mod tests {
             timestamp: String::new(),
             rendered: false,
             truncated: None,
+            not_run: false,
         }
     }
 
@@ -78,5 +80,16 @@ mod tests {
         assert!(acted_outside(&[call("shell_exec", true)]).await);
         assert!(acted_outside(&[call("shell_exec", false)]).await);
         assert!(acted_outside(&[call("github__create_comment", true)]).await);
+    }
+
+    /// A send a stop ended before it ran did nothing, so the run's items can run again.
+    #[tokio::test]
+    async fn a_call_stopped_before_its_tool_ran_is_no_action() {
+        let stopped = ToolCallRecord {
+            not_run: true,
+            ..call("send_message", false)
+        };
+        assert!(!acted_outside(&[call("web_fetch", true), stopped.clone()]).await);
+        assert!(acted_outside(&[stopped, call("send_message", false)]).await);
     }
 }

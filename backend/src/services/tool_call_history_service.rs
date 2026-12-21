@@ -157,6 +157,7 @@ pub fn read_tool_calls(stored: &serde_json::Value) -> Vec<IndexedToolCall> {
                 timestamp: text("timestamp").unwrap_or_default().to_string(),
                 rendered: false,
                 truncated: None,
+                not_run: false,
             },
         });
     }

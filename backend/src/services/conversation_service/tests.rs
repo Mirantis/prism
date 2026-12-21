@@ -628,6 +628,7 @@ async fn a_withheld_runs_record_names_no_thread() {
         timestamp: String::new(),
         rendered: false,
         truncated: None,
+        not_run: false,
     };
 
     let stored = OUTBOUND_MESSAGE_SERVICE

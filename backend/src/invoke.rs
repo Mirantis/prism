@@ -87,7 +87,9 @@ use crate::services::conversation_thread_activity_service::{
     CONVERSATION_THREAD_ACTIVITY_SERVICE, ThreadActivity,
 };
 use crate::services::extensions::hooks::{conversation_start, conversation_start_id, run_start};
-use crate::services::extensions::tool_hooks::{ToolHookRun, with_result_hooks, with_tool_checks};
+use crate::services::extensions::tool_hooks::{
+    ToolHookRun, stopped_before_tool, with_result_hooks, with_tool_checks,
+};
 use crate::services::llm_call_service::LlmCallPurpose;
 use crate::services::program_status_service::{PROGRAM_STATUS_SERVICE, TurnEnding, TurnHandle};
 use crate::services::tool_ledger_service::{
@@ -1936,7 +1938,8 @@ fn every_call_answered(messages: &[ModelMessage]) -> bool {
 }
 
 /// The tool calls of a step as the record stores them: the model-facing view of
-/// each result, a gate refusal's summary, or an empty output for a failed call.
+/// each result, a gate refusal's summary, or an empty output for a failed call. A
+/// call a stop ended before its tool ran is marked `not_run`.
 fn step_tool_calls(step: &StepResult) -> Vec<ToolCallRecord> {
     let tool_results = step.tool_results();
     step.tool_calls()
@@ -1945,6 +1948,12 @@ fn step_tool_calls(step: &StepResult) -> Vec<ToolCallRecord> {
             let result = tool_results
                 .iter()
                 .find(|result| result.tool_call_id == call.tool_call_id);
+            let not_run = step.content.iter().any(|part| match part {
+                ContentPart::ToolError(error) if error.tool_call_id == call.tool_call_id => {
+                    matches!(&error.error, ToolErrorValue::Error(shared) if stopped_before_tool(shared))
+                }
+                _ => false,
+            });
             let risk_error = step.content.iter().find_map(|part| match part {
                 ContentPart::ToolError(error) if error.tool_call_id == call.tool_call_id => {
                     match &error.error {
@@ -1998,6 +2007,7 @@ fn step_tool_calls(step: &StepResult) -> Vec<ToolCallRecord> {
                 // neither is a model-facing view.
                 rendered: rendered.is_some(),
                 truncated: rendered.and_then(|rendered| rendered.truncation),
+                not_run,
             }
         })
         .collect()

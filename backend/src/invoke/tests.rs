@@ -351,3 +351,80 @@ async fn spends_a_subagents_run_on_its_parents_request() {
     let spend = with_spend_context(parent.clone(), async { spend_context_for(&request) }).await;
     assert_eq!(spend, parent);
 }
+
+/// A model that calls the `send_message` tool twice, then ends.
+struct CallsTwice;
+
+#[async_trait::async_trait]
+impl LanguageModel for CallsTwice {
+    fn provider(&self) -> &str {
+        "scripted"
+    }
+
+    fn model_id(&self) -> &str {
+        "scripted-model"
+    }
+
+    async fn do_generate(
+        &self,
+        options: crate::ai::LanguageModelV4CallOptions,
+    ) -> anyhow::Result<crate::ai::LanguageModelV4GenerateResult> {
+        let call = |id: &str| crate::ai::LanguageModelV4Content::ToolCall {
+            tool_call_id: id.into(),
+            tool_name: "send_message".into(),
+            input: "{}".into(),
+            provider_executed: None,
+            dynamic: None,
+            provider_metadata: None,
+        };
+        let first = options.prompt.len() == 1;
+        Ok(crate::ai::LanguageModelV4GenerateResult {
+            content: match first {
+                true => vec![call("stopped"), call("failed")],
+                false => vec![],
+            },
+            finish_reason: crate::ai::LanguageModelV4FinishReason {
+                unified: match first {
+                    true => FinishReason::ToolCalls,
+                    false => FinishReason::Stop,
+                },
+                raw: None,
+            },
+            usage: crate::ai::LanguageModelV4Usage::default(),
+            provider_metadata: None,
+            request: None,
+            response: None,
+            warnings: vec![],
+        })
+    }
+}
+
+/// A call a stop ended before its tool ran is marked `not_run`; a call its tool
+/// failed is not, since the tool may have acted first.
+#[tokio::test]
+async fn records_a_call_stopped_before_its_tool_ran_as_not_run() {
+    let mut tools = ToolSet::new();
+    tools.insert(
+        "send_message".into(),
+        crate::ai::tool(crate::ai::Tool {
+            input_schema: crate::ai::json_schema(json!({ "type": "object", "properties": {} })),
+            execute: Some(crate::ai::execute_fn(|_input: Value, options| async move {
+                match options.tool_call_id.as_str() {
+                    "stopped" => Err(anyhow::Error::new(crate::ai::AbortError::operation())
+                        .context(crate::services::extensions::tool_hooks::StoppedBeforeTool)),
+                    _ => Err(anyhow::anyhow!("The post timed out")),
+                }
+            })),
+            ..Default::default()
+        }),
+    );
+    let mut options = crate::ai::GenerateTextOptions::new(Arc::new(CallsTwice));
+    options.tools = Some(tools);
+    options.prompt = Some("go".into());
+    let result = crate::ai::generate_text(options).await.unwrap();
+    let records: Vec<(bool, bool)> = step_tool_calls(&result.steps[0])
+        .iter()
+        .map(|record| (record.not_run, record.success))
+        .collect();
+    assert_eq!(records, vec![(true, false), (false, false)]);
+}

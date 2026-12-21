@@ -367,6 +367,10 @@ pub struct ToolCallRecord {
     /// Present only when the model-facing view was cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<ToolOutputTruncation>,
+    /// A stop ended the call before its tool ran (`StoppedBeforeTool`), so the call
+    /// did nothing outside the runtime (stored as `notRun: true`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub not_run: bool,
 }
 
 /// A stored `toolCalls` column as records; an entry that is not one is skipped.
@@ -513,6 +517,7 @@ mod tests {
             timestamp: "2026-01-01T00:00:00.000Z".into(),
             rendered: true,
             truncated: None,
+            not_run: false,
         };
         assert_eq!(
             serde_json::to_string(&record).unwrap(),

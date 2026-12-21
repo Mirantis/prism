@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
 
 use super::{BackendCronTask, CronSchedulerService, StepsRun, TurnEnd};
 use crate::ai::{Tool, ToolExecuteFunction, ToolExecutionOptions, execute_fn};
@@ -22,7 +23,9 @@ use crate::services::delivery_target_service::{
     parse_comma_list,
 };
 use crate::services::event_check::{CheckItem, mcp_tool_check, outside_actions};
-use crate::services::extensions::tool_hooks::{ToolHookRun, with_tool_hooks_on};
+use crate::services::extensions::tool_hooks::{
+    ToolHookRun, stopped_before_tool, with_tool_hooks_on,
+};
 use crate::services::extensions::tool_profiles::DeclaredProfile;
 use crate::services::outbound_message_service::{
     OUTBOUND_MESSAGE_SERVICE, SEND_MESSAGE_TOOL_NAME, SendInput, WithheldRun, sent_message_list,
@@ -376,7 +379,8 @@ impl TaskStepHost {
         self.acted.done.load(Ordering::SeqCst)
     }
 
-    fn record(&self, tool: &str, input: Value, result: &Result<Value, String>) {
+    /// Record the call. `not_run`: a stop ended it before its tool ran.
+    fn record(&self, tool: &str, input: Value, result: &Result<Value, String>, not_run: bool) {
         self.calls.lock().push(ToolCallRecord {
             tool: tool.to_string(),
             input: input.to_string(),
@@ -388,12 +392,18 @@ impl TaskStepHost {
             timestamp: now_iso(),
             rendered: true,
             truncated: None,
+            not_run,
         });
     }
 }
 
 impl StepHost for TaskStepHost {
-    fn call_tool(&self, name: String, args: Value) -> BoxFuture<'_, Result<Value, String>> {
+    fn call_tool(
+        &self,
+        name: String,
+        args: Value,
+        stop: CancellationToken,
+    ) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
             // One listing of the tools finds the tool and how to call it.
             // The script may name a platform tool by its raw key, but the policies and
@@ -429,18 +439,27 @@ impl StepHost for TaskStepHost {
                 &self.hook_run,
                 mcp_tool_check::CALL_TIMEOUT,
             );
+            // The stop ends the plugins' handlers and the tool's own call.
             let options = ToolExecutionOptions {
                 tool_call_id: mcp_tool_check::runtime_call_id(),
+                abort_signal: Some(stop),
                 ..ToolExecutionOptions::default()
             };
-            let result = mcp_tool_check::answer(hooked(args.clone(), options).await)
+            let outcome = hooked(args.clone(), options).await;
+            let not_run = outcome.as_ref().is_err_and(stopped_before_tool);
+            let result = mcp_tool_check::answer(outcome)
                 .and_then(|result| mcp_tool_check::result_or_text(&result));
-            self.record(&name, args, &result);
+            self.record(&name, args, &result, not_run);
             result
         })
     }
 
-    fn shell(&self, command: String, deadline: Instant) -> BoxFuture<'_, Result<Value, String>> {
+    fn shell(
+        &self,
+        command: String,
+        deadline: Instant,
+        stop: CancellationToken,
+    ) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
             let acted = self.acted.clone();
             let run = execute_fn(move |input: Value, _options| {
@@ -488,14 +507,25 @@ impl StepHost for TaskStepHost {
                 metadata: DeclaredProfile::Shell.metadata(),
                 ..Tool::default()
             };
-            let result =
-                hooked_call(SHELL_EXEC_TOOL_NAME, tool, &self.hook_run, input.clone()).await;
-            self.record(SHELL_EXEC_TOOL_NAME, input, &result);
+            let (result, not_run) = hooked_call(
+                SHELL_EXEC_TOOL_NAME,
+                tool,
+                &self.hook_run,
+                input.clone(),
+                stop,
+            )
+            .await;
+            self.record(SHELL_EXEC_TOOL_NAME, input, &result, not_run);
             result
         })
     }
 
-    fn post(&self, target: String, text: String) -> BoxFuture<'_, Result<Value, String>> {
+    fn post(
+        &self,
+        target: String,
+        text: String,
+        stop: CancellationToken,
+    ) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
             let acted = self.acted.clone();
             let (agent_id, user_id, ceiling) = (
@@ -541,9 +571,15 @@ impl StepHost for TaskStepHost {
                 execute: Some(send),
                 ..Tool::default()
             };
-            let sent =
-                hooked_call(SEND_MESSAGE_TOOL_NAME, tool, &self.hook_run, input.clone()).await;
-            self.record(SEND_MESSAGE_TOOL_NAME, input, &sent);
+            let (sent, not_run) = hooked_call(
+                SEND_MESSAGE_TOOL_NAME,
+                tool,
+                &self.hook_run,
+                input.clone(),
+                stop,
+            )
+            .await;
+            self.record(SEND_MESSAGE_TOOL_NAME, input, &sent, not_run);
             sent
         })
     }
@@ -573,22 +609,27 @@ fn hooked_mcp_call(
         .expect("the hooks keep the tool's execute")
 }
 
-/// Calls `tool`, as `name`, once with both extension hooks. The call has an id of
-/// its own, which both hooks receive.
+/// Calls `tool`, as `name`, once with both extension hooks, which `stop` ends. The
+/// call has an id of its own, which both hooks receive. Answers the result and
+/// whether the stop ended the call before the tool ran.
 async fn hooked_call(
     name: &str,
     tool: Tool,
     run: &ToolHookRun,
     input: Value,
-) -> Result<Value, String> {
+    stop: CancellationToken,
+) -> (Result<Value, String>, bool) {
     let execute = with_tool_hooks_on(name, tool, run.clone())
         .execute
         .expect("the hooks keep the tool's execute");
     let options = ToolExecutionOptions {
         tool_call_id: mcp_tool_check::runtime_call_id(),
+        abort_signal: Some(stop),
         ..ToolExecutionOptions::default()
     };
-    execute(input, options).await.map_err(|err| err.to_string())
+    let outcome = execute(input, options).await;
+    let not_run = outcome.as_ref().is_err_and(stopped_before_tool);
+    (outcome.map_err(|err| err.to_string()), not_run)
 }
 
 #[cfg(test)]
@@ -833,6 +874,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(post["tool_result"], json!(error));
+    }
+
+    /// A code step's stop that comes while a plugin's `PreToolUse` handler runs ends
+    /// the handler, and the call ends with its tool not run.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn a_stop_ends_a_pending_plugin_handler_before_the_tool_runs() {
+        use crate::services::plugin_catalog_service::test_support::{TestDataDir, hook_plugin};
+        let data = TestDataDir::new();
+        hook_plugin(&data, "hangs", &["PreToolUse"], "sleep 30");
+        let run = ToolHookRun::new(None, PromptSource::Task, None);
+        let sent = Arc::new(AtomicBool::new(false));
+        let send = sent.clone();
+        let tool = Tool {
+            execute: Some(execute_fn(move |_input, _options| {
+                let send = send.clone();
+                async move {
+                    send.store(true, Ordering::SeqCst);
+                    Ok(json!({ "sent": true }))
+                }
+            })),
+            ..Tool::default()
+        };
+        let stop = CancellationToken::new();
+        let stopper = stop.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            stopper.cancel();
+        });
+        let started = Instant::now();
+        let (result, not_run) =
+            hooked_call(SEND_MESSAGE_TOOL_NAME, tool, &run, json!({}), stop).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(result.is_err() && not_run, "{result:?}");
+        assert!(!sent.load(Ordering::SeqCst));
     }
 
     #[test]
