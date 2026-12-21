@@ -8,7 +8,9 @@ use crate::api::{opt_s, s};
 
 use crate::term::input::KeyEvent;
 use crate::term::style::Style;
-use crate::term::text::{Line, Span, hang, js_len, js_slice_to, str_width, wrap_lines};
+use crate::term::text::{
+    Line, Span, hang, js_len, js_slice_to, split_lines, str_width, wrap_lines,
+};
 use crate::term::theme;
 use crate::ui::card::card;
 use crate::ui::text_input::{Edit, TextInput};
@@ -430,13 +432,18 @@ impl QuestionPanel {
             } else {
                 text.push(Span::new(typed.value.clone(), Style::new().bold()));
             }
-            for line in hang(
-                &text,
-                option_lead(selected, row).to_vec(),
-                Vec::new(),
-                inner,
-            ) {
-                body.push((line, selected && !self.typing));
+            // Each line of a typed answer starts a row, under the first line's text.
+            let lead = option_lead(selected, row);
+            let indent = str_width(&lead[0].text) + str_width(&lead[1].text);
+            for (i, part) in split_lines(&text.spans).iter().enumerate() {
+                let first = if i == 0 {
+                    lead.to_vec()
+                } else {
+                    vec![Span::plain(" ".repeat(indent))]
+                };
+                for line in hang(part, first, Vec::new(), inner) {
+                    body.push((line, selected && !self.typing));
+                }
             }
         }
         if self.sending {
@@ -606,6 +613,28 @@ mod tests {
             .map(|s| s.text.as_str())
             .collect();
         assert_eq!(cursor, ["c"]);
+    }
+
+    #[test]
+    fn each_line_of_a_typed_answer_starts_a_row() {
+        let mut panel = QuestionPanel::new(card());
+        for k in ["3", "one", "\x1b[13;2u", "two"] {
+            panel.handle_key(&key(k));
+        }
+        let rows: Vec<String> = panel
+            .view("Atlas", 60)
+            .iter()
+            .map(|l| l.text().trim_end().to_string())
+            .collect();
+        let at = rows.iter().position(|l| l == "▌ ▸ 3 one").unwrap();
+        assert_eq!(rows[at + 1], "▌     two", "{rows:?}");
+        panel.handle_key(&key("\r"));
+        assert_eq!(
+            panel.handle_key(&key("1")),
+            PanelKey::Submit(
+                json!({ "answers": [{ "options": [], "other": "one\ntwo" }, { "options": [0] }] })
+            )
+        );
     }
 
     #[test]

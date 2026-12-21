@@ -49,7 +49,8 @@ names the same address as `httpUrl`.
 ## Chatting
 
 Type your message and press **Enter** to send, or **Shift+Enter** to start a new
-line. While the agent works, the row
+line. A terminal that sends Shift+Enter as a plain Enter sends the message
+instead; press **Ctrl+J** there for a new line. While the agent works, the row
 above the input names the tool it is running, the step and the time so far;
 press **Escape** to stop it. Each tool call shows as a row under the text that
 made it, with its command and how it ended. When the model writes out its
