@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { runtimeApi } from '@/api/runtime-client';
+import type { ChatGptAuthStatus } from '@/types';
 
 const CHATGPT_AUTH_QUERY_KEY = ['chatgpt-auth-status'] as const;
 
@@ -21,15 +22,19 @@ export function ChatGptAuthCard() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [callbackUrl, setCallbackUrl] = useState('');
 
-  const waitingForCallback = pendingAuthorizeUrl !== null;
+  // A reloaded page keeps the paste field while the runtime reports a pending attempt.
+  const isWaiting = (current: ChatGptAuthStatus | undefined) =>
+    !current?.signedIn && (pendingAuthorizeUrl !== null || current?.signInPending === true);
 
   const { data: status } = useQuery({
     queryKey: CHATGPT_AUTH_QUERY_KEY,
     queryFn: () => runtimeApi.chatGptAuthStatus(),
-    refetchInterval: waitingForCallback ? 2000 : false,
+    refetchInterval: (query) => (isWaiting(query.state.data) ? 2000 : false),
   });
 
-  if (waitingForCallback && status?.signedIn) {
+  const waitingForCallback = isWaiting(status);
+
+  if (pendingAuthorizeUrl !== null && status?.signedIn) {
     setPendingAuthorizeUrl(null);
   }
 
@@ -130,19 +135,24 @@ export function ChatGptAuthCard() {
             </Button>
           )}
         </div>
-        {pendingAuthorizeUrl && !status.signedIn && (
+        {waitingForCallback && (
           <div className="space-y-2">
             <p className="text-xs text-muted-foreground">
-              If the browser tab did not open,{' '}
-              <a
-                href={pendingAuthorizeUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline underline-offset-2 hover:text-foreground"
-              >
-                open the ChatGPT sign-in page
-              </a>
-              . If the page after sign-in does not load or shows an error, copy its address and paste it here.
+              {pendingAuthorizeUrl && (
+                <>
+                  If the browser tab did not open,{' '}
+                  <a
+                    href={pendingAuthorizeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline underline-offset-2 hover:text-foreground"
+                  >
+                    open the ChatGPT sign-in page
+                  </a>
+                  .{' '}
+                </>
+              )}
+              If the page after sign-in does not load or shows an error, copy its address and paste it here.
             </p>
             <form
               className="flex gap-2"

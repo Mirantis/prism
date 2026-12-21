@@ -60,6 +60,8 @@ pub struct ChatGptAuthStatus {
     pub signed_in: bool,
     pub email: Option<String>,
     pub expires_at: Option<i64>,
+    /// A sign-in attempt that a pasted callback address can still complete.
+    pub sign_in_pending: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -235,12 +237,21 @@ impl ChatGptAuthService {
 
     pub fn status(&self) -> ChatGptAuthStatus {
         let signed_in = self.is_signed_in();
-        let tokens = self.state.lock().tokens.clone().filter(|_| signed_in);
+        let (tokens, sign_in_pending) = {
+            let state = self.state.lock();
+            let now = now_ms();
+            // `handle_callback` completes only an unexpired attempt of the current generation.
+            let pending = state.pending.values().any(|attempt| {
+                attempt.generation == state.generation && Self::is_unexpired(attempt, now)
+            });
+            (state.tokens.clone().filter(|_| signed_in), pending)
+        };
         ChatGptAuthStatus {
             enabled: CONFIG.llm_provider == LlmProviderName::Chatgpt,
             signed_in,
             email: tokens.as_ref().and_then(|t| t.email.clone()),
             expires_at: tokens.map(|t| t.expires_at),
+            sign_in_pending: !signed_in && sign_in_pending,
         }
     }
 
@@ -267,10 +278,14 @@ impl ChatGptAuthService {
         Ok(stored)
     }
 
+    fn is_unexpired(attempt: &PendingAttempt, now: i64) -> bool {
+        now - attempt.created_at <= CHATGPT_PENDING_TTL_MS
+    }
+
     fn prune_pending(state: &mut State, now: i64) {
         state
             .pending
-            .retain(|_, attempt| now - attempt.created_at <= CHATGPT_PENDING_TTL_MS);
+            .retain(|_, attempt| Self::is_unexpired(attempt, now));
     }
 
     /// Start a PKCE flow and return the browser authorization URL.
