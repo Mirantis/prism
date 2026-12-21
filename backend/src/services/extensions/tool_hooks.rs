@@ -33,6 +33,22 @@ use crate::services::plugin_hooks_config::HookEvent;
 use crate::support::js::stringify;
 use crate::types::PromptSource;
 
+/// Why a call ended when a stop came before its tool ran. The error reads as an
+/// abort (`is_abort_error`), and the run's record marks the call `not_run`.
+#[derive(Debug, Clone, Copy)]
+pub struct StoppedBeforeTool;
+
+impl std::fmt::Display for StoppedBeforeTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The call was stopped before its tool ran")
+    }
+}
+
+/// Whether `error` ended a call before its tool ran.
+pub fn stopped_before_tool(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<StoppedBeforeTool>().is_some()
+}
+
 /// What the hooks are told about the run a call belongs to.
 #[derive(Debug, Clone)]
 pub struct ToolHookRun {
@@ -213,7 +229,7 @@ fn checked(site: Arc<Site>, execute: ToolExecuteFunction) -> ToolExecuteFunction
             // A stop kills a pending handler, which then gives no answer, so a
             // stopped call ends here, before the tool acts.
             if stop.as_ref().is_some_and(CancellationToken::is_cancelled) {
-                return Err(AbortError::operation().into());
+                return Err(anyhow::Error::new(AbortError::operation()).context(StoppedBeforeTool));
             }
             execute(input, options).await
         })

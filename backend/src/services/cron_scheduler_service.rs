@@ -2542,6 +2542,7 @@ mod tests {
             timestamp: String::new(),
             rendered: false,
             truncated: None,
+            not_run: false,
         };
 
         CronSchedulerService::new()
@@ -2627,6 +2628,7 @@ mod tests {
             timestamp: crate::support::now_iso(),
             rendered: true,
             truncated: None,
+            not_run: false,
         }
     }
 

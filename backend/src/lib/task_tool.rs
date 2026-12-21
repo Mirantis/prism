@@ -272,6 +272,7 @@ mod tests {
             timestamp: "2026-01-01T00:00:00Z".into(),
             rendered: true,
             truncated: None,
+            not_run: false,
         };
         let (invoker, _) = recording_invoker(reply("Found 3 papers.", vec![call]));
         let tool = create_task_tool(subagents(), "user-1".into(), invoker);

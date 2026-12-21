@@ -145,6 +145,7 @@ fn call_record(name: &str, arguments_json: &str, run: &ToolRun) -> ToolCallRecor
         // A failure's output is an error the runtime wrote, not a rendered result.
         rendered: run.success,
         truncated: run.truncation.clone(),
+        not_run: false,
     }
 }
 

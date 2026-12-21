@@ -25,15 +25,32 @@ const STACK_LIMIT_BYTES: usize = 1024 * 1024;
 const ERROR_CHARS: usize = 1000;
 
 /// The functions a code step calls out to. Each answers the JSON value the script
-/// receives, or the message of the error it throws.
+/// receives, or the message of the error it throws. Each call gets `stop`, which
+/// fires at the step's deadline and when the step is stopped. The call ends what it
+/// started on that stop, a plugin handler included, and the step waits for the call
+/// to end, so nothing a call started outlives its step.
 pub trait StepHost: Send + Sync {
     /// Call the MCP tool the agent's tool list names `name`.
-    fn call_tool(&self, name: String, args: Value) -> BoxFuture<'_, Result<Value, String>>;
+    fn call_tool(
+        &self,
+        name: String,
+        args: Value,
+        stop: CancellationToken,
+    ) -> BoxFuture<'_, Result<Value, String>>;
     /// Run `command`. The host ends it at `deadline` or when the step is stopped and
-    /// answers once the command has ended: the step waits for the answer, so a
-    /// command is never left running after its step.
-    fn shell(&self, command: String, deadline: Instant) -> BoxFuture<'_, Result<Value, String>>;
-    fn post(&self, target: String, text: String) -> BoxFuture<'_, Result<Value, String>>;
+    /// answers once the command has ended.
+    fn shell(
+        &self,
+        command: String,
+        deadline: Instant,
+        stop: CancellationToken,
+    ) -> BoxFuture<'_, Result<Value, String>>;
+    fn post(
+        &self,
+        target: String,
+        text: String,
+        stop: CancellationToken,
+    ) -> BoxFuture<'_, Result<Value, String>>;
 }
 
 /// What the script returned: the step to go to (`None` when it named none) and
@@ -188,28 +205,46 @@ struct HostCalls {
 }
 
 impl HostCalls {
-    /// Wait for `call` on the async runtime, within the step's time and its stop.
-    fn wait(&self, call: BoxFuture<'_, Result<Value, String>>) -> String {
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
-        let abort = self.abort.clone();
-        let reply = self.handle.block_on(async move {
-            tokio::select! {
-                result = tokio::time::timeout(remaining, call) => {
-                    result.unwrap_or_else(|_| Err(format!(
-                        "The code ran longer than {} minutes",
-                        TIME_LIMIT.as_secs() / 60
-                    )))
-                }
-                _ = abort.cancelled() => Err("The code step was stopped".to_string()),
-            }
-        });
-        reply_text(reply)
+    /// Run `call` on the async runtime with a stop that fires at the step's deadline
+    /// and on the step's stop, and wait for it to end: dropping it early would leave
+    /// its work running. Answers its result and whether the stop fired.
+    fn run_to_end<'a>(
+        &'a self,
+        call: impl FnOnce(CancellationToken) -> BoxFuture<'a, Result<Value, String>>,
+    ) -> (Result<Value, String>, bool) {
+        let stop = self.abort.child_token();
+        let call = call(stop.clone());
+        let deadline = tokio::time::Instant::from_std(self.deadline);
+        self.handle.block_on(async move {
+            let at_deadline = async {
+                tokio::time::sleep_until(deadline).await;
+                stop.cancel();
+                std::future::pending::<()>().await
+            };
+            let result = tokio::select! {
+                result = call => result,
+                () = at_deadline => unreachable!("the deadline waits forever once it has stopped the call"),
+            };
+            (result, stop.is_cancelled())
+        })
     }
 
-    /// Wait for `call` to its end. For a call that ends itself at the step's deadline
-    /// and on its stop: dropping it early would leave its work running.
-    fn wait_to_end(&self, call: BoxFuture<'_, Result<Value, String>>) -> String {
-        reply_text(self.handle.block_on(call))
+    /// `call`'s answer, or why the step ended when its stop fired during the call.
+    fn wait<'a>(
+        &'a self,
+        call: impl FnOnce(CancellationToken) -> BoxFuture<'a, Result<Value, String>>,
+    ) -> String {
+        let (result, stopped) = self.run_to_end(call);
+        if !stopped {
+            return reply_text(result);
+        }
+        reply_text(Err(match self.abort.is_cancelled() {
+            true => "The code step was stopped".to_string(),
+            false => format!(
+                "The code ran longer than {} minutes",
+                TIME_LIMIT.as_secs() / 60
+            ),
+        }))
     }
 }
 
@@ -228,21 +263,25 @@ fn install<'js>(ctx: &Ctx<'js>, state: String, calls: HostCalls) -> rquickjs::Re
         "tool",
         Function::new(ctx.clone(), move |name: String, args: String| -> String {
             let args = serde_json::from_str(&args).unwrap_or(Value::Null);
-            tool_calls.wait(tool_calls.host.call_tool(name, args))
+            tool_calls.wait(|stop| tool_calls.host.call_tool(name, args, stop))
         })?,
     )?;
     let shell_calls = calls.clone();
     prism.set(
         "shell",
         Function::new(ctx.clone(), move |command: String| -> String {
-            shell_calls.wait_to_end(shell_calls.host.shell(command, shell_calls.deadline))
+            // The command's own answer says whether it timed out.
+            let deadline = shell_calls.deadline;
+            let (result, _) =
+                shell_calls.run_to_end(|stop| shell_calls.host.shell(command, deadline, stop));
+            reply_text(result)
         })?,
     )?;
     let post_calls = calls.clone();
     prism.set(
         "post",
         Function::new(ctx.clone(), move |target: String, text: String| -> String {
-            post_calls.wait(post_calls.host.post(target, text))
+            post_calls.wait(|stop| post_calls.host.post(target, text, stop))
         })?,
     )?;
     ctx.globals().set("__prism", prism)
@@ -284,7 +323,12 @@ mod tests {
     }
 
     impl StepHost for FakeHost {
-        fn call_tool(&self, name: String, args: Value) -> BoxFuture<'_, Result<Value, String>> {
+        fn call_tool(
+            &self,
+            name: String,
+            args: Value,
+            _: CancellationToken,
+        ) -> BoxFuture<'_, Result<Value, String>> {
             self.calls.lock().push(format!("tool {name} {args}"));
             Box::pin(async move {
                 match name.as_str() {
@@ -296,12 +340,22 @@ mod tests {
             })
         }
 
-        fn shell(&self, command: String, _: Instant) -> BoxFuture<'_, Result<Value, String>> {
+        fn shell(
+            &self,
+            command: String,
+            _: Instant,
+            _: CancellationToken,
+        ) -> BoxFuture<'_, Result<Value, String>> {
             self.calls.lock().push(format!("shell {command}"));
             Box::pin(async { Ok(json!({ "exitCode": 0, "stdout": "hi\n", "stderr": "" })) })
         }
 
-        fn post(&self, target: String, text: String) -> BoxFuture<'_, Result<Value, String>> {
+        fn post(
+            &self,
+            target: String,
+            text: String,
+            _: CancellationToken,
+        ) -> BoxFuture<'_, Result<Value, String>> {
             self.calls.lock().push(format!("post {target} {text}"));
             Box::pin(async { Ok(json!({ "sent": true })) })
         }
@@ -385,55 +439,104 @@ mod tests {
         assert_eq!(result.unwrap_err(), "The code step was stopped");
     }
 
-    /// A host whose command, like `capture_shell`'s, ends itself when the step stops.
-    struct StoppingCommandHost {
-        stop: CancellationToken,
-        ended: AtomicBool,
+    /// A host whose every call, like a plugin handler or `capture_shell`'s command,
+    /// runs until the call's stop and then takes a moment to end.
+    #[derive(Default)]
+    struct StoppingHost {
+        ended: Mutex<Vec<&'static str>>,
     }
 
-    impl StepHost for StoppingCommandHost {
-        fn call_tool(&self, _: String, _: Value) -> BoxFuture<'_, Result<Value, String>> {
-            Box::pin(async { Err("no tools".to_string()) })
-        }
-
-        fn shell(&self, _: String, _: Instant) -> BoxFuture<'_, Result<Value, String>> {
+    impl StoppingHost {
+        fn until_stopped(
+            &self,
+            call: &'static str,
+            stop: CancellationToken,
+        ) -> BoxFuture<'_, Result<Value, String>> {
             Box::pin(async move {
-                self.stop.cancelled().await;
+                stop.cancelled().await;
                 // The time a process takes to exit after SIGTERM.
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                self.ended.store(true, Ordering::SeqCst);
+                self.ended.lock().push(call);
                 Ok(json!({ "exitCode": null, "timedOut": false }))
             })
         }
+    }
 
-        fn post(&self, _: String, _: String) -> BoxFuture<'_, Result<Value, String>> {
-            Box::pin(async { Err("no posts".to_string()) })
+    impl StepHost for StoppingHost {
+        fn call_tool(
+            &self,
+            _: String,
+            _: Value,
+            stop: CancellationToken,
+        ) -> BoxFuture<'_, Result<Value, String>> {
+            self.until_stopped("tool", stop)
+        }
+
+        fn shell(
+            &self,
+            _: String,
+            _: Instant,
+            stop: CancellationToken,
+        ) -> BoxFuture<'_, Result<Value, String>> {
+            self.until_stopped("shell", stop)
+        }
+
+        fn post(
+            &self,
+            _: String,
+            _: String,
+            stop: CancellationToken,
+        ) -> BoxFuture<'_, Result<Value, String>> {
+            self.until_stopped("post", stop)
         }
     }
 
-    /// A stop does not drop a running command: the step waits until the host has
-    /// ended it, so no process outlives its step.
+    /// A stop drops no host call: each call gets the step's stop, and the step waits
+    /// until the call has ended, so nothing a call started outlives its step.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_stopped_step_waits_for_its_command_to_end() {
-        let abort = CancellationToken::new();
-        let host = Arc::new(StoppingCommandHost {
-            stop: abort.clone(),
-            ended: AtomicBool::new(false),
-        });
-        let stopper = abort.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            stopper.cancel();
-        });
-        let result = run(
-            "await shell('long-sync.sh'); while (true) {}",
-            &json!({}),
-            host.clone(),
-            abort,
-        )
-        .await;
-        assert_eq!(result.unwrap_err(), "The code step was stopped");
-        assert!(host.ended.load(Ordering::SeqCst));
+    async fn a_stopped_step_waits_for_each_host_call_to_end() {
+        for (code, call) in [
+            ("await shell('long-sync.sh'); while (true) {}", "shell"),
+            (
+                "try { await tools.sync({}); } catch (e) {} while (true) {}",
+                "tool",
+            ),
+            (
+                "try { await post('chat', 'hi'); } catch (e) {} while (true) {}",
+                "post",
+            ),
+        ] {
+            let abort = CancellationToken::new();
+            let host = Arc::new(StoppingHost::default());
+            let stopper = abort.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                stopper.cancel();
+            });
+            let result = run(code, &json!({}), host.clone(), abort).await;
+            assert_eq!(result.unwrap_err(), "The code step was stopped");
+            assert_eq!(*host.ended.lock(), vec![call]);
+        }
+    }
+
+    /// A host call still running at the step's deadline gets its stop then, and the
+    /// script reads that the time ran out.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_call_at_the_deadline_gets_its_stop() {
+        let host = StoppingHost::default();
+        let calls = HostCalls {
+            host: Arc::new(FakeHost::default()),
+            handle: Handle::current(),
+            abort: CancellationToken::new(),
+            deadline: Instant::now() + Duration::from_millis(100),
+        };
+        let reply =
+            tokio::task::block_in_place(|| calls.wait(|stop| host.until_stopped("tool", stop)));
+        assert_eq!(
+            reply,
+            json!({ "error": "The code ran longer than 5 minutes" }).to_string()
+        );
+        assert_eq!(*host.ended.lock(), vec!["tool"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
