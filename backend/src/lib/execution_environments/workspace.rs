@@ -16,7 +16,7 @@ use serde_json::json;
 
 use super::execution_environment::ExecutionEnvironmentName;
 use super::get_execution_environment::get_execution_environment;
-use crate::log_info;
+use crate::log_warn;
 
 /// Said once per path: a turn resolves its workspace many times.
 static REPORTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -49,11 +49,14 @@ fn has_directory(root: &str) -> bool {
     std::path::Path::new(root).is_dir()
 }
 
+/// A warning, because the runtime cannot tell a client on another machine from a
+/// local directory that was renamed or removed, and in the second case a relative
+/// command now acts on the agent's workspace instead of failing.
 fn report_missing(root: &str, fallback: &str) {
     if !REPORTED.lock().insert(root.to_string()) {
         return;
     }
-    log_info!(
+    log_warn!(
         json!({ "workspaceRoot": root, "cwd": fallback }),
         "[Workspace] the thread's directory is not on this machine; its commands run in the agent's workspace"
     );
@@ -65,6 +68,8 @@ pub(crate) use crate::support::path::resolve as path_resolve;
 mod tests {
     //! These cases stand a fake in for the deployment's environment, so they run
     //! serialized with every case that reads or swaps it.
+
+    use std::sync::Arc;
 
     use super::*;
     use crate::lib::coding_agents::testing::FakeEnvironment;
@@ -84,6 +89,22 @@ mod tests {
         set_execution_environment_for_tests(Some(
             FakeEnvironment {
                 workspace_root: AGENT_ROOT.to_string(),
+                ..Default::default()
+            }
+            .arc(),
+        ));
+        Restore
+    }
+
+    const CONTAINER_ROOT: &str = "/prism/workspace";
+
+    /// The container serves only its own `/prism` tree; every other path is the host's.
+    fn docker_environment() -> Restore {
+        set_execution_environment_for_tests(Some(
+            FakeEnvironment {
+                id: ExecutionEnvironmentName::Docker,
+                workspace_root: CONTAINER_ROOT.to_string(),
+                serves_path: Arc::new(|path| path == "/prism" || path.starts_with("/prism/")),
                 ..Default::default()
             }
             .arc(),
@@ -118,5 +139,27 @@ mod tests {
 
         assert_eq!(resolve_workspace(None), AGENT_ROOT);
         assert_eq!(resolve_workspace(Some("   ")), AGENT_ROOT);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn in_a_container_keeps_a_path_the_container_serves_without_checking_the_host() {
+        let _restore = docker_environment();
+        let served = format!("{CONTAINER_ROOT}/example-product");
+        assert!(!std::path::Path::new(&served).exists());
+
+        assert_eq!(resolve_workspace(Some(&served)), served);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn in_a_container_checks_any_other_path_on_the_host() {
+        let _restore = docker_environment();
+        let dir = tempfile::tempdir().unwrap();
+        let on_host = dir.path().to_string_lossy().into_owned();
+        let elsewhere = format!("{on_host}/Users/someone/dev/example-product");
+
+        assert_eq!(resolve_workspace(Some(&on_host)), path_resolve(&on_host));
+        assert_eq!(resolve_workspace(Some(&elsewhere)), CONTAINER_ROOT);
     }
 }

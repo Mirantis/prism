@@ -405,6 +405,8 @@ type RunProgramFn = Arc<dyn Fn(&str, &[String], RunOptions) -> Arc<dyn ExecProce
 /// An execution environment whose processes are the test's.
 #[derive(Clone)]
 pub struct FakeEnvironment {
+    /// `Local` unless a case needs the container's split between served and host paths.
+    pub id: ExecutionEnvironmentName,
     pub workspace_root: String,
     pub paths: AgentPaths,
     pub base_env: ProcessEnv,
@@ -429,6 +431,7 @@ pub fn fake_paths(root: &str) -> AgentPaths {
 impl Default for FakeEnvironment {
     fn default() -> Self {
         FakeEnvironment {
+            id: ExecutionEnvironmentName::Local,
             workspace_root: "/workspace".to_string(),
             paths: fake_paths("/workspace"),
             base_env: ProcessEnv::new(),
@@ -457,7 +460,7 @@ impl FakeEnvironment {
 #[async_trait]
 impl ExecutionEnvironment for FakeEnvironment {
     fn id(&self) -> ExecutionEnvironmentName {
-        ExecutionEnvironmentName::Local
+        self.id
     }
 
     fn display_name(&self) -> String {
