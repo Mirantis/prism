@@ -373,6 +373,13 @@ through the Mirantis Agent Platform gateway can run keyless, and then has no mee
 Joining and leaving are chat-only — a heartbeat or scheduled run can't dial
 into a meeting, or hang up on one, by itself.
 
+## Voice calls
+
+`join_call` connects the agent's voice to a call it has joined in an app on its computer,
+and `leave_call` disconnects it. In chat, both tools require a turn from a person.
+The agent can also disconnect its voice during the call. Both tools require a computer
+and a voice credential. See [Voice calls](voice-calls.md).
+
 ## External tools (MCP)
 
 Beyond the built-in tools, the runtime can connect to an external **MCP** server

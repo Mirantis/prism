@@ -863,8 +863,13 @@ The tree under `backend/src/` and each file's header comment describe the module
   Google code stays in `services/meeting/providers/google_meet/`, so a new platform is one
   folder. The addressed-audio gate fails closed. No meeting data goes into a
   conversation thread.
-- `voice_session_lock.rs` allows one voice session at a time across voice chat
-  and meetings; dictation does not take it.
+- `voice_session_lock.rs` allows one voice session at a time across voice chat,
+  meetings and calls; dictation does not take it.
+- A call in an app on the agent's computer is `CALL_SERVICE` (`services/call/`). Its voice
+  hears the desktop's speaker and speaks into the desktop's microphone, so it needs nothing
+  from the app. On a provider that delegates to the client, each request is an
+  `InvokeMode::Call` run (`call_backend.rs`) that searches no conversation. Work spent on a
+  call is traced to Langfuse without content (`lib/telemetry.rs`).
 - `computer_service` owns `ComputerSummary` (the REST list and the chat
   `computer` event).
 - Removing a computer retires its access gate: runs on it fail at their next

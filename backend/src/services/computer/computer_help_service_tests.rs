@@ -297,3 +297,87 @@ async fn marks_only_a_chat_calls_request_as_asked_in_a_call() {
 async fn tells_no_call_of_a_dismissal_when_none_holds_the_conversation() {
     assert!(!VOICE_CHAT_SERVICE.tell_call_in("thread-1", "Dismissed"));
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn gives_a_call_run_its_calls_requests_and_no_conversations_or_broadcasts() {
+    let _db = crate::db::testing::test_db();
+    let mut broadcast = card("broadcast", HelpStatus::Waiting);
+    broadcast.broadcast = Some(true);
+    let (agent, _) = conversation(
+        "user-1",
+        vec![
+            json!([card("chat-thread", HelpStatus::Waiting)]),
+            json!([broadcast]),
+        ],
+    )
+    .await;
+    let service = ComputerHelpService::new();
+    let call_run = background_use("call");
+    service.voice.lock().insert(
+        voice_key(&call_run, "in-call"),
+        card("in-call", HelpStatus::Waiting),
+    );
+    // A Computer page voice chat's request is kept beside it, under its own use.
+    let page_call = background_use("voice");
+    service.voice.lock().insert(
+        voice_key(&page_call, "page-call"),
+        card("page-call", HelpStatus::Waiting),
+    );
+    let caller = |mode: &str| ComputerCaller {
+        user_id: "user-1".to_string(),
+        agent_id: agent.clone(),
+        thread_id: None,
+        mode: mode.to_string(),
+        origin_channel: None,
+        origin_channel_id: None,
+    };
+
+    // Another run of the same call sees the request, whichever use raised it.
+    let help = service.for_turn(&caller("call")).await.unwrap();
+    assert_eq!(ids(&help), vec!["in-call"]);
+    assert!(kept_for_the_call(&call_run));
+    assert!(!asked_in_call(&call_run));
+
+    use crate::lib::spend_context::{
+        SpendContext, SpendSource, SpendSourceKind, with_spend_context,
+    };
+    let task = background_use("subagent");
+    assert!(!kept_for_the_call(&task));
+    let context = SpendContext {
+        request_id: "call-1".into(),
+        thread_id: None,
+        source: Some(SpendSource::of(SpendSourceKind::Call)),
+    };
+    with_spend_context(context, async {
+        assert!(kept_for_the_call(&task));
+        assert_eq!(voice_key(&task, "in-call"), voice_key(&call_run, "in-call"));
+        let help = service.for_turn(&caller("subagent")).await.unwrap();
+        assert_eq!(ids(&help), vec!["in-call"]);
+        for id in ["chat-thread", "broadcast", "page-call"] {
+            let err = service
+                .resolve(&agent, "user-1", id, HelpStatus::Dismissed)
+                .await
+                .unwrap_err();
+            assert_eq!(err.to_string(), "Help request not found.");
+        }
+        let resolved = service
+            .resolve(&agent, "user-1", "in-call", HelpStatus::Continued)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.help.status, HelpStatus::Continued);
+    })
+    .await;
+    assert_eq!(
+        ids(&service.waiting(&agent, "user-1").await.unwrap()),
+        vec!["chat-thread", "broadcast", "page-call"]
+    );
+
+    service.end_call();
+    assert!(service.for_turn(&caller("call")).await.unwrap().is_empty());
+    assert_eq!(
+        ids(&service.voice.lock().values().cloned().collect::<Vec<_>>()),
+        vec!["page-call"]
+    );
+}

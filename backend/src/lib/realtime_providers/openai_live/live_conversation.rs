@@ -21,7 +21,8 @@ use crate::lib::realtime_providers::openai_realtime::openai_endpoint::RealtimeEn
 use crate::lib::realtime_providers::openai_realtime::realtime_session::RealtimeFunctionCall;
 use crate::lib::realtime_providers::room_readings::RoomReadings;
 use crate::lib::realtime_providers::voice_session::{
-    EffectiveMode, RecordingSegment, VoiceSession, VoiceSessionOptions, VoiceSessionStats,
+    ClientDelegate, EffectiveMode, RecordingSegment, VoiceSession, VoiceSessionOptions,
+    VoiceSessionStats,
 };
 use crate::lib::realtime_providers::voice_tools::{CallOutcome, VoiceTools};
 use crate::lib::realtime_providers::voice_transcript::{
@@ -135,13 +136,20 @@ impl LiveConversation {
     ) -> anyhow::Result<Arc<Self>> {
         let audio = ModelAudio::new(options.sample_rate)?;
         let tools = VoiceTools::new(options.tools.clone(), options.spend.clone());
+        // An owner that does the work itself gets the requests, so the voice declares no tools.
+        let client_delegation = options.client_delegation.is_some();
         let session = LiveSession::new(LiveSessionOptions {
             instructions: options.instructions_with_catalog(),
-            tools: tools.declared().as_ref().clone(),
+            tools: if client_delegation {
+                Vec::new()
+            } else {
+                tools.declared().as_ref().clone()
+            },
             voice: options.voice.clone(),
             opening_context: options.opening_context.clone(),
             endpoint_override,
             spend: options.spend.clone(),
+            client_delegation,
         });
         let playback = AudioPlayback::new(options.sink.clone(), options.sample_rate);
         let conversation = Arc::new_cyclic(|this| LiveConversation {
@@ -180,13 +188,20 @@ impl LiveConversation {
             }
             LiveSessionEvent::Heard { text, start_ms } => {
                 self.on_heard(text);
-                self.transcribe(Floor::Room, text, *start_ms);
+                self.transcribe(Floor::Room, text, start_ms.unwrap_or_default());
+                self.tell_delegate(|delegate| delegate.hear(false, text, *start_ms));
             }
             LiveSessionEvent::Said { text, start_ms } => {
                 self.on_said();
-                self.transcribe(Floor::Agent, text, *start_ms);
+                self.transcribe(Floor::Agent, text, start_ms.unwrap_or_default());
+                self.tell_delegate(|delegate| delegate.hear(true, text, *start_ms));
             }
             LiveSessionEvent::FunctionCall(call) => self.on_function_call(call),
+            LiveSessionEvent::Delegated { id, offset_ms } => {
+                self.take_turn();
+                self.state.lock().tool_calls += 1;
+                self.tell_delegate(|delegate| delegate.delegated(id, *offset_ms));
+            }
             LiveSessionEvent::ResponseDone => {
                 self.state.lock().responses += 1;
                 if let Some(finished) = self.options.on_response_finished.clone() {
@@ -207,6 +222,18 @@ impl LiveConversation {
                 }
             }
         }
+    }
+
+    /// Hand the owner that does the session's work what the session heard, unless the call
+    /// is over.
+    fn tell_delegate(&self, tell: impl FnOnce(&dyn ClientDelegate)) {
+        let Some(delegate) = self.options.client_delegation.clone() else {
+            return;
+        };
+        if self.state.lock().ended() {
+            return;
+        }
+        tell(&*delegate);
     }
 
     /// The room speaks. The first words after the agent's open an utterance, whose speaker
@@ -542,6 +569,13 @@ impl VoiceSession for LiveConversation {
         self.session.send_instruction(SPEAK_NOW);
     }
 
+    fn answer_delegation(&self, delegation_id: Option<&str>, text: &str, say: bool) {
+        if !self.is_live() {
+            return;
+        }
+        self.session.append_to(text, delegation_id, say);
+    }
+
     fn ask(&self, messages: &[String], mark: Option<u64>) -> bool {
         self.ask_with_gate(messages, mark, INFERENCE_GATE.held())
     }
@@ -620,9 +654,10 @@ impl VoiceSession for LiveConversation {
         }
     }
 
-    /// `silence()` sets `stopped` before the socket closes, so the `Closed` event that
-    /// follows does not fire `on_session_lost`.
+    /// Signals the tools still running. `silence()` sets `stopped` before the socket
+    /// closes, so the `Closed` event that follows does not fire `on_session_lost`.
     fn stop(&self) {
+        self.tools.cancel();
         if self.state.lock().stopped {
             return;
         }

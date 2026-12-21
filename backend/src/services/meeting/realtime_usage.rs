@@ -15,6 +15,7 @@ pub enum RealtimePurpose {
     VoiceChat,
     Meeting,
     Dictation,
+    Call,
 }
 
 impl RealtimePurpose {
@@ -23,6 +24,7 @@ impl RealtimePurpose {
             Self::VoiceChat => LlmCallPurpose::VoiceChat,
             Self::Meeting => LlmCallPurpose::Meeting,
             Self::Dictation => LlmCallPurpose::Dictation,
+            Self::Call => LlmCallPurpose::Call,
         }
     }
 
@@ -31,6 +33,7 @@ impl RealtimePurpose {
             Self::VoiceChat => SpendSourceKind::VoiceChat,
             Self::Meeting => SpendSourceKind::Meeting,
             Self::Dictation => SpendSourceKind::Dictation,
+            Self::Call => SpendSourceKind::Call,
         }
     }
 }

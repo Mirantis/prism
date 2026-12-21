@@ -25,6 +25,9 @@
  * count rather than a flag, so a second session opening while one is still up is
  * visible instead of hidden behind the first one's close.
  *
+ * A call in a room asks, before each answer, whether the room spoke to the agent. The
+ * mock always answers yes, since everything it hears is said to the agent.
+ *
  * Run by Playwright as a `webServer`; `GET /health` is what it waits for.
  */
 
@@ -59,6 +62,8 @@ const state = {
   recordingAudioMs: 0,
   /** Dictation buffers committed and answered with a transcript. */
   dictationsTranscribed: 0,
+  /** Times the addressed gate asked whether the room spoke to the agent. */
+  addressedVerdicts: 0,
   /** The text-only items the newest session was given, joined by newlines. */
   contextText: '',
   /** The voice the newest session asked to speak with, or empty when it named none. */
@@ -170,7 +175,12 @@ wss.on('connection', (ws: WebSocket) => {
       audio?: string;
       event_id?: string;
       item?: unknown;
-      response?: { tool_choice?: string };
+      response?: {
+        tool_choice?: string;
+        instructions?: string;
+        output_modalities?: string[];
+        metadata?: Record<string, string>;
+      };
       session?: {
         audio?: {
           input?: { turn_detection?: unknown; transcription?: { model?: string; keywords?: unknown } };
@@ -252,8 +262,15 @@ wss.on('connection', (ws: WebSocket) => {
     }
 
     if (event.type === 'response.create') {
-      state.responsesRequested += 1;
       const responseId = `resp_mock_${++responses}`;
+      // The addressed gate asks, in text, whether the room spoke to the agent. Everything the
+      // mock hears is said to the agent, so the answer is always yes.
+      if (event.response?.output_modalities?.includes('text') && event.response.instructions?.includes('YES or NO')) {
+        state.addressedVerdicts += 1;
+        answerAddressed(ws, responseId, event.response.metadata);
+        return;
+      }
+      state.responsesRequested += 1;
       // A probe asks with `tool_choice: 'none'` and is never the answer a scenario steers.
       const probe = event.response?.tool_choice === 'none';
       if (nextToolCall && !probe) {
@@ -319,6 +336,14 @@ function recordContext(item: unknown): void {
   if (!content.every((part) => part.type === 'input_text')) return;
   const text = content.map((part) => part.text ?? '').join('\n');
   state.contextText = state.contextText ? `${state.contextText}\n${text}` : text;
+}
+
+/** Answer the addressed gate's question with a text-only YES, kept out of the conversation. */
+function answerAddressed(ws: WebSocket, responseId: string, metadata: Record<string, string> | undefined): void {
+  send(ws, { type: 'response.created', response: { id: responseId, metadata } });
+  send(ws, { type: 'response.output_text.delta', response_id: responseId, delta: 'YES' });
+  send(ws, { type: 'response.done', response: { id: responseId, status: 'completed', metadata, output: [] } });
+  log('the addressed gate asked, and heard YES');
 }
 
 /** How much of a pcm16 buffer is loud enough to count as somebody speaking. */

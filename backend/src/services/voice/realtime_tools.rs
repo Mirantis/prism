@@ -53,7 +53,12 @@ pub type DeclarationsFn = Arc<dyn Fn() -> Arc<Vec<RealtimeFunctionTool>> + Send 
 /// reads. An image the call returns goes to the session on the channel. Never fails: a
 /// failure is an error the model can speak.
 pub type ExecuteFn = Arc<
-    dyn Fn(String, String, Option<Arc<dyn ModelChannel>>) -> BoxFuture<'static, ToolRun>
+    dyn Fn(
+            String,
+            String,
+            Option<Arc<dyn ModelChannel>>,
+            CancellationToken,
+        ) -> BoxFuture<'static, ToolRun>
         + Send
         + Sync,
 >;
@@ -104,14 +109,16 @@ impl PreparedTools {
     }
 
     /// Run one call and answer the text for the model. `channel` is the session the
-    /// call's images go to; `None` for a session that takes no image.
+    /// call's images go to; `None` for a session that takes no image. `abort` is the call's
+    /// abort signal, given to the tool.
     pub async fn execute(
         &self,
         name: &str,
         arguments_json: &str,
         channel: Option<Arc<dyn ModelChannel>>,
+        abort: CancellationToken,
     ) -> ToolRun {
-        (self.execute)(name.to_string(), arguments_json.to_string(), channel).await
+        (self.execute)(name.to_string(), arguments_json.to_string(), channel, abort).await
     }
 }
 
@@ -188,22 +195,26 @@ pub fn prepare_realtime_tools(tools: &ToolSet, options: RealtimeToolsOptions) ->
     let execute: ExecuteFn = {
         let state = state.clone();
         let options = options.clone();
-        Arc::new(move |name: String, arguments_json: String, channel| {
-            if state.lock().0.contains(&name) {
-                let refused = ToolRun::failed(format!("Load {name} with {LOAD_TOOLS_NAME} first."));
-                return async move { refused }.boxed();
-            }
-            let render = (name == LOAD_TOOLS_NAME).then(|| load.clone());
-            execute_tool(
-                usable.clone(),
-                name,
-                arguments_json,
-                options.clone(),
-                render,
-                channel,
-            )
-            .boxed()
-        })
+        Arc::new(
+            move |name: String, arguments_json: String, channel, abort| {
+                if state.lock().0.contains(&name) {
+                    let refused =
+                        ToolRun::failed(format!("Load {name} with {LOAD_TOOLS_NAME} first."));
+                    return async move { refused }.boxed();
+                }
+                let render = (name == LOAD_TOOLS_NAME).then(|| load.clone());
+                execute_tool(
+                    usable.clone(),
+                    name,
+                    arguments_json,
+                    options.clone(),
+                    render,
+                    channel,
+                    abort,
+                )
+                .boxed()
+            },
+        )
     };
 
     PreparedTools {
@@ -258,6 +269,7 @@ async fn execute_tool(
     options: Arc<RealtimeToolsOptions>,
     render: Option<RenderLoad>,
     channel: Option<Arc<dyn ModelChannel>>,
+    abort: CancellationToken,
 ) -> ToolRun {
     let Some((tool, execute)) = tools
         .get(&name)
@@ -282,14 +294,13 @@ async fn execute_tool(
     // this id until the model output takes it, so each call needs an id of its own.
     let tool_call_id = format!("{}-{}", options.label.to_lowercase(), uuid::Uuid::new_v4());
     // The call context a chat turn would pass: built-in tools ignore it and MCP tools read
-    // only the cancellation. A fresh token keeps the shape valid without promising a
-    // cancellation this path does not have.
+    // only the cancellation, which is the session's.
     let result = execute(
         args.clone(),
         ToolExecutionOptions {
             tool_call_id: tool_call_id.clone(),
             messages: Arc::new(Vec::new()),
-            abort_signal: Some(CancellationToken::new()),
+            abort_signal: Some(abort),
             context: Value::Null,
         },
     )
@@ -500,7 +511,12 @@ mod tests {
         );
         let prepared = prepare_realtime_tools(&tools, options());
         let output = prepared
-            .execute("list_tasks", "{\"limit\":5}", None)
+            .execute(
+                "list_tasks",
+                "{\"limit\":5}",
+                None,
+                CancellationToken::new(),
+            )
             .await
             .output;
         assert_eq!(
@@ -529,8 +545,8 @@ mod tests {
         );
         let prepared = prepare_realtime_tools(&tools, options());
         tokio::join!(
-            prepared.execute("view_file", "{}", None),
-            prepared.execute("view_file", "{}", None)
+            prepared.execute("view_file", "{}", None, CancellationToken::new()),
+            prepared.execute("view_file", "{}", None, CancellationToken::new())
         );
         let seen = seen.lock();
         assert_eq!(seen.len(), 2);
@@ -553,7 +569,13 @@ mod tests {
             },
         );
         let prepared = prepare_realtime_tools(&tools, options());
-        assert_eq!(prepared.execute("ping", "", None).await.output, "done");
+        assert_eq!(
+            prepared
+                .execute("ping", "", None, CancellationToken::new())
+                .await
+                .output,
+            "done"
+        );
         assert_eq!(seen.lock()[0], json!({}));
     }
 
@@ -571,7 +593,10 @@ mod tests {
         );
         let prepared = prepare_realtime_tools(&tools, options());
         assert_eq!(
-            prepared.execute("boom", "{}", None).await.output,
+            prepared
+                .execute("boom", "{}", None, CancellationToken::new())
+                .await
+                .output,
             "{\"error\":\"cluster unreachable\"}"
         );
     }
@@ -582,11 +607,17 @@ mod tests {
         tools.insert("ping".into(), tool_returning(json!("ok")));
         let prepared = prepare_realtime_tools(&tools, options());
         assert_eq!(
-            prepared.execute("nope", "{}", None).await.output,
+            prepared
+                .execute("nope", "{}", None, CancellationToken::new())
+                .await
+                .output,
             "{\"error\":\"Unknown tool: nope\"}"
         );
         assert_eq!(
-            prepared.execute("ping", "{not json", None).await.output,
+            prepared
+                .execute("ping", "{not json", None, CancellationToken::new())
+                .await
+                .output,
             "{\"error\":\"Invalid JSON arguments for ping\"}"
         );
     }
@@ -597,7 +628,10 @@ mod tests {
         tools.insert("say".into(), tool_returning(json!("three pods are down")));
         let prepared = prepare_realtime_tools(&tools, options());
         assert_eq!(
-            prepared.execute("say", "{}", None).await.output,
+            prepared
+                .execute("say", "{}", None, CancellationToken::new())
+                .await
+                .output,
             "three pods are down"
         );
     }
@@ -654,7 +688,7 @@ mod tests {
         });
         let channel: Arc<dyn ModelChannel> = session.clone();
         let output = image_tool()
-            .execute("view_file", "{}", Some(channel))
+            .execute("view_file", "{}", Some(channel), CancellationToken::new())
             .await
             .output;
         assert_eq!(
@@ -675,7 +709,10 @@ mod tests {
     async fn a_tool_image_the_session_does_not_take_is_an_error() {
         let refused = "{\"error\":\"The image from view_file cannot be shown in this call.\"}";
         assert_eq!(
-            image_tool().execute("view_file", "{}", None).await.output,
+            image_tool()
+                .execute("view_file", "{}", None, CancellationToken::new())
+                .await
+                .output,
             refused
         );
         let closed: Arc<dyn ModelChannel> = Arc::new(Session {
@@ -684,7 +721,7 @@ mod tests {
         });
         assert_eq!(
             image_tool()
-                .execute("view_file", "{}", Some(closed))
+                .execute("view_file", "{}", Some(closed), CancellationToken::new())
                 .await
                 .output,
             refused
@@ -717,7 +754,12 @@ mod tests {
         });
         let channel: Arc<dyn ModelChannel> = session.clone();
         prepared
-            .execute("grafana__render", "{}", Some(channel))
+            .execute(
+                "grafana__render",
+                "{}",
+                Some(channel),
+                CancellationToken::new(),
+            )
             .await;
         assert_eq!(
             session
@@ -729,7 +771,10 @@ mod tests {
             ["data:image/png;base64,aGVsbG8="]
         );
         assert_eq!(
-            prepared.execute("grafana__render", "{}", None).await.output,
+            prepared
+                .execute("grafana__render", "{}", None, CancellationToken::new())
+                .await
+                .output,
             "{\"error\":\"The image from grafana__render cannot be shown in this call.\"}"
         );
     }
@@ -748,7 +793,7 @@ mod tests {
         );
         assert_eq!(
             prepare_realtime_tools(&tools, options())
-                .execute("view_file", "{}", None)
+                .execute("view_file", "{}", None, CancellationToken::new())
                 .await
                 .output,
             "{\"error\":\"The attachment store is unavailable.\"}"
@@ -799,7 +844,12 @@ mod tests {
         );
         assert_eq!(
             prepared
-                .execute("gh__create_issue", "{\"title\":\"t\"}", None)
+                .execute(
+                    "gh__create_issue",
+                    "{\"title\":\"t\"}",
+                    None,
+                    CancellationToken::new()
+                )
                 .await
                 .output,
             "{\"error\":\"Load gh__create_issue with load_tools first.\"}"
@@ -807,7 +857,12 @@ mod tests {
         assert_eq!(created.load(Ordering::SeqCst), 0);
 
         let loaded = prepared
-            .execute("load_tools", "{\"names\":[\"gh__create_issue\"]}", None)
+            .execute(
+                "load_tools",
+                "{\"names\":[\"gh__create_issue\"]}",
+                None,
+                CancellationToken::new(),
+            )
             .await
             .output;
         assert_eq!(loaded, "Loaded: gh__create_issue.");
@@ -819,7 +874,12 @@ mod tests {
         );
         assert_eq!(
             prepared
-                .execute("gh__create_issue", "{\"title\":\"t\"}", None)
+                .execute(
+                    "gh__create_issue",
+                    "{\"title\":\"t\"}",
+                    None,
+                    CancellationToken::new()
+                )
                 .await
                 .output,
             "{\"id\":7}"

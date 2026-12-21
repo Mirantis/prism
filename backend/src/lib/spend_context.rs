@@ -24,9 +24,10 @@ pub enum SpendSourceKind {
     VoiceChat,
     Meeting,
     Dictation,
+    Call,
 }
 
-pub const SPEND_SOURCE_KINDS: [SpendSourceKind; 8] = [
+pub const SPEND_SOURCE_KINDS: [SpendSourceKind; 9] = [
     SpendSourceKind::Chat,
     SpendSourceKind::Heartbeat,
     SpendSourceKind::Cron,
@@ -35,6 +36,7 @@ pub const SPEND_SOURCE_KINDS: [SpendSourceKind; 8] = [
     SpendSourceKind::VoiceChat,
     SpendSourceKind::Meeting,
     SpendSourceKind::Dictation,
+    SpendSourceKind::Call,
 ];
 
 impl SpendSourceKind {
@@ -48,6 +50,7 @@ impl SpendSourceKind {
             Self::VoiceChat => "voice-chat",
             Self::Meeting => "meeting",
             Self::Dictation => "dictation",
+            Self::Call => "call",
         }
     }
 
@@ -67,6 +70,7 @@ impl SpendSourceKind {
             InvokeMode::Cron => Some(Self::Cron),
             InvokeMode::Goal => Some(Self::Goal),
             InvokeMode::Webhook => Some(Self::Webhook),
+            InvokeMode::Call => Some(Self::Call),
             InvokeMode::Subagent => None,
         }
     }
@@ -111,6 +115,14 @@ pub fn current_spend_context() -> Option<SpendContext> {
     SPEND.try_with(Clone::clone).ok()
 }
 
+/// Whether the current task's work is spent on a call in an app on the computer: a call's
+/// run, a subagent it started, or a task spawned with [`carried`] from either.
+pub fn spent_on_call() -> bool {
+    current_spend_context()
+        .and_then(|context| context.source)
+        .is_some_and(|source| source.kind == SpendSourceKind::Call)
+}
+
 /// `work`, run in the spend context current where this is called, so a task spawned
 /// for it is spent where its caller was.
 pub fn carried<F: Future>(work: F) -> impl Future<Output = F::Output> {
@@ -152,6 +164,22 @@ mod tests {
         assert_eq!(inside, Some(context()));
         assert_eq!(spawned, Some(context()));
         assert_eq!(current_spend_context(), None);
+    }
+
+    #[tokio::test]
+    async fn knows_work_spent_on_a_call_and_on_a_task_it_carried() {
+        let call = SpendContext {
+            source: Some(SpendSource::of(SpendSourceKind::Call)),
+            ..context()
+        };
+        assert!(!spent_on_call());
+        assert!(!with_spend_context(context(), async { spent_on_call() }).await);
+        let (run, spawned) = with_spend_context(call, async {
+            let spawned = tokio::spawn(carried(async { spent_on_call() }));
+            (spent_on_call(), spawned.await.unwrap())
+        })
+        .await;
+        assert!(run && spawned);
     }
 
     #[test]

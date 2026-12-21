@@ -68,6 +68,9 @@ pub struct MeetingToolBridgeInput {
     /// The stored conversation a voice chat continues, where the call can post a coding
     /// agent sign-in card.
     pub sign_in_thread_id: Option<String>,
+    /// A call in an app on the computer, whose voice holds the tools itself: `call` mode,
+    /// searching no conversation.
+    pub call: bool,
 }
 
 /// Collect the agent's tools in `meeting` mode and adapt them for the Realtime API.
@@ -93,7 +96,7 @@ pub async fn prepare_meeting_tools(input: MeetingToolBridgeInput) -> anyhow::Res
         user_id: input.user_id.clone(),
         agent_id: input.agent_id.clone(),
         thread_id: input.thread_id.clone(),
-        mode: "meeting".to_string(),
+        mode: if input.call { "call" } else { "meeting" }.to_string(),
         origin_channel: None,
         origin_channel_id: None,
         posting_ceiling: None,
@@ -181,6 +184,7 @@ async fn prepare_collected_tools(
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
     use crate::ai::{Tool, execute_fn, json_schema, zod_schema};
@@ -205,6 +209,7 @@ mod tests {
             locked_in: false,
             voice_chat: false,
             sign_in_thread_id: None,
+            call: false,
         }
     }
 
@@ -267,7 +272,10 @@ mod tests {
             ),
         );
         let prepared = prepare(tools).await;
-        let output = prepared.execute("dump", "{}", None).await.output;
+        let output = prepared
+            .execute("dump", "{}", None, CancellationToken::new())
+            .await
+            .output;
         assert!(output.len() < 40_000);
         assert!(output.starts_with(&"x".repeat(1000)));
         assert!(output.ends_with("TAIL"));
@@ -289,7 +297,10 @@ mod tests {
         );
         let prepared = prepare(tools).await;
         assert_eq!(
-            prepared.execute("issue", "{}", None).await.output,
+            prepared
+                .execute("issue", "{}", None, CancellationToken::new())
+                .await
+                .output,
             "y".repeat(8_000)
         );
     }
@@ -307,7 +318,10 @@ mod tests {
         );
         let prepared = prepare(tools).await;
         assert_eq!(
-            prepared.execute("listing", "{}", None).await.output,
+            prepared
+                .execute("listing", "{}", None, CancellationToken::new())
+                .await
+                .output,
             "w".repeat(12_200)
         );
     }

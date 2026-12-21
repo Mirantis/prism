@@ -72,6 +72,17 @@ pub trait VoiceSession: ModelChannel {
         self.speak_now();
         true
     }
+    /// Answer a request the voice handed to the session's `client_delegation`, or with no
+    /// `delegation_id` tell it something of the runtime's own. `say` asks the voice to say
+    /// it now; otherwise the voice knows it without saying it. A provider that hands no
+    /// request to the owner takes it as a notice.
+    fn answer_delegation(&self, delegation_id: Option<&str>, text: &str, say: bool) {
+        let _ = delegation_id;
+        self.notify(text);
+        if say {
+            self.speak_now();
+        }
+    }
     /// End the session.
     fn stop(&self);
     /// End the session once the transcript of what the person said last has arrived, for
@@ -79,6 +90,18 @@ pub trait VoiceSession: ModelChannel {
     async fn hang_up(&self) {
         self.stop();
     }
+}
+
+/// The owner that does the work a voice hands over, on a provider that lets the owner do it
+/// (`RealtimeProvider::delegates_to_client`). The voice then declares no tools: each request
+/// it hands over reaches `delegated`, and the owner answers it with
+/// `VoiceSession::answer_delegation`.
+pub trait ClientDelegate: Send + Sync {
+    /// A piece of what the call said (`agent` false) or what the voice said, and where it
+    /// starts on the session's timeline in ms when the provider says.
+    fn hear(&self, agent: bool, text: &str, start_ms: Option<f64>);
+    /// The voice handed a request over, `offset_ms` into the session when the provider says.
+    fn delegated(&self, delegation_id: &str, offset_ms: Option<f64>);
 }
 
 /// Called when an answer ends. What it returns runs once the tool calls the answer started
@@ -119,6 +142,9 @@ pub struct VoiceSessionOptions {
     pub on_session_lost: Option<Arc<dyn Fn(String) + Send + Sync>>,
     /// Told the words of the call in spoken order. Only a voice chat keeps them.
     pub transcript: Option<Arc<dyn VoiceTranscript>>,
+    /// Does the work the voice hands over, where the provider delegates to the owner. A
+    /// provider that does not ignores it and runs `tools` itself.
+    pub client_delegation: Option<Arc<dyn ClientDelegate>>,
 }
 
 impl VoiceSessionOptions {

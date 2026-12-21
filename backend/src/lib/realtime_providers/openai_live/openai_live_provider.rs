@@ -47,6 +47,12 @@ impl RealtimeProvider for OpenAiLiveProvider {
         true
     }
 
+    /// The Live API's client delegation: the voice names each request it hands over, and
+    /// the owner answers it.
+    fn delegates_to_client(&self) -> bool {
+        true
+    }
+
     fn open_voice(&self, options: VoiceSessionOptions) -> anyhow::Result<Arc<dyn VoiceSession>> {
         Ok(LiveConversation::new(options, None)?)
     }

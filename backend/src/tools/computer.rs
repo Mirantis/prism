@@ -25,7 +25,7 @@ use crate::services::computer::computer::Computer;
 use crate::services::computer::computer_access::ComputerUse;
 use crate::services::computer::computer_help_service::{
     COMPUTER_HELP_SERVICE, HELP_ANSWER_WAIT_MS, HelpAnswer, HelpStatus, computer_link,
-    waits_for_answer,
+    from_desktop_call, waits_for_answer,
 };
 use crate::services::computer::computer_service::COMPUTER_SERVICE;
 use crate::services::computer::computer_session::{ComputerSession, Controller, HELD_LOCALLY};
@@ -47,6 +47,8 @@ use crate::support::js;
 
 pub const ALERT_THE_USER: &str = "The user may not be watching this conversation. If you have a notification tool for alerting them, call it now; do not message them through another service.";
 pub const ANOTHER_INVOCATION: &str = "Another invocation is using the computer. Use computer_screen to discuss it, or computer_instruct to relay the user’s instructions.";
+/// A call's computer tool finds the computer in another task's hands.
+pub const BUSY_IN_CALL: &str = "Another task is using the computer, so the call app cannot be used right now. Say that it will take a moment, and try again shortly.";
 pub const COMPUTER_SCREEN_DESCRIPTION: &str = "Inspect your current desktop and browser. Inspect it again after navigation or user help. During human takeover, set userRequested only when the user explicitly asks you to inspect the screen. Automatic inspection waits for hand-back. While the user completes a help request, every inspection waits for hand-back.";
 /// The literal parts of the `computer_help` description, around: `use && waitsForAnswer(use.mode) ? `This call waits up to ${WAIT_MINUTES} minutes for the user's answer, so do independent work first.` : 'Continue independent tasks; when only blocked work remains, end this turn and wait for the user.'`.
 pub const COMPUTER_HELP_DESCRIPTION_PARTS: [&str; 1] = [
@@ -404,13 +406,15 @@ impl Dispatch {
             Ok(session) => session,
             Err(message) => return Ok(T::refused(message)),
         };
-        if computer_use.mode == "voice"
-            && session
-                .access
-                .owner()
-                .is_some_and(|owner| !Arc::ptr_eq(&owner, computer_use))
-        {
+        let held_by_another = session
+            .access
+            .owner()
+            .is_some_and(|owner| !Arc::ptr_eq(&owner, computer_use));
+        if held_by_another && computer_use.mode == "voice" {
             return Ok(T::refused(ANOTHER_INVOCATION.to_string()));
+        }
+        if held_by_another && from_desktop_call(&computer_use.mode) {
+            return Ok(T::refused(BUSY_IN_CALL.to_string()));
         }
         let channel = Arc::new(ToolChannel {
             voice: self.voice_channel.clone(),
@@ -604,7 +608,9 @@ fn inspects(
     let voice_look = computer_use.mode == "voice"
         && !paused
         && (computer_use.thread_id.is_none() || held_by_another);
-    !secure && (user_requested || voice_look)
+    // In a call anyone can ask, so the user's own takeover is never looked at early.
+    let asked = user_requested && !from_desktop_call(&computer_use.mode);
+    !secure && (asked || voice_look)
 }
 
 /// Schemas stay fixed for a mode and for the set of computers; the calling
@@ -809,13 +815,19 @@ pub fn get_computer_tools(
                     };
                     let input: ComputerContinueInput = serde_json::from_value(input)?;
                     let (agent_id, user_id) = (&computer_use.agent_id, &computer_use.user_id);
+                    // A call answers only its own requests: anyone in it can speak.
+                    let on_call = from_desktop_call(&computer_use.mode);
+                    let askable = if on_call {
+                        COMPUTER_HELP_SERVICE.call_help()
+                    } else {
+                        COMPUTER_HELP_SERVICE.list(agent_id, user_id, None).await?
+                    };
+                    let asked = askable.into_iter().find(|help| help.id == input.help_id);
+                    if asked.is_none() && on_call {
+                        return Ok(outcome(false, "This call raised no help request with that id."));
+                    }
                     // Refused before the request is resolved, so a request is never closed on a
                     // computer that is still in the hands of the person at it.
-                    let asked = COMPUTER_HELP_SERVICE
-                        .list(agent_id, user_id, None)
-                        .await?
-                        .into_iter()
-                        .find(|help| help.id == input.help_id);
                     let asked_computer = asked.as_ref().and_then(|help| help.computer_id.as_deref());
                     if !input.dismiss
                         && COMPUTER_HELP_SERVICE.session_of(asked_computer).controller()
@@ -866,7 +878,8 @@ pub fn get_computer_tools(
         }),
     );
 
-    if voice_channel.is_some() {
+    // A call in an app has no chat turn to relay to: what anyone in it says stays in the call.
+    if voice_channel.is_some() && mode.as_deref() != Some("call") {
         result.insert(
             "computer_instruct".to_string(),
             tool(Tool {
@@ -965,7 +978,9 @@ mod tests {
         let page_call = create("voice", None);
         let chat_call = create("voice", Some("thread-1"));
         let chat_turn = create("chat", Some("thread-1"));
+        let call_run = create("call", None);
 
+        assert!(!inspects(&call_run, None, true, false, true));
         assert!(inspects(&page_call, None, false, false, false));
         assert!(!inspects(&chat_call, None, false, false, false));
         assert!(!inspects(&chat_call, Some(&chat_call), false, false, false));
@@ -974,7 +989,7 @@ mod tests {
         assert!(!inspects(&chat_call, Some(&chat_turn), false, true, false));
         assert!(inspects(&chat_turn, None, true, false, true));
         assert!(!inspects(&chat_turn, None, false, false, false));
-        for use_ in [page_call, chat_call, chat_turn] {
+        for use_ in [page_call, chat_call, chat_turn, call_run] {
             crate::services::computer::computer_service::COMPUTER_SERVICE.finish(&use_);
         }
     }
@@ -998,6 +1013,17 @@ mod tests {
         let tools = get_computer_tools(None, None, None, false);
         let description = tools["computer_click"].description.clone().unwrap();
         assert!(description.contains("1280 by 720"), "{description}");
+    }
+
+    #[test]
+    fn gives_a_call_no_way_to_relay_into_a_chat() {
+        let voice: VoiceChannel = Arc::new(|| None);
+        let tools = get_computer_tools(None, Some(voice), Some("call"), false);
+        assert!(tools.contains_key("computer_screen"));
+        assert!(!tools.contains_key("computer_instruct"));
+        assert!(
+            !get_computer_tools(None, None, Some("call"), false).contains_key("computer_instruct")
+        );
     }
 
     #[test]

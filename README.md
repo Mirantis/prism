@@ -130,6 +130,8 @@ sign-in, model credentials and tools; see
 - **[Voice chat](docs/voice-chat.md)** — talk to the agent directly over the chat
   connection, with its tools available while you speak. It needs a Realtime
   credential and works wherever chat works.
+- **[Voice calls](docs/voice-calls.md)** — join a call in any app on its own computer
+  and take part by voice. It needs the container image and a Realtime credential.
 - **[Voice meetings](docs/voice-meetings.md)** — join a Google Meet call on request
   and take part by voice, with its tools available during the call. It needs the
   container image and the same Realtime credential. Work it cannot finish in the call

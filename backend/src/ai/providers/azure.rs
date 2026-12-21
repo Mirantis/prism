@@ -70,9 +70,7 @@ fn base_url_info(base_url: Option<&str>) -> Result<BaseUrlInfo, InvalidArgumentE
         value: Value::String(base_url.to_string()),
     })?;
     let hostname = url.host_str().unwrap_or_default();
-    let is_azure_openai = hostname.ends_with(".openai.azure.com")
-        || hostname.ends_with(".services.ai.azure.com")
-        || hostname.ends_with(".cognitiveservices.azure.com");
+    let is_azure_openai = is_azure_resource_host(hostname);
     let pathname = url.path().trim_end_matches('/');
     Ok(BaseUrlInfo {
         is_azure_openai,
@@ -80,6 +78,13 @@ fn base_url_info(base_url: Option<&str>) -> Result<BaseUrlInfo, InvalidArgumentE
             && pathname.starts_with("/api/projects/"),
         is_versioned: is_azure_openai && pathname.to_lowercase().ends_with("/openai/v1"),
     })
+}
+
+/// Whether `hostname` is an Azure resource's own host, which takes its key as `api-key`.
+pub fn is_azure_resource_host(hostname: &str) -> bool {
+    hostname.ends_with(".openai.azure.com")
+        || hostname.ends_with(".services.ai.azure.com")
+        || hostname.ends_with(".cognitiveservices.azure.com")
 }
 
 static HOSTNAME_PART: LazyLock<Regex> =
