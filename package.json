@@ -114,6 +114,17 @@
       "minimatch": "^11.0.1"
     },
     "markdown-it": "^15.0.3",
-    "css-what": "^8.1.0"
+    "css-what": "^8.1.0",
+    "vite": "8.3.7",
+    "semver": "^7.8.6",
+    "@babel/core": {
+      "semver": "^6.3.2"
+    },
+    "@babel/helper-compilation-targets": {
+      "semver": "^6.3.2"
+    },
+    "@babel/helper-create-class-features-plugin": {
+      "semver": "^6.3.2"
+    }
   }
 }
