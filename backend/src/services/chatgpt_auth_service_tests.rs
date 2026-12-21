@@ -17,6 +17,8 @@ type Scripted = (u16, Value);
 struct TokenServer {
     responses: Arc<Mutex<VecDeque<Scripted>>>,
     forms: Arc<Mutex<Vec<IndexMap<String, String>>>>,
+    /// When set, the next token request waits for this signal before it answers.
+    hold: Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>,
 }
 
 async fn token(
@@ -27,6 +29,10 @@ async fn token(
         .into_owned()
         .collect();
     server.forms.lock().push(form);
+    let hold = server.hold.lock().take();
+    if let Some(release) = hold {
+        let _ = release.await;
+    }
     let (status, body) = server
         .responses
         .lock()
@@ -176,6 +182,7 @@ async fn refuses_an_unknown_state_a_provider_error_and_a_missing_scope() {
     let err = auth.handle_callback(callback(&state)).await.unwrap_err();
     assert_eq!(status_of(&err), 403);
     assert!(!auth.is_signed_in());
+    assert!(!auth.status().sign_in_pending);
 }
 
 #[tokio::test]
@@ -223,6 +230,45 @@ async fn status_reports_a_sign_in_that_a_paste_can_still_complete() {
     auth.state.lock().tokens = None;
     assert!(!auth.is_signed_in());
     assert!(!auth.status().sign_in_pending);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn an_attempt_stays_pending_until_its_token_exchange_ends() {
+    let _db = test_db();
+    let (auth, server) = service(vec![(
+        200,
+        json!({
+            "access_token": "at-1",
+            "refresh_token": "rt-1",
+            "expires_in": 3600,
+            "scope": "openid chatgpt.tokens.use.direct",
+            "client_id": "oaiapp_issued",
+        }),
+    )])
+    .await;
+    let (release, held) = tokio::sync::oneshot::channel();
+    *server.hold.lock() = Some(held);
+    let state = query(&auth.start_sign_in("http://cb").await.unwrap())["state"].clone();
+
+    let during = async {
+        while server.forms.lock().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let status = auth.status();
+        // The attempt is used once, also while its exchange runs.
+        let second = auth.handle_callback(callback(&state)).await.unwrap_err();
+        release.send(()).unwrap();
+        (status, status_of(&second))
+    };
+    let (finished, (status, second)) = tokio::join!(auth.handle_callback(callback(&state)), during);
+
+    assert!(!status.signed_in);
+    assert!(status.sign_in_pending);
+    assert_eq!(second, 400);
+    let finished = finished.unwrap();
+    assert!(finished.signed_in);
+    assert!(auth.state.lock().pending.is_empty());
 }
 
 #[tokio::test]

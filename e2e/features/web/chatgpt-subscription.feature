@@ -33,7 +33,8 @@ Feature: ChatGPT subscription provider
     Given the runtime is configured for the ChatGPT subscription provider and not signed in
     When I navigate to the profile page
     And I click Sign in with ChatGPT
-    And I reload the page
+    Then the ChatGPT subscription card waits for browser sign-in with an OpenAI authorization link
+    When I reload the page
     Then the ChatGPT subscription card waits for the address of the page after sign-in
     When I paste a sign-in page address with an unknown state
     Then the ChatGPT subscription card shows "This sign-in link has expired or is invalid. Start sign-in again."

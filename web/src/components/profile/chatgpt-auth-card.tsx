@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, KeyRound, LogOut } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -9,8 +9,10 @@ import type { ChatGptAuthStatus } from '@/types';
 
 const CHATGPT_AUTH_QUERY_KEY = ['chatgpt-auth-status'] as const;
 
-/** Matches the backend 15-minute PKCE pending-attempt lifetime. */
-const PENDING_POLL_MS = 15 * 60_000;
+/** The runtime holds the sign-in attempt, so every tab, a reloaded one too, waits on its status. */
+function isWaiting(status: ChatGptAuthStatus | undefined): boolean {
+  return status !== undefined && !status.signedIn && status.signInPending;
+}
 
 /**
  * Profile card for signing Prism into the user's ChatGPT subscription when
@@ -22,10 +24,6 @@ export function ChatGptAuthCard() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [callbackUrl, setCallbackUrl] = useState('');
 
-  // A reloaded page keeps the paste field while the runtime reports a pending attempt.
-  const isWaiting = (current: ChatGptAuthStatus | undefined) =>
-    !current?.signedIn && (pendingAuthorizeUrl !== null || current?.signInPending === true);
-
   const { data: status } = useQuery({
     queryKey: CHATGPT_AUTH_QUERY_KEY,
     queryFn: () => runtimeApi.chatGptAuthStatus(),
@@ -34,23 +32,24 @@ export function ChatGptAuthCard() {
 
   const waitingForCallback = isWaiting(status);
 
-  if (pendingAuthorizeUrl !== null && status?.signedIn) {
+  // The link is for the attempt this tab started, so it goes when the waiting ends.
+  if (pendingAuthorizeUrl !== null && status !== undefined && !waitingForCallback) {
     setPendingAuthorizeUrl(null);
   }
 
-  useEffect(() => {
-    if (!pendingAuthorizeUrl) return;
-    const timer = window.setTimeout(() => setPendingAuthorizeUrl(null), PENDING_POLL_MS);
-    return () => window.clearTimeout(timer);
-  }, [pendingAuthorizeUrl]);
-
   const startMut = useMutation({
     mutationFn: () => runtimeApi.startChatGptSignIn(),
-    onSuccess: ({ authorizeUrl }) => {
+    onSuccess: async ({ authorizeUrl }) => {
+      window.open(authorizeUrl, '_blank', 'noopener,noreferrer');
+      // A status read from before the start would end the waiting state.
+      await queryClient.cancelQueries({ queryKey: CHATGPT_AUTH_QUERY_KEY });
+      queryClient.setQueryData<ChatGptAuthStatus>(
+        CHATGPT_AUTH_QUERY_KEY,
+        (current) => current && { ...current, signInPending: true },
+      );
       setActionError(null);
       setCallbackUrl('');
       setPendingAuthorizeUrl(authorizeUrl);
-      window.open(authorizeUrl, '_blank', 'noopener,noreferrer');
     },
     onError: (err: Error) => {
       setActionError(err.message);
@@ -62,7 +61,6 @@ export function ChatGptAuthCard() {
     onSuccess: async (next) => {
       await queryClient.cancelQueries({ queryKey: CHATGPT_AUTH_QUERY_KEY });
       setActionError(null);
-      setPendingAuthorizeUrl(null);
       setCallbackUrl('');
       queryClient.setQueryData(CHATGPT_AUTH_QUERY_KEY, next);
     },
@@ -75,7 +73,6 @@ export function ChatGptAuthCard() {
     mutationFn: () => runtimeApi.signOutChatGpt(),
     onSuccess: (next) => {
       setActionError(null);
-      setPendingAuthorizeUrl(null);
       queryClient.setQueryData(CHATGPT_AUTH_QUERY_KEY, next);
     },
     onError: (err: Error) => {
