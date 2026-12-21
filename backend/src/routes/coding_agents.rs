@@ -1,8 +1,9 @@
-//! The coding agents' subscriptions: which one each runs on, and signing in and
-//! out. The code a Claude sign-in shows comes in here and goes to the CLI; it is
-//! never stored, logged or shown to a model.
+//! The coding agents' subscriptions: which one each runs on, how much of it is
+//! used, and signing in and out. The code a Claude sign-in shows comes in here
+//! and goes to the CLI; it is never stored, logged or shown to a model.
 //!
 //!   GET  /agents/coding-agents
+//!   GET  /agents/coding-agents/usage
 //!   POST /agents/coding-agents/{agent}/sign-in
 //!   GET  /agents/coding-agents/{agent}/sign-in/{id}
 //!   POST /agents/coding-agents/claude-code/sign-in/{id}/code
@@ -21,11 +22,13 @@ use crate::log_error;
 use crate::services::coding_agent_sign_in::coding_agent_sign_in_service::{
     CODING_AGENT_SIGN_IN_SERVICE, CodingAgentRow, SignInClosedError, SignInUnavailableError,
 };
+use crate::services::coding_agent_usage_service::{CODING_AGENT_USAGE_SERVICE, CodingAgentUsage};
 use crate::support::http::{HandlerError, JsonBody, error_json, json};
 
 pub fn router() -> Router {
     Router::new()
         .route("/agents/coding-agents", get(list_coding_agents))
+        .route("/agents/coding-agents/usage", get(list_usage))
         .route("/agents/coding-agents/{agent}/sign-in", post(start_sign_in))
         .route(
             "/agents/coding-agents/{agent}/sign-in/{id}",
@@ -59,6 +62,21 @@ pub struct CodingAgentList {
 async fn list_coding_agents() -> Response {
     let agents = CODING_AGENT_SIGN_IN_SERVICE.list().await;
     json(200, CodingAgentList { agents })
+}
+
+/// The body of `GET /agents/coding-agents/usage`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CodingAgentUsageList {
+    pub agents: Vec<CodingAgentUsage>,
+}
+
+/// GET /agents/coding-agents/usage
+///
+/// `{ agents }`: `CODING_AGENT_USAGE_SERVICE.list()`, one entry for each coding
+/// agent whose usage is known.
+async fn list_usage() -> Response {
+    let agents = CODING_AGENT_USAGE_SERVICE.list().await;
+    json(200, CodingAgentUsageList { agents })
 }
 
 /// POST /agents/coding-agents/{agent}/sign-in

@@ -216,4 +216,24 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
   Scenario('/heartbeat with an unknown subcommand shows usage', () => {
     // Covered by the shared steps.
   });
+
+  Scenario('/usage says what each coding agent runs on', ({ And }) => {
+    And('the report names each coding agent installed here and what it runs on', async () => {
+      const { agents } = await runtimeRequest<{ agents: { name: string; available: boolean }[] }>(
+        env.port,
+        'GET',
+        '/agents/coding-agents',
+      );
+      const installed = agents.filter((agent) => agent.available);
+      if (installed.length === 0) {
+        await session.waitForFrame('No coding agent is installed where the agent runs its commands.', 10_000);
+        return;
+      }
+      // The test runtime signs in to no subscription, so every row names the deployment's models.
+      for (const agent of installed) {
+        await session.waitForFrame(new RegExp(`${agent.name}\\s+The deployment's models`), 10_000);
+      }
+      await session.waitForFrame('Sign in from Profile → Coding agents in the web UI', 10_000);
+    });
+  });
 });

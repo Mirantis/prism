@@ -13,6 +13,7 @@ use crate::images::bitmap::Bitmap;
 use crate::panels::PanelMsg;
 use crate::protocol::{AttachmentMeta, ContextUsage, TuiMessage};
 use crate::term::terminal::TermInput;
+use crate::ui::usage_report::UsageRow;
 use crate::ws_client::WsEvent;
 
 /// A full-screen panel a command opens.
@@ -61,6 +62,8 @@ pub enum AppEvent {
         thread_id: String,
         breakdown: ContextBreakdown,
     },
+    /// What each coding agent runs on and how much of its plan is used, for `/usage`.
+    UsageReport(Vec<UsageRow>),
     /// Show or hide the `/diff` panel.
     ToggleDiff,
     /// The uncommitted changes the `/diff` panel shows, or why there are none, as

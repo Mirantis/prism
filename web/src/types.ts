@@ -933,6 +933,13 @@ export interface CodingAgentSummary {
   attempt: CodingAgentSignIn | null;
 }
 
+/** How much of a coding agent's subscription is used (`GET /agents/coding-agents/usage`). */
+export interface CodingAgentUsage {
+  agent: CodingAgentId;
+  /** The highest percentage of the plan's limits used, rounded down. */
+  usedPercent: number;
+}
+
 /** A chat message block: the agent asks the person to sign a coding agent in. */
 export interface CodingAgentSignInBlock {
   type: 'coding_agent_sign_in';

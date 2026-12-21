@@ -8,6 +8,7 @@ pub mod attachment_service;
 pub mod channel_adapter_interface;
 pub mod chatgpt_auth_service;
 pub mod coding_agent_sign_in;
+pub mod coding_agent_usage_service;
 pub mod compaction_service;
 pub mod computer;
 pub mod context_breakdown_service;

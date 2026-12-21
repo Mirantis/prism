@@ -8,6 +8,7 @@ import type { CodingAgentSignIn, CodingAgentSummary } from '@/types';
 const { api } = vi.hoisted(() => ({
   api: {
     codingAgents: vi.fn(),
+    codingAgentUsage: vi.fn(),
     startCodingAgentSignIn: vi.fn(),
     codingAgentSignIn: vi.fn(),
     sendClaudeSignInCode: vi.fn(),
@@ -50,6 +51,7 @@ function renderCard(props: Parameters<typeof CodingAgentsCard>[0] = {}) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.codingAgentUsage.mockResolvedValue([]);
 });
 
 describe('CodingAgentsCard', () => {
@@ -71,6 +73,37 @@ describe('CodingAgentsCard', () => {
     const codexRow = screen.getByRole('listitem', { name: 'Codex' });
     expect(codexRow).toHaveTextContent('Not available on this agent');
     expect(within(codexRow).queryByRole('button')).not.toBeInTheDocument();
+    expect(api.codingAgentUsage).not.toHaveBeenCalled();
+  });
+
+  it('shows how much of each signed-in plan is used, in red at the limit', async () => {
+    api.codingAgents.mockResolvedValue([
+      { ...claude, subscription: true, account: { plan: 'Claude Max', email: 'sam@example.com' } },
+      { ...codex, subscription: true, account: { plan: 'ChatGPT Plus', email: 'sam@example.com' } },
+    ]);
+    api.codingAgentUsage.mockResolvedValue([
+      { agent: 'claude-code', usedPercent: 16 },
+      { agent: 'codex', usedPercent: 100 },
+    ]);
+    renderCard();
+
+    const claudeRow = await screen.findByRole('listitem', { name: 'Claude Code' });
+    expect(await within(claudeRow).findByText('16% used')).not.toHaveClass('text-destructive');
+    const codexRow = screen.getByRole('listitem', { name: 'Codex' });
+    expect(within(codexRow).getByText('100% used')).toHaveClass('text-destructive');
+  });
+
+  it('shows no usage for a plan whose usage the runtime does not know', async () => {
+    api.codingAgents.mockResolvedValue([
+      { ...claude, subscription: true, account: { plan: 'Claude Max', email: 'sam@example.com' } },
+      { ...codex, subscription: true },
+    ]);
+    api.codingAgentUsage.mockResolvedValue([{ agent: 'codex', usedPercent: 40 }]);
+    renderCard();
+
+    await screen.findByRole('listitem', { name: 'Claude Code' });
+    await waitFor(() => expect(api.codingAgentUsage).toHaveBeenCalledOnce());
+    expect(screen.queryByText(/% used/)).not.toBeInTheDocument();
   });
 
   it('shows the subscription a coding agent is signed in to, and one that was signed out', async () => {

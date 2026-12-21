@@ -6,6 +6,7 @@ import type {
   CodingAgentId,
   CodingAgentSignIn,
   CodingAgentSummary,
+  CodingAgentUsage,
   ChatGptAuthStatus,
   ChatGptSignInStart,
   ContextBreakdown,
@@ -185,6 +186,8 @@ export const runtimeApi = {
   // Coding agents, and signing one in to the person's own subscription
   codingAgents: () =>
     request<{ agents: CodingAgentSummary[] }>('/agents/coding-agents').then((r) => r.agents),
+  codingAgentUsage: () =>
+    request<{ agents: CodingAgentUsage[] }>('/agents/coding-agents/usage').then((r) => r.agents),
   startCodingAgentSignIn: (agent: CodingAgentId) =>
     request<CodingAgentSignIn>(`/agents/coding-agents/${agent}/sign-in`, { method: 'POST' }),
   codingAgentSignIn: (agent: CodingAgentId, id: string) =>

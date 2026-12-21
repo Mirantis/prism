@@ -5,4 +5,5 @@ pub mod credentials;
 pub mod environment;
 pub mod home;
 pub mod mcp_config;
+pub mod subscription_usage;
 // @generated-modules-end

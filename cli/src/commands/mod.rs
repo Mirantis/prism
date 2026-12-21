@@ -10,6 +10,7 @@ mod goal;
 mod heartbeat;
 mod session;
 mod settings;
+mod usage;
 
 use crate::event::{AppEvent, Ctx, PanelId};
 use crate::protocol::AttachmentMeta;
@@ -31,6 +32,7 @@ pub enum CommandId {
     Schedules,
     Webhooks,
     Config,
+    Usage,
     AgentGuide,
     Rename,
     Model,
@@ -200,6 +202,14 @@ pub const COMMANDS: &[SlashCommand] = &[
         description: "Rename the agent (up to 64 characters: letters, digits, spaces and - ' . &)",
         args: "<name>",
         needs_args: true,
+        group: Group::Agent,
+    },
+    SlashCommand {
+        id: CommandId::Usage,
+        name: "/usage",
+        description: "Show how much of each coding agent's subscription is used",
+        args: "",
+        needs_args: false,
         group: Group::Agent,
     },
     SlashCommand {
@@ -395,6 +405,7 @@ pub async fn run(id: CommandId, c: CommandContext) -> String {
             c.open_panel(PanelId::Extensions);
             String::new()
         }
+        CommandId::Usage => usage::usage(&c).await,
         CommandId::AgentGuide => settings::agent_guide(&c).await,
         CommandId::Rename => settings::rename(&c).await,
         CommandId::Model => settings::model(&c).await,

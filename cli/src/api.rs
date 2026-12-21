@@ -4,6 +4,7 @@
 //! id appears in a URL. A non-2xx answer is an `ApiError` with the body's
 //! `error` or `detail` text when it has one.
 
+pub(crate) mod coding_agents;
 mod extensions;
 mod feedback;
 pub(crate) mod thread_reports;
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 use crate::attachments::{MAX_ATTACHMENT_BYTES, format_file_size};
 use crate::protocol::AttachmentMeta;
 
+pub use coding_agents::{CodingAgent, CodingAgentUsage};
 pub use extensions::{CommandRun, ExtensionCommand, ExtensionSummary};
 pub use thread_reports::{ContextBreakdown, WorkspaceDiff};
 pub use workflow::{StepKind, Workflow};
