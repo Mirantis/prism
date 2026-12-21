@@ -12,7 +12,7 @@ Feature: Monitors
   Scenario: A monitor reports a line the moment it appears
     Given the workspace has an empty file "monitor-e2e.log"
     When I navigate to the agent chat page
-    And I type "Watch monitor-e2e.log in the workspace and, as soon as a line with ERROR in it appears, tell me that whole line." in the chat input
+    And I type "Watch monitor-e2e.log in the workspace and, as soon as a line with ERROR in it appears, tell me that whole line, then stop watching." in the chat input
     And I send the message
     Then the chat composer should be ready for input again
     And the agent started a monitor
