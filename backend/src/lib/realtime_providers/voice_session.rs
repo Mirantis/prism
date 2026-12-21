@@ -28,7 +28,7 @@ pub trait VoiceSession: ModelChannel {
     /// Feed captured audio (pcm16 mono, at the options' `sample_rate`) to the model.
     fn push_audio(&self, pcm: &[u8]);
     /// Show the model a recording of the user's own screen, and ask it to answer.
-    /// Returns whether it was sent.
+    /// Returns whether the model heard about it.
     fn show_recording(&self, segments: &[RecordingSegment], note: &str) -> bool;
     /// Cut the agent's answer short because the user took the floor by other means.
     fn stop_speaking(&self);

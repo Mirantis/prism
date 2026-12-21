@@ -15,7 +15,7 @@ use serde_json::json;
 use crate::lib::inference_gate::INFERENCE_GATE;
 use crate::lib::realtime_providers::model_audio::ModelAudio;
 use crate::lib::realtime_providers::openai_live::live_session::{
-    LiveSession, LiveSessionEvent, LiveSessionOptions,
+    LiveSession, LiveSessionEvent, LiveSessionOptions, NoRoom,
 };
 use crate::lib::realtime_providers::openai_realtime::openai_endpoint::RealtimeEndpoint;
 use crate::lib::realtime_providers::openai_realtime::realtime_session::RealtimeFunctionCall;
@@ -46,9 +46,15 @@ const NARRATION_NOTE: &str = "What follows is what your user said while they rec
 /// `NARRATION_NOTE` for a recording whose pictures the backend had no room for.
 const NARRATION_WITHOUT_PICTURES: &str = "What follows is what your user said while they recorded their screen, played back now. The recording's pictures did not fit in your backend's room for this call, so tell your user you could not see them.";
 
+/// `NARRATION_NOTE` once the backend's input has no room for anything more.
+const NARRATION_WITHOUT_ROOM: &str = "What follows is what your user said while they recorded their screen, played back now. Your backend has no room left in this call, so tell your user you could not see the recording, and that a new call starts with room again.";
+
 /// What the voice model is told about a recording nobody spoke over whose pictures the
 /// backend had no room for.
 const RECORDING_DID_NOT_FIT: &str = "Your user recorded their screen, but the recording's pictures did not fit in your backend's room for this call. Tell your user now that you could not see the recording, and that a shorter one may fit.";
+
+/// `RECORDING_DID_NOT_FIT` once the backend's input has no room for anything more.
+const RECORDING_WITHOUT_ROOM: &str = "Your user recorded their screen, but your backend has no room left in this call. Tell your user now that you could not see the recording, and that a new call starts with room again.";
 
 /// The stretch of a recording's narration its loudness is measured over: 20 ms of pcm16 at
 /// 24 kHz.
@@ -518,26 +524,36 @@ impl VoiceSession for LiveConversation {
         }
         let sent = self.session.send_recording(content);
         if INFERENCE_GATE.held() {
-            return sent.is_some();
+            // The voice model takes no turn while the gate is held, so it learns of a refusal
+            // as context and tells the person once it speaks again.
+            match sent {
+                Ok(_) => {}
+                Err(NoRoom::Bytes) => self.session.send_context(RECORDING_DID_NOT_FIT),
+                Err(NoRoom::Items) => self.session.send_context(RECORDING_WITHOUT_ROOM),
+            }
+            return true;
         }
         let narration: Vec<u8> = segments
             .iter()
             .flat_map(|segment| segment.audio.iter().copied())
             .collect();
         if holds_speech(&narration) {
-            let note = if sent.is_some() {
-                NARRATION_NOTE
-            } else {
-                NARRATION_WITHOUT_PICTURES
+            let note = match sent {
+                Ok(_) => NARRATION_NOTE,
+                Err(NoRoom::Bytes) => NARRATION_WITHOUT_PICTURES,
+                Err(NoRoom::Items) => NARRATION_WITHOUT_ROOM,
             };
             self.session.send_context(note);
             self.session.replay_audio(&narration);
-        } else if sent == Some(true) {
-            self.session.request_response();
-        } else if sent.is_none() {
-            self.session.send_instruction(RECORDING_DID_NOT_FIT);
+            return true;
         }
-        sent.is_some()
+        match sent {
+            Ok(true) => self.session.request_response(),
+            Ok(false) => {}
+            Err(NoRoom::Bytes) => self.session.send_instruction(RECORDING_DID_NOT_FIT),
+            Err(NoRoom::Items) => self.session.send_instruction(RECORDING_WITHOUT_ROOM),
+        }
+        true
     }
 
     /// Drop the speech not yet played and tell the model to yield the floor.
