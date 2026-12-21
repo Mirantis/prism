@@ -6,8 +6,8 @@
 //! Option+Left/Right, Meta+B/F and Ctrl+Left/Right move one word
 //! (`cursor_motion.rs`). Given how the field's text is drawn, Up and Down move
 //! one drawn row, and on the first or last row they report the edge; without it
-//! they are ignored. Enter submits. A multi-character input (a paste) is inserted
-//! whole.
+//! they are ignored. Enter submits, and Shift+Enter or Option+Enter types a newline,
+//! as Ctrl+J does. A multi-character input (a paste) is inserted whole.
 
 use super::cursor_motion::{Vertical, editing_key_target, vertical_target};
 use super::layout::{BoxEl, DrawnText, row, text_line};
@@ -110,7 +110,7 @@ impl TextInput {
         if k.ctrl {
             return Edit::None;
         }
-        if k.ret {
+        if k.ret && !k.shift && !k.meta {
             return Edit::Submit;
         }
         let chars: Vec<char> = self.value.chars().collect();
@@ -133,11 +133,12 @@ impl TextInput {
                 cursor -= 1;
             }
         } else {
+            let typed = if k.ret { "\n" } else { ev.input.as_str() };
             let at = cursor as usize;
             let mut v: String = chars[..at].iter().collect();
-            v.push_str(&ev.input);
+            v.push_str(typed);
             v.extend(&chars[at..]);
-            cursor += ev.input.chars().count() as isize;
+            cursor += typed.chars().count() as isize;
             next = Some(v);
         }
         let len = next
@@ -232,14 +233,21 @@ mod tests {
         assert_eq!(press(&mut t, "\x0f"), Edit::None);
         assert_eq!(press(&mut t, "\x03"), Edit::None);
         assert_eq!(press(&mut t, "\x1b"), Edit::None);
+        for extended in ["\x1b[99;5u", "\x1b[49;5u", "\x1b[27u"] {
+            assert_eq!(press(&mut t, extended), Edit::None);
+        }
         assert_eq!(t.value, "");
     }
 
     #[test]
-    fn enter_and_option_enter_submit() {
+    fn enter_submits_and_shift_or_option_enter_types_a_newline() {
         let mut t = TextInput::new("hi");
         assert_eq!(press(&mut t, "\r"), Edit::Submit);
-        assert_eq!(press(&mut t, "\x1b\r"), Edit::Submit);
+        assert_eq!(press(&mut t, "\x1b[57414u"), Edit::Submit);
+        assert_eq!(type_after("a", &["\x1b[13;2u"]), "a\nX");
+        assert_eq!(type_after("a", &["\x1b[27;2;13~"]), "a\nX");
+        assert_eq!(type_after("a", &["\x1b\r"]), "a\nX");
+        assert_eq!(type_after("a", &["\n"]), "a\nX");
     }
 
     #[test]

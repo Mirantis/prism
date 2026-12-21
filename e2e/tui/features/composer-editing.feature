@@ -8,6 +8,11 @@ Feature: CLI composer editing keys
     And I press Enter
     Then the runtime stores "Halpha beta WgammaE\nAdelta CMepsilon"
 
+  Scenario: Shift+Enter and Option+Enter start a new line
+    When I type "one", Shift+Enter, "two", Option+Enter and "three"
+    And I press Enter
+    Then the runtime stores "one\ntwo\nthree"
+
   Scenario: Up moves to the first row of a wrapped line
     When I type a line that wraps onto a second row
     And I press Up and type "U"

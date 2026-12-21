@@ -5,6 +5,8 @@
 //! only once the reader has stopped reading.
 
 use std::io::Write;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use tokio::sync::mpsc;
@@ -160,11 +162,14 @@ impl Reader {
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
                     let alt = k.modifiers.contains(KeyModifiers::ALT);
                     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+                    let shift = k.modifiers.contains(KeyModifiers::SHIFT);
                     let base = match k.code {
                         KeyCode::Char(c) if ctrl && c.is_ascii_alphabetic() => {
                             char::from((c.to_ascii_lowercase() as u8) & 0x1f).to_string()
                         }
                         KeyCode::Char(c) => c.to_string(),
+                        // Shift+Enter as the kitty keyboard protocol reports it.
+                        KeyCode::Enter if shift => "\x1b[13;2u".into(),
                         KeyCode::Enter => "\r".into(),
                         KeyCode::Esc => "\x1b".into(),
                         KeyCode::Backspace => "\x7f".into(),
@@ -230,14 +235,36 @@ pub fn confirm(question: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
+/// Ask the terminal to report a modified key apart from the plain key, so Shift+Enter
+/// is not Enter: the kitty keyboard protocol's first level, and xterm's modifyOtherKeys
+/// for a terminal without it. A terminal with neither ignores both.
+#[cfg(unix)]
+const KEYBOARD_ON: &str = "\x1b[>1u\x1b[>4;2m";
+#[cfg(unix)]
+const KEYBOARD_OFF: &str = "\x1b[<u\x1b[>4m";
+
+/// Whether `KEYBOARD_ON` is in effect, so each push of the kitty level is popped once.
+#[cfg(unix)]
+static KEYBOARD_REPORTING: AtomicBool = AtomicBool::new(false);
+
+/// Raw mode, with the keyboard reporting modified keys. Out of raw mode the
+/// terminal sends plain keys again, so Ctrl+C is a signal to a waiting step or a child.
 pub fn enable_raw() {
     // A Windows console draws escape sequences once virtual terminal processing is on.
     #[cfg(windows)]
     let _ = crossterm::ansi_support::supports_ansi();
     let _ = crossterm::terminal::enable_raw_mode();
+    #[cfg(unix)]
+    if !KEYBOARD_REPORTING.swap(true, Ordering::SeqCst) {
+        write(KEYBOARD_ON);
+    }
 }
 
 pub fn disable_raw() {
+    #[cfg(unix)]
+    if KEYBOARD_REPORTING.swap(false, Ordering::SeqCst) {
+        write(KEYBOARD_OFF);
+    }
     let _ = crossterm::terminal::disable_raw_mode();
 }
 
