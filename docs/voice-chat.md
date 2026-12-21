@@ -76,6 +76,9 @@ a typed turn; **[The agent's computer](computer.md)** describes the card, **Stop
 and help requests. Press **Talk** on the Web UI's **Computer** page to discuss
 the live desktop. Voice can pass your instructions to an active chat task.
 
+With the default provider, a long call can run out of room for pictures of the
+screen and then for requests. The agent tells you, and a new call starts with room again.
+
 In a call started from the chat, asking the agent to connect Claude or Codex
 posts the sign-in card in the conversation, as in a typed turn.
 

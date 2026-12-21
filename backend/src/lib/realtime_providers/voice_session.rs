@@ -172,6 +172,11 @@ pub struct VoiceSessionStats {
     /// How many closed utterances had a speaker attached, and how many did not.
     pub attributed_utterances: i64,
     pub unattributed_utterances: i64,
+    /// How full the model's backend input got, in bytes and items, and the messages it had
+    /// no room for, on a provider whose backend input is bounded per session.
+    pub backend_input_bytes: i64,
+    pub backend_input_items: i64,
+    pub backend_refused: i64,
 }
 
 /// A function tool offered to the model, already in JSON Schema form.

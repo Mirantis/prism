@@ -43,6 +43,13 @@ const SPEAK_NOW: &str = "Act on what you were just told, out loud, now.";
 /// What the voice model is told before it hears a recording's narration.
 const NARRATION_NOTE: &str = "What follows is what your user said while they recorded their screen, played back now. Your backend has the pictures.";
 
+/// `NARRATION_NOTE` for a recording whose pictures the backend had no room for.
+const NARRATION_WITHOUT_PICTURES: &str = "What follows is what your user said while they recorded their screen, played back now. The recording's pictures did not fit in your backend's room for this call, so tell your user you could not see them.";
+
+/// What the voice model is told about a recording nobody spoke over whose pictures the
+/// backend had no room for.
+const RECORDING_DID_NOT_FIT: &str = "Your user recorded their screen, but the recording's pictures did not fit in your backend's room for this call. Tell your user now that you could not see the recording, and that a shorter one may fit.";
+
 /// The stretch of a recording's narration its loudness is measured over: 20 ms of pcm16 at
 /// 24 kHz.
 const SPEECH_WINDOW_BYTES: usize = 960;
@@ -493,7 +500,8 @@ impl VoiceSession for LiveConversation {
     /// nobody spoke over asks the backend to answer instead: the microphone is recorded the
     /// whole time, so its audio is there either way and only its loudness tells. That request
     /// waits for the outputs a running call owes, which send the held pictures and continue
-    /// the backend.
+    /// the backend. When the backend has no room for the pictures, the voice model is told so
+    /// with the narration, or in place of the request.
     fn show_recording(&self, segments: &[RecordingSegment], note: &str) -> bool {
         if !self.is_live() {
             return false;
@@ -508,21 +516,28 @@ impl VoiceSession for LiveConversation {
                     .map(|image| json!({ "type": "input_image", "image_url": image })),
             );
         }
-        let sent = self.session.send_backend_message(content);
+        let sent = self.session.send_recording(content);
         if INFERENCE_GATE.held() {
-            return true;
+            return sent.is_some();
         }
         let narration: Vec<u8> = segments
             .iter()
             .flat_map(|segment| segment.audio.iter().copied())
             .collect();
         if holds_speech(&narration) {
-            self.session.send_context(NARRATION_NOTE);
+            let note = if sent.is_some() {
+                NARRATION_NOTE
+            } else {
+                NARRATION_WITHOUT_PICTURES
+            };
+            self.session.send_context(note);
             self.session.replay_audio(&narration);
-        } else if sent {
+        } else if sent == Some(true) {
             self.session.request_response();
+        } else if sent.is_none() {
+            self.session.send_instruction(RECORDING_DID_NOT_FIT);
         }
-        true
+        sent.is_some()
     }
 
     /// Drop the speech not yet played and tell the model to yield the floor.
@@ -607,8 +622,12 @@ impl VoiceSession for LiveConversation {
     }
 
     fn statistics(&self) -> VoiceSessionStats {
+        let (bytes, items, refused) = self.session.backend_input();
         let state = self.state.lock();
         VoiceSessionStats {
+            backend_input_bytes: bytes as i64,
+            backend_input_items: items as i64,
+            backend_refused: refused,
             responses: state.responses,
             responses_failed: state.responses_failed,
             tool_calls: state.tool_calls,
@@ -681,10 +700,12 @@ impl ModelChannel for LiveConversation {
         if !self.is_live() {
             return false;
         }
-        self.session.offer_backend_message(vec![
-            json!({ "type": "input_text", "text": note }),
-            json!({ "type": "input_image", "image_url": image_url }),
-        ])
+        self.session
+            .send_screen_picture(vec![
+                json!({ "type": "input_text", "text": note }),
+                json!({ "type": "input_image", "image_url": image_url }),
+            ])
+            .is_some()
     }
 }
 

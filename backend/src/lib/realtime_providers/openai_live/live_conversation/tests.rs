@@ -757,6 +757,61 @@ async fn plays_a_recordings_narration_to_the_voice_model_after_the_pictures() {
     );
 }
 
+/// A recording whose pictures pass the backend's room: two of the largest a tool may give.
+fn oversized_segment(audio: &[u8]) -> RecordingSegment {
+    let image = format!(
+        "data:image/png;base64,{}",
+        "A".repeat(
+            crate::lib::realtime_providers::openai_live::live_session::MAX_IMAGE_BASE64_BYTES
+        )
+    );
+    RecordingSegment {
+        images: vec![image.clone(), image],
+        ..segment(audio)
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn tells_the_voice_model_with_the_narration_when_the_pictures_do_not_fit() {
+    let h = harness().await;
+    assert!(!h.conversation.show_recording(
+        &[oversized_segment(&tone(500, 3000))],
+        "The user recorded their screen."
+    ));
+    eventually("the narration", || {
+        h.of_type("session.input_audio.append").len() == 5
+    })
+    .await;
+    assert!(h.of_type("response.item.create").is_empty());
+    let thinking: Vec<Value> = h
+        .of_type("session.thinking.append")
+        .iter()
+        .map(|f| f["content"].clone())
+        .collect();
+    assert_eq!(thinking, [json!(NARRATION_WITHOUT_PICTURES)]);
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn tells_the_voice_model_when_a_silent_recording_does_not_fit() {
+    let h = harness().await;
+    assert!(
+        !h.conversation
+            .show_recording(&[oversized_segment(&[])], "The user recorded their screen.")
+    );
+    eventually("the notice", || {
+        !h.of_type("session.instructions.append").is_empty()
+    })
+    .await;
+    assert_eq!(
+        h.of_type("session.instructions.append")[0]["content"],
+        RECORDING_DID_NOT_FIT
+    );
+    assert!(h.of_type("response.create").is_empty());
+    assert!(h.of_type("session.thinking.append").is_empty());
+}
+
 #[tokio::test]
 #[serial_test::serial(inference_gate)]
 async fn asks_the_backend_about_a_recording_nobody_spoke_over() {
