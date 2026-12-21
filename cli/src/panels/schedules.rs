@@ -342,7 +342,8 @@ impl SchedulesPanel {
 
     pub fn handle_key(&mut self, ev: &KeyEvent, ctx: &Ctx) -> PanelAction {
         let k = &ev.key;
-        if self.mode == Mode::Form && self.load == Load::Ready {
+        // Return saves the form with or without Shift or Option, so it types nothing.
+        if self.mode == Mode::Form && self.load == Load::Ready && !k.ret {
             self.fields[self.focused].handle(ev, true, None);
         }
         if self.load == Load::Error {
@@ -596,5 +597,46 @@ impl SchedulesPanel {
             },
         }
         .view()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panels::offline_ctx;
+    use crate::term::input::key_event;
+
+    /// Enter, Option+Enter, and Shift+Enter in the kitty protocol and in xterm's modifyOtherKeys.
+    const ENTERS: [&str; 4] = ["\r", "\x1b\r", "\x1b[13;2u", "\x1b[27;2;13~"];
+
+    #[tokio::test]
+    async fn saves_the_fields_as_typed_on_a_modified_enter() {
+        for enter in ENTERS {
+            let ctx = offline_ctx();
+            let mut panel = SchedulesPanel::open(&ctx);
+            panel.on_msg(Msg::Loaded(Ok(Vec::new())), &ctx);
+            // Back on the schedule, with the cursor before its last character.
+            let keys = [
+                "n",
+                "Morning summary",
+                "\t",
+                "0 5 * * *",
+                "\t",
+                "noop",
+                "\x1b[Z",
+                "\x1b[D",
+                enter,
+            ];
+            for key in keys {
+                panel.handle_key(&key_event(key).unwrap(), &ctx);
+            }
+            assert!(panel.submitting, "{enter:?}");
+            let values = panel.fields.each_ref().map(|f| f.value.as_str());
+            assert_eq!(
+                values,
+                ["Morning summary", "0 5 * * *", "noop"],
+                "{enter:?}"
+            );
+        }
     }
 }

@@ -393,7 +393,9 @@ impl WebhooksPanel {
             return PanelAction::None;
         }
         let k = &ev.key;
+        // Return saves the form with or without Shift or Option, so it types nothing.
         if self.editing
+            && !k.ret
             && let Some(form) = &mut self.form
         {
             match self.focused {
@@ -743,5 +745,43 @@ impl WebhooksPanel {
             hint,
         }
         .view()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panels::offline_ctx;
+    use crate::term::input::key_event;
+
+    /// Enter, Option+Enter, and Shift+Enter in the kitty protocol and in xterm's modifyOtherKeys.
+    const ENTERS: [&str; 4] = ["\r", "\x1b\r", "\x1b[13;2u", "\x1b[27;2;13~"];
+
+    #[tokio::test]
+    async fn saves_the_fields_as_typed_on_a_modified_enter() {
+        let subscription = WebhookSubscription {
+            id: "w1".into(),
+            name: "alerts".into(),
+            description: Some("Paged alerts".into()),
+            events: Some("push".into()),
+            prompt: None,
+            deliver_to: "chat".into(),
+            slack_channel_ids: Vec::new(),
+            deliver_only: false,
+            is_active: true,
+        };
+        for enter in ENTERS {
+            let ctx = offline_ctx();
+            let mut panel = WebhooksPanel::open(&ctx);
+            panel.on_msg(Msg::Loaded(Ok((vec![subscription.clone()], Vec::new()))));
+            // Enter opens the form; the cursor ends before the description's last character.
+            for key in ["\r", "\x1b[D", enter] {
+                panel.handle_key(&key_event(key).unwrap(), &ctx);
+            }
+            assert!(panel.submitting, "{enter:?}");
+            let form = panel.form.as_ref().unwrap();
+            assert_eq!(form.description.value, "Paged alerts", "{enter:?}");
+            assert_eq!(form.events.value, "push", "{enter:?}");
+        }
     }
 }

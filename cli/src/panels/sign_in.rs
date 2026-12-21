@@ -75,7 +75,9 @@ impl SignInPanel {
     }
 
     pub fn handle_key(&mut self, ev: &KeyEvent, request: &SignInRequest, ctx: &Ctx) -> PanelAction {
-        if !self.submitting {
+        let k = &ev.key;
+        // Return submits the form with or without Shift or Option, so it types nothing.
+        if !self.submitting && !k.ret {
             let field = if self.focused == 0 {
                 &mut self.username
             } else {
@@ -83,7 +85,6 @@ impl SignInPanel {
             };
             field.handle(ev, true, None);
         }
-        let k = &ev.key;
         if self.submitting {
             return PanelAction::None;
         }
@@ -164,5 +165,37 @@ impl SignInPanel {
             "tab to move · enter to sign in · esc to close"
         };
         framed(children, self.error.as_deref(), hint)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panels::offline_ctx;
+    use crate::term::input::key_event;
+
+    /// Enter, Option+Enter, and Shift+Enter in the kitty protocol and in xterm's modifyOtherKeys.
+    const ENTERS: [&str; 4] = ["\r", "\x1b\r", "\x1b[13;2u", "\x1b[27;2;13~"];
+
+    #[tokio::test]
+    async fn submits_the_fields_as_typed_on_a_modified_enter() {
+        let request = SignInRequest {
+            id: "s1".into(),
+            reason: "Sign in to the example site".into(),
+            site: None,
+            password_only: false,
+            thread_id: None,
+        };
+        for enter in ENTERS {
+            let ctx = offline_ctx();
+            let mut panel = SignInPanel::new(&request);
+            // The cursor ends inside the password, before its last character.
+            for key in ["ana", "\t", "secret", "\x1b[D", enter] {
+                panel.handle_key(&key_event(key).unwrap(), &request, &ctx);
+            }
+            assert!(panel.submitting, "{enter:?}");
+            assert_eq!(panel.username.value, "ana", "{enter:?}");
+            assert_eq!(panel.password.value, "secret", "{enter:?}");
+        }
     }
 }

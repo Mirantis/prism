@@ -392,6 +392,42 @@ static EXTENDED_KEY: LazyLock<Regex> =
 /// The kitty protocol's code for the keypad's Enter.
 const KP_ENTER: u32 = 57414;
 
+/// The character a keypad key types, by its kitty protocol code: a digit, the
+/// decimal point, an operator, the equals sign or the separator.
+fn keypad_text(code: u32) -> Option<char> {
+    match code {
+        57399..=57408 => char::from_digit(code - 57399, 10),
+        57409 => Some('.'),
+        57410 => Some('/'),
+        57411 => Some('*'),
+        57412 => Some('-'),
+        57413 => Some('+'),
+        57415 => Some('='),
+        57416 => Some(','),
+        _ => None,
+    }
+}
+
+/// How the legacy sequence of a keypad key that moves the cursor ends, by its
+/// kitty protocol code: the keypad's arrows, Page Up, Page Down, Home, End,
+/// Insert, Delete and Begin, as the keypad sends them with NumLock off.
+fn keypad_motion(code: u32) -> Option<&'static str> {
+    match code {
+        57417 => Some("D"),
+        57418 => Some("C"),
+        57419 => Some("A"),
+        57420 => Some("B"),
+        57421 => Some("5~"),
+        57422 => Some("6~"),
+        57423 => Some("H"),
+        57424 => Some("F"),
+        57425 => Some("2~"),
+        57426 => Some("3~"),
+        57427 => Some("E"),
+        _ => None,
+    }
+}
+
 /// An extended key report, parsed as the bytes the same key sends in legacy mode.
 fn parse_extended_keypress(event: &str) -> Option<Keypress> {
     let caps = EXTENDED_KEY.captures(event)?;
@@ -402,11 +438,23 @@ fn parse_extended_keypress(event: &str) -> Option<Keypress> {
     };
     let modifier = modifier.saturating_sub(1);
     let (shift, alt, ctrl) = (modifier & 1 != 0, modifier & 2 != 0, modifier & 4 != 0);
+    if let Some(end) = keypad_motion(code) {
+        // The legacy form carries Shift, Alt and Ctrl as one parameter, as the arrows do.
+        let held = 1 + u32::from(shift) + 2 * u32::from(alt) + 4 * u32::from(ctrl);
+        let legacy = match end.strip_suffix('~') {
+            _ if held == 1 => format!("{ESC}[{end}"),
+            Some(number) => format!("{ESC}[{number};{held}~"),
+            None => format!("{ESC}[1;{held}{end}"),
+        };
+        return Some(parse_keypress(&legacy));
+    }
+    let code = keypad_text(code).map_or(code, u32::from);
     let base = match code {
         13 | KP_ENTER => '\r',
         9 if shift => return Some(parse_keypress("\x1b[Z")),
         32 if ctrl => '\0',
-        // The protocol's codes for the other keys that type no text, as the keypad's.
+        // Kitty puts the other keys that type no text (media keys, a modifier
+        // pressed alone, F13 and up) in the Private Use Area. They are no key here.
         0xe000..=0xf8ff => return None,
         _ => {
             let c = char::from_u32(code)?;
@@ -426,6 +474,11 @@ fn parse_extended_keypress(event: &str) -> Option<Keypress> {
     press.shift |= shift;
     // Ctrl on a key that types text keeps the key a chord, so it is never typed.
     press.ctrl |= ctrl && !base.is_control();
+    // A key that types a sign has no name in legacy mode. Named for its sign, the
+    // report reads as a key, not as a reply from the terminal.
+    if press.name.is_empty() && !base.is_control() {
+        press.name = base.to_string();
+    }
     Some(press)
 }
 
@@ -550,7 +603,43 @@ mod tests {
             assert!(ev.key.ret && ev.key.shift, "{shift_enter:?}");
             assert_eq!(ev.input, "\r");
         }
-        assert_eq!(key_event("\x1b[57399u"), None);
+    }
+
+    #[test]
+    fn reads_a_keypad_report_as_the_key_it_stands_for() {
+        let pairs = [
+            ("\x1b[57399u", "0"),
+            ("\x1b[57408u", "9"),
+            ("\x1b[57409u", "."),
+            ("\x1b[57410u", "/"),
+            ("\x1b[57411u", "*"),
+            ("\x1b[57412u", "-"),
+            ("\x1b[57413u", "+"),
+            ("\x1b[57415u", "="),
+            ("\x1b[57416u", ","),
+            ("\x1b[57417u", "\x1b[D"),
+            ("\x1b[57418u", "\x1b[C"),
+            ("\x1b[57419u", "\x1b[A"),
+            ("\x1b[57420u", "\x1b[B"),
+            ("\x1b[57421u", "\x1b[5~"),
+            ("\x1b[57422u", "\x1b[6~"),
+            ("\x1b[57423u", "\x1b[H"),
+            ("\x1b[57424u", "\x1b[F"),
+            ("\x1b[57425u", "\x1b[2~"),
+            ("\x1b[57426u", "\x1b[3~"),
+            ("\x1b[57417;3u", "\x1b[1;3D"),
+            ("\x1b[57418;5u", "\x1b[1;5C"),
+            ("\x1b[57424;2u", "\x1b[1;2F"),
+            ("\x1b[57426;5u", "\x1b[3;5~"),
+        ];
+        for (extended, legacy) in pairs {
+            assert_eq!(key_event(extended), key_event(legacy), "{extended:?}");
+        }
+        assert_eq!(key_event("\x1b[57409u").unwrap().input, ".");
+        assert!(key_event("\x1b[57426u").unwrap().key.delete);
+        // A media key and a modifier pressed alone.
+        assert_eq!(key_event("\x1b[57428u"), None);
+        assert_eq!(key_event("\x1b[57441;2u"), None);
     }
 
     #[test]
