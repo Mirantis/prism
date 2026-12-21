@@ -17,7 +17,7 @@ const { api } = vi.hoisted(() => ({
 }));
 vi.mock('@/api/runtime-client', () => ({ runtimeApi: api }));
 
-import { CodingAgentsCard } from './coding-agents-card';
+import { CodingAgentsCard, USAGE_REFRESH_MS } from './coding-agents-card';
 
 const claude: CodingAgentSummary = {
   agent: 'claude-code',
@@ -91,6 +91,27 @@ describe('CodingAgentsCard', () => {
     expect(await within(claudeRow).findByText('16% used')).not.toHaveClass('text-destructive');
     const codexRow = screen.getByRole('listitem', { name: 'Codex' });
     expect(within(codexRow).getByText('100% used')).toHaveClass('text-destructive');
+  });
+
+  it('reads the usage again while the card stays open', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      api.codingAgents.mockResolvedValue([
+        { ...claude, subscription: true, account: { plan: 'Claude Max', email: 'sam@example.com' } },
+      ]);
+      api.codingAgentUsage
+        .mockResolvedValueOnce([{ agent: 'claude-code', usedPercent: 16 }])
+        .mockResolvedValue([{ agent: 'claude-code', usedPercent: 100 }]);
+      renderCard();
+
+      const row = await screen.findByRole('listitem', { name: 'Claude Code' });
+      expect(await within(row).findByText('16% used')).toBeInTheDocument();
+      await vi.advanceTimersByTimeAsync(USAGE_REFRESH_MS);
+      expect(await within(row).findByText('100% used')).toHaveClass('text-destructive');
+      expect(api.codingAgentUsage).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows no usage for a plan whose usage the runtime does not know', async () => {

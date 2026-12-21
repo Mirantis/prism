@@ -226,7 +226,7 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
       );
       const installed = agents.filter((agent) => agent.available);
       if (installed.length === 0) {
-        await session.waitForFrame('No coding agent is installed where the agent runs its commands.', 10_000);
+        await session.waitForFrame('No coding agent that can run on your own plan is installed', 10_000);
         return;
       }
       // The test runtime signs in to no subscription, so every row names the deployment's models.
