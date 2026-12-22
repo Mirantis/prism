@@ -30,7 +30,7 @@ pub use model::{
     AnthropicLanguageModel, AnthropicMessagesConfig, AnthropicMessagesLanguageModel,
     BuildRequestUrlFunction, GenerateIdFunction, HeadersFunction, ModelCapabilities,
     PreparedRequest, SupportedUrlsFunction, TransformRequestBodyFunction, get_model_capabilities,
-    has_dynamic_filtering_web_tool_without_code_execution, sanitize_json_schema,
+    has_dynamic_filtering_web_tool_without_code_execution, is_opus_after_5_5, sanitize_json_schema,
 };
 
 /// The `@ai-sdk/anthropic` version this module follows; the request's `user-agent`
