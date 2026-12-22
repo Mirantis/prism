@@ -331,7 +331,9 @@ The agent's identity and runtime controls.
 - **Coding agents.** One row each for Claude Code and Codex shows whether its
   coding tasks use the deployment's models or your own subscription, with the
   plan and email you signed in with, and how much of the plan's usage limit is
-  used, in red once the limit is reached. **Sign in** opens a dialog that links to
+  used, in red once the limit is reached. No figure shows when the runtime
+  cannot read one, for example when the saved sign-in has expired and no coding
+  task has refreshed it. **Sign in** opens a dialog that links to
   Claude's or OpenAI's sign-in page. **Sign out** sends coding tasks back to the
   deployment's models. With `CLAUDE_CODE_SUBSCRIPTION` or `CODEX_SUBSCRIPTION`
   set, **Sign out** only removes the login, and tasks fail until you sign in
