@@ -1556,7 +1556,7 @@ fn maps_each_tier_with_and_without_a_session() {
 async fn maps_a_tier_to_the_bedrock_model_when_claude_code_runs_on_bedrock() {
     for (tier, model) in [
         (ModelTier::Small, "global.anthropic.claude-haiku-5-5"),
-        (ModelTier::Medium, "global.anthropic.claude-sonnet-5-5"),
+        (ModelTier::Medium, "global.anthropic.claude-sonnet-5-6"),
         (ModelTier::Large, "opus"),
     ] {
         let started = start(

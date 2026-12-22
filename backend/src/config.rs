@@ -1267,7 +1267,7 @@ impl Config {
 
         // The chat and classification defaults use the `global.` inference
         // profile: it costs less than a regional one and has the same limits.
-        let bedrock_model_id = e.or_default("BEDROCK_MODEL_ID", "global.anthropic.claude-opus-5-5");
+        let bedrock_model_id = e.or_default("BEDROCK_MODEL_ID", "global.anthropic.claude-opus-5-6");
         let bedrock_classification_model_id = e.or_default(
             "BEDROCK_CLASSIFICATION_MODEL_ID",
             "global.anthropic.claude-haiku-5-5",
@@ -1345,7 +1345,7 @@ impl Config {
         let anthropic_base_url = e.or("ANTHROPIC_BASE_URL").map(str::to_string);
 
         // LiteLLM model ids are the operator's own aliases.
-        let litellm_model_id = e.or_default("LITELLM_MODEL_ID", "claude-opus-5-5");
+        let litellm_model_id = e.or_default("LITELLM_MODEL_ID", "claude-opus-5-6");
         let litellm_classification_model_id =
             e.or_default("LITELLM_CLASSIFICATION_MODEL_ID", "claude-haiku-5-5");
         let litellm_api_key = e.get("LITELLM_API_KEY").map(str::to_string);
@@ -1885,7 +1885,7 @@ impl Config {
                 medium: claude_code_tier(
                     &claude_overrides.medium,
                     "sonnet",
-                    "global.anthropic.claude-sonnet-5-5",
+                    "global.anthropic.claude-sonnet-5-6",
                 ),
                 large: claude_code_tier(&claude_overrides.large, "opus", "opus"),
             },

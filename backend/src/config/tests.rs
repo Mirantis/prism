@@ -51,7 +51,7 @@ fn unit_tests_read_the_fixed_test_configuration() {
 fn reads_each_coding_agent_model_override() {
     let claude_defaults = [
         ("small", "haiku", "global.anthropic.claude-haiku-5-5"),
-        ("medium", "sonnet", "global.anthropic.claude-sonnet-5-5"),
+        ("medium", "sonnet", "global.anthropic.claude-sonnet-5-6"),
         ("large", "opus", "opus"),
     ];
     for (tier, default, bedrock) in claude_defaults {
@@ -489,7 +489,7 @@ fn starts_on_a_loopback_bind_when_the_list_is_blank() {
 #[test]
 fn reads_the_bedrock_model_ids_with_defaults() {
     let cfg = load(&[]);
-    assert_eq!(cfg.bedrock_model_id, "global.anthropic.claude-opus-5-5");
+    assert_eq!(cfg.bedrock_model_id, "global.anthropic.claude-opus-5-6");
     assert_eq!(
         cfg.bedrock_classification_model_id,
         "global.anthropic.claude-haiku-5-5"
@@ -728,7 +728,7 @@ fn tool_risk_gate_falls_back_to_off_and_keeps_an_invalid_value() {
 fn defaults_to_bedrock_when_unset() {
     let cfg = load(&[]);
     assert_eq!(cfg.llm_provider, LlmProviderName::Bedrock);
-    assert_eq!(cfg.chat_model_id, "global.anthropic.claude-opus-5-5");
+    assert_eq!(cfg.chat_model_id, "global.anthropic.claude-opus-5-6");
 }
 
 #[test]
@@ -993,7 +993,7 @@ fn reads_the_anthropic_key_and_base_url_verbatim() {
 fn selects_litellm_with_the_first_party_names_of_the_default_models() {
     let cfg = load(&[("LLM_PROVIDER", "LiteLLM")]);
     assert_eq!(cfg.llm_provider, LlmProviderName::Litellm);
-    assert_eq!(cfg.chat_model_id, "claude-opus-5-5");
+    assert_eq!(cfg.chat_model_id, "claude-opus-5-6");
     assert_eq!(cfg.classification_model_id, "claude-haiku-5-5");
 }
 
