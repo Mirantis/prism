@@ -101,7 +101,7 @@ disabled — see [Memory embeddings](#memory-embeddings).
 `litellm` runs the agent on your own [LiteLLM](https://docs.litellm.ai) proxy.
 Set `LITELLM_BASE_URL` to the proxy's address and `LITELLM_API_KEY` to a
 LiteLLM key. On Mirantis Agent Platform, choose LiteLLM as the project's inference backend
-instead. The agent asks the proxy for `claude-opus-5-5` and `claude-haiku-5-5`.
+instead. The agent asks the proxy for `claude-opus-5-6` and `claude-haiku-5-5`.
 If your proxy names its models differently, the startup log lists the names it
 serves: set `LITELLM_MODEL_ID` and `LITELLM_CLASSIFICATION_MODEL_ID` to them.
 Memory embeddings are off until you turn them on in
@@ -218,7 +218,7 @@ Omitted parameters keep the deployment's model and effort behavior.
 | Variable | Purpose | Default |
 | -------- | ------- | ------- |
 | `CLAUDE_CODE_MODEL_SMALL` | Model for the Claude Code small tier | `haiku` (Bedrock: `global.anthropic.claude-haiku-5-5`) |
-| `CLAUDE_CODE_MODEL_MEDIUM` | Model for the Claude Code medium tier | `sonnet` (Bedrock: `global.anthropic.claude-sonnet-5-5`) |
+| `CLAUDE_CODE_MODEL_MEDIUM` | Model for the Claude Code medium tier | `sonnet` (Bedrock: `global.anthropic.claude-sonnet-5-6`) |
 | `CLAUDE_CODE_MODEL_LARGE` | Model for the Claude Code large tier | `opus` |
 | `CLAUDE_CODE_SUBSCRIPTION` | `true` runs every Claude Code task on the Claude subscription signed in by hand. See [Coding tasks on a Claude subscription](#coding-tasks-on-a-claude-subscription). | off |
 | `CLAUDE_CODE_SKIP_PERMISSIONS` | `true` runs every Claude Code edit task with Claude Code's permission checks off. See [What a coding task may do](#what-a-coding-task-may-do). | off |
@@ -570,7 +570,7 @@ configured one is not among them.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `BEDROCK_MODEL_ID` | **(Bedrock)** Main model (the agent's reasoning loop) | `global.anthropic.claude-opus-5-5` |
+| `BEDROCK_MODEL_ID` | **(Bedrock)** Main model (the agent's reasoning loop) | `global.anthropic.claude-opus-5-6` |
 | `BEDROCK_CLASSIFICATION_MODEL_ID` | **(Bedrock)** Fast model for classification gates, such as the optional [tool-risk gate](tools.md#risk-gate) | `global.anthropic.claude-haiku-5-5` |
 | `BEDROCK_EMBEDDING_MODEL_ID` | **(Bedrock)** Embedding model for [searchable memory](memory.md) | `amazon.titan-embed-text-v2:0` |
 | `AWS_REGION` | **(Bedrock)** AWS region for Bedrock | `us-east-1` |
@@ -592,7 +592,7 @@ configured one is not among them.
 | `OPENROUTER_APP_TITLE` | **(OpenRouter)** That app's name in the rankings. Used only together with `OPENROUTER_APP_URL`. | `Prism` |
 | `ANTHROPIC_MODEL_ID` | **(Anthropic)** Main model (the agent's reasoning loop) | `claude-opus-5` |
 | `ANTHROPIC_CLASSIFICATION_MODEL_ID` | **(Anthropic)** Fast model for classification gates | `claude-haiku-5-5` |
-| `LITELLM_MODEL_ID` | **(LiteLLM)** Main model, as your proxy names it | `claude-opus-5-5` |
+| `LITELLM_MODEL_ID` | **(LiteLLM)** Main model, as your proxy names it | `claude-opus-5-6` |
 | `LITELLM_CLASSIFICATION_MODEL_ID` | **(LiteLLM)** Fast model for classification gates, as your proxy names it. Name a Claude or other non-reasoning model: the gates allow a few output tokens, and a reasoning model can use them up before it answers. | `claude-haiku-5-5` |
 | `LLAMA_CPP_MODEL_ID` | **(llama.cpp)** Main model name. Ignored by a single-model `llama-server`; required to match a served model id in router mode. | `default` |
 | `LLAMA_CPP_CLASSIFICATION_MODEL_ID` | **(llama.cpp)** Fast model for classification gates. Set to a non-reasoning model when running multiple models in router mode. | `LLAMA_CPP_MODEL_ID` |

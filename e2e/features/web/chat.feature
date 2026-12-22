@@ -71,6 +71,16 @@ Feature: Agent Chat
     And the context indicator shows a usage percentage
     And the indicator percentage matches the stored snapshot
 
+  Scenario: Chat with Opus 5.6
+    Given the chat model is "global.anthropic.claude-opus-5-6"
+    When I navigate to the agent chat page
+    And I type "Reply with exactly OPUS_56_OK" in the chat input
+    And I send the message
+    Then the agent reply contains "OPUS_56_OK"
+    And no reply is an error
+    And the recorded chat model is "global.anthropic.claude-opus-5-6"
+    And the context indicator shows a usage percentage
+
   Scenario: Cancel an in-progress response
     When I navigate to the agent chat page
     And I type "Write a long, detailed essay about the full history of computing." in the chat input

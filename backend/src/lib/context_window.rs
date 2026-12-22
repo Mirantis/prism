@@ -147,7 +147,7 @@ mod tests {
 
     // The IDs the configuration defaults to. If the models.dev snapshot stops
     // covering these, the indicator disappears for every default deployment.
-    const BEDROCK_CHAT_DEFAULT: &str = "global.anthropic.claude-opus-5-5";
+    const BEDROCK_CHAT_DEFAULT: &str = "global.anthropic.claude-opus-5-6";
     const AZURE_CHAT_DEFAULT: &str = "claude-opus-5";
     const OPENAI_CHAT_DEFAULT: &str = "gpt-6.2-sol";
     const OPENAI_CLASSIFICATION_DEFAULT: &str = "gpt-5.6-luna";
