@@ -404,7 +404,9 @@ fn show_images(images: &[String], name: &str, channel: Option<&dyn ModelChannel>
         return false;
     };
     let note = format!("This is the image your {name} call returned. Your user did not say this.");
-    images.iter().all(|image| channel.show_image(image, &note))
+    images
+        .iter()
+        .all(|image| channel.show_tool_image(image, &note))
 }
 
 #[cfg(test)]

@@ -67,6 +67,10 @@ use crate::{log_debug, log_error, log_info, log_warn};
 pub trait ModelChannel: Send + Sync {
     /// Put a picture in front of the model. False when it did not get through.
     fn show_image(&self, image_url: &str, note: &str) -> bool;
+    /// `show_image` for an image a tool returned rather than a picture of the screen.
+    fn show_tool_image(&self, image_url: &str, note: &str) -> bool {
+        self.show_image(image_url, note)
+    }
     /// Tell the model something in words, without asking it to answer.
     fn notify(&self, text: &str);
 }

@@ -406,6 +406,7 @@ fn notices(h: &Harness, kind: &str) -> Vec<Value> {
 /// The backend's input also holds 128 items per session, the voice model's requests and
 /// the backend's own answers included.
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn refuses_a_message_once_the_backends_input_holds_its_items() {
     let h = harness().await;
     // One delegation: the voice model's request, and the backend's answer.
@@ -442,6 +443,7 @@ async fn refuses_a_message_once_the_backends_input_holds_its_items() {
 /// A spoken request reaches the backend without passing the session, so the voice model is
 /// told once the requests and answers alone fill the input.
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn tells_the_voice_model_when_spoken_requests_fill_the_backends_input() {
     let h = harness().await;
     let delegations = (BACKEND_INPUT_ITEMS - UNSEEN_INPUT_ITEMS) / 2;
@@ -501,6 +503,7 @@ async fn keeps_room_for_the_output_a_running_call_owes() {
 /// The voice model hears once that its backend has no room for pictures, and once that it
 /// has none for requests, so it tells the person rather than trying again.
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn tells_the_voice_model_once_when_the_backend_has_no_room() {
     let h = harness().await;
     assert!(
@@ -533,6 +536,65 @@ async fn tells_the_voice_model_once_when_the_backend_has_no_room() {
     );
     assert!(h.of_type("response.create").is_empty());
     assert_eq!(h.session.backend_input().2, 4);
+}
+
+/// A secure takeover holds the inference gate, and the agent decides nothing while it does.
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn tells_the_voice_model_of_a_full_input_as_context_while_the_gate_is_held() {
+    let h = harness().await;
+    // 58 answered requests, one more answer, a call and its output fill the room.
+    let answer = json!({ "type": "response.output_item.done", "item": { "type": "message", "content": [{ "type": "output_text", "text": "Done." }] } });
+    for n in 0..58 {
+        h.backend(&format!("d{n}"), answer.clone());
+    }
+    h.backend("d0", answer);
+    h.call("d58", "call_a", "computer_click");
+    h.handled(1 + 58 + 1 + 1).await;
+
+    INFERENCE_GATE.hold();
+    h.session.send_function_output("call_a", "Clicked.");
+    settle(&h).await;
+    INFERENCE_GATE.free();
+
+    assert_eq!(
+        h.session.backend_input().1,
+        BACKEND_INPUT_ITEMS - UNSEEN_INPUT_ITEMS
+    );
+    assert_eq!(
+        notices(&h, "session.thinking.append"),
+        vec![json!(NO_ROOM_FOR_REQUESTS)]
+    );
+    assert!(notices(&h, "session.instructions.append").is_empty());
+}
+
+/// The tool's failed result reports an image that does not fit, and the screen's next
+/// picture may still fit.
+#[tokio::test]
+async fn leaves_a_tools_image_that_does_not_fit_to_the_tools_result() {
+    let h = harness().await;
+    assert!(
+        h.session
+            .send_tool_image(picture(MAX_IMAGE_BASE64_BYTES))
+            .is_some()
+    );
+    assert_eq!(h.session.send_tool_image(picture(UNSEEN_INPUT_BYTES)), None);
+    settle(&h).await;
+    assert!(notices(&h, "session.thinking.append").is_empty());
+
+    assert_eq!(
+        h.session.send_screen_picture(picture(UNSEEN_INPUT_BYTES)),
+        None
+    );
+    eventually("the notice", || {
+        !notices(&h, "session.thinking.append").is_empty()
+    })
+    .await;
+    assert_eq!(
+        notices(&h, "session.thinking.append"),
+        vec![json!(NO_ROOM_FOR_PICTURES)]
+    );
+    assert_eq!(h.session.backend_input().2, 2);
 }
 
 #[tokio::test]

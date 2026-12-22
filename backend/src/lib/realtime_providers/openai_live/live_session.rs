@@ -276,13 +276,14 @@ impl SessionState {
 
     /// Count a message the backend's input has no room for, and tell the voice model which
     /// room ran out. A refused recording is told by its caller, in words about the
-    /// recording. A request refused for its bytes is told as no room for requests, although
-    /// a shorter one may still fit: only a long typed message near the end of the input
-    /// meets that case.
+    /// recording. A tool's image refused for its bytes is reported by the tool's failed
+    /// result. A request refused for its bytes is told as no room for requests, although a
+    /// shorter one may still fit: only a long typed message near the end of the input meets
+    /// that case.
     fn refuse(&self, room: NoRoom, refused: Refused) {
         self.refused.set(self.refused.get() + 1);
         match (room, refused) {
-            (_, Refused::Recording) => {}
+            (_, Refused::Recording) | (NoRoom::Bytes, Refused::ToolImage) => {}
             (NoRoom::Bytes, Refused::Screen) => self.tell_no_pictures(),
             _ => self.tell_no_requests(),
         }
@@ -309,14 +310,18 @@ impl SessionState {
         ));
     }
 
+    /// While a secure takeover holds the inference gate the agent decides nothing, so the
+    /// notice goes in as context, for the voice model to tell the person when it next speaks.
     fn tell_no_requests(&self) {
         if self.told_no_requests.replace(true) {
             return;
         }
-        self.tell_full(append_frame(
-            "session.instructions.append",
-            NO_ROOM_FOR_REQUESTS,
-        ));
+        let kind = if INFERENCE_GATE.held() {
+            "session.thinking.append"
+        } else {
+            "session.instructions.append"
+        };
+        self.tell_full(append_frame(kind, NO_ROOM_FOR_REQUESTS));
     }
 
     fn tell_full(&self, notice: Value) {
@@ -343,6 +348,7 @@ pub enum NoRoom {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refused {
     Screen,
+    ToolImage,
     Recording,
     Request,
 }
@@ -775,6 +781,12 @@ impl LiveSession {
     /// was sent now.
     pub fn send_screen_picture(&self, content: Vec<Value>) -> Option<bool> {
         self.send_pictures(content, Refused::Screen).ok()
+    }
+
+    /// `send_screen_picture` for an image a tool returned. The tool's failed result reports a
+    /// refusal for its bytes.
+    pub fn send_tool_image(&self, content: Vec<Value>) -> Option<bool> {
+        self.send_pictures(content, Refused::ToolImage).ok()
     }
 
     /// `send_screen_picture` for the pictures of a recording. A refusal answers which room

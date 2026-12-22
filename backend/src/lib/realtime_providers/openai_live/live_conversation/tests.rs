@@ -465,12 +465,32 @@ async fn asks_for_no_answer_after_the_call_is_hung_up() {
     assert!(h.of_type("response.create").is_empty());
 }
 
+/// The tool's failed result reports its image, so the voice model hears nothing of it.
 #[tokio::test]
+async fn leaves_a_tools_image_that_does_not_fit_to_the_tools_result() {
+    let h = harness().await;
+    let image = |len: usize| format!("data:image/png;base64,{}", "A".repeat(len));
+    let note = "This is the image your view_file call returned.";
+    assert!(h.conversation.show_tool_image(
+        &image(crate::lib::realtime_providers::openai_live::live_session::MAX_IMAGE_BASE64_BYTES),
+        note
+    ));
+    assert!(!h.conversation.show_tool_image(&image(100_000), note));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(h.of_type("session.thinking.append").is_empty());
+    assert_eq!(h.of_type("response.item.create").len(), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn refuses_a_typed_request_that_does_not_fit_the_backends_input() {
     let h = harness().await;
     let long = "a".repeat(4 * 1024 * 1024);
     assert!(!h.conversation.ask_with_gate(&[long], None, false));
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    eventually("the notice", || {
+        !h.of_type("session.instructions.append").is_empty()
+    })
+    .await;
     assert!(h.of_type("session.thinking.append").is_empty());
     assert!(h.of_type("response.item.create").is_empty());
     assert!(h.of_type("response.create").is_empty());
