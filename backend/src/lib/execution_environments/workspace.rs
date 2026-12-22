@@ -9,6 +9,7 @@
 //! again, but the thread's commands run in the environment's root.
 
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::sync::LazyLock;
 
 use parking_lot::Mutex;
@@ -23,13 +24,9 @@ static REPORTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(
 
 pub fn resolve_workspace(workspace_root: Option<&str>) -> String {
     let default_root = || get_execution_environment().workspace_root();
-    let Some(root) = workspace_root
-        .map(str::trim)
-        .filter(|root| !root.is_empty())
-    else {
+    let Some(root) = thread_root(workspace_root) else {
         return default_root();
     };
-    let root = path_resolve(root);
     if has_directory(&root) {
         return root;
     }
@@ -38,15 +35,37 @@ pub fn resolve_workspace(workspace_root: Option<&str>) -> String {
     fallback
 }
 
-/// Whether this deployment has `root` as a directory. A path the container serves
-/// is taken as present: checking it costs a `docker exec` on every call, and the
-/// roots a client records are paths on the client's machine.
+/// The runtime notice for a thread whose directory this machine does not have, so the
+/// agent knows where its commands run. The same text every turn, so it keeps the
+/// prompt cache.
+pub fn fallback_notice(workspace_root: Option<&str>) -> Option<String> {
+    let root = thread_root(workspace_root)?;
+    if has_directory(&root) {
+        return None;
+    }
+    let workspace = get_execution_environment().workspace_root();
+    Some(format!(
+        "This conversation started in `{root}`, which is not on this machine. Your shell commands, file tools and coding tasks run in your workspace, `{workspace}`, instead."
+    ))
+}
+
+fn thread_root(workspace_root: Option<&str>) -> Option<String> {
+    workspace_root
+        .map(str::trim)
+        .filter(|root| !root.is_empty())
+        .map(path_resolve)
+}
+
+/// Whether this deployment has `root`. A path the container serves is taken as
+/// present: checking it costs a `docker exec` on every call, and the roots a client
+/// records are paths on the client's machine. Only a path that does not exist falls
+/// back; a root that cannot be read stays, and its commands fail naming it.
 fn has_directory(root: &str) -> bool {
     let environment = get_execution_environment();
     if environment.id() != ExecutionEnvironmentName::Local && environment.serves_path(root) {
         return true;
     }
-    std::path::Path::new(root).is_dir()
+    !std::fs::metadata(root).is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
 /// A warning, because the runtime cannot tell a client on another machine from a
@@ -130,6 +149,33 @@ mod tests {
         let elsewhere = format!("{}/Users/someone/dev/example-product", dir.path().display());
 
         assert_eq!(resolve_workspace(Some(&elsewhere)), AGENT_ROOT);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn keeps_a_thread_root_that_exists_but_cannot_be_read_as_a_directory() {
+        let _restore = local_environment();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-directory");
+        std::fs::write(&file, "").unwrap();
+        let below_a_file = format!("{}/example-product", file.display());
+
+        assert_eq!(resolve_workspace(Some(&below_a_file)), below_a_file);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn tells_the_agent_where_its_commands_run_when_the_thread_root_is_missing() {
+        let _restore = local_environment();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let elsewhere = format!("{root}/Users/someone/dev/example-product");
+
+        assert_eq!(fallback_notice(Some(&root)), None);
+        assert_eq!(fallback_notice(None), None);
+        let notice = fallback_notice(Some(&elsewhere)).unwrap();
+        assert!(notice.contains(&format!("`{elsewhere}`")), "{notice}");
+        assert!(notice.contains(&format!("`{AGENT_ROOT}`")), "{notice}");
     }
 
     #[test]

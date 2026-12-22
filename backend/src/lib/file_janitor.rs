@@ -13,6 +13,7 @@
 //! Every sweep step catches its own failure — one broken step must not stop the
 //! others, and the next hour retries it.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use diesel::prelude::*;
@@ -21,6 +22,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::CONFIG;
 use crate::db::schema::conversation_threads::dsl as t;
+use crate::lib::execution_environments::workspace::resolve_workspace;
 use crate::lib::log_redaction::err_json;
 use crate::lib::media_store::reap_stray_media_files;
 use crate::lib::tool_output_store::reap_expired_tool_outputs;
@@ -77,10 +79,17 @@ pub async fn sweep_files() {
                 .load(conn)?)
         })
         .await?;
+        // Roots this machine lacks all resolve to the default one, so each
+        // workspace is swept once.
+        let mut workspaces = HashSet::new();
         let mut reaped = 0;
         let roots = std::iter::once(None).chain(thread_roots);
         for root in roots {
-            reaped += reap_scratch_dirs(root.as_deref(), ORPHAN_TTL_MS).await?;
+            let workspace = resolve_workspace(root.as_deref());
+            if !workspaces.insert(workspace.clone()) {
+                continue;
+            }
+            reaped += reap_scratch_dirs(Some(&workspace), ORPHAN_TTL_MS).await?;
         }
         anyhow::Ok(reaped)
     };

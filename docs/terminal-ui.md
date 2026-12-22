@@ -22,8 +22,8 @@ When your provider needs setup, `prism` lists its requirements under **Connect a
   thread and drops you into the chat view. The agent's commands run in the
   directory you start `prism` in, or in the agent's workspace when the agent's
   machine does not have that directory: the agent runs on another machine, or
-  the directory was renamed or removed since. The runtime logs a warning when
-  that happens.
+  the directory was renamed or removed since. The agent is told where its
+  commands run, and the runtime logs a warning.
 - **Resume.** Run `prism --resume` to pick a previous conversation from a
   list. The picker shows each thread's title, how long ago it was active, and
   the working directory (and git branch) it was started in. Select one with the
