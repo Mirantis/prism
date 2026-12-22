@@ -72,6 +72,9 @@ After({ tags: '@slack' }, async () => {
       // Ignore — mapping may not exist
     }
 
+    // An agent has one heartbeat trigger, so the next scenario needs this one gone
+    await prisma.slackHeartbeatTrigger.deleteMany({ where: { slackChannelId: channelId } });
+
     // Leave and archive the Slack channel
     if (slack.userClient) {
       try {

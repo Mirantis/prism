@@ -16,7 +16,9 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::config::CONFIG;
-use crate::db::models::{NewSlackHeartbeatTrigger, SlackHeartbeatTrigger};
+use crate::db::models::{
+    NewSlackHeartbeatTrigger, SlackHeartbeatTrigger, SlackHeartbeatTriggerChangeset,
+};
 use crate::db::schema::agent_workspaces::dsl as aw;
 use crate::db::schema::slack_heartbeat_triggers::dsl as t;
 use crate::db::sql_types::DbDateTime;
@@ -57,6 +59,9 @@ pub struct TriggerChannelCheck {
     pub user_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    /// Whether messages of other Slack apps count too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_app_messages: Option<bool>,
 }
 
 pub struct SlackHeartbeatTriggerService;
@@ -101,6 +106,7 @@ impl SlackHeartbeatTriggerService {
         channel_name: Option<&str>,
         user_id: &str,
         throttle_seconds: Option<i64>,
+        include_app_messages: Option<bool>,
     ) -> anyhow::Result<SlackHeartbeatTrigger> {
         let Some(agent_id) = CONFIG.agent_id().filter(|id| !id.is_empty()) else {
             anyhow::bail!("AGENT_ID not configured");
@@ -110,6 +116,9 @@ impl SlackHeartbeatTriggerService {
         row.is_active = true;
         if let Some(throttle_seconds) = throttle_seconds {
             row.throttle_seconds = throttle_seconds;
+        }
+        if let Some(include_app_messages) = include_app_messages {
+            row.include_app_messages = include_app_messages;
         }
         let trigger: SlackHeartbeatTrigger = crate::db::run(move |conn| {
             diesel::insert_into(t::slack_heartbeat_triggers)
@@ -131,6 +140,10 @@ impl SlackHeartbeatTriggerService {
         props.insert(
             "trigger.throttle_seconds".to_string(),
             trigger.throttle_seconds.to_string(),
+        );
+        props.insert(
+            "trigger.include_app_messages".to_string(),
+            trigger.include_app_messages.to_string(),
         );
         track_event(
             "slack heartbeat trigger created",
@@ -190,13 +203,14 @@ impl SlackHeartbeatTriggerService {
         Ok(deleted as i64)
     }
 
-    /// Update throttle settings for a trigger. `None` when the user has no such
-    /// trigger. Emits `slack heartbeat trigger updated`.
-    pub async fn update_throttle(
+    /// Update a trigger's settings: a `None` one stays as it is. `None` when the user
+    /// has no such trigger. Emits `slack heartbeat trigger updated`.
+    pub async fn update_trigger(
         &self,
         trigger_id: &str,
         user_id: &str,
-        throttle_seconds: i64,
+        throttle_seconds: Option<i64>,
+        include_app_messages: Option<bool>,
     ) -> anyhow::Result<Option<SlackHeartbeatTrigger>> {
         let id = trigger_id.to_string();
         let user = user_id.to_string();
@@ -206,10 +220,11 @@ impl SlackHeartbeatTriggerService {
                     .filter(t::id.eq(&id))
                     .filter(t::user_id.eq(&user)),
             )
-            .set((
-                t::throttle_seconds.eq(throttle_seconds),
-                t::updated_at.eq(DbDateTime::now()),
-            ))
+            .set(SlackHeartbeatTriggerChangeset {
+                throttle_seconds,
+                include_app_messages,
+                ..Default::default()
+            })
             .execute(conn)?)
         })
         .await?;
@@ -218,10 +233,18 @@ impl SlackHeartbeatTriggerService {
         }
         let mut props = agent_props();
         props.insert("trigger.id".to_string(), trigger_id.to_string());
-        props.insert(
-            "trigger.throttle_seconds".to_string(),
-            throttle_seconds.to_string(),
-        );
+        if let Some(throttle_seconds) = throttle_seconds {
+            props.insert(
+                "trigger.throttle_seconds".to_string(),
+                throttle_seconds.to_string(),
+            );
+        }
+        if let Some(include_app_messages) = include_app_messages {
+            props.insert(
+                "trigger.include_app_messages".to_string(),
+                include_app_messages.to_string(),
+            );
+        }
         track_event(
             "slack heartbeat trigger updated",
             Some(user_id),
@@ -341,11 +364,13 @@ impl SlackHeartbeatTriggerService {
                 is_trigger: false,
                 user_id: None,
                 agent_id: None,
+                include_app_messages: None,
             },
             Some(trigger) => TriggerChannelCheck {
                 is_trigger: true,
                 user_id: Some(trigger.user_id),
                 agent_id: Some(trigger.agent_id),
+                include_app_messages: Some(trigger.include_app_messages),
             },
         })
     }
@@ -438,7 +463,10 @@ mod tests {
         let check = service.is_heartbeat_trigger_channel("C1").await.unwrap();
         assert_eq!(
             serde_json::to_value(&check).unwrap(),
-            serde_json::json!({ "isTrigger": true, "userId": "owner", "agentId": "agent-1" })
+            serde_json::json!({
+                "isTrigger": true, "userId": "owner", "agentId": "agent-1",
+                "includeAppMessages": true,
+            })
         );
         assert_eq!(
             serde_json::to_value(service.is_heartbeat_trigger_channel("C2").await.unwrap())
@@ -447,17 +475,25 @@ mod tests {
         );
         assert!(
             service
-                .update_throttle(&id, "intruder", 5)
+                .update_trigger(&id, "intruder", Some(5), Some(false))
                 .await
                 .unwrap()
                 .is_none()
         );
         let updated = service
-            .update_throttle(&id, "owner", 5)
+            .update_trigger(&id, "owner", Some(5), None)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(updated.throttle_seconds, 5);
+        assert!(updated.include_app_messages);
+        let updated = service
+            .update_trigger(&id, "owner", None, Some(false))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.throttle_seconds, 5);
+        assert!(!updated.include_app_messages);
         let listed = service.get_active_triggers("owner").await.unwrap();
         assert_eq!(listed[0].agent_workspace.name, "Agent");
         service.delete_trigger(&id, "owner").await.unwrap();

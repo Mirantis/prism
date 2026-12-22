@@ -86,7 +86,7 @@ pub fn router() -> Router {
             "/agents/slack-heartbeat-trigger",
             get(list_triggers)
                 .post(create_trigger)
-                .patch(update_trigger_throttle),
+                .patch(update_trigger),
         )
         .route(
             "/agents/slack-heartbeat-trigger/{id}",
@@ -207,6 +207,14 @@ fn int_field(name: &str, value: &Value) -> anyhow::Result<i64> {
     }
 }
 
+/// A boolean field, failing as Prisma refuses a value that is not a Boolean.
+fn bool_field(name: &str, value: &Value) -> anyhow::Result<bool> {
+    match value.as_bool() {
+        Some(flag) => Ok(flag),
+        None => anyhow::bail!("Invalid value for argument `{name}`: expected Boolean."),
+    }
+}
+
 /// `new Date(value)`: ISO text or epoch milliseconds.
 fn parse_date(value: &Value) -> Option<DateTime<Utc>> {
     match value {
@@ -319,7 +327,7 @@ async fn trigger_heartbeat() -> Response {
 /// GET /agents/slack-heartbeat-trigger/channel/{channelId}
 ///
 /// Check if a Slack channel is a heartbeat trigger channel:
-/// `{ isTrigger, userId?, agentId? }`.
+/// `{ isTrigger, userId?, agentId?, includeAppMessages? }`.
 async fn is_trigger_channel(Path(channel_id): Path<String>) -> Response {
     let result = SLACK_HEARTBEAT_TRIGGER_SERVICE
         .is_heartbeat_trigger_channel(&channel_id)
@@ -349,8 +357,8 @@ async fn list_triggers(query: QueryParams) -> Response {
 /// POST /agents/slack-heartbeat-trigger
 ///
 /// Create a new heartbeat trigger. Body:
-/// `{ connectionId, channelId, channelName, userId, throttleSeconds? }`. A missing
-/// connectionId, channelId or userId answers 400. Answers 201 with the created
+/// `{ connectionId, channelId, channelName, userId, throttleSeconds?, includeAppMessages? }`.
+/// A missing connectionId, channelId or userId answers 400. Answers 201 with the created
 /// row. A unique-constraint violation (one trigger per agent) answers 409.
 async fn create_trigger(body: JsonBody) -> Response {
     let result = async {
@@ -369,6 +377,10 @@ async fn create_trigger(body: JsonBody) -> Response {
             None => None,
             Some(value) => Some(int_field("throttleSeconds", value)?),
         };
+        let include_app_messages = match body.0.get("includeAppMessages") {
+            None => None,
+            Some(value) => Some(bool_field("includeAppMessages", value)?),
+        };
         let user_id = body.text("userId")?;
         let created = SLACK_HEARTBEAT_TRIGGER_SERVICE
             .create_trigger(
@@ -377,6 +389,7 @@ async fn create_trigger(body: JsonBody) -> Response {
                 channel_name.as_deref(),
                 &user_id,
                 throttle_seconds,
+                include_app_messages,
             )
             .await;
         match created {
@@ -395,24 +408,33 @@ async fn create_trigger(body: JsonBody) -> Response {
 
 /// PATCH /agents/slack-heartbeat-trigger
 ///
-/// Update throttle settings for a trigger. Body:
-/// `{ triggerId, userId, throttleSeconds }`; `throttleSeconds` is required by
-/// presence. Sends the updated row, or 404 `Trigger not found`.
-async fn update_trigger_throttle(body: JsonBody) -> Response {
+/// Update a trigger's settings. Body:
+/// `{ triggerId, userId, throttleSeconds?, includeAppMessages? }`; one of the two
+/// settings is required by presence. Sends the updated row, or 404 `Trigger not found`.
+async fn update_trigger(body: JsonBody) -> Response {
     let result = async {
         let body = Body::of(body, "triggerId")?;
-        if !body.has("triggerId") || !body.has("userId") || !body.0.contains_key("throttleSeconds")
+        let throttle_seconds = body.0.get("throttleSeconds");
+        let include_app_messages = body.0.get("includeAppMessages");
+        if !body.has("triggerId")
+            || !body.has("userId")
+            || (throttle_seconds.is_none() && include_app_messages.is_none())
         {
             return Ok(error_json(
                 400,
-                "Missing required fields: triggerId, userId, throttleSeconds",
+                "Missing required fields: triggerId, userId, and throttleSeconds or includeAppMessages",
             ));
         }
         let updated = SLACK_HEARTBEAT_TRIGGER_SERVICE
-            .update_throttle(
+            .update_trigger(
                 &body.text("triggerId")?,
                 &body.text("userId")?,
-                int_field("throttleSeconds", &body.get("throttleSeconds"))?,
+                throttle_seconds
+                    .map(|value| int_field("throttleSeconds", value))
+                    .transpose()?,
+                include_app_messages
+                    .map(|value| bool_field("includeAppMessages", value))
+                    .transpose()?,
             )
             .await?;
         Ok(match updated {
@@ -421,10 +443,7 @@ async fn update_trigger_throttle(body: JsonBody) -> Response {
         })
     }
     .await;
-    answer(
-        result,
-        "Failed to update heartbeat trigger throttle for agent",
-    )
+    answer(result, "Failed to update heartbeat trigger for agent")
 }
 
 /// DELETE /agents/slack-heartbeat-trigger/{id}

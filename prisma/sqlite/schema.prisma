@@ -806,6 +806,8 @@ model SlackHeartbeatTrigger {
   userId           String
   isActive         Boolean   @default(true)
   throttleSeconds  Int       @default(60) @map("throttle_seconds")
+  /// Whether other Slack apps' messages start the heartbeat too, not only people's.
+  includeAppMessages Boolean @default(true) @map("include_app_messages")
   lastTriggeredAt  DateTime? @map("last_triggered_at")
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt

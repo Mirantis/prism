@@ -278,6 +278,37 @@ struct MessageEventWire {
     thread_ts: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     files: Option<Vec<SlackFileWire>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot_profile: Option<BotProfileWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blocks: Option<Vec<Map<String, Value>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attachments: Option<Vec<Map<String, Value>>>,
+}
+
+impl MessageEventWire {
+    /// The adapter reads the sender's name, the blocks and the attachments only on a
+    /// bot's message.
+    fn with_the_fields_the_adapter_reads(self) -> Self {
+        if self.bot_id.is_some() {
+            return self;
+        }
+        Self {
+            username: None,
+            bot_profile: None,
+            blocks: None,
+            attachments: None,
+            ..self
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct BotProfileWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -341,9 +372,9 @@ fn check_common(version: u8, sent_at: &str) -> Result<(), String> {
 fn event_payload(payload: Value) -> Result<Value, String> {
     let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
     let normalized = match kind {
-        "message" | "app_mention" => {
-            serde_json::from_value::<MessageEventWire>(payload).and_then(serde_json::to_value)
-        }
+        "message" | "app_mention" => serde_json::from_value::<MessageEventWire>(payload)
+            .map(MessageEventWire::with_the_fields_the_adapter_reads)
+            .and_then(serde_json::to_value),
         "member_joined_channel" | "member_left_channel" => {
             serde_json::from_value::<MemberEventWire>(payload).and_then(serde_json::to_value)
         }

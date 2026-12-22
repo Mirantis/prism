@@ -1,9 +1,10 @@
 use super::testing::install_app;
 use super::*;
-use crate::db::models::NewSlackVerificationCode;
+use crate::db::models::{NewSlackHeartbeatTrigger, NewSlackVerificationCode};
 use crate::db::testing::test_db;
 use crate::lib::slack_web_client::testing::fake_slack_api;
 use crate::services::slack_mapping_service::testing::insert_agent;
+use crate::services::slack_router_envelope::{RouterEnvelope, parse_router_envelope};
 
 fn adapter() -> &'static SlackAdapterService {
     &SLACK_ADAPTER_SERVICE
@@ -659,6 +660,153 @@ async fn links_and_unlinks_a_dm_and_a_channel_as_the_router_reports() {
         .await
         .unwrap();
     assert!(channel_row().is_none());
+}
+
+/// Delivers a `message` event of the channel to the adapter, as the socket does, and
+/// returns what the agent's heartbeat then finds queued: each sender and text.
+async fn queued_after(events: Vec<serde_json::Value>) -> Vec<(String, String)> {
+    let context = Arc::new(ConnectionContext {
+        connection_id: "T1".into(),
+        team_id: "T1".into(),
+        team_name: "Team".into(),
+        bot_id: "BOWN".into(),
+        bot_user_id: "UBOT".into(),
+        client: Arc::new(SlackWebClient::new(Some("xoxb-test"), None)),
+    });
+    for event in events {
+        adapter()
+            .process_body(
+                context.clone(),
+                &json!({ "event": event }),
+                &|| Ok(()),
+                None,
+            )
+            .await;
+    }
+    let pending = SLACK_MESSAGE_QUEUE_SERVICE
+        .pending("agent-1")
+        .await
+        .unwrap();
+    pending
+        .messages
+        .into_iter()
+        .map(|message| (message.sender, message.text))
+        .collect()
+}
+
+fn add_heartbeat_trigger(channel_id: &str, include_app_messages: bool) {
+    let mut row = NewSlackHeartbeatTrigger::new("T1", channel_id, "agent-1", "owner");
+    row.include_app_messages = include_app_messages;
+    crate::db::run_sync(|conn| {
+        diesel::insert_into(crate::db::schema::slack_heartbeat_triggers::table)
+            .values(&row)
+            .execute(conn)?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// An alert with its details in an attachment, an incoming webhook's post, and a
+/// person's message.
+fn two_app_messages_and_a_persons() -> Vec<serde_json::Value> {
+    vec![
+        json!({
+            "type": "message", "channel": "C1", "channel_type": "channel", "ts": "1.0",
+            "user": "UALERTS", "bot_id": "BALERTS", "bot_profile": { "name": "Alerts" }, "text": "",
+            "attachments": [{ "title": "Disk almost full", "text": "db-1 is at 97%" }],
+        }),
+        json!({
+            "type": "message", "subtype": "bot_message", "channel": "C1", "ts": "2.0",
+            "bot_id": "BHOOK", "username": "deploys", "text": "Deploy 41 failed",
+        }),
+        json!({
+            "type": "message", "channel": "C1", "channel_type": "channel", "ts": "3.0",
+            "user": "UANA", "text": "Is db-1 down?",
+        }),
+    ]
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn queues_a_persons_and_another_bots_message_in_a_heartbeat_trigger_channel() {
+    let _db = test_db();
+    insert_agent("agent-1", "owner", "Agent");
+    add_heartbeat_trigger("C1", true);
+    assert_eq!(
+        queued_after(two_app_messages_and_a_persons()).await,
+        vec![
+            ("Alerts".into(), "Disk almost full\ndb-1 is at 97%".into()),
+            ("deploys".into(), "Deploy 41 failed".into()),
+            ("UANA".into(), "Is db-1 down?".into()),
+        ]
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn queues_only_a_persons_message_when_the_trigger_leaves_out_app_messages() {
+    let _db = test_db();
+    insert_agent("agent-1", "owner", "Agent");
+    add_heartbeat_trigger("C1", false);
+    assert_eq!(
+        queued_after(two_app_messages_and_a_persons()).await,
+        vec![("UANA".into(), "Is db-1 down?".into())]
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn queues_a_routed_bot_message_with_its_sender_and_its_attachment() {
+    let _db = test_db();
+    insert_agent("agent-1", "owner", "Agent");
+    add_heartbeat_trigger("C1", true);
+    let envelope = json!({
+        "version": 1, "kind": "slack", "eventId": "Ev1", "sentAt": "2026-01-01T00:00:00.000Z",
+        "teamId": "T1", "route": "channel_event", "person": null, "payloadType": "event",
+        "payload": {
+            "type": "message", "channel": "C1", "ts": "1.0", "text": "",
+            "user": "UALERTS", "bot_id": "BALERTS",
+            "bot_profile": { "name": "Alerts", "icons": {} },
+            "attachments": [{ "text": "db-1 is at 97%" }],
+        },
+    });
+    let Ok(RouterEnvelope::Slack(envelope)) = parse_router_envelope(&envelope) else {
+        panic!("not a slack envelope");
+    };
+    let queued = queued_after(vec![envelope.to_listener_body()["event"].clone()]).await;
+    assert_eq!(queued, vec![("Alerts".into(), "db-1 is at 97%".into())]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn queues_no_own_post_no_edit_and_no_bot_message_of_another_channel() {
+    let _db = test_db();
+    insert_agent("agent-1", "owner", "Agent");
+    add_heartbeat_trigger("C1", true);
+    let queued = queued_after(vec![
+        json!({
+            "type": "message", "channel": "C1", "ts": "1.0",
+            "user": "UBOT", "bot_id": "BOWN", "text": "Own post",
+        }),
+        json!({
+            "type": "message", "subtype": "bot_message", "channel": "C1", "ts": "2.0",
+            "bot_id": "BOWN", "text": "Own post with another name",
+        }),
+        json!({
+            "type": "message", "subtype": "message_changed", "channel": "C1", "ts": "3.0",
+            "message": { "user": "UALERTS", "bot_id": "BALERTS", "text": "Edited", "ts": "1.5" },
+        }),
+        json!({
+            "type": "message", "channel": "C1", "ts": "4.0",
+            "user": "UALERTS", "bot_id": "BALERTS", "text": "",
+        }),
+        json!({
+            "type": "message", "channel": "C2", "ts": "5.0",
+            "user": "UALERTS", "bot_id": "BALERTS", "text": "Another channel",
+        }),
+    ])
+    .await;
+    assert_eq!(queued, vec![]);
 }
 
 /// A reply's tool calls as the `toolCalls` column stores them.

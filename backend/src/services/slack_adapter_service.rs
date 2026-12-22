@@ -66,7 +66,9 @@ use crate::services::conversation_service::{CONVERSATION_SERVICE, LiveThread};
 use crate::services::generated_ui::generated_ui_schema::parse_block;
 use crate::services::heartbeat_service::HEARTBEAT_SERVICE;
 use crate::services::providers::slack_thread_provider::SlackThreadProvider;
-use crate::services::slack_heartbeat_trigger_service::SLACK_HEARTBEAT_TRIGGER_SERVICE;
+use crate::services::slack_heartbeat_trigger_service::{
+    SLACK_HEARTBEAT_TRIGGER_SERVICE, TriggerChannelCheck,
+};
 use crate::services::slack_mapping_service::SLACK_MAPPING_SERVICE;
 use crate::services::slack_message_queue_service::{
     SLACK_MESSAGE_QUEUE_SERVICE, slack_trigger_source,
@@ -96,6 +98,8 @@ use crate::utils::slack_formatter::{
 };
 use crate::utils::slack_generated_ui::{REFUSED_BLOCKS, generated_ui_issues, is_ui_action};
 use crate::{log_error, log_info, log_warn};
+
+use self::bot_message::{bot_sender, bot_text};
 
 // ============================================================================
 // Tunables
@@ -2356,8 +2360,10 @@ impl SlackAdapterService {
         }
     }
 
-    /// The message handler: skips edits, bot messages and empty messages, then
-    /// routes a DM to the DM handler and anything else to the channel handler.
+    /// The message handler: queues another bot's message in a heartbeat trigger
+    /// channel that includes them, skips edits, other bot messages and empty
+    /// messages, then routes a DM to the DM handler and anything else to the
+    /// channel handler.
     async fn on_message(
         &self,
         context: &ConnectionContext,
@@ -2390,6 +2396,30 @@ impl SlackAdapterService {
                 .get("files")
                 .and_then(Value::as_array)
                 .is_some_and(|files| !files.is_empty());
+
+            // `process_body` drops the agent's own posts, so this bot is another app's.
+            if bot_id.is_some()
+                && matches!(subtype, None | Some("bot_message" | "file_share"))
+                && let TriggerChannelCheck {
+                    agent_id: Some(agent_id),
+                    include_app_messages: Some(true),
+                    ..
+                } = SLACK_HEARTBEAT_TRIGGER_SERVICE
+                    .is_heartbeat_trigger_channel(channel)
+                    .await?
+            {
+                let text = match bot_text(message) {
+                    text if text.is_empty() && has_files => describe_shared_files(&files),
+                    text => text,
+                };
+                if text.is_empty() {
+                    log_info!("Skipping empty message");
+                    return Ok(());
+                }
+                return self
+                    .queue_trigger_message(channel, agent_id, bot_sender(message).to_string(), text)
+                    .await;
+            }
 
             // Skip message subtypes (edits, deletes, etc.) — except `file_share`,
             // which is how a user-uploaded attachment arrives (often with empty text).
@@ -2718,6 +2748,44 @@ impl SlackAdapterService {
         outcome
     }
 
+    /// Queue a message of a heartbeat trigger channel and wake the heartbeat, as the
+    /// trigger's throttle allows.
+    async fn queue_trigger_message(
+        &self,
+        channel_id: &str,
+        agent_id: String,
+        sender: String,
+        text: String,
+    ) -> anyhow::Result<()> {
+        log_info!(
+            "[SlackAdapter] Heartbeat trigger received in channel {} for agent {}",
+            channel_id,
+            agent_id
+        );
+        SLACK_MESSAGE_QUEUE_SERVICE
+            .enqueue(
+                &agent_id,
+                &ChannelTriggerMessage {
+                    sender,
+                    text,
+                    timestamp: crate::support::now_iso(),
+                },
+            )
+            .await?;
+        // In the background: throttle errors shouldn't surface to the user
+        // since the message was already enqueued successfully
+        tokio::spawn(async move {
+            if let Err(error) = SLACK_ADAPTER_SERVICE.throttled_notify(&agent_id).await {
+                log_error!(
+                    "[SlackAdapter] throttledNotify failed for agent {}: {}",
+                    agent_id,
+                    error
+                );
+            }
+        });
+        Ok(())
+    }
+
     /// Handle channel messages (team agent mode)
     ///
     /// Only respond in threads the bot takes part in or when mentioned. A message
@@ -2761,41 +2829,20 @@ impl SlackAdapterService {
             .await?;
 
         if trigger_check.is_trigger {
-            let agent_id = trigger_check.agent_id.clone().unwrap_or_default();
-            log_info!(
-                "[SlackAdapter] Heartbeat trigger received in channel {} for agent {}",
-                channel_id,
-                agent_id
-            );
             let user_info = self.get_user_info(slack_user_id, team_id).await;
             let sender_name = user_info
                 .as_ref()
                 .and_then(SlackUserInfo::display_name)
                 .unwrap_or(slack_user_id)
                 .to_string();
-
-            SLACK_MESSAGE_QUEUE_SERVICE
-                .enqueue(
-                    &agent_id,
-                    &ChannelTriggerMessage {
-                        sender: sender_name,
-                        text: queue_text,
-                        timestamp: crate::support::now_iso(),
-                    },
+            return self
+                .queue_trigger_message(
+                    channel_id,
+                    trigger_check.agent_id.unwrap_or_default(),
+                    sender_name,
+                    queue_text,
                 )
-                .await?;
-            // In the background: throttle errors shouldn't surface to the user
-            // since the message was already enqueued successfully
-            tokio::spawn(async move {
-                if let Err(error) = SLACK_ADAPTER_SERVICE.throttled_notify(&agent_id).await {
-                    log_error!(
-                        "[SlackAdapter] throttledNotify failed for agent {}: {}",
-                        agent_id,
-                        error
-                    );
-                }
-            });
-            return Ok(());
+                .await;
         }
 
         // Check if channel is linked to an agent
@@ -5028,6 +5075,7 @@ pub(crate) mod testing {
     }
 }
 
+mod bot_message;
 mod generated_ui;
 
 /// Whether a reply may show its tool calls as a plan block. A shared app's router

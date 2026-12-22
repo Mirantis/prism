@@ -183,7 +183,14 @@ You can designate a Slack channel as a **heartbeat trigger** (from the Web UI
 Channels page). When a message lands in that channel, it wakes the agent's
 heartbeat with those messages as context — letting the agent react to real-time
 channel activity between its scheduled runs. Link the channel before you make
-it a heartbeat trigger. A per-channel **throttle** caps how often this can
-fire, and pending messages are queued and drained so none are lost even if
-several arrive while the agent is busy. See
+it a heartbeat trigger. A per-channel **throttle** caps how often this can fire,
+and pending messages are queued and drained so none are lost even if several
+arrive while the agent is busy. See
 **[Heartbeat → Slack-triggered heartbeats](heartbeat.md#slack-triggered-heartbeats)**.
+
+Messages from other Slack apps count too, so an alerting tool can post to the
+channel and the agent acts on its alerts. With a shared Slack app this needs a
+router that sends other apps' messages. For a channel where only people's
+messages count, turn off **Other apps' messages** when you add the trigger, or
+later in its row. Turn it off when the channel is the trigger of two agents: each
+would answer the other's posts, slowed only by the throttle.

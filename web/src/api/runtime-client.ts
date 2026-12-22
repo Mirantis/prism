@@ -354,14 +354,14 @@ export const runtimeApi = {
     );
   },
   createHeartbeatTrigger: (
-    body: { connectionId: string; channelId: string; channelName?: string; userId: string; throttleSeconds?: number },
+    body: { connectionId: string; channelId: string; channelName?: string; userId: string; throttleSeconds?: number; includeAppMessages?: boolean },
   ) =>
     request<SlackHeartbeatTrigger>('/agents/slack-heartbeat-trigger', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  updateHeartbeatTriggerThrottle: (
-    body: { triggerId: string; userId: string; throttleSeconds: number },
+  updateHeartbeatTrigger: (
+    body: { triggerId: string; userId: string; throttleSeconds?: number; includeAppMessages?: boolean },
   ) =>
     request<SlackHeartbeatTrigger>('/agents/slack-heartbeat-trigger', {
       method: 'PATCH',

@@ -221,8 +221,9 @@ code you @mention the agent with in a Teams channel; linked channels list with
 
 The page also manages **heartbeat triggers** (Slack only): designate a Slack
 channel so that incoming messages wake the agent's heartbeat, with a
-configurable throttle (minutes : seconds) between triggers. See
-**[Heartbeat](heartbeat.md#slack-triggered-heartbeats)**.
+configurable throttle (minutes : seconds) between triggers. **Other apps'
+messages**, on by default, lets messages from bots and alerting tools wake it
+too. See **[Heartbeat](heartbeat.md#slack-triggered-heartbeats)**.
 
 ## Tasks
 
