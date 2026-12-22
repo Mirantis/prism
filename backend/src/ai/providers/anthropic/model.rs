@@ -147,24 +147,29 @@ static SONNET_4: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"claude-sonnet-4
 static OPUS_4: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"claude-opus-4(?:-|@)").unwrap());
 static LEGACY_CLAUDE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"claude-(?:instant(?:-|$)|v?2(?:$|[-.:])|3(?:$|[-.]))").unwrap());
-/// A Claude Opus version. A minor version has at most two digits and ends the
-/// number, so the date in `claude-opus-4-20250514` is never read as one.
-static OPUS_VERSION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"claude-opus-(\d+)(?:-(\d{1,2}))?(?:\D|$)").unwrap());
 
-/// Whether `model_id` names a Claude Opus later than 5.5. Each of them is taken to
-/// work like Opus 5.6, so a new Opus release needs no entry here.
-pub fn is_opus_after_5_5(model_id: &str) -> bool {
-    let Some(version) = OPUS_VERSION.captures(model_id) else {
-        return false;
-    };
+/// A Claude family and its version. A minor version has at most two digits and ends
+/// the number, so the date in `claude-opus-4-20250514` is never read as one.
+static CLAUDE_VERSION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?:\D|$)").unwrap()
+});
+
+/// The family and the (major, minor) version a Claude model id names.
+pub fn claude_version(model_id: &str) -> Option<(&str, (u32, u32))> {
+    let version = CLAUDE_VERSION.captures(model_id)?;
     let number = |index: usize| {
         version
             .get(index)
             .and_then(|m| m.as_str().parse::<u32>().ok())
             .unwrap_or(0)
     };
-    (number(1), number(2)) > (5, 5)
+    Some((version.get(1)?.as_str(), (number(2), number(3))))
+}
+
+/// Whether `model_id` names a Claude Opus later than 5.5. Each of them is taken to
+/// work like Opus 5.6, so a new Opus release needs no entry here.
+pub fn is_opus_after_5_5(model_id: &str) -> bool {
+    matches!(claude_version(model_id), Some(("opus", version)) if version > (5, 5))
 }
 
 #[allow(clippy::too_many_arguments)]
