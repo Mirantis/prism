@@ -419,12 +419,15 @@ impl App {
         });
         let ctx = self.ctx.clone();
         tokio::spawn(async move {
-            let (mode, feedback) =
-                tokio::join!(ctx.api.thread_mode(), ctx.api.feedback_available());
+            let (runtime, feedback) =
+                tokio::join!(ctx.api.runtime_info(), ctx.api.feedback_available());
             ctx.send(AppEvent::Offered(Offered {
-                single_thread: mode == Some(ThreadMode::Single),
+                single_thread: runtime.is_some_and(|r| r.thread_mode == ThreadMode::Single),
                 feedback,
             }));
+            if runtime.is_some_and(|r| !r.on_this_machine) {
+                ctx.send(AppEvent::RuntimeElsewhere);
+            }
         });
         let ctx = self.ctx.clone();
         tokio::spawn(async move {
@@ -831,6 +834,7 @@ impl App {
                 self.offered = offered;
                 self.clamp_command_index();
             }
+            AppEvent::RuntimeElsewhere => self.folder.clear(),
             AppEvent::ThemesChanged => self.on_themes_changed(),
             AppEvent::OpenPanel(id) => {
                 self.ctx.open_panel.fetch_add(1, Ordering::Relaxed);

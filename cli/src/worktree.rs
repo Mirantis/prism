@@ -28,9 +28,13 @@ pub async fn enter(
     on_wait: impl FnMut(),
 ) -> Result<Worktree, String> {
     let mut wait = once(on_wait);
+    let runtime = until_answered(|| api.runtime_info(), &mut wait).await;
     // The one conversation keeps the directory it started in.
-    if until_answered(|| api.thread_mode(), &mut wait).await == ThreadMode::Single {
+    if runtime.thread_mode == ThreadMode::Single {
         return Err("An agent with one conversation cannot use --worktree.".to_string());
+    }
+    if !runtime.on_this_machine {
+        return Err("An agent on another machine cannot use --worktree.".to_string());
     }
     let launch_dir = std::env::current_dir()
         .map_err(|err| format!("Cannot read the working directory: {err}"))?;

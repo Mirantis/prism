@@ -92,8 +92,16 @@ impl Runtime {
             .to_string())
     }
 
-    /// Start a conversation whose shell and file tools work in `cwd`.
-    pub async fn create_thread(&self, cwd: &str) -> Result<String, RpcError> {
+    /// Whether the runtime runs on this machine.
+    pub async fn on_this_machine(&self) -> Result<bool, RpcError> {
+        let req = self.http.get(format!("{}/agents/me", self.http_url));
+        let body = Self::json(self.request(req, None).await?).await?;
+        Ok(crate::runtime_host::is_this_machine(&body))
+    }
+
+    /// Start a conversation whose shell and file tools work in `cwd`, or in the
+    /// agent's workspace without one.
+    pub async fn create_thread(&self, cwd: Option<&str>) -> Result<String, RpcError> {
         let req = self
             .http
             .post(format!("{}/threads", self.http_url))

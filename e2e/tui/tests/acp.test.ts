@@ -17,9 +17,11 @@ import {
   ndJsonStream,
   type ClientContext,
   type PromptResponse,
+  type SessionInfo,
   type SessionUpdate,
 } from '@agentclientprotocol/sdk';
 import { PRISM_CLI_BIN } from '../../support/runtime-command';
+import { startRemoteRuntimeProxy, type RemoteRuntimeProxy } from '../remote-runtime-proxy';
 import { runtimeRequest, setupRuntime, type RuntimeTestEnv } from '../setup';
 
 const feature = loadFeatureFromText(readFileSync(join(import.meta.dirname, '../features/acp.feature'), 'utf8'));
@@ -67,6 +69,10 @@ let second: AcpClient;
 let sessionId: string;
 let response: PromptResponse;
 let quitting: AcpClient;
+let proxy: RemoteRuntimeProxy | undefined;
+let remote: AcpClient | undefined;
+let remoteSecond: AcpClient | undefined;
+let listed: SessionInfo[];
 const PROMPT = 'You MUST call the shell_exec tool with command: pwd. After it returns, reply with its output only.';
 
 describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, Scenario }) => {
@@ -79,6 +85,9 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, Scenario }) =
     first?.stop();
     second?.stop();
     quitting?.stop();
+    remote?.stop();
+    remoteSecond?.stop();
+    await proxy?.close();
     await env.cleanup();
     rmSync(projectDir, { recursive: true, force: true });
   });
@@ -166,4 +175,44 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, Scenario }) =
       expect(await Promise.race([quitting.exited.then(() => 'exited' as const), timedOut])).toBe('exited');
     });
   });
+
+  Scenario(
+    'An ACP client of an agent on another machine starts a session that records no folder',
+    ({ Given, When, Then }) => {
+      let remoteEnv: NodeJS.ProcessEnv;
+      let client: AcpClient;
+      let remoteSession: string;
+      let otherDir: string;
+      Given('an ACP client that started "prism acp" against an agent on another machine', async () => {
+        proxy = await startRemoteRuntimeProxy(env.port);
+        remoteEnv = { ...env.prismEnv, PRISM_HTTP_URL: proxy.url };
+        client = remote = await startAcpClient(remoteEnv);
+      });
+      When('the client starts a session in a project folder', async () => {
+        ({ sessionId: remoteSession } = await client.agent.request(methods.agent.session.new, {
+          cwd: projectDir,
+          mcpServers: [],
+        }));
+      });
+      Then("the session's conversation has no folder", async () => {
+        const threads = await runtimeRequest<{ id: string; workspaceRoot?: string | null }[]>(
+          env.port,
+          'GET',
+          '/threads',
+        );
+        const thread = threads.find((t) => t.id === remoteSession);
+        expect(thread).toBeDefined();
+        expect(thread!.workspaceRoot ?? null).toBeNull();
+      });
+      When('a second ACP client of that agent lists the sessions of another folder', async () => {
+        const second = (remoteSecond = await startAcpClient(remoteEnv));
+        otherDir = realpathSync(mkdtempSync(join(tmpdir(), 'acp-e2e-other-')));
+        ({ sessions: listed } = await second.agent.request(methods.agent.session.list, { cwd: otherDir }));
+      });
+      Then('it lists the session under that folder', () => {
+        expect(listed).toContainEqual(expect.objectContaining({ sessionId: remoteSession, cwd: otherDir }));
+        rmSync(otherDir, { recursive: true, force: true });
+      });
+    },
+  );
 });

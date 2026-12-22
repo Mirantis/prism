@@ -23,6 +23,7 @@ mod protocol;
 mod protocol_contract;
 mod relative_time;
 mod replace_file;
+mod runtime_host;
 mod shell_command;
 mod status_report;
 mod term;
