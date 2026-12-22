@@ -35,7 +35,9 @@ use crate::protocol::chat_protocol::AgentMessageKind;
 use crate::services::attachment_service::{ATTACHMENT_SERVICE, HasMessageId, WithAttachments};
 use crate::services::conversation_search_service::CONVERSATION_SEARCH_SERVICE;
 use crate::services::providers::database_thread_provider::DatabaseThreadProvider;
-use crate::services::runtime_state_service::{RUNTIME_STATE_SERVICE, SINGLE_THREAD};
+use crate::services::runtime_state_service::{
+    LAST_CLIENT_THREAD, RUNTIME_STATE_SERVICE, SINGLE_THREAD,
+};
 use crate::services::thread_provider_interface::{
     MessageReadOptions, MessageView, ThreadMessageProvider,
 };
@@ -259,6 +261,9 @@ pub struct StartThreadOptions {
     /// The daily session reset starts the thread, which then has the title
     /// `DAILY_THREAD_TITLE`.
     pub daily: bool,
+    /// A client session starts the thread for itself, so `get_or_create_fresh_thread`
+    /// does not hand it to another client.
+    pub client_session: bool,
 }
 
 /// A thread whose history the channel keeps, read through the provider
@@ -772,6 +777,12 @@ impl ConversationService {
             .filter(|root| !root.is_empty());
         let mut row = NewConversationThread::new(agent_id, user_id);
         row.workspace_root = workspace_root;
+        // Recorded before the thread exists, so no request finds it unrecorded.
+        if options.client_session {
+            RUNTIME_STATE_SERVICE
+                .set(LAST_CLIENT_THREAD, &row.id)
+                .await?;
+        }
         if options.daily {
             row.title = Some(DAILY_THREAD_TITLE.to_string());
             row.title_is_placeholder = true;
@@ -797,9 +808,11 @@ impl ConversationService {
 
     /// Start a fresh conversation, reusing the newest thread when it is still
     /// untouched (zero messages) so repeated "new conversation" clicks don't pile
-    /// up empty threads. Threads rooted in a workspace are never reused — the CLI
-    /// creates one (with a workspaceRoot) on every launch, and handing that
-    /// session's thread to the web would make them share it.
+    /// up empty threads. A thread a client session started is never reused — the CLI
+    /// creates one on every launch, and handing that session's thread to the web would
+    /// make them share it. Only the newest thread is a candidate, so the last one a
+    /// client started is all there is to remember. A thread rooted in a workspace is a
+    /// client's too, also one from before `LAST_CLIENT_THREAD` was recorded.
     ///
     /// In single-thread mode it returns the one conversation.
     pub async fn get_or_create_fresh_thread(
@@ -837,7 +850,8 @@ impl ConversationService {
                     .get_result(conn)?)
             })
             .await?;
-            if message_count == 0 {
+            let last_client_thread = RUNTIME_STATE_SERVICE.get(LAST_CLIENT_THREAD).await?;
+            if message_count == 0 && last_client_thread.as_ref() != Some(&newest.id) {
                 return Ok(newest);
             }
         }

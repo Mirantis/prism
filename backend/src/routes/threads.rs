@@ -205,8 +205,9 @@ async fn start_thread(body: JsonBody) -> Response {
             .start_new_thread(
                 &agent_id,
                 &CONFIG.owner_user_id(),
-                workspace_root.map(|root| StartThreadOptions {
-                    workspace_root: Some(root),
+                Some(StartThreadOptions {
+                    workspace_root,
+                    client_session: true,
                     ..StartThreadOptions::default()
                 }),
             )

@@ -423,9 +423,10 @@ pub struct MeResponse {
     pub has_computer: bool,
     /// `single`: clients offer no way to start or switch a conversation.
     pub thread_mode: ThreadMode,
-    /// The runtime's host name. A client on another host cannot share its folders
-    /// with the runtime, so it starts a conversation without one.
-    pub host_name: String,
+    /// The runtime's host name, absent when the lookup failed. A client on another host
+    /// cannot share its folders with the runtime, so it starts a conversation without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_name: Option<String>,
 }
 
 /// The answer of `PATCH /agents/name`.
@@ -477,8 +478,8 @@ async fn get_me() -> Response {
                 has_computer: has_computer(),
                 thread_mode: CONFIG.thread_mode,
                 host_name: hostname::get()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                    .ok()
+                    .map(|name| name.to_string_lossy().into_owned()),
             },
         ),
         Err(err) => fail(err, "Failed to get /me"),

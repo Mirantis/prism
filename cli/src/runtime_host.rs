@@ -1,12 +1,14 @@
 //! Whether the runtime runs on this machine, from the host name `GET /agents/me`
-//! reports. A runtime on another host, a container on this machine included, cannot
-//! see this machine's folders, so a conversation started from here records none.
+//! reports. A runtime with another host name is taken as one that cannot see this
+//! machine's folders, so a conversation started from here records none. A container has
+//! its own host name unless it shares the host's (Docker's `--network host`): that one
+//! reads as local, and the runtime serves the missing folder from its own workspace.
 
 use serde_json::Value;
 
 /// Whether the runtime that answered `GET /agents/me` with `me` runs on this machine.
-/// A runtime that reports no host name predates the field and is taken as local,
-/// since it serves a missing folder from its own workspace.
+/// A runtime that reports no host name, because it predates the field or could not
+/// read the name, is taken as local.
 pub fn is_this_machine(me: &Value) -> bool {
     let Some(runtime_host) = me.get("hostName").and_then(Value::as_str) else {
         return true;

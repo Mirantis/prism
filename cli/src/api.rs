@@ -881,16 +881,6 @@ impl ApiClient {
         })
     }
 
-    /// `GET /agents/me`'s thread mode. `None` when the runtime did not answer.
-    pub async fn thread_mode(&self) -> Option<crate::protocol::ThreadMode> {
-        Some(self.runtime_info().await?.thread_mode)
-    }
-
-    /// Whether the runtime runs on this machine. `None` when it did not answer.
-    pub async fn on_this_machine(&self) -> Option<bool> {
-        Some(self.runtime_info().await?.on_this_machine)
-    }
-
     /// Start a conversation rooted in `workspace_root`, or in the agent's workspace
     /// without one. `None` when the runtime could not.
     pub async fn create_thread(&self, workspace_root: Option<&str>) -> Option<String> {

@@ -402,6 +402,34 @@ async fn reuses_the_newest_thread_only_while_it_is_untouched_and_not_rooted() {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn does_not_reuse_a_client_sessions_thread_that_has_no_root() {
+    let _db = crate::db::testing::test_db();
+    seed_agent().await;
+    let session = CONVERSATION_SERVICE
+        .start_new_thread(
+            AGENT,
+            USER,
+            Some(StartThreadOptions {
+                client_session: true,
+                ..StartThreadOptions::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let web = CONVERSATION_SERVICE
+        .get_or_create_fresh_thread(AGENT, USER)
+        .await
+        .unwrap();
+    assert_ne!(web.id, session.id);
+    let again = CONVERSATION_SERVICE
+        .get_or_create_fresh_thread(AGENT, USER)
+        .await
+        .unwrap();
+    assert_eq!(again.id, web.id);
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn persists_a_workspace_root_and_ignores_a_blank_one() {
     let _db = crate::db::testing::test_db();
     seed_agent().await;

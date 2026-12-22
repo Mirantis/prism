@@ -15,7 +15,8 @@ export interface RemoteRuntimeProxy {
   close(): Promise<void>;
 }
 
-export async function startRemoteRuntimeProxy(runtimePort: number): Promise<RemoteRuntimeProxy> {
+/** Listens on `listenPort`, or on a free port without one. */
+export async function startRemoteRuntimeProxy(runtimePort: number, listenPort = 0): Promise<RemoteRuntimeProxy> {
   const sockets = new Set<net.Socket>();
   const server = http.createServer((req, res) => {
     const rewrite = req.method === 'GET' && req.url === '/agents/me';
@@ -59,7 +60,7 @@ export async function startRemoteRuntimeProxy(runtimePort: number): Promise<Remo
     upstream.on('error', () => socket.destroy());
     socket.on('error', () => upstream.destroy());
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => server.listen(listenPort, '127.0.0.1', resolve));
   const { port } = server.address() as net.AddressInfo;
   return {
     url: `http://127.0.0.1:${port}`,

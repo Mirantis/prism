@@ -12,7 +12,7 @@ import { expect } from 'vitest';
 import { loadFeatureFromText, describeFeature } from '@amiceli/vitest-cucumber';
 import { BOOT_FRAME_TIMEOUT_MS, startPrism, type TuiSession } from '../harness';
 import { startRemoteRuntimeProxy, type RemoteRuntimeProxy } from '../remote-runtime-proxy';
-import { runtimeRequest, setupRuntime, type RuntimeTestEnv } from '../setup';
+import { findFreePort, runtimeRequest, setupRuntime, type RuntimeTestEnv } from '../setup';
 
 const feature = loadFeatureFromText(
   readFileSync(join(import.meta.dirname, '../features/remote-runtime.feature'), 'utf8'),
@@ -54,17 +54,35 @@ function sleep(ms: number): Promise<void> {
 
 let env: RuntimeTestEnv;
 let proxy: RemoteRuntimeProxy;
+let lateProxy: RemoteRuntimeProxy | undefined;
 let projectDir: string;
 let session: TuiSession | undefined;
 let seededThreadId: string;
 
-function startRemotePrism(args: string[] = []): TuiSession {
+function startRemotePrism(args: string[] = [], url = proxy.url): TuiSession {
   return startPrism({
-    env: { ...env.prismEnv, PRISM_HTTP_URL: proxy.url },
+    env: { ...env.prismEnv, PRISM_HTTP_URL: url },
     runtime: env.runtime,
     cwd: projectDir,
     args,
   });
+}
+
+async function expectConversationWithoutFolder(): Promise<ThreadRow> {
+  let threads: ThreadRow[] = [];
+  for (let i = 0; i < 60 && threads.length === 0; i++) {
+    threads = await runtimeRequest<ThreadRow[]>(env.port, 'GET', '/threads');
+    if (threads.length === 0) await sleep(250);
+  }
+  expect(threads).toHaveLength(1);
+  expect(threads[0].workspaceRoot ?? null).toBeNull();
+  return threads[0];
+}
+
+async function expectHeaderWithoutFolder(): Promise<void> {
+  const folder = basename(projectDir);
+  for (let i = 0; i < 20 && session!.screen().includes(folder); i++) await sleep(250);
+  expect(session!.screen()).not.toContain(folder);
 }
 
 describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachScenario, AfterEachScenario, Scenario }) => {
@@ -84,30 +102,51 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
   AfterEachScenario(async () => {
     await session?.stop();
     session = undefined;
+    await lateProxy?.close();
+    lateProxy = undefined;
   });
 
   Scenario('A new conversation records no folder, and the header shows none', ({ When, Then, And }) => {
+    let own: ThreadRow;
+    let web: { id: string };
     When('I start prism in a project folder against an agent on another machine', async () => {
       session = startRemotePrism();
       await session.waitForFrame(/Prism/, BOOT_FRAME_TIMEOUT_MS);
     });
     Then('the new conversation has no folder', async () => {
-      let threads: ThreadRow[] = [];
-      for (let i = 0; i < 60 && threads.length === 0; i++) {
-        threads = await runtimeRequest<ThreadRow[]>(env.port, 'GET', '/threads');
-        if (threads.length === 0) await sleep(250);
-      }
-      expect(threads).toHaveLength(1);
-      expect(threads[0].workspaceRoot ?? null).toBeNull();
+      own = await expectConversationWithoutFolder();
     });
-    And('the header does not show the project folder', async () => {
-      const folder = basename(projectDir);
-      for (let i = 0; i < 20 && session!.screen().includes(folder); i++) await sleep(250);
-      expect(session!.screen()).not.toContain(folder);
+    And('the header does not show the project folder', expectHeaderWithoutFolder);
+    When('I start a new conversation in the web UI before I send a message in prism', async () => {
+      const me = await runtimeRequest<{ agentId: string; userId: string }>(env.port, 'GET', '/agents/me');
+      web = await runtimeRequest<{ id: string }>(env.port, 'POST', '/agents/threads', {
+        agentId: me.agentId,
+        userId: me.userId,
+      });
+    });
+    Then('the web UI gets a conversation of its own', () => {
+      expect(web.id).toBeTruthy();
+      expect(web.id).not.toBe(own.id);
     });
   });
 
-  Scenario("--continue opens the agent's most recently updated conversation", ({ Given, When, Then }) => {
+  Scenario('prism starts before the agent is up', ({ When, And, Then }) => {
+    let port: number;
+    When('I start prism in a project folder before the agent on another machine is up', async () => {
+      port = await findFreePort([env.port]);
+      session = startRemotePrism([], `http://127.0.0.1:${port}`);
+      await session.waitForFrame(new RegExp(basename(projectDir)), BOOT_FRAME_TIMEOUT_MS);
+    });
+    And('the agent comes up', async () => {
+      lateProxy = await startRemoteRuntimeProxy(env.port, port);
+    });
+    Then('the new conversation has no folder', async () => {
+      await expectConversationWithoutFolder();
+    });
+    And('the header does not show the project folder', expectHeaderWithoutFolder);
+  });
+
+  Scenario("--continue opens the agent's most recently updated conversation", ({ Given, When, Then, And }) => {
     Given('the agent has a conversation started in another folder', async () => {
       ({ threadId: seededThreadId } = await runtimeRequest<{ threadId: string }>(env.port, 'POST', '/threads', {
         workspaceRoot: '/elsewhere/example-product',
@@ -119,6 +158,9 @@ describeFeature(feature, ({ BeforeAllScenarios, AfterAllScenarios, BeforeEachSce
     });
     Then('that conversation becomes the active conversation', async () => {
       await session!.waitForFrame(new RegExp(HISTORY_MARKER), BOOT_FRAME_TIMEOUT_MS);
+    });
+    And('no frame showed the project folder', () => {
+      expect(session!.output()).not.toContain(basename(projectDir));
     });
   });
 
