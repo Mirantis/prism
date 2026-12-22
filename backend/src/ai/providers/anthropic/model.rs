@@ -168,7 +168,7 @@ pub fn claude_version(model_id: &str) -> Option<(&str, (u32, u32))> {
 
 /// Whether `model_id` names a Claude Opus later than 5.5. Each of them is taken to
 /// work like Opus 5.6, so a new Opus release needs no entry here.
-pub fn is_opus_after_5_5(model_id: &str) -> bool {
+pub(super) fn is_opus_after_5_5(model_id: &str) -> bool {
     matches!(claude_version(model_id), Some(("opus", version)) if version > (5, 5))
 }
 
