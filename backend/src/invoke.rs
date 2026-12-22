@@ -30,6 +30,7 @@ use crate::config::CONFIG;
 use crate::constants::{COMPACTION_FALLBACK_WINDOW_TOKENS, MAX_OUTPUT_TOKENS, STEP_LIMIT};
 use crate::db::models::MessageRole;
 use crate::lib::context_window::ContextUsageSnapshot;
+use crate::lib::execution_environments::workspace::fallback_notice;
 use crate::lib::llm_errors::{
     build_error_step, build_refusal_step, is_context_overflow_error, is_rejected_request_error,
 };
@@ -1527,6 +1528,12 @@ async fn run_invocation(
         notices.extend(computers);
         notices.extend(computer_help_notices(&help, waits_for_answer(mode)));
         context.runtime_notices = Some(notices);
+    }
+    if let Some(notice) = fallback_notice(request.workspace_root.as_deref()) {
+        context
+            .runtime_notices
+            .get_or_insert_with(Vec::new)
+            .push(notice);
     }
 
     // Create provider and model: `create_provider` picks the configured vendor and
