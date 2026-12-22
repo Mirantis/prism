@@ -788,10 +788,9 @@ tools block.
 #### Declared tools
 
 On a model whose provider declares `toolChanges` (the allowlist in
-`lib/llm_providers/tool_changes.rs`, plus every Claude Opus after 5.5, which is
-taken to work like the measured Opus 5.6; each listed entry is measured live, and
-the PR that adds an entry shows the measurement), a conversation declares one
-tool list per model for its life (`services/tool_ledger_service.rs`), so the tools block
+`lib/llm_providers/tool_changes.rs`; each entry is measured live, and the PR
+that adds an entry shows the measurement), a conversation declares one tool list
+per model for its life (`services/tool_ledger_service.rs`), so the tools block
 stays the same when the tool set changes. A tool joins on first sight, with
 `deferLoading` when it joins after the first request, and stays; one not
 available this turn refuses its calls, and a changed definition replaces the

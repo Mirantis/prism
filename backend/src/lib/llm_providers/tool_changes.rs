@@ -12,15 +12,14 @@ use serde_json::json;
 
 use super::llm_provider::{ToolChange, ToolChangeProtocol, provider_options};
 use crate::ai::SystemModelMessage;
-use crate::ai::providers::anthropic::is_opus_after_5_5;
 
 /// Claude models measured to accept a tool change and keep the prompt cache across
 /// it, on Bedrock's Anthropic Messages path. Matched on the bare id, so one entry
-/// covers every inference-profile prefix. Every Opus after 5.5 is taken to work like
-/// Opus 5.6, which was measured. A model off the list sends the request it sent
-/// before: some reject the change outright, and Opus 5 declines to answer a turn that
-/// has one.
-const TOOL_CHANGE_MODELS: [&str; 4] = [
+/// covers every inference-profile prefix. A model off the list sends the request it
+/// sent before: some reject the change outright, and Opus 5 declines to answer a
+/// turn that has one.
+const TOOL_CHANGE_MODELS: [&str; 5] = [
+    "claude-opus-5-6",
     "claude-opus-5-5",
     "claude-opus-4-8",
     "claude-sonnet-5-6",
@@ -44,7 +43,7 @@ pub fn bare_model_id(model_id: &str) -> String {
 
 pub fn supports_tool_changes(model_id: &str) -> bool {
     let bare = bare_model_id(model_id);
-    TOOL_CHANGE_MODELS.contains(&bare.as_str()) || is_opus_after_5_5(&bare)
+    TOOL_CHANGE_MODELS.contains(&bare.as_str())
 }
 
 fn announce(changes: &[ToolChange]) -> SystemModelMessage {
@@ -85,13 +84,10 @@ mod tests {
     }
 
     #[test]
-    fn sends_tool_changes_to_the_measured_models_and_every_later_opus() {
+    fn sends_tool_changes_to_the_measured_models_only() {
         for model in [
             "global.anthropic.claude-opus-5-6",
-            "claude-opus-5-7",
-            "claude-opus-6",
-            "us.anthropic.claude-opus-6-1",
-            "arn:aws:bedrock:us-east-1:123456789012:inference-profile/eu.anthropic.claude-opus-5-7",
+            "arn:aws:bedrock:us-east-1:123456789012:inference-profile/eu.anthropic.claude-opus-5-6",
             "global.anthropic.claude-sonnet-5-6",
             "us.anthropic.claude-opus-5-5",
             "claude-opus-4-8",
@@ -103,6 +99,8 @@ mod tests {
             "claude-opus-5-20270101",
             "claude-opus-4-1-20250805",
             "claude-haiku-5-5",
+            "claude-opus-5-7",
+            "global.anthropic.claude-opus-6",
             "claude-sonnet-5-7",
         ] {
             assert!(!supports_tool_changes(model), "{model}");

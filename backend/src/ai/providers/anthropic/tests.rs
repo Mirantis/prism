@@ -581,7 +581,7 @@ fn opus_5_5_and_earlier_keep_their_own_capabilities() {
         ("claude-sonnet-5", "claude-sonnet-5"),
     ] {
         assert_eq!(row(model), row(family), "{model}");
-        assert!(!is_opus_after_5_5(model), "{model}");
+        assert!(!model::is_opus_after_5_5(model), "{model}");
     }
     let opus_5_5 = row("claude-opus-5-5");
     for model in [
