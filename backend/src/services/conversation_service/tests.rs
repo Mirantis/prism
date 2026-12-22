@@ -416,6 +416,16 @@ async fn does_not_reuse_a_client_sessions_thread_that_has_no_root() {
         )
         .await
         .unwrap();
+    // Older than the web's thread, so the two never tie on `created_at`.
+    let id = session.id.clone();
+    crate::db::run(move |conn| {
+        diesel::update(t::conversation_threads.find(id))
+            .set(t::created_at.eq(DbDateTime(at(1))))
+            .execute(conn)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
     let web = CONVERSATION_SERVICE
         .get_or_create_fresh_thread(AGENT, USER)
         .await
