@@ -527,10 +527,78 @@ fn model_families_resolve_to_their_capabilities() {
     let legacy = get_model_capabilities("claude-2.1");
     assert!(!legacy.is_known_model);
     assert_eq!(legacy.max_output_tokens, 4096);
-    let newer = get_model_capabilities("claude-opus-9");
+    let newer = get_model_capabilities("claude-haiku-9");
     assert!(!newer.is_known_model);
     assert_eq!(newer.max_output_tokens, 128000);
     assert_eq!(get_model_capabilities("gpt-5").max_output_tokens, 4096);
+}
+
+#[test]
+fn sonnet_5_6_and_every_opus_after_5_5_have_the_opus_5_6_capabilities() {
+    // Measured on Bedrock for 5.6: forced tool use, disabled thinking, budget
+    // thinking and `between_tools` thinking are refused, as on Opus 5.5.
+    let opus_5_6 = get_model_capabilities("claude-opus-5-6");
+    assert!(
+        opus_5_6.is_known_model
+            && opus_5_6.rejects_forced_tool_use
+            && opus_5_6.rejects_thinking_disabled
+            && opus_5_6.rejects_budget_thinking
+            && !opus_5_6.supports_between_tools_thinking
+    );
+    assert_eq!(opus_5_6, get_model_capabilities("claude-opus-5-5"));
+    for model in [
+        "global.anthropic.claude-opus-5-6",
+        "anthropic.claude-opus-5-6-v1:0",
+        "claude-opus-5-7",
+        "claude-opus-5-10",
+        "claude-opus-6",
+        "us.anthropic.claude-opus-6-1",
+        "claude-opus-6@20270301",
+        "claude-opus-6-20270301",
+        "claude-opus-6[1m]",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/eu.anthropic.claude-opus-5-7",
+        "claude-sonnet-5-6",
+        "us.anthropic.claude-sonnet-5-6-v1:0",
+    ] {
+        assert_eq!(get_model_capabilities(model), opus_5_6, "{model}");
+    }
+}
+
+#[test]
+fn opus_5_5_and_earlier_keep_their_own_capabilities() {
+    let row = |model: &str| get_model_capabilities(model);
+    for (model, family) in [
+        ("us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5"),
+        ("claude-opus-5-5-20261001", "claude-opus-5-5"),
+        ("global.anthropic.claude-opus-5", "claude-opus-5"),
+        ("claude-opus-5@20251101", "claude-opus-5"),
+        ("claude-opus-5-20270101", "claude-opus-5"),
+        ("claude-opus-4-8", "claude-opus-4-8"),
+        ("claude-opus-4-6", "claude-opus-4-6"),
+        ("claude-opus-4-5-20251101", "claude-opus-4-5"),
+        ("anthropic.claude-opus-4-1-20250805-v1:0", "claude-opus-4-1"),
+        ("claude-opus-4-20250514", "claude-opus-4-0"),
+        ("claude-sonnet-5", "claude-sonnet-5"),
+    ] {
+        assert_eq!(row(model), row(family), "{model}");
+        assert!(!is_opus_after_5_5(model), "{model}");
+    }
+    let opus_5_5 = row("claude-opus-5-5");
+    for model in [
+        "claude-opus-5",
+        "claude-opus-4-8",
+        "claude-opus-4-6",
+        "claude-opus-4-5",
+        "claude-opus-4-1-20250805",
+        "claude-opus-4-20250514",
+        "claude-sonnet-5",
+        "claude-sonnet-5-5",
+    ] {
+        assert_ne!(row(model), opus_5_5, "{model}");
+    }
+    assert_eq!(row("claude-opus-4-1-20250805").max_output_tokens, 32000);
+    assert_eq!(row("claude-opus-4-20250514").max_output_tokens, 32000);
+    assert!(row("claude-sonnet-5-5").supports_between_tools_thinking);
 }
 
 #[test]

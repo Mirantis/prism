@@ -40,6 +40,9 @@ mod tests {
             "in.anthropic.claude-sonnet-5",
             "anthropic.claude-haiku-5-5",
             "claude-fable-5-1",
+            "global.anthropic.claude-opus-5-6",
+            "global.anthropic.claude-sonnet-5-6",
+            "claude-opus-6",
         ] {
             assert!(claude_thinks_unasked(id), "{id}");
         }
@@ -51,7 +54,7 @@ mod tests {
             "us.anthropic.claude-opus-4-8",
             "claude-sonnet-4-6",
             "us.anthropic.claude-haiku-4-5-20251001-v1:0",
-            "claude-opus-6",
+            "claude-sonnet-6",
             "openai.gpt-oss-120b-1:0",
             "deepseek.v3.2",
             "default",
