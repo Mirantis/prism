@@ -1233,7 +1233,7 @@ The heartbeat's duplicate guard is its send record (`lastSend`): the newest ten 
 
 ### Channel-Triggered Heartbeats
 
-A channel that starts the heartbeat with its own messages is a `HeartbeatTriggerSource`, registered with `heartbeat_service.register_trigger_source` in `index.rs`. Slack's is `slack_message_queue_service`. When a Slack message arrives in a heartbeat trigger channel, the Slack adapter enqueues it in the `PendingSlackMessage` table, claims the trigger's throttle and calls `heartbeat_service.trigger_from(slack_message_queue_service)`. The heartbeat reads the source's pending messages, runs once with them in its prompt, removes them once the run ends, and reports the source's channel as `heartbeat.trigger`.
+A channel that starts the heartbeat with its own messages is a `HeartbeatTriggerSource`, registered with `heartbeat_service.register_trigger_source` in `index.rs`. Slack's is `slack_message_queue_service`. When a person's message arrives in a heartbeat trigger channel, or another app's bot's message in one with `includeAppMessages` on, the Slack adapter enqueues it in the `PendingSlackMessage` table, claims the trigger's throttle and calls `heartbeat_service.trigger_from(slack_message_queue_service)`. The heartbeat reads the source's pending messages, runs once with them in its prompt, removes them once the run ends, and reports the source's channel as `heartbeat.trigger`.
 
 - `trigger_from(source)` returns `'queued'` when it started a run, or `'ignored'` when no heartbeat is registered or one is already running. Ignored messages stay queued for the next run.
 - **Timer-based heartbeats also read them**: a timer heartbeat reads every registered source before it invokes the LLM, so queued messages are never orphaned.

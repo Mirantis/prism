@@ -3,7 +3,7 @@ const ago = (h) => new Date(Date.now() - h * 3600e3).toISOString();
 const ext = (o) => ({
   author: 'Example Co', license: 'Apache-2.0', source: null, interfaceVersion: '1.0.0', hosts: [], env: [], access: 'a1', enabled: true,
   development: false, status: 'loaded', error: null, commands: [], llmProviders: [], embeddingProviders: [], realtimeProviders: [],
-  tools: [], triggers: [], model: false, toolPolicy: false, resultFilter: false, prompt: null, installedAt: ago(200), ...o,
+  tools: [], triggers: [], pages: [], model: false, toolPolicy: false, resultFilter: false, prompt: null, installedAt: ago(200), ...o,
 });
 const computer = (o) => ({
   kind: 'remote', connection: 'connected', platform: 'darwin', clientVersion: '1.4.0', display: { width: 1512, height: 982 },
@@ -17,7 +17,7 @@ export const MOCKS = {
     { id: 'm2', channelId: 'C0PAY', channelName: 'payments-team', agentName: 'Atlas', linkedAt: ago(300), isMain: false },
     { id: 'm3', channelId: 'C0ONCALL', channelName: 'on-call', agentName: 'Atlas', linkedAt: ago(100), isMain: false },
   ] },
-  '/agents/slack-heartbeat-trigger': [{ id: 't1', agentId: 'a', userId: 'u', connectionId: 'T0EXAMPLE', slackChannelId: 'C0ALERTS', slackChannelName: 'platform-alerts', isActive: true, throttleSeconds: 300, lastTriggeredAt: ago(5), createdAt: ago(400), updatedAt: ago(5) }],
+  '/agents/slack-heartbeat-trigger': [{ id: 't1', agentId: 'a', userId: 'u', connectionId: 'T0EXAMPLE', slackChannelId: 'C0ALERTS', slackChannelName: 'platform-alerts', isActive: true, throttleSeconds: 300, includeAppMessages: true, lastTriggeredAt: ago(5), createdAt: ago(400), updatedAt: ago(5) }],
   '/agents/computers': { computers: [
     computer({ id: 'local', kind: 'local', name: 'Prism desktop', platform: 'linux', clientVersion: null, display: { width: 1280, height: 800 } }),
     computer({ id: 'c-mbp', name: 'Design MacBook' }),

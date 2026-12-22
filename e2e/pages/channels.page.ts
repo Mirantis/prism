@@ -66,6 +66,19 @@ export class ChannelsPage extends BasePage {
     await row.getByText('Main', { exact: true }).waitFor({ timeout: 15_000 });
   }
 
+  /** The heartbeat trigger row's switch for other apps' messages. */
+  get appMessagesSwitch() {
+    return this.page.getByRole('row').getByRole('switch', { name: "Other apps' messages" });
+  }
+
+  /** Add a heartbeat trigger for the channel, with the form's defaults, and wait for its row. */
+  async addHeartbeatTrigger(channelId: string) {
+    await this.page.getByRole('button', { name: 'Add trigger' }).click();
+    await this.page.getByLabel('Channel ID').fill(channelId);
+    await this.page.getByRole('button', { name: 'Add', exact: true }).click();
+    await this.appMessagesSwitch.waitFor({ timeout: 15_000 });
+  }
+
   /**
    * Unlink the single linked channel: click its "Unlink" button, confirm in
    * the "Delete channel" dialog, and wait for the dialog to close (the

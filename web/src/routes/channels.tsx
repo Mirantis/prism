@@ -10,6 +10,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { Hash, MessagesSquare, ScrollText, Plus, Trash2, Star } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Page } from '@/components/layout/page';
@@ -26,6 +27,7 @@ import {
 } from '@/components/ui/table';
 import {
   Field,
+  FieldContent,
   FieldDescription,
   FieldError,
   FieldGroup,
@@ -517,6 +519,13 @@ function SlackModeSections({
 // Heartbeat triggers — mirrors legacy structure (single trigger, min/sec edit)
 // ============================================================================
 
+const EMPTY_TRIGGER_FORM = {
+  channelId: '',
+  channelName: '',
+  throttleSeconds: 60,
+  includeAppMessages: true,
+};
+
 function HeartbeatTriggersCard({
   agentId,
   userId,
@@ -529,7 +538,7 @@ function HeartbeatTriggersCard({
   const queryClient = useQueryClient();
   const [isCreating, setIsCreating] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
-  const [form, setForm] = useState({ channelId: '', channelName: '', throttleSeconds: 60 });
+  const [form, setForm] = useState(EMPTY_TRIGGER_FORM);
   const { fieldErrors, clearFieldError, handleError, reset: resetErrors } = useFormErrors();
 
   const { data: triggers = [], isLoading } = useQuery({
@@ -545,11 +554,18 @@ function HeartbeatTriggersCard({
         channelName: form.channelName.trim() || undefined,
         userId,
         throttleSeconds: form.throttleSeconds,
+        includeAppMessages: form.includeAppMessages,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['heartbeat-triggers', agentId] });
       resetModal();
     },
+  });
+
+  const appMessagesMut = useMutation({
+    mutationFn: (body: { triggerId: string; includeAppMessages: boolean }) =>
+      runtimeApi.updateHeartbeatTrigger({ ...body, userId }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['heartbeat-triggers', agentId] }),
   });
 
   const deleteMut = useMutation({
@@ -568,7 +584,7 @@ function HeartbeatTriggersCard({
 
   const resetModal = () => {
     setIsCreating(false);
-    setForm({ channelId: '', channelName: '', throttleSeconds: 60 });
+    setForm(EMPTY_TRIGGER_FORM);
     resetErrors();
   };
 
@@ -606,6 +622,7 @@ function HeartbeatTriggersCard({
               <TableRow>
                 <TableHead>Channel</TableHead>
                 <TableHead>Throttle</TableHead>
+                <TableHead>Other apps&apos; messages</TableHead>
                 <TableHead className="w-[50px]" />
               </TableRow>
             </TableHeader>
@@ -626,6 +643,16 @@ function HeartbeatTriggersCard({
                     {formatDuration(t.throttleSeconds)}
                   </TableCell>
                   <TableCell>
+                    <Switch
+                      checked={t.includeAppMessages}
+                      disabled={appMessagesMut.isPending}
+                      onCheckedChange={(checked: boolean) =>
+                        appMessagesMut.mutate({ triggerId: t.id, includeAppMessages: checked })
+                      }
+                      aria-label="Other apps' messages"
+                    />
+                  </TableCell>
+                  <TableCell>
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -643,6 +670,9 @@ function HeartbeatTriggersCard({
               ))}
             </TableBody>
           </Table>
+          {appMessagesMut.isError && (
+            <FieldError className="px-4 pb-4">{getErrorMessage(appMessagesMut.error)}</FieldError>
+          )}
         </CardContent>
       ) : (
         <CardContent>
@@ -730,6 +760,21 @@ function HeartbeatTriggersCard({
               <span className="text-sm text-muted-foreground">sec</span>
             </div>
             {fieldErrors.throttleSeconds && <FieldError>{fieldErrors.throttleSeconds}</FieldError>}
+          </Field>
+          <Field orientation="horizontal">
+            <FieldContent>
+              <FieldLabel htmlFor="hb-app-messages">Other apps&apos; messages</FieldLabel>
+              <FieldDescription>
+                Bots and alerting tools that post in the channel wake the agent too.
+              </FieldDescription>
+            </FieldContent>
+            <Switch
+              id="hb-app-messages"
+              checked={form.includeAppMessages}
+              onCheckedChange={(checked: boolean) =>
+                setForm((f) => ({ ...f, includeAppMessages: checked }))
+              }
+            />
           </Field>
         </FieldGroup>
       </CreateModal>

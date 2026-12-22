@@ -348,6 +348,8 @@ export interface SlackHeartbeatTrigger {
   slackChannelName: string | null;
   isActive: boolean;
   throttleSeconds: number;
+  /** Whether other Slack apps' messages start the heartbeat too, not only people's. */
+  includeAppMessages: boolean;
   lastTriggeredAt: string | null;
   createdAt: string;
   updatedAt: string;

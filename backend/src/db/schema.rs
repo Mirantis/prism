@@ -588,6 +588,7 @@ diesel::table! {
         #[sql_name = "isActive"]
         is_active -> Bool,
         throttle_seconds -> BigInt,
+        include_app_messages -> Bool,
         last_triggered_at -> Nullable<PrismaDateTime>,
         #[sql_name = "createdAt"]
         created_at -> PrismaDateTime,

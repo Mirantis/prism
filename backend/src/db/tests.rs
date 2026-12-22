@@ -749,6 +749,7 @@ fn serializes_a_row_as_json_stringify_writes_the_prisma_row() {
         user_id: "u".into(),
         is_active: true,
         throttle_seconds: 60,
+        include_app_messages: false,
         last_triggered_at: None,
         created_at: ms(0),
         updated_at: ms(1),

@@ -16,6 +16,7 @@ import { getPrisma } from '../support/db-helper';
 import { getSlackState } from '../support/slack-state';
 import { pollUntil, waitForBotMessageInChannel } from '../support/slack-helper';
 import { TEST_USER } from '../fixtures/test-data';
+import { ChannelsPage } from '../pages/channels.page';
 
 const { Given, When, Then } = createBdd();
 
@@ -76,6 +77,31 @@ When('I post {string} in the channel', async ({}, text: string) => {
   slack.messageTs = result.ts!;
 });
 
+// The user token belongs to a Slack app, so Slack puts a `bot_id` on this message.
+When('an app posts an attachment {string} in the channel', async ({}, text: string) => {
+  const slack = getSlackState();
+  const result = await slack.userClient!.chat.postMessage({
+    channel: slack.channelId,
+    attachments: [{ text, fallback: text }],
+  });
+  expect(result.message?.bot_id).toBeTruthy();
+  expect(result.message?.text ?? '').toBe('');
+  slack.messageTs = result.ts!;
+});
+
+When('I add a heartbeat trigger for the channel on the Channels page', async ({ page }) => {
+  const channelsPage = new ChannelsPage(page);
+  await channelsPage.navigate();
+  await channelsPage.addHeartbeatTrigger(getSlackState().channelId);
+});
+
+When("I turn the trigger's switch for other apps' messages {word}", async ({ page }, state: string) => {
+  const { appMessagesSwitch } = new ChannelsPage(page);
+  await appMessagesSwitch.click();
+  // The switch shows the stored value, so it changes only once the change is saved.
+  await expect(appMessagesSwitch).toBeChecked({ checked: state === 'on' });
+});
+
 // ============================================================================
 // Then
 // ============================================================================
@@ -114,4 +140,8 @@ Then('a HEARTBEAT-triggered agent message exists for the agent', async () => {
     { timeoutMs: 30_000, intervalMs: 500, label: 'the heartbeat run recording its send_message call' },
   );
   expect(message, 'no HEARTBEAT-triggered agent message records a send_message call').toBeTruthy();
+});
+
+Then("the trigger's switch for other apps' messages is {word}", async ({ page }, state: string) => {
+  await expect(new ChannelsPage(page).appMessagesSwitch).toBeChecked({ checked: state === 'on' });
 });

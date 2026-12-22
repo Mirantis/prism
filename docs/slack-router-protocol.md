@@ -128,7 +128,7 @@ A Slack event or a button press, for this agent:
 | `dm` | A direct message for this agent. | `event` |
 | `mention` | A message that addresses this agent: a mention, its user group, or its name. | `event` |
 | `thread_reply` | A reply without a mention, in a thread this agent takes part in. The agent decides whether it answers. | `event` |
-| `channel_event` | `member_joined_channel` or `member_left_channel`. | `event` |
+| `channel_event` | `member_joined_channel` or `member_left_channel`, or a message from another app's bot. | `event` |
 | `action` | A press of a button the agent posted. | `block_actions` |
 
 Send one envelope per Slack message. A post that mentions the app reaches you
@@ -140,7 +140,8 @@ you. `payload` is in Slack's own shape. The agent reads these fields:
 
 - `message` and `app_mention`: `type`, `subtype`, `channel`, `channel_type`,
   `user`, `bot_id`, `text`, `ts`, `thread_ts`, and `files` with `id`, `name`,
-  `mimetype`, `size`, `url_private` and `url_private_download`.
+  `mimetype`, `size`, `url_private` and `url_private_download`. On a bot's
+  message also `username`, `bot_profile.name`, `blocks` and `attachments`.
 - `member_joined_channel` and `member_left_channel`: `type`, `user`, `channel`.
 - `block_actions`: `user.id`, `channel.id`, `message.ts`, `message.thread_ts`,
   `message.text`, `message.blocks`, and `actions` with `action_id`, `block_id`
@@ -149,8 +150,13 @@ you. `payload` is in Slack's own shape. The agent reads these fields:
 Put a file's URLs on your proxy's origin. The agent sends its token only there,
 and does not fetch a file whose URL is on Slack's own hosts.
 
-Send only messages from people. The agent stores what it posts, so it needs no
-copy of its own messages.
+Send messages from people. You can also send messages from other apps' bots, as
+`channel_event` with a `null` `person`. The agent reads them only in a heartbeat
+trigger channel that includes other apps' messages, as it does by default, and
+skips the rest. It does
+not tell you which channels those are, so send them for every channel linked to
+it. The agent stores what it
+posts, so it needs no copy of its own messages.
 
 ## Generated UI
 

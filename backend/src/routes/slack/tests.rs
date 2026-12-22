@@ -59,7 +59,7 @@ async fn refuses_requests_missing_required_fields() {
             "PATCH",
             "/agents/slack-heartbeat-trigger",
             Some(json!({ "triggerId": "t", "userId": "u" })),
-            "Missing required fields: triggerId, userId, throttleSeconds",
+            "Missing required fields: triggerId, userId, and throttleSeconds or includeAppMessages",
         ),
         (
             "DELETE",
@@ -352,7 +352,10 @@ async fn manages_a_trigger_and_answers_a_second_with_conflict() {
     .await;
     assert_eq!(
         check.json(),
-        json!({ "isTrigger": true, "userId": "owner", "agentId": "agent-1" })
+        json!({
+            "isTrigger": true, "userId": "owner", "agentId": "agent-1",
+            "includeAppMessages": true,
+        })
     );
     let listed = call(
         router(),
@@ -373,6 +376,15 @@ async fn manages_a_trigger_and_answers_a_second_with_conflict() {
         Some(json!({ "triggerId": id, "userId": "owner", "throttleSeconds": 5 })),
     )
     .await;
+    assert_eq!(updated.json()["throttleSeconds"], 5);
+    let updated = call(
+        router(),
+        "PATCH",
+        "/agents/slack-heartbeat-trigger",
+        Some(json!({ "triggerId": id, "userId": "owner", "includeAppMessages": false })),
+    )
+    .await;
+    assert_eq!(updated.json()["includeAppMessages"], false);
     assert_eq!(updated.json()["throttleSeconds"], 5);
     let missing = call(
         router(),
