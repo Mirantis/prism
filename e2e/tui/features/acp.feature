@@ -19,3 +19,10 @@ Feature: Prism as an Agent Client Protocol agent
     And the agent is working on the prompt
     When the client closes its end of the connection
     Then "prism acp" exits within 5 seconds
+
+  Scenario: An ACP client of an agent on another machine starts a session that records no folder
+    Given an ACP client that started "prism acp" against an agent on another machine
+    When the client starts a session in a project folder
+    Then the session's conversation has no folder
+    When a second ACP client of that agent lists the sessions of another folder
+    Then it lists the session under that folder

@@ -348,6 +348,14 @@ pub struct ApiClient {
     http: reqwest::Client,
 }
 
+/// What `GET /agents/me` says about the runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimeInfo {
+    pub thread_mode: crate::protocol::ThreadMode,
+    /// The runtime can work in this machine's folders.
+    pub on_this_machine: bool,
+}
+
 impl ApiClient {
     pub fn new(http_url: &str) -> ApiClient {
         ApiClient {
@@ -850,8 +858,8 @@ impl ApiClient {
 
     // ---- The chat session's own reads: a failure is `None`, never an error. ----
 
-    /// `GET /agents/me`'s thread mode. `None` when the runtime did not answer.
-    pub async fn thread_mode(&self) -> Option<crate::protocol::ThreadMode> {
+    /// What `GET /agents/me` says about the runtime. `None` when it did not answer.
+    pub async fn runtime_info(&self) -> Option<RuntimeInfo> {
         let res = self
             .http
             .get(format!("{}/agents/me", self.base))
@@ -863,17 +871,29 @@ impl ApiClient {
             return None;
         }
         let body: Value = res.json().await.ok()?;
-        Some(
-            if body.get("threadMode").and_then(Value::as_str) == Some("single") {
+        Some(RuntimeInfo {
+            thread_mode: if body.get("threadMode").and_then(Value::as_str) == Some("single") {
                 crate::protocol::ThreadMode::Single
             } else {
                 crate::protocol::ThreadMode::Multi
             },
-        )
+            on_this_machine: crate::runtime_host::is_this_machine(&body),
+        })
     }
 
-    /// Start a conversation rooted in `workspace_root`. `None` when the runtime could not.
-    pub async fn create_thread(&self, workspace_root: &str) -> Option<String> {
+    /// `GET /agents/me`'s thread mode. `None` when the runtime did not answer.
+    pub async fn thread_mode(&self) -> Option<crate::protocol::ThreadMode> {
+        Some(self.runtime_info().await?.thread_mode)
+    }
+
+    /// Whether the runtime runs on this machine. `None` when it did not answer.
+    pub async fn on_this_machine(&self) -> Option<bool> {
+        Some(self.runtime_info().await?.on_this_machine)
+    }
+
+    /// Start a conversation rooted in `workspace_root`, or in the agent's workspace
+    /// without one. `None` when the runtime could not.
+    pub async fn create_thread(&self, workspace_root: Option<&str>) -> Option<String> {
         let res = self
             .http
             .post(format!("{}/threads", self.base))

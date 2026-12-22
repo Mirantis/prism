@@ -21,8 +21,8 @@ use super::content::{message_updates, prompt_content};
 use super::rpc::{Outbox, RpcError};
 use super::runtime::{HISTORY_PAGE, Runtime};
 use crate::protocol::{
-    OutgoingMessage, TURN_FAILED_TEXT, TuiMessage, TurnEvent, TurnOutcome, TurnState,
-    coerce_message,
+    OutgoingMessage, TURN_FAILED_TEXT, ThreadSummary, TuiMessage, TurnEvent, TurnOutcome,
+    TurnState, coerce_message,
 };
 use crate::ws_client::WsEvent;
 
@@ -140,8 +140,11 @@ impl Bridge {
         self.sessions.lock().unwrap().get(id).cloned()
     }
 
+    /// Start a conversation in the client's `cwd`, or in the agent's workspace when
+    /// the runtime is on another machine.
     pub async fn create(self: &Arc<Self>, cwd: &str) -> Result<String, RpcError> {
-        let thread_id = self.runtime.create_thread(cwd).await?;
+        let root = self.runtime.on_this_machine().await?.then_some(cwd);
+        let thread_id = self.runtime.create_thread(root).await?;
         self.attach(&thread_id, false).await?;
         Ok(thread_id)
     }
@@ -193,16 +196,24 @@ impl Bridge {
     }
 
     pub async fn list(&self, cwd: Option<&str>) -> Result<Value, RpcError> {
+        // The conversations of an agent on another machine have no folder here, so each
+        // is listed in the folder the client asks about, or in this process's.
+        if !self.runtime.on_this_machine().await? {
+            let folder = cwd.map_or_else(launch_folder, str::to_string);
+            let threads = self.runtime.list_threads(None).await?;
+            let sessions: Vec<Value> = threads.iter().map(|t| session_info(t, &folder)).collect();
+            return Ok(json!({ "sessions": sessions }));
+        }
         let threads = self.runtime.list_threads(cwd).await?;
         // A session has a working directory, so a conversation started without one is not listed.
         let sessions: Vec<Value> = threads
-            .into_iter()
+            .iter()
             .filter_map(|t| {
-                let root = t.workspace_root.clone()?;
+                let root = t.workspace_root.as_deref()?;
                 if cwd.is_some_and(|c| c != root) {
                     return None;
                 }
-                Some(json!({ "sessionId": t.id, "cwd": root, "title": t.title, "updatedAt": t.updated_at }))
+                Some(session_info(t, root))
             })
             .collect();
         Ok(json!({ "sessions": sessions }))
@@ -605,6 +616,18 @@ impl Bridge {
             before = first;
         }
     }
+}
+
+/// A conversation as `session/list` reports it, in `cwd`.
+fn session_info(thread: &ThreadSummary, cwd: &str) -> Value {
+    json!({ "sessionId": thread.id, "cwd": cwd, "title": thread.title, "updatedAt": thread.updated_at })
+}
+
+/// The folder this process started in, where the client launched it.
+fn launch_folder() -> String {
+    std::env::current_dir()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

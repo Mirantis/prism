@@ -111,15 +111,24 @@ pub async fn resolve_thread_launch(id: &str, api: &ApiClient, on_wait: impl FnMu
 
 /// The conversation `--continue` opens: the most recently updated one started in
 /// `cwd`, or the error when there is none. An agent in single-thread mode opens its
-/// one conversation.
+/// one conversation, and an agent on another machine its most recently updated one,
+/// since its conversations have no folder on this machine.
 ///
-/// The runtime lists a directory's 50 newest conversations by creation time, so a
-/// directory with more than 50 can miss an older one updated since. That is the
-/// trade for a lookup that needs no other runtime route.
+/// The runtime lists the 50 newest conversations by creation time, so a list with
+/// more than 50 can miss an older one updated since. That is the trade for a lookup
+/// that needs no other runtime route.
 pub async fn resolve_continue_launch(cwd: &str, api: &ApiClient, on_wait: impl FnMut()) -> Launch {
     let mut wait = once(on_wait);
-    if until_answered(|| api.thread_mode(), &mut wait).await == ThreadMode::Single {
+    let runtime = until_answered(|| api.runtime_info(), &mut wait).await;
+    if runtime.thread_mode == ThreadMode::Single {
         return Launch::Session;
+    }
+    if !runtime.on_this_machine {
+        let sessions = until_answered(|| api.list_threads(None), &mut wait).await;
+        let Some(latest) = latest_updated(sessions) else {
+            return Launch::Exit("No conversation to continue.".to_string());
+        };
+        return continue_in(latest);
     }
     let sessions = until_answered(|| api.list_threads(Some(cwd)), &mut wait).await;
     // A runtime older than the `workspaceRoot` query lists every directory's threads.
@@ -130,6 +139,10 @@ pub async fn resolve_continue_launch(cwd: &str, api: &ApiClient, on_wait: impl F
     let Some(latest) = latest_updated(here) else {
         return Launch::Exit(format!("No conversation to continue in {cwd}."));
     };
+    continue_in(latest)
+}
+
+fn continue_in(latest: ThreadSummary) -> Launch {
     Launch::Thread(Opened {
         thread_id: latest.id,
         existing: true,

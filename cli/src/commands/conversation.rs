@@ -27,14 +27,17 @@ pub async fn clear(c: &CommandContext) -> String {
     }
 }
 
-/// Start a conversation rooted in this process's working directory. `None` when the
-/// runtime could not.
+/// Start a conversation rooted in this process's working directory, or in the
+/// agent's workspace when the runtime is on another machine. `None` when the runtime
+/// could not.
 pub async fn new_conversation(api: &ApiClient) -> Option<String> {
-    let cwd = std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .display()
-        .to_string();
-    api.create_thread(&cwd).await
+    let cwd = api.on_this_machine().await?.then(|| {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .display()
+            .to_string()
+    });
+    api.create_thread(cwd.as_deref()).await
 }
 
 pub async fn context(c: &CommandContext) -> String {

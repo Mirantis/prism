@@ -448,6 +448,10 @@ async fn answers_the_agent_identity() {
     assert_eq!(body["userId"], OWNER);
     assert_eq!(body["threadMode"], "multi");
     assert!(body["hasComputer"].is_boolean());
+    assert_eq!(
+        body["hostName"],
+        hostname::get().unwrap().to_string_lossy().as_ref()
+    );
 }
 
 #[tokio::test]

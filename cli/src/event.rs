@@ -75,6 +75,9 @@ pub enum AppEvent {
     },
     /// Which optional commands the runtime offers.
     Offered(Offered),
+    /// The runtime runs on another machine, so the session's commands do not run in
+    /// this folder.
+    RuntimeElsewhere,
     /// A file in `~/.prism/themes/` was added, changed or removed.
     ThemesChanged,
     /// The commands of the loaded, enabled extensions, read when the command popup opens.

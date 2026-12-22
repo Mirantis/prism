@@ -54,6 +54,8 @@ command `prism` and the argument `acp`.
   conversation, and its commands run where that conversation started.
 - **Earlier sessions** of the project are listed by the editor, and one reopens
   with its history.
+- **An agent on another machine** runs a new session's commands in its own
+  workspace, and the editor lists all of its sessions in every project.
 - **A message you send while the agent works** goes to the turn in progress, as
   in the [Terminal UI](terminal-ui.md#chatting).
 - **A file you mention** reaches the agent as its path, and the agent reads the
