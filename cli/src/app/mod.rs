@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
 use self::adapter::{Adapter, Out};
-use crate::api::{ApiClient, ExtensionCommand, LlmProviderStatus};
+use crate::api::{ApiClient, ExtensionCommand, LlmProviderStatus, RuntimeInfo};
 use crate::attachments::{PathSuggestion, list_path_suggestions};
 use crate::commands::{ATTACH_COMMAND, CommandId, list_commands, new_conversation};
 use crate::config::{PrismConfig, ws_url_from_http_url};
@@ -115,6 +115,9 @@ pub struct Options {
     pub resume: Option<(Vec<ThreadSummary>, String)>,
     /// The conversation the launch flags named (`--resume <id>`, `--continue`), opened with no picker.
     pub thread: Option<Opened>,
+    /// What the runtime said about itself, when the launch flags asked it. Without it
+    /// the session asks as it opens its conversation.
+    pub runtime: Option<RuntimeInfo>,
     /// Set when the terminal can resume this session after it restarts (OSC 7577).
     pub resume_reporting: Option<ResumeReporting>,
     /// Keys typed while the terminal answered the start-up probe.
@@ -419,15 +422,8 @@ impl App {
         });
         let ctx = self.ctx.clone();
         tokio::spawn(async move {
-            let (runtime, feedback) =
-                tokio::join!(ctx.api.runtime_info(), ctx.api.feedback_available());
-            ctx.send(AppEvent::Offered(Offered {
-                single_thread: runtime.is_some_and(|r| r.thread_mode == ThreadMode::Single),
-                feedback,
-            }));
-            if runtime.is_some_and(|r| !r.on_this_machine) {
-                ctx.send(AppEvent::RuntimeElsewhere);
-            }
+            let feedback = ctx.api.feedback_available().await;
+            ctx.send(AppEvent::FeedbackOffered(feedback));
         });
         let ctx = self.ctx.clone();
         tokio::spawn(async move {
@@ -549,9 +545,11 @@ impl App {
         let ctx = self.ctx.clone();
         tokio::spawn(async move {
             let opened = async {
-                match ctx.api.thread_mode().await? {
+                let runtime = ctx.api.runtime_info().await?;
+                ctx.send(AppEvent::Runtime(runtime));
+                match runtime.thread_mode {
                     ThreadMode::Multi => {
-                        let thread_id = new_conversation(&ctx.api).await?;
+                        let thread_id = new_conversation(&ctx.api, runtime).await?;
                         Some(Opened {
                             thread_id,
                             existing: false,
@@ -571,6 +569,16 @@ impl App {
             .await;
             ctx.send(AppEvent::Opened(opened));
         });
+    }
+
+    /// Offer `/clear` only where a conversation can start, and name no folder for a
+    /// runtime on another machine, whose commands do not run in it.
+    fn on_runtime(&mut self, runtime: RuntimeInfo) {
+        self.offered.single_thread = runtime.thread_mode == ThreadMode::Single;
+        if !runtime.on_this_machine {
+            self.folder.clear();
+        }
+        self.clamp_command_index();
     }
 
     /// Make `opened` the session's conversation: an existing one with its history.
@@ -830,11 +838,11 @@ impl App {
                     panel.loaded(diff);
                 }
             }
-            AppEvent::Offered(offered) => {
-                self.offered = offered;
+            AppEvent::Runtime(runtime) => self.on_runtime(runtime),
+            AppEvent::FeedbackOffered(feedback) => {
+                self.offered.feedback = feedback;
                 self.clamp_command_index();
             }
-            AppEvent::RuntimeElsewhere => self.folder.clear(),
             AppEvent::ThemesChanged => self.on_themes_changed(),
             AppEvent::OpenPanel(id) => {
                 self.ctx.open_panel.fetch_add(1, Ordering::Relaxed);
@@ -1317,6 +1325,7 @@ pub async fn run(
 ) -> i32 {
     let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
     let typed_early = opts.typed_early.clone();
+    let runtime = opts.runtime;
     {
         let tx = tx.clone();
         tokio::spawn(async move {
@@ -1343,6 +1352,10 @@ pub async fn run(
     }
     let mut app = App::new(opts, tx.clone(), reader);
     terminal::write(terminal::HIDE_CURSOR);
+    // Before the first frame, so a history that arrives next finds the final header.
+    if let Some(runtime) = runtime {
+        app.on_runtime(runtime);
+    }
     app.start(&typed_early);
     app.report_program_resume();
     app.render();

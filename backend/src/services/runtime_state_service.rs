@@ -18,6 +18,9 @@ pub const LAST_EXECUTION_ENVIRONMENT: &str = "lastExecutionEnvironment";
 /// The id of single-thread mode's one conversation.
 pub const SINGLE_THREAD: &str = "singleThread";
 
+/// The id of the last conversation a client session started (`POST /threads`).
+pub const LAST_CLIENT_THREAD: &str = "lastClientThread";
+
 /// This install's `deployment.id` on product telemetry.
 pub const DEPLOYMENT_ID: &str = "deploymentId";
 

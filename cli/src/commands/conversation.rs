@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use super::CommandContext;
-use crate::api::ApiClient;
+use crate::api::{ApiClient, RuntimeInfo};
 use crate::event::AppEvent;
 use crate::protocol::ThreadMode;
 
@@ -13,12 +13,13 @@ pub const ONE_CONVERSATION: &str =
 
 pub async fn clear(c: &CommandContext) -> String {
     let api = &c.ctx.api;
-    match api.thread_mode().await {
-        None => return "The runtime did not answer. Try /clear again.".into(),
-        Some(ThreadMode::Single) => return ONE_CONVERSATION.into(),
-        Some(ThreadMode::Multi) => {}
+    let Some(runtime) = api.runtime_info().await else {
+        return "The runtime did not answer. Try /clear again.".into();
+    };
+    if runtime.thread_mode == ThreadMode::Single {
+        return ONE_CONVERSATION.into();
     }
-    match new_conversation(api).await {
+    match new_conversation(api, runtime).await {
         Some(thread_id) => {
             c.ctx.send(AppEvent::Cleared(thread_id));
             String::new()
@@ -30,8 +31,8 @@ pub async fn clear(c: &CommandContext) -> String {
 /// Start a conversation rooted in this process's working directory, or in the
 /// agent's workspace when the runtime is on another machine. `None` when the runtime
 /// could not.
-pub async fn new_conversation(api: &ApiClient) -> Option<String> {
-    let cwd = api.on_this_machine().await?.then(|| {
+pub async fn new_conversation(api: &ApiClient, runtime: RuntimeInfo) -> Option<String> {
+    let cwd = runtime.on_this_machine.then(|| {
         std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
             .display()

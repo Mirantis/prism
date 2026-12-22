@@ -243,13 +243,18 @@ async fn chat(
 
     let mut sessions = None;
     let mut thread = None;
+    let mut runtime = None;
     match launch {
         LaunchArgs::Pick => {
             // Fetched before the first frame, so a CLI with nothing to resume exits cleanly. An agent
             // in single-thread mode has nothing to pick: the CLI opens its one conversation.
-            if api.thread_mode().await != Some(ThreadMode::Single) {
+            runtime = api.runtime_info().await;
+            if runtime.is_none_or(|r| r.thread_mode != ThreadMode::Single) {
                 // A runtime that does not answer has nothing to resume either.
-                let list = api.list_threads(None).await.unwrap_or_default();
+                let list = match runtime {
+                    Some(_) => api.list_threads(None).await.unwrap_or_default(),
+                    None => Vec::new(),
+                };
                 if list.is_empty() {
                     restore_terminal();
                     println!("No sessions to resume.");
@@ -260,13 +265,14 @@ async fn chat(
         }
         LaunchArgs::Thread(_) | LaunchArgs::Continue => {
             let cwd = current_dir();
-            let opened = in_cooked_mode(interactive, &resume_token, async {
+            let (opened, info) = in_cooked_mode(interactive, &resume_token, async {
                 match &launch {
                     LaunchArgs::Thread(id) => resolve_thread_launch(id, &api, on_wait).await,
                     _ => resolve_continue_launch(&cwd, &api, on_wait).await,
                 }
             })
             .await;
+            runtime = Some(info);
             match opened {
                 Launch::Exit(message) => {
                     let code = fail(&message, resume_token.as_deref());
@@ -289,6 +295,7 @@ async fn chat(
         graphics,
         resume: sessions,
         thread,
+        runtime,
         resume_reporting,
         typed_early,
         interactive,

@@ -20,8 +20,8 @@ When your provider needs setup, `prism` lists its requirements under **Connect a
 
 - **Fresh start.** Running `prism` with no flags creates a new conversation
   thread and drops you into the chat view. The agent's commands run in the
-  directory you start `prism` in. When the agent runs on another machine, a
-  container on this one included, they run in the agent's workspace and the
+  directory you start `prism` in. When the agent runs on another machine, or in
+  a container with its own host name, they run in the agent's workspace and the
   header shows no folder. When the directory was renamed or removed since, they
   run in the agent's workspace too: the agent is told where its commands run,
   and the runtime logs a warning.
@@ -31,7 +31,9 @@ When your provider needs setup, `prism` lists its requirements under **Connect a
   arrow keys and Enter; Escape cancels. To open one conversation without the
   picker, run `prism --resume <id>` with the id the picker shows.
 - **Continue.** Run `prism --continue` to open the most recently active
-  conversation started in the current directory, with no picker.
+  conversation started in the current directory, with no picker. With an agent on
+  another machine, it is the most recently active conversation of any project,
+  those from the Web UI included.
 - **Worktree.** Run `prism --worktree <name>` to start in a new git worktree of
   the current repository, so the agent's edits stay out of your checkout. On
   exit, `prism` removes a worktree you did not change and asks before it

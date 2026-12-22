@@ -7,7 +7,8 @@ use std::sync::atomic::AtomicU64;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::api::{
-    ApiClient, ContextBreakdown, ExtensionCommand, Goal, LlmProviderStatus, WorkspaceDiff,
+    ApiClient, ContextBreakdown, ExtensionCommand, Goal, LlmProviderStatus, RuntimeInfo,
+    WorkspaceDiff,
 };
 use crate::images::bitmap::Bitmap;
 use crate::panels::PanelMsg;
@@ -73,11 +74,10 @@ pub enum AppEvent {
         request: u64,
         diff: Result<WorkspaceDiff, String>,
     },
-    /// Which optional commands the runtime offers.
-    Offered(Offered),
-    /// The runtime runs on another machine, so the session's commands do not run in
-    /// this folder.
-    RuntimeElsewhere,
+    /// What the runtime said about itself when this session's conversation opened.
+    Runtime(RuntimeInfo),
+    /// Whether feedback reaches the Prism team, so `/feedback` can send it.
+    FeedbackOffered(bool),
     /// A file in `~/.prism/themes/` was added, changed or removed.
     ThemesChanged,
     /// The commands of the loaded, enabled extensions, read when the command popup opens.
