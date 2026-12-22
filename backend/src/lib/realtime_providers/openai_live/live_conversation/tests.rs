@@ -476,8 +476,21 @@ async fn leaves_a_tools_image_that_does_not_fit_to_the_tools_result() {
         note
     ));
     assert!(!h.conversation.show_tool_image(&image(100_000), note));
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(h.of_type("session.thinking.append").is_empty());
+    // The server reads frames in order, so the image and any notice are there with the marker.
+    h.conversation.session.send_context("settled");
+    eventually("the marker", || {
+        h.of_type("session.thinking.append")
+            .iter()
+            .any(|f| f["content"] == "settled")
+    })
+    .await;
+    let thinking: Vec<Value> = h
+        .of_type("session.thinking.append")
+        .iter()
+        .map(|f| f["content"].clone())
+        .collect();
+    assert_eq!(thinking, vec![json!("settled")]);
+    assert!(h.of_type("session.instructions.append").is_empty());
     assert_eq!(h.of_type("response.item.create").len(), 1);
 }
 
