@@ -10,7 +10,7 @@ use std::sync::{Arc, Weak};
 use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::lib::inference_gate::INFERENCE_GATE;
 use crate::lib::realtime_providers::model_audio::ModelAudio;
@@ -711,18 +711,31 @@ impl ModelChannel for LiveConversation {
         self.session.send_context(text);
     }
 
-    /// Show the backend a picture. Returns whether the backend's input took it.
+    /// Show the backend a picture of the screen. Returns whether the backend's input took it.
     fn show_image(&self, image_url: &str, note: &str) -> bool {
-        if !self.is_live() {
-            return false;
-        }
-        self.session
-            .send_screen_picture(vec![
-                json!({ "type": "input_text", "text": note }),
-                json!({ "type": "input_image", "image_url": image_url }),
-            ])
-            .is_some()
+        self.is_live()
+            && self
+                .session
+                .send_screen_picture(picture(image_url, note))
+                .is_some()
     }
+
+    /// Show the backend an image a tool returned. Returns whether the backend's input took it.
+    fn show_tool_image(&self, image_url: &str, note: &str) -> bool {
+        self.is_live()
+            && self
+                .session
+                .send_tool_image(picture(image_url, note))
+                .is_some()
+    }
+}
+
+/// A picture for the backend, behind the note that says where it came from.
+fn picture(image_url: &str, note: &str) -> Vec<Value> {
+    vec![
+        json!({ "type": "input_text", "text": note }),
+        json!({ "type": "input_image", "image_url": image_url }),
+    ]
 }
 
 #[cfg(test)]
