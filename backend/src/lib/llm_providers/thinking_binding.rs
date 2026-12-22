@@ -1,18 +1,8 @@
 //! Claude models whose thinking blocks are bound to the conversation that
 //! produced them.
 
-use std::sync::LazyLock;
-
 use super::tool_changes::bare_model_id;
-
-/// Matches a family and its version after any `<prefix>.` a Bedrock id has. A
-/// minor version has at most two digits, so `claude-opus-4-20250514` reads as 4.
-static CLAUDE_VERSION: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
-    fancy_regex::Regex::new(
-        r"(?:^|\.)claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?!\d)",
-    )
-    .unwrap()
-});
+use crate::ai::providers::anthropic::claude_version;
 
 /// The first version of each family that binds its thinking blocks. Every later
 /// version binds too.
@@ -24,17 +14,8 @@ fn floor(family: &str) -> (u32, u32) {
 }
 
 pub fn binds_thinking_to_conversation(model_id: &str) -> bool {
-    let bare = bare_model_id(model_id);
-    let Ok(Some(captures)) = CLAUDE_VERSION.captures(&bare) else {
-        return false;
-    };
-    let number = |index: usize| {
-        captures
-            .get(index)
-            .and_then(|m| m.as_str().parse().ok())
-            .unwrap_or(0)
-    };
-    (number(2), number(3)) >= floor(&captures[1])
+    claude_version(&bare_model_id(model_id))
+        .is_some_and(|(family, version)| version >= floor(family))
 }
 
 #[cfg(test)]
