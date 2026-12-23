@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 use super::CommandContext;
 use crate::attachments::{MAX_ATTACHMENTS_PER_MESSAGE, expand_path, format_file_size, resolve};
-use crate::event::AppEvent;
+use crate::event::{AppEvent, Ctx};
 
 fn cwd() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -25,22 +25,35 @@ pub async fn attach(c: &CommandContext) -> String {
             .collect::<Vec<_>>()
             .join("\n");
     }
-    if c.staged_attachments.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
-        return format!(
-            "Already at the {MAX_ATTACHMENTS_PER_MESSAGE}-file limit for one message. Send or /detach first."
-        );
-    }
     // The raw arguments keep inner spaces, so "My Notes/todo.txt" works unquoted.
     let path = resolve(&cwd(), &expand_path(&c.raw_args));
-    match c.ctx.api.upload_attachment(&path).await {
+    stage(&c.ctx, &path, c.staged_attachments.len()).await
+}
+
+/// The line that refuses one more file, when `staged` files already fill a message.
+pub fn limit_reached(staged: usize) -> Option<String> {
+    (staged >= MAX_ATTACHMENTS_PER_MESSAGE).then(|| {
+        format!(
+            "Already at the {MAX_ATTACHMENTS_PER_MESSAGE}-file limit for one message. Send or /detach first."
+        )
+    })
+}
+
+/// Upload `path` and stage it for the next message, after `staged` files. The
+/// answer is the line for the conversation.
+pub async fn stage(ctx: &Ctx, path: &Path, staged: usize) -> String {
+    if let Some(line) = limit_reached(staged) {
+        return line;
+    }
+    match ctx.api.upload_attachment(path).await {
         Ok(att) => {
             let line = format!(
                 "Staged 📎 {} ({}) — sends with your next message. {} file(s) staged.",
                 att.filename,
                 format_file_size(att.size_bytes),
-                c.staged_attachments.len() + 1
+                staged + 1
             );
-            c.ctx.send(AppEvent::Stage(att));
+            ctx.send(AppEvent::Stage(att));
             line
         }
         Err(e) => e.message,
@@ -190,5 +203,18 @@ pub async fn copy(c: &CommandContext) -> String {
         Ok(Ok(())) => "Copied last message to clipboard.".into(),
         Ok(Err(detail)) => format!("Failed to copy: {detail}"),
         Err(e) => format!("Failed to copy: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limit_refuses_the_file_after_a_full_message() {
+        assert_eq!(limit_reached(MAX_ATTACHMENTS_PER_MESSAGE - 1), None);
+        let line = limit_reached(MAX_ATTACHMENTS_PER_MESSAGE).unwrap();
+        let expected = format!("Already at the {MAX_ATTACHMENTS_PER_MESSAGE}-file limit");
+        assert!(line.starts_with(&expected), "{line}");
     }
 }
