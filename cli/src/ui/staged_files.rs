@@ -14,8 +14,16 @@ use crate::ui::render_cache::ImageStore;
 const THUMBNAIL_COLUMNS: u32 = 20;
 const THUMBNAIL_ROWS: u32 = 4;
 
+pub struct StagedFiles<'a> {
+    pub staged: &'a [AttachmentMeta],
+    /// How many more files are uploading.
+    pub uploading: usize,
+    /// A submitted message waits for the uploads.
+    pub send_waits: bool,
+}
+
 pub fn staged_files(
-    staged: &[AttachmentMeta],
+    files: StagedFiles<'_>,
     graphics: TerminalGraphics,
     images: &ImageStore,
     columns: usize,
@@ -23,12 +31,23 @@ pub fn staged_files(
     let width = columns.saturating_sub(1);
     let mut out = Vec::new();
     if graphics.kitty {
-        out = thumbnails(staged, graphics, images, width);
+        out = thumbnails(files.staged, graphics, images, width);
     }
     let mut line = Line::from_spans(vec![Span::plain(" ")]);
-    for a in staged {
+    for a in files.staged {
         line.push(Span::new(
             format!(" 📎 {} ({}) ", a.filename, format_file_size(a.size_bytes)),
+            theme::info(),
+        ));
+    }
+    if files.uploading > 0 {
+        let then = if files.send_waits {
+            ", then your message sends"
+        } else {
+            ""
+        };
+        line.push(Span::new(
+            format!(" Uploading {} file(s){then} ", files.uploading),
             theme::info(),
         ));
     }
@@ -113,6 +132,14 @@ mod tests {
         images
     }
 
+    fn staged(staged: &[AttachmentMeta]) -> StagedFiles<'_> {
+        StagedFiles {
+            staged,
+            uploading: 0,
+            send_waits: false,
+        }
+    }
+
     fn placeholders(line: &Line) -> usize {
         line.text().matches('\u{10EEEE}').count()
     }
@@ -120,7 +147,7 @@ mod tests {
     #[test]
     fn a_kitty_terminal_shows_each_image_as_a_thumbnail_above_the_row() {
         let images = loaded(&["one", "two"]);
-        let lines = staged_files(&[png("one"), png("two")], KITTY, &images, 80);
+        let lines = staged_files(staged(&[png("one"), png("two")]), KITTY, &images, 80);
         // 400 × 200 pixels in 10 × 20 cells is 40 × 10 cells, made 16 × 4 to fit four rows.
         assert_eq!(lines.len(), 5);
         assert_eq!(placeholders(&lines[0]), 32);
@@ -136,7 +163,7 @@ mod tests {
     fn images_past_the_width_show_in_the_row_only() {
         let images = loaded(&["one", "two"]);
         let files = [png("one"), png("two")];
-        let lines = staged_files(&files, KITTY, &images, 24);
+        let lines = staged_files(staged(&files), KITTY, &images, 24);
         let drawn = lines.iter().filter(|l| placeholders(l) > 0).count();
         assert_eq!(drawn, THUMBNAIL_ROWS as usize);
         assert_eq!(placeholders(&lines[0]), 16);
@@ -145,11 +172,28 @@ mod tests {
     }
 
     #[test]
+    fn the_row_names_the_uploads_and_the_message_that_waits_for_them() {
+        let row = |send_waits| {
+            let files = StagedFiles {
+                staged: &[],
+                uploading: 2,
+                send_waits,
+            };
+            staged_files(files, TerminalGraphics::TEXT, &ImageStore::new(), 80)[0].text()
+        };
+        assert_eq!(row(false), "  Uploading 2 file(s)   /detach to remove");
+        assert_eq!(
+            row(true),
+            "  Uploading 2 file(s), then your message sends   /detach to remove"
+        );
+    }
+
+    #[test]
     fn a_terminal_without_kitty_graphics_and_an_image_still_loading_show_the_row() {
         let images = loaded(&["one"]);
-        let plain = staged_files(&[png("one")], TerminalGraphics::TEXT, &images, 80);
+        let plain = staged_files(staged(&[png("one")]), TerminalGraphics::TEXT, &images, 80);
         assert_eq!(plain.len(), 1);
-        let loading = staged_files(&[png("other")], KITTY, &ImageStore::new(), 80);
+        let loading = staged_files(staged(&[png("other")]), KITTY, &ImageStore::new(), 80);
         assert_eq!(loading.len(), 1);
         assert!(loading[0].text().contains("📎 other.png"));
     }

@@ -17,7 +17,7 @@ use crate::ui::llm_warning::llm_provider_warning;
 use crate::ui::logo::logo_lines;
 use crate::ui::message_list::{MessageListProps, SHOWN_ENTRIES, Screen, message_list};
 use crate::ui::spinner::{Live, spinner_row};
-use crate::ui::staged_files::staged_files;
+use crate::ui::staged_files::{StagedFiles, staged_files};
 use crate::ui::status_bar::{StatusBarProps, status_bar};
 
 /// The name the composer's drawn width is recorded under.
@@ -286,9 +286,13 @@ impl App {
                 vec![list, El::Raw(panel)]
             }
         };
-        if !self.staged.is_empty() {
+        if !self.staged.is_empty() || self.uploads.running > 0 {
             out.push(El::Raw(staged_files(
-                &self.staged,
+                StagedFiles {
+                    staged: &self.staged,
+                    uploading: self.uploads.running,
+                    send_waits: self.send_waits(),
+                },
                 self.graphics,
                 &self.images,
                 self.columns,

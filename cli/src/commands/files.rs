@@ -7,27 +7,27 @@ use std::process::{Command, Stdio};
 
 use super::CommandContext;
 use crate::attachments::{MAX_ATTACHMENTS_PER_MESSAGE, expand_path, format_file_size, resolve};
-use crate::event::{AppEvent, Ctx};
 
 fn cwd() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-pub async fn attach(c: &CommandContext) -> String {
-    if c.raw_args.is_empty() {
-        if c.staged_attachments.is_empty() {
-            return "No files staged. Usage: /attach <path>.".into();
-        }
-        return c
-            .staged_attachments
-            .iter()
-            .map(|a| format!("📎 {} ({})", a.filename, format_file_size(a.size_bytes)))
-            .collect::<Vec<_>>()
-            .join("\n");
+/// `/attach` with no path: the staged files. The session uploads a path itself.
+pub fn attach(c: &CommandContext) -> String {
+    if c.staged_attachments.is_empty() {
+        return "No files staged. Usage: /attach <path>.".into();
     }
-    // The raw arguments keep inner spaces, so "My Notes/todo.txt" works unquoted.
-    let path = resolve(&cwd(), &expand_path(&c.raw_args));
-    stage(&c.ctx, &path, c.staged_attachments.len()).await
+    c.staged_attachments
+        .iter()
+        .map(|a| format!("📎 {} ({})", a.filename, format_file_size(a.size_bytes)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The file `/attach` names. The raw arguments keep inner spaces, so
+/// "My Notes/todo.txt" works unquoted.
+pub fn attach_path(raw_args: &str) -> PathBuf {
+    resolve(&cwd(), &expand_path(raw_args))
 }
 
 /// The line that refuses one more file, when `staged` files already fill a message.
@@ -39,38 +39,17 @@ pub fn limit_reached(staged: usize) -> Option<String> {
     })
 }
 
-/// Upload `path` and stage it for the next message, after `staged` files. The
-/// answer is the line for the conversation.
-pub async fn stage(ctx: &Ctx, path: &Path, staged: usize) -> String {
-    if let Some(line) = limit_reached(staged) {
-        return line;
-    }
-    match ctx.api.upload_attachment(path).await {
-        Ok(att) => {
-            let line = format!(
-                "Staged 📎 {} ({}) — sends with your next message. {} file(s) staged.",
-                att.filename,
-                format_file_size(att.size_bytes),
-                staged + 1
-            );
-            ctx.send(AppEvent::Stage(att));
-            line
-        }
-        Err(e) => e.message,
-    }
-}
-
+/// Delete the files the session took off the next message.
 pub async fn detach(c: &CommandContext) -> String {
-    let staged = &c.staged_attachments;
-    if staged.is_empty() {
+    let removed = c.staged_attachments.len() + c.uploading;
+    if removed == 0 {
         return "No files staged.".into();
     }
     // Best effort: the runtime reaps unlinked uploads anyway.
-    for att in staged {
+    for att in &c.staged_attachments {
         let _ = c.ctx.api.delete_attachment(&att.id).await;
     }
-    c.ctx.send(AppEvent::ClearStaged);
-    format!("Removed {} staged file(s).", staged.len())
+    format!("Removed {removed} staged file(s).")
 }
 
 /// `chart.png`, else `chart-2.png`, `chart-3.png`…: one path per file of this save.

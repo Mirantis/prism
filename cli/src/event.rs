@@ -87,8 +87,11 @@ pub enum AppEvent {
         draft: String,
         commands: Result<Vec<ExtensionCommand>, String>,
     },
-    Stage(AttachmentMeta),
-    ClearStaged,
+    /// An upload for the next message ended, with the line that says why it failed.
+    Uploaded {
+        batch: u64,
+        result: Result<AttachmentMeta, String>,
+    },
     Shutdown,
     /// A panel request's result, with the id of the panel that sent the request.
     Panel(u64, PanelMsg),
