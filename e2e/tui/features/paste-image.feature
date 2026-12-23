@@ -10,6 +10,27 @@ Feature: Paste an image into the composer
     When I run "/detach"
     Then no file is staged
 
+  Scenario: A pasted path that arrives in two reads stages the image
+    Given the CLI runs in a kitty terminal
+    When I paste the path of a PNG file in two parts
+    Then the file is staged without its path in the draft
+
+  Scenario: A path pasted into a draft stays text
+    Given the CLI runs in a kitty terminal
+    When I type "resize"
+    And I paste the path of a PNG file
+    Then the draft holds the path and no file is staged
+
+  Scenario: A message submitted while an image uploads waits for it
+    Given the clipboard answers after a second that it holds no image
+    And the CLI runs in a kitty terminal
+    When I type "what is this"
+    And I press Ctrl+V
+    And I press Enter
+    Then the CLI shows "Uploading 1 file(s), then your message sends"
+    And the CLI shows "Your message was not sent."
+    And the draft still reads "what is this"
+
   Scenario: Ctrl+V stages the image on the clipboard
     Given the clipboard holds a PNG image
     And the CLI runs in a kitty terminal
