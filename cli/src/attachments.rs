@@ -76,31 +76,31 @@ fn normalize(path: &Path) -> PathBuf {
 /// The extensions of the image types the CLI decodes and a model reads.
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
-/// The image file that pasted `text` names, as a terminal pastes a dropped file:
-/// plain, with a trailing space, quoted, with `\ ` escapes, or as a `file://` URL.
+/// The image file that pasted `text` names, in a form a terminal pastes a dropped file:
+/// an absolute path, plain, quoted or with `\ ` escapes, or a `file://` URL.
 /// Anything else, several paths included, is text.
-pub fn dropped_image_path(text: &str, cwd: &Path) -> Option<PathBuf> {
+pub fn dropped_image_path(text: &str) -> Option<PathBuf> {
     let text = text.trim();
-    if text.is_empty() || text.contains(['\n', '\r']) {
+    if text.contains(['\n', '\r']) {
         return None;
     }
-    let unquoted = [('\'', '\''), ('"', '"')]
-        .iter()
-        .find_map(|(open, close)| text.strip_prefix(*open)?.strip_suffix(*close));
     let url = text
         .starts_with("file://")
         .then(|| url::Url::parse(text).ok()?.to_file_path().ok())
         .flatten();
+    let unquoted = ['\'', '"']
+        .iter()
+        .find_map(|quote| text.strip_prefix(*quote)?.strip_suffix(*quote));
     let candidates = [
         url,
-        Some(resolve(cwd, &expand_path(text))),
-        unquoted.map(|inner| resolve(cwd, &expand_path(inner))),
-        unescape(text).map(|word| resolve(cwd, &expand_path(&word))),
+        Some(PathBuf::from(text)),
+        unquoted.map(PathBuf::from),
+        unescape(text).map(PathBuf::from),
     ];
     candidates
         .into_iter()
         .flatten()
-        .find(|path| is_image_file(path))
+        .find(|path| path.is_absolute() && is_image_file(path))
 }
 
 fn is_image_file(path: &Path) -> bool {
@@ -111,18 +111,16 @@ fn is_image_file(path: &Path) -> bool {
     IMAGE_EXTENSIONS.contains(&extension.as_str()) && path.is_file()
 }
 
-/// A shell word with its backslash escapes removed, or `None` when an unescaped
-/// space shows it is several words. A backslash is a separator on Windows.
+/// A shell word with its backslash escapes removed, or `None` when an unescaped space
+/// or tab shows it is several words. Any other white space is part of a name: macOS
+/// puts a narrow no-break space in a screenshot's.
 fn unescape(text: &str) -> Option<String> {
-    if cfg!(windows) {
-        return Some(text.to_string());
-    }
     let mut out = String::new();
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         match c {
             '\\' => out.extend(chars.next()),
-            c if c.is_whitespace() => return None,
+            ' ' | '\t' => return None,
             c => out.push(c),
         }
     }
@@ -237,36 +235,57 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let shot = dir.path().join("Screen Shot.PNG");
         std::fs::write(&shot, "x").unwrap();
-        std::fs::write(dir.path().join("plain.webp"), "x").unwrap();
         let abs = shot.display().to_string();
-        let found = |text: &str| dropped_image_path(text, dir.path());
-        assert_eq!(found(&format!("{abs} ")), Some(shot.clone()));
-        assert_eq!(found(&format!("'{abs}' ")), Some(shot.clone()));
-        assert_eq!(found(&format!("\"{abs}\"")), Some(shot.clone()));
-        let url = url::Url::from_file_path(&shot).unwrap();
-        assert!(url.as_str().contains("%20"));
-        assert_eq!(found(url.as_str()), Some(shot.clone()));
-        if cfg!(unix) {
-            assert_eq!(found(&abs.replace(' ', "\\ ")), Some(shot.clone()));
+        let url = url::Url::from_file_path(&shot).unwrap().to_string();
+        assert!(url.contains("%20"));
+        for text in [
+            format!("{abs} "),
+            format!("'{abs}' "),
+            format!("\"{abs}\""),
+            url,
+        ] {
+            assert_eq!(dropped_image_path(&text), Some(shot.clone()), "{text}");
         }
-        assert_eq!(found("plain.webp"), Some(dir.path().join("plain.webp")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_the_escaped_path_of_a_macos_screenshot() {
+        let dir = tempfile::tempdir().unwrap();
+        // A narrow no-break space before AM, which a terminal leaves unescaped.
+        let shot = dir
+            .path()
+            .join("Screenshot 2026-01-02 at 9.41.07\u{202f}AM.png");
+        std::fs::write(&shot, "x").unwrap();
+        let escaped = shot.display().to_string().replace(' ', "\\ ");
+        assert_eq!(dropped_image_path(&escaped), Some(shot));
     }
 
     #[test]
-    fn a_dropped_path_that_is_no_single_image_file_is_text() {
+    fn a_paste_that_is_no_single_dropped_image_is_text() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("notes.txt"), "x").unwrap();
-        std::fs::write(dir.path().join("a.png"), "x").unwrap();
-        std::fs::write(dir.path().join("b.png"), "x").unwrap();
-        std::fs::create_dir(dir.path().join("folder.png")).unwrap();
-        let found = |text: &str| dropped_image_path(text, dir.path());
-        assert_eq!(found("notes.txt"), None);
-        assert_eq!(found("missing.png"), None);
-        assert_eq!(found("folder.png"), None);
-        assert_eq!(found("a.png b.png"), None);
-        assert_eq!(found("a.png\nb.png"), None);
-        assert_eq!(found("look at a.png"), None);
-        assert_eq!(found(""), None);
+        let path = |name: &str| dir.path().join(name).display().to_string();
+        for name in ["notes.txt", "a.png", "b.png"] {
+            std::fs::write(path(name), "x").unwrap();
+        }
+        std::fs::create_dir(path("folder.png")).unwrap();
+        for text in [
+            path("notes.txt"),
+            path("missing.png"),
+            path("folder.png"),
+            format!("{} {}", path("a.png"), path("b.png")),
+            format!("{}\n{}", path("a.png"), path("b.png")),
+            format!("see {}", path("a.png")),
+            String::new(),
+        ] {
+            assert_eq!(dropped_image_path(&text), None, "{text}");
+        }
+        // Under the working directory, so the relative path names the file.
+        let here = tempfile::tempdir_in(".").unwrap();
+        std::fs::write(here.path().join("a.png"), "x").unwrap();
+        let relative = Path::new(here.path().file_name().unwrap()).join("a.png");
+        assert!(is_image_file(&relative));
+        assert_eq!(dropped_image_path(&relative.display().to_string()), None);
     }
 
     #[test]

@@ -41,7 +41,7 @@ use crate::protocol::{
     TuiMessage, TurnEvent, TurnOutcome, TurnState, Viewer, now_iso,
 };
 use crate::status_report::{ProgramStatus, program_status_sequence};
-use crate::term::input::{InputParser, PasteWatch};
+use crate::term::input::{Input, InputParser, PasteBuffer};
 use crate::term::renderer::Renderer;
 use crate::term::terminal::{self, Reader, TermInput};
 use crate::theming::choice::ThemeSettings;
@@ -104,6 +104,9 @@ const PASTE_KEY: &str = "\x16";
 /// How long a lone Escape waits for the rest of a sequence.
 const ESCAPE_FLUSH: Duration = Duration::from_millis(20);
 
+/// How long an unfinished paste waits for its next bytes.
+const PASTE_FLUSH: Duration = Duration::from_secs(1);
+
 pub enum Panel {
     Schedules(SchedulesPanel),
     Config(ConfigPanel),
@@ -136,8 +139,9 @@ pub struct App {
     adapter: Adapter,
     reader: Option<Reader>,
     parser: InputParser,
-    paste_watch: PasteWatch,
-    escape_deadline: Option<Instant>,
+    paste: PasteBuffer,
+    /// When the held input, a lone Escape or an unfinished paste, is read as it stands.
+    input_deadline: Option<Instant>,
 
     entries: Vec<ChatEntry>,
     /// The `--resume` picker, until a conversation is picked.
@@ -338,8 +342,8 @@ impl App {
             adapter,
             reader,
             parser: InputParser::new(),
-            paste_watch: PasteWatch::default(),
-            escape_deadline: None,
+            paste: PasteBuffer::default(),
+            input_deadline: None,
             entries: Vec::new(),
             resume: opts
                 .resume
@@ -766,10 +770,12 @@ impl App {
         match event {
             AppEvent::Term(TermInput::Text(text)) => self.on_text(&text),
             AppEvent::Term(TermInput::Resize) => self.on_resize(),
-            AppEvent::FlushEscape => {
-                self.escape_deadline = None;
-                if let Some(pending) = self.parser.flush_pending_escape() {
-                    self.on_input_event(&pending);
+            AppEvent::FlushInput => {
+                self.input_deadline = None;
+                let mut events = self.paste.release();
+                events.extend(self.parser.flush_pending_escape());
+                for event in events {
+                    self.on_input_event(&event);
                 }
             }
             AppEvent::Ws(e) => {
@@ -950,17 +956,18 @@ impl App {
     }
 
     fn on_text(&mut self, text: &str) {
-        self.escape_deadline = None;
+        self.input_deadline = None;
         for event in self.parser.push(text) {
-            // An empty paste reads as Ctrl+V, which pastes the clipboard's image.
-            if self.paste_watch.ended_empty(&event) {
-                self.on_input_event(PASTE_KEY);
-                continue;
+            match self.paste.push(event) {
+                Some(Input::Event(event)) => self.on_input_event(&event),
+                Some(Input::Paste(events)) => self.on_paste(events),
+                None => {}
             }
-            self.on_input_event(&event);
         }
-        if self.parser.has_pending_escape() {
-            self.escape_deadline = Some(Instant::now() + ESCAPE_FLUSH);
+        if self.paste.is_open() {
+            self.input_deadline = Some(Instant::now() + PASTE_FLUSH);
+        } else if self.parser.has_pending_escape() {
+            self.input_deadline = Some(Instant::now() + ESCAPE_FLUSH);
         }
     }
 
@@ -1373,7 +1380,7 @@ pub async fn run(
     let mut next_tick = Instant::now() + Duration::from_millis(INTERVAL_MS);
     loop {
         let spinning = app.spinning();
-        let escape_at = app.escape_deadline;
+        let flush_at = app.input_deadline;
         let event = tokio::select! {
             ev = rx.recv() => match ev {
                 Some(ev) => ev,
@@ -1383,7 +1390,7 @@ pub async fn run(
                 next_tick = Instant::now() + Duration::from_millis(INTERVAL_MS);
                 AppEvent::SpinnerTick
             }
-            _ = sleep_until(escape_at.unwrap_or_else(Instant::now)), if escape_at.is_some() => AppEvent::FlushEscape,
+            _ = sleep_until(flush_at.unwrap_or_else(Instant::now)), if flush_at.is_some() => AppEvent::FlushInput,
         };
         if !spinning {
             next_tick = Instant::now() + Duration::from_millis(INTERVAL_MS);

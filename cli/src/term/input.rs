@@ -234,19 +234,44 @@ impl InputParser {
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 
-/// Watches the input events for an empty paste, which a terminal sends for a
-/// clipboard that holds no text, such as one holding only an image.
-#[derive(Default)]
-pub struct PasteWatch {
-    open: bool,
+/// What the terminal sent: one event, or the events of one whole paste.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Input {
+    Event(String),
+    Paste(Vec<String>),
 }
 
-impl PasteWatch {
-    /// True when `event` ends a paste that held nothing.
-    pub fn ended_empty(&mut self, event: &str) -> bool {
-        let ended_empty = self.open && event == PASTE_END;
-        self.open = event == PASTE_START;
-        ended_empty
+/// Holds the events of a bracketed paste until its end mark, so a paste that
+/// arrives in several reads is one paste.
+#[derive(Default)]
+pub struct PasteBuffer {
+    held: Option<Vec<String>>,
+}
+
+impl PasteBuffer {
+    /// The input `event` completes, or `None` while a paste is open.
+    pub fn push(&mut self, event: String) -> Option<Input> {
+        match &mut self.held {
+            None if event == PASTE_START => {
+                self.held = Some(Vec::new());
+                None
+            }
+            None => Some(Input::Event(event)),
+            Some(_) if event == PASTE_END => self.held.take().map(Input::Paste),
+            Some(held) => {
+                held.push(event);
+                None
+            }
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Give up waiting for the end mark: the held events, as input of their own.
+    pub fn release(&mut self) -> Vec<String> {
+        self.held.take().unwrap_or_default()
     }
 }
 
@@ -709,16 +734,38 @@ mod tests {
         assert_eq!(key_event(PASTE_END), None);
     }
 
+    fn inputs(chunks: &[&str]) -> Vec<Input> {
+        let mut paste = PasteBuffer::default();
+        events(chunks)
+            .into_iter()
+            .filter_map(|e| paste.push(e))
+            .collect()
+    }
+
     #[test]
-    fn sees_an_empty_paste_only() {
-        let ends = |events: &[&str]| {
-            let mut watch = PasteWatch::default();
-            events.iter().filter(|e| watch.ended_empty(e)).count()
-        };
-        assert_eq!(ends(&[PASTE_START, PASTE_END]), 1);
-        assert_eq!(ends(&[PASTE_START, "ab", PASTE_END]), 0);
-        assert_eq!(ends(&[PASTE_END]), 0);
-        assert_eq!(ends(&[PASTE_START, PASTE_END, PASTE_END]), 1);
+    fn a_paste_split_across_reads_is_one_paste() {
+        let paste = |parts: &[&str]| Input::Paste(parts.iter().map(|p| p.to_string()).collect());
+        assert_eq!(
+            inputs(&["a\x1b[200~/tmp/on", "e.png\x1b[20", "1~b"]),
+            vec![
+                Input::Event("a".into()),
+                paste(&["/tmp/on", "e.png"]),
+                Input::Event("b".into())
+            ]
+        );
+        assert_eq!(inputs(&["\x1b[200~\x1b[201~"]), vec![paste(&[])]);
+        assert_eq!(inputs(&["\x1b[201~"]), vec![Input::Event(PASTE_END.into())]);
+    }
+
+    #[test]
+    fn a_paste_with_no_end_mark_gives_its_events_back() {
+        let mut paste = PasteBuffer::default();
+        for event in [PASTE_START, "ab", "\x03"] {
+            assert_eq!(paste.push(event.into()), None);
+        }
+        assert!(paste.is_open());
+        assert_eq!(paste.release(), ["ab", "\x03"]);
+        assert!(!paste.is_open());
     }
 
     #[test]

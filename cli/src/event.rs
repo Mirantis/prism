@@ -37,8 +37,8 @@ pub struct Opened {
 
 pub enum AppEvent {
     Term(TermInput),
-    /// A lone Escape waited long enough to be the Escape key.
-    FlushEscape,
+    /// A lone Escape or an unfinished paste waited long enough for the rest of its input.
+    FlushInput,
     Ws(WsEvent),
     /// The launch conversation, or `None` when the runtime did not answer yet.
     Opened(Option<Opened>),
