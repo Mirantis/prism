@@ -406,6 +406,10 @@ impl App {
         let (head, _, raw_args) = parse_command_line(&draft);
         let name = match resolve_slash(&head, &self.extension_commands, discovered) {
             SlashTarget::Extension(command) => command.name.clone(),
+            SlashTarget::Chat if discovered && self.uploads.changed => {
+                self.append_system("The files changed, so your message was not sent.");
+                return;
+            }
             SlashTarget::Chat => return self.send_draft(draft),
             SlashTarget::Discover => {
                 // A second Enter while the read runs submits nothing more.
@@ -413,6 +417,7 @@ impl App {
                     return;
                 }
                 self.discovering = true;
+                self.uploads.changed = false;
                 let ctx = self.ctx.clone();
                 tokio::spawn(async move {
                     let commands = ctx
