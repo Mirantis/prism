@@ -230,6 +230,26 @@ impl InputParser {
     }
 }
 
+/// The marks a terminal in bracketed paste mode puts around a paste.
+const PASTE_START: &str = "\x1b[200~";
+const PASTE_END: &str = "\x1b[201~";
+
+/// Watches the input events for an empty paste, which a terminal sends for a
+/// clipboard that holds no text, such as one holding only an image.
+#[derive(Default)]
+pub struct PasteWatch {
+    open: bool,
+}
+
+impl PasteWatch {
+    /// True when `event` ends a paste that held nothing.
+    pub fn ended_empty(&mut self, event: &str) -> bool {
+        let ended_empty = self.open && event == PASTE_END;
+        self.open = event == PASTE_START;
+        ended_empty
+    }
+}
+
 #[derive(Default)]
 struct Keypress {
     name: String,
@@ -677,6 +697,28 @@ mod tests {
     fn alt_with_a_bracket_stays_a_key() {
         assert_eq!(events(&["\x1b]x"]), vec!["\x1b]", "x"]);
         assert_eq!(events(&["\x1bPa"]), vec!["\x1bP", "a"]);
+    }
+
+    #[test]
+    fn the_paste_marks_are_no_keys() {
+        assert_eq!(
+            events(&["\x1b[200~ab\x1b[201~"]),
+            vec![PASTE_START, "ab", PASTE_END]
+        );
+        assert_eq!(key_event(PASTE_START), None);
+        assert_eq!(key_event(PASTE_END), None);
+    }
+
+    #[test]
+    fn sees_an_empty_paste_only() {
+        let ends = |events: &[&str]| {
+            let mut watch = PasteWatch::default();
+            events.iter().filter(|e| watch.ended_empty(e)).count()
+        };
+        assert_eq!(ends(&[PASTE_START, PASTE_END]), 1);
+        assert_eq!(ends(&[PASTE_START, "ab", PASTE_END]), 0);
+        assert_eq!(ends(&[PASTE_END]), 0);
+        assert_eq!(ends(&[PASTE_START, PASTE_END, PASTE_END]), 1);
     }
 
     #[test]

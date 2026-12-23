@@ -237,11 +237,12 @@ pub fn confirm(question: &str) -> bool {
 
 /// Ask the terminal to report a modified key apart from the plain key, so Shift+Enter
 /// is not Enter: the kitty keyboard protocol's first level, and xterm's modifyOtherKeys
-/// for a terminal without it. A terminal with neither ignores both.
+/// for a terminal without it. A terminal with neither ignores both. Bracketed paste
+/// marks where a paste starts and ends, so an empty paste is seen.
 #[cfg(unix)]
-const KEYBOARD_ON: &str = "\x1b[>1u\x1b[>4;2m";
+const KEYBOARD_ON: &str = "\x1b[>1u\x1b[>4;2m\x1b[?2004h";
 #[cfg(unix)]
-const KEYBOARD_OFF: &str = "\x1b[<u\x1b[>4m";
+const KEYBOARD_OFF: &str = "\x1b[<u\x1b[>4m\x1b[?2004l";
 
 /// Whether `KEYBOARD_ON` is in effect, so each push of the kitty level is popped once.
 #[cfg(unix)]

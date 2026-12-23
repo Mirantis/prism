@@ -41,7 +41,7 @@ use crate::protocol::{
     TuiMessage, TurnEvent, TurnOutcome, TurnState, Viewer, now_iso,
 };
 use crate::status_report::{ProgramStatus, program_status_sequence};
-use crate::term::input::InputParser;
+use crate::term::input::{InputParser, PasteWatch};
 use crate::term::renderer::Renderer;
 use crate::term::terminal::{self, Reader, TermInput};
 use crate::theming::choice::ThemeSettings;
@@ -97,6 +97,10 @@ impl NoticeState {
 
 /// How long to wait before asking the runtime again for this session's conversation.
 const THREAD_RETRY: Duration = Duration::from_millis(2_000);
+
+/// Ctrl+V, as the terminal sends it.
+const PASTE_KEY: &str = "\x16";
+
 /// How long a lone Escape waits for the rest of a sequence.
 const ESCAPE_FLUSH: Duration = Duration::from_millis(20);
 
@@ -132,6 +136,7 @@ pub struct App {
     adapter: Adapter,
     reader: Option<Reader>,
     parser: InputParser,
+    paste_watch: PasteWatch,
     escape_deadline: Option<Instant>,
 
     entries: Vec<ChatEntry>,
@@ -333,6 +338,7 @@ impl App {
             adapter,
             reader,
             parser: InputParser::new(),
+            paste_watch: PasteWatch::default(),
             escape_deadline: None,
             entries: Vec::new(),
             resume: opts
@@ -946,6 +952,11 @@ impl App {
     fn on_text(&mut self, text: &str) {
         self.escape_deadline = None;
         for event in self.parser.push(text) {
+            // An empty paste reads as Ctrl+V, which pastes the clipboard's image.
+            if self.paste_watch.ended_empty(&event) {
+                self.on_input_event(PASTE_KEY);
+                continue;
+            }
             self.on_input_event(&event);
         }
         if self.parser.has_pending_escape() {
