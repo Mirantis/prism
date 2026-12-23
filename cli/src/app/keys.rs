@@ -183,6 +183,10 @@ impl App {
             diff.scroll_by(if ev.key.page_up { -half } else { half });
             return;
         }
+        if ev.is_ctrl('v') {
+            self.paste_clipboard_image();
+            return;
+        }
         if let Some(path) = self.dropped_image(ev) {
             self.stage_file(path);
             return;
@@ -289,6 +293,31 @@ impl App {
         let staged = self.staged.len();
         tokio::spawn(async move {
             let line = commands::files::stage(&ctx, &path, staged).await;
+            ctx.send(AppEvent::System(line));
+        });
+    }
+
+    /// Stage the clipboard's image as `image-<n>.png`. A failure is one line, and
+    /// the draft stays as it is.
+    fn paste_clipboard_image(&mut self) {
+        let staged = self.staged.len();
+        if let Some(line) = commands::files::limit_reached(staged) {
+            self.append_system(&line);
+            return;
+        }
+        let ctx = self.ctx.clone();
+        tokio::spawn(async move {
+            let dir = std::env::temp_dir().join(format!("prism-paste-{}", uuid::Uuid::new_v4()));
+            let path = dir.join(format!("image-{}.png", staged + 1));
+            let read = match private_dir(&dir) {
+                Ok(()) => crate::clipboard::read_image(&path).await,
+                Err(e) => Err(format!("Could not save the clipboard image: {e}")),
+            };
+            let line = match read {
+                Ok(()) => commands::files::stage(&ctx, &path, staged).await,
+                Err(line) => line,
+            };
+            let _ = std::fs::remove_dir_all(&dir);
             ctx.send(AppEvent::System(line));
         });
     }
@@ -461,4 +490,12 @@ impl App {
             ctx.send(AppEvent::CommandDone(result));
         });
     }
+}
+
+/// A directory only this user can open, for a clipboard image on its way to the runtime.
+fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }

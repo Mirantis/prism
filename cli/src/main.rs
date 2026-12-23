@@ -7,6 +7,7 @@ mod acp;
 mod api;
 mod app;
 mod attachments;
+mod clipboard;
 mod commands;
 mod config;
 mod editor;
