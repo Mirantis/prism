@@ -8,6 +8,7 @@
 pub mod adapter;
 mod keys;
 mod themes;
+mod uploads;
 mod view;
 
 use std::cell::RefCell;
@@ -20,6 +21,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
 use self::adapter::{Adapter, Out};
+use self::uploads::Uploads;
 use crate::api::{ApiClient, ExtensionCommand, LlmProviderStatus, RuntimeInfo};
 use crate::attachments::{PathSuggestion, list_path_suggestions};
 use crate::commands::{ATTACH_COMMAND, CommandId, list_commands, new_conversation};
@@ -180,6 +182,7 @@ pub struct App {
     closed_sign_in_id: Option<String>,
     sign_in_panel: Option<SignInPanel>,
     staged: Vec<AttachmentMeta>,
+    uploads: Uploads,
     history: Vec<String>,
     history_index: Option<usize>,
     /// The composer's value when Up entered history, which Down past the newest entry brings back.
@@ -372,6 +375,7 @@ impl App {
             closed_sign_in_id: None,
             sign_in_panel: None,
             staged: Vec::new(),
+            uploads: Uploads::default(),
             history: Vec::new(),
             history_index: None,
             draft: String::new(),
@@ -883,8 +887,7 @@ impl App {
                 self.extension_commands = commands;
                 self.clamp_command_index();
             }
-            AppEvent::Stage(att) => self.staged.push(att),
-            AppEvent::ClearStaged => self.staged.clear(),
+            AppEvent::Uploaded { batch, result } => self.on_uploaded(batch, result),
             AppEvent::Shutdown => self.shutting_down = true,
             AppEvent::Panel(panel, msg) => self.on_panel_msg(panel, msg),
             AppEvent::Suspend(ack) => {

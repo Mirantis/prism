@@ -366,6 +366,8 @@ pub struct CommandContext {
     /// The files of the latest turn that delivered any: the `/save` candidates.
     pub recent_attachments: Vec<AttachmentMeta>,
     pub staged_attachments: Vec<AttachmentMeta>,
+    /// How many more files are uploading for the next message.
+    pub uploading: usize,
     /// The commands this runtime does not offer, which `/help` leaves out.
     pub hidden: Vec<CommandId>,
 }
@@ -417,7 +419,7 @@ pub async fn run(id: CommandId, c: CommandContext) -> String {
         CommandId::Skills => catalog::skills(&c).await,
         CommandId::Plugins => catalog::plugins(&c).await,
         CommandId::Compact => session::compact(&c).await,
-        CommandId::Attach => files::attach(&c).await,
+        CommandId::Attach => files::attach(&c),
         CommandId::Detach => files::detach(&c).await,
         CommandId::Save => files::save(&c).await,
         CommandId::Theme => {

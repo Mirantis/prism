@@ -5,7 +5,8 @@
 use super::{App, PASTE_KEY, Panel, last_message_content, next_target};
 use crate::attachments::{dropped_image_path, latest_turn_attachments};
 use crate::commands::{
-    self, CommandContext, SlashTarget, find_exact, parse_command_line, resolve_slash, run_extension,
+    self, CommandContext, CommandId, SlashTarget, find_exact, parse_command_line, resolve_slash,
+    run_extension,
 };
 use crate::event::AppEvent;
 use crate::panels::PanelAction;
@@ -226,8 +227,9 @@ impl App {
         let drawn = (!popup_arrows).then_some(self.composer_text);
         match self.composer.handle(ev, !self.cfg.hide_cursor, drawn) {
             Edit::Changed => {
-                // Typing leaves history browsing.
+                // Typing leaves history browsing, and takes back a submit that waits.
                 self.history_index = None;
+                self.take_back_send();
                 self.select_after_edit();
             }
             Edit::Submit => {
@@ -303,41 +305,6 @@ impl App {
         }
     }
 
-    /// Upload a file and stage it for the next message, as `/attach` does.
-    fn stage_file(&mut self, path: std::path::PathBuf) {
-        let ctx = self.ctx.clone();
-        let staged = self.staged.len();
-        tokio::spawn(async move {
-            let line = commands::files::stage(&ctx, &path, staged).await;
-            ctx.send(AppEvent::System(line));
-        });
-    }
-
-    /// Stage the clipboard's image as `image-<n>.png`. A failure is one line, and
-    /// the draft stays as it is.
-    fn paste_clipboard_image(&mut self) {
-        let staged = self.staged.len();
-        if let Some(line) = commands::files::limit_reached(staged) {
-            self.append_system(&line);
-            return;
-        }
-        let ctx = self.ctx.clone();
-        tokio::spawn(async move {
-            let dir = std::env::temp_dir().join(format!("prism-paste-{}", uuid::Uuid::new_v4()));
-            let path = dir.join(format!("image-{}.png", staged + 1));
-            let read = match private_dir(&dir) {
-                Ok(()) => crate::clipboard::read_image(&path).await,
-                Err(e) => Err(format!("Could not save the clipboard image: {e}")),
-            };
-            let line = match read {
-                Ok(()) => commands::files::stage(&ctx, &path, staged).await,
-                Err(line) => line,
-            };
-            let _ = std::fs::remove_dir_all(&dir);
-            ctx.send(AppEvent::System(line));
-        });
-    }
-
     /// Recall history, for Up on the composer's first row and Down on its last. Up
     /// keeps the draft, which Down past the newest entry brings back. Each recall
     /// puts the cursor at the end of the value.
@@ -382,6 +349,7 @@ impl App {
     }
 
     fn on_submit(&mut self, text: &str) {
+        self.take_back_send();
         // With the slash popup open, Enter accepts the highlighted row and sends nothing,
         // unless the draft already names that row and the command runs without an argument.
         if self.slash_mode()
@@ -393,7 +361,7 @@ impl App {
         }
         let trimmed = text.trim().to_string();
         // A message of files alone is still a send.
-        if trimmed.is_empty() && self.staged.is_empty() {
+        if trimmed.is_empty() && self.staged.is_empty() && self.uploads.running == 0 {
             return;
         }
         if !trimmed.is_empty() && self.history.last() != Some(&trimmed) {
@@ -473,8 +441,8 @@ impl App {
         }
     }
 
-    /// Send a trimmed draft to the agent, with the staged files.
-    fn send_draft(&mut self, trimmed: String) {
+    /// Send a trimmed draft to the agent with the staged files, once no file is uploading.
+    pub(super) fn send_draft(&mut self, trimmed: String) {
         // The draft stays in the composer, so nothing typed is lost.
         let chars = js_len(&trimmed);
         if chars > MAX_MESSAGE_CHARS {
@@ -483,12 +451,25 @@ impl App {
             ));
             return;
         }
+        if self.uploads.running > 0 {
+            self.hold_send(trimmed);
+            return;
+        }
         self.clear_composer_of(&trimmed);
         let to_send = std::mem::take(&mut self.staged);
         self.send_message(trimmed, to_send);
     }
 
-    fn run_command(&mut self, id: commands::CommandId, args: Vec<String>, raw_args: String) {
+    fn run_command(&mut self, id: CommandId, args: Vec<String>, raw_args: String) {
+        if id == CommandId::Attach && !raw_args.is_empty() {
+            self.stage_file(commands::files::attach_path(&raw_args));
+            return;
+        }
+        let (staged_attachments, uploading) = if id == CommandId::Detach {
+            self.take_files()
+        } else {
+            (self.staged.clone(), self.uploads.running)
+        };
         let messages: Vec<_> = self.entries.iter().map(|e| &e.message).collect();
         let c = CommandContext {
             ctx: self.ctx.clone(),
@@ -497,7 +478,8 @@ impl App {
             raw_args,
             thread_id: self.active_thread_id.clone(),
             recent_attachments: latest_turn_attachments(&messages),
-            staged_attachments: self.staged.clone(),
+            staged_attachments,
+            uploading,
             hidden: self.hidden_commands(),
         };
         let ctx = self.ctx.clone();
@@ -506,12 +488,4 @@ impl App {
             ctx.send(AppEvent::CommandDone(result));
         });
     }
-}
-
-/// A directory only this user can open, for a clipboard image on its way to the runtime.
-fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
 }
