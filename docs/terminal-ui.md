@@ -181,13 +181,16 @@ days unless [`ATTACHMENT_TTL_HOURS`](configuration.md#core) sets another time;
 expired attachments show `(expired)` in the history and `/save` reports that the
 content is gone.
 
-To stage an image without saving it first, copy it and press `Ctrl+V`. To stage an
-image file, paste its path or drag the file into the terminal. A terminal that draws
-inline images shows each staged image as a thumbnail above the input. `Cmd+V` stages
-the image only in a terminal that sends an empty paste for it. Windows Terminal and
-the VS Code terminal on Linux and Windows keep `Ctrl+V` for their own paste. On Linux, `Ctrl+V` needs
-`wl-paste` (Wayland) or `xclip` (X11), and over SSH it reads the remote machine's
-clipboard.
+To stage an image without saving it first, copy it and press `Ctrl+V`. On macOS and
+Linux you can also drag an image file into the terminal, or paste its full path, while
+the input is empty. In a draft, a pasted path stays text. A terminal that draws inline
+images shows staged images as thumbnails above the input. If you press Enter while a
+file uploads, your message waits for it.
+
+`Cmd+V` stages an image only in a terminal that sends an empty paste for it, so use
+`Ctrl+V`. Windows Terminal and the VS Code terminal on Linux and Windows keep `Ctrl+V`
+for their own paste: save the image there and use `/attach`. On Linux, `Ctrl+V` needs
+`wl-paste` (Wayland) or `xclip` (X11). Over SSH it reads the remote machine's clipboard.
 
 ### Images in replies
 
