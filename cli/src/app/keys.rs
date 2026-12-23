@@ -2,7 +2,7 @@
 //! the composer with its popup and history. A colour reply from the terminal goes to
 //! the theme before any key is read.
 
-use super::{App, Panel, last_message_content, next_target};
+use super::{App, PASTE_KEY, Panel, last_message_content, next_target};
 use crate::attachments::{dropped_image_path, latest_turn_attachments};
 use crate::commands::{
     self, CommandContext, SlashTarget, find_exact, parse_command_line, resolve_slash, run_extension,
@@ -12,7 +12,7 @@ use crate::panels::PanelAction;
 use crate::panels::resume::Pick;
 use crate::protocol::{MAX_MESSAGE_CHARS, TurnState};
 use crate::shell_command::{format_shell_record, run_shell_command, shell_command_of};
-use crate::term::input::{Key, KeyEvent, key_event};
+use crate::term::input::{KeyEvent, key_event};
 use crate::term::text::js_len;
 use crate::theming::terminal_colors::parse_reply;
 use crate::ui::cursor_motion::Vertical;
@@ -93,6 +93,38 @@ impl App {
         if !was_command && self.composer.value.starts_with('/') {
             self.refresh_extension_commands();
         }
+    }
+
+    /// A whole paste. An empty one reads as Ctrl+V. A dropped image file, whose path the
+    /// terminal pastes, is staged when the draft is empty. Any other paste is text.
+    pub(super) fn on_paste(&mut self, events: Vec<String>) {
+        if events.is_empty() {
+            self.on_input_event(PASTE_KEY);
+            return;
+        }
+        if self.composer_has_keyboard()
+            && self.composer.value.is_empty()
+            && let Some(path) = dropped_image_path(&events.concat())
+        {
+            self.stage_file(path);
+            return;
+        }
+        for event in events {
+            self.on_input_event(&event);
+        }
+    }
+
+    /// No other screen, card or button takes the keys, as `on_input_event` gives them out.
+    fn composer_has_keyboard(&self) -> bool {
+        !self.suspended
+            && !self.shutting_down
+            && self.resume.is_none()
+            && !self.show_sign_in()
+            && self.panel.is_none()
+            && self.theme_editor.is_none()
+            && self.theme_picker.is_none()
+            && self.question.is_none()
+            && self.ui_focus.is_none()
     }
 
     /// Keys while a question card has the keyboard: choose, answer, or leave it to the chat.
@@ -187,10 +219,6 @@ impl App {
             self.paste_clipboard_image();
             return;
         }
-        if let Some(path) = self.dropped_image(ev) {
-            self.stage_file(path);
-            return;
-        }
         let popup_open = (self.slash_mode() || self.attach_mode()) && self.popup_len() > 0;
         // While the user walks history, Up and Down stay with the walk, even on an entry
         // that opens the popup, so Down can still bring the draft back.
@@ -273,18 +301,6 @@ impl App {
                 }
             }
         }
-    }
-
-    /// The image file a paste names, as a dropped file pastes its path. A draft that
-    /// starts a command or a shell command takes the path as text.
-    fn dropped_image(&self, ev: &KeyEvent) -> Option<std::path::PathBuf> {
-        let pasted = ev.key == Key::default() && ev.input.chars().count() > 1;
-        let draft = self.composer.value.trim_start();
-        if !pasted || draft.starts_with(['/', '!']) {
-            return None;
-        }
-        let cwd = std::env::current_dir().ok()?;
-        dropped_image_path(&ev.input, &cwd)
     }
 
     /// Upload a file and stage it for the next message, as `/attach` does.
