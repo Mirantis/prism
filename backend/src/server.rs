@@ -203,10 +203,8 @@ async fn web_ui(dir: PathBuf, req: Request) -> Response {
         None if is_spa_path(&path) => dir.join("index.html"),
         None => return not_found(req).await,
     };
-    match ServeFile::new(file).oneshot(req).await {
-        Ok(response) => response.map(axum::body::Body::new).into_response(),
-        Err(err) => crate::support::http::HandlerError::from(err).into_response(),
-    }
+    let Ok(response) = ServeFile::new(file).oneshot(req).await;
+    response.map(axum::body::Body::new).into_response()
 }
 
 /// `GET /health`.

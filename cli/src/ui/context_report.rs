@@ -259,13 +259,9 @@ fn apportion(parts: &[i64], whole: i64, cells: usize) -> Vec<usize> {
     order.sort_by(|a, b| {
         (exact[*b] - exact[*b].floor()).total_cmp(&(exact[*a] - exact[*a].floor()))
     });
-    let mut given: usize = counts.iter().sum();
-    for i in order {
-        if given >= target {
-            break;
-        }
+    let given: usize = counts.iter().sum();
+    for i in order.into_iter().take(target.saturating_sub(given)) {
         counts[i] += 1;
-        given += 1;
     }
     counts
 }

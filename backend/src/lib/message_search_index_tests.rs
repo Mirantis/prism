@@ -1,7 +1,6 @@
 //! The full-text index, on a database built from the committed migrations.
 
 use chrono::{DateTime, TimeZone, Utc};
-use diesel::prelude::*;
 use serde_json::{Value, json};
 
 use super::*;

@@ -84,8 +84,10 @@ fn clamp_to_int16(value: f64) -> i16 {
 
 /// Read a little-endian pcm16 buffer as samples. Odd trailing byte is ignored.
 fn to_samples(pcm: &[u8]) -> Vec<i16> {
-    pcm.chunks_exact(2)
-        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+    pcm.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|sample| i16::from_le_bytes(*sample))
         .collect()
 }
 
@@ -282,8 +284,10 @@ mod tests {
     }
 
     fn samples(pcm: &[u8]) -> Vec<i16> {
-        pcm.chunks_exact(2)
-            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        pcm.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|sample| i16::from_le_bytes(*sample))
             .collect()
     }
 

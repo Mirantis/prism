@@ -436,8 +436,10 @@ fn send_captions(
 /// The RMS level of a window of pcm16.
 fn window_level(window: &[u8]) -> f64 {
     let squares: f64 = window
-        .chunks_exact(2)
-        .map(|pair| f64::from(i16::from_le_bytes([pair[0], pair[1]])).powi(2))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|sample| f64::from(i16::from_le_bytes(*sample)).powi(2))
         .sum();
     (squares / (window.len() / 2) as f64).sqrt()
 }
@@ -448,7 +450,9 @@ fn has_a_loud_window(pcm: &[u8]) -> bool {
     if pcm.len() < SPEECH_WINDOW_BYTES {
         return pcm.len() >= 2 && window_level(pcm) > SPEECH_LEVEL;
     }
-    pcm.chunks_exact(SPEECH_WINDOW_BYTES)
+    pcm.as_chunks::<SPEECH_WINDOW_BYTES>()
+        .0
+        .iter()
         .any(|window| window_level(window) > SPEECH_LEVEL)
 }
 
@@ -458,7 +462,7 @@ fn has_a_loud_window(pcm: &[u8]) -> bool {
 fn holds_speech(pcm: &[u8]) -> bool {
     let mut loud_in_stretch = 0;
     let mut quiet_in_a_row = 0;
-    for window in pcm.chunks_exact(SPEECH_WINDOW_BYTES) {
+    for window in pcm.as_chunks::<SPEECH_WINDOW_BYTES>().0 {
         if window_level(window) > SPEECH_LEVEL {
             loud_in_stretch += 1;
             quiet_in_a_row = 0;

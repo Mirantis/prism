@@ -140,7 +140,7 @@ impl LlmUsageService {
                 output_tokens: output.unwrap_or(0),
             })
             .collect();
-        by_model.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+        by_model.sort_by_key(|usage| std::cmp::Reverse(usage.total_tokens));
 
         let (calls, total, input, output, cache_read, cache_write, no_cache) = totals;
         let cache_read_tokens = cache_read.unwrap_or(0);
