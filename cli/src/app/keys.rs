@@ -3,7 +3,7 @@
 //! the theme before any key is read.
 
 use super::{App, Panel, last_message_content, next_target};
-use crate::attachments::latest_turn_attachments;
+use crate::attachments::{dropped_image_path, latest_turn_attachments};
 use crate::commands::{
     self, CommandContext, SlashTarget, find_exact, parse_command_line, resolve_slash, run_extension,
 };
@@ -12,7 +12,7 @@ use crate::panels::PanelAction;
 use crate::panels::resume::Pick;
 use crate::protocol::{MAX_MESSAGE_CHARS, TurnState};
 use crate::shell_command::{format_shell_record, run_shell_command, shell_command_of};
-use crate::term::input::{KeyEvent, key_event};
+use crate::term::input::{Key, KeyEvent, key_event};
 use crate::term::text::js_len;
 use crate::theming::terminal_colors::parse_reply;
 use crate::ui::cursor_motion::Vertical;
@@ -183,6 +183,10 @@ impl App {
             diff.scroll_by(if ev.key.page_up { -half } else { half });
             return;
         }
+        if let Some(path) = self.dropped_image(ev) {
+            self.stage_file(path);
+            return;
+        }
         let popup_open = (self.slash_mode() || self.attach_mode()) && self.popup_len() > 0;
         // While the user walks history, Up and Down stay with the walk, even on an entry
         // that opens the popup, so Down can still bring the draft back.
@@ -265,6 +269,28 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The image file a paste names, as a dropped file pastes its path. A draft that
+    /// starts a command or a shell command takes the path as text.
+    fn dropped_image(&self, ev: &KeyEvent) -> Option<std::path::PathBuf> {
+        let pasted = ev.key == Key::default() && ev.input.chars().count() > 1;
+        let draft = self.composer.value.trim_start();
+        if !pasted || draft.starts_with(['/', '!']) {
+            return None;
+        }
+        let cwd = std::env::current_dir().ok()?;
+        dropped_image_path(&ev.input, &cwd)
+    }
+
+    /// Upload a file and stage it for the next message, as `/attach` does.
+    fn stage_file(&mut self, path: std::path::PathBuf) {
+        let ctx = self.ctx.clone();
+        let staged = self.staged.len();
+        tokio::spawn(async move {
+            let line = commands::files::stage(&ctx, &path, staged).await;
+            ctx.send(AppEvent::System(line));
+        });
     }
 
     /// Recall history, for Up on the composer's first row and Down on its last. Up

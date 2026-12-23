@@ -5,7 +5,7 @@
 mod catalog;
 mod conversation;
 mod extension_commands;
-mod files;
+pub mod files;
 mod goal;
 mod heartbeat;
 mod session;
