@@ -189,8 +189,7 @@ pub fn bind_variables(json: &str, variables: &[CacheVariable]) -> (String, Bindi
 /// `toPlaceholders`: each bound value replaced by its placeholder, longest first.
 pub fn to_placeholders(json: &str, bindings: &Bindings) -> String {
     let mut longest_first: Vec<&(String, String)> = bindings.iter().collect();
-    longest_first
-        .sort_by(|a, b| crate::support::js::len16(&b.0).cmp(&crate::support::js::len16(&a.0)));
+    longest_first.sort_by_key(|(value, _)| std::cmp::Reverse(crate::support::js::len16(value)));
     longest_first
         .into_iter()
         .fold(json.to_string(), |text, (value, placeholder)| {

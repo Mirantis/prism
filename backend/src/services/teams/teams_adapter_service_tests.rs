@@ -5,7 +5,6 @@ use std::collections::VecDeque;
 
 use axum::extract::Request;
 use chrono::Duration as ChronoDuration;
-use diesel::prelude::*;
 use pretty_assertions::assert_eq;
 
 use super::*;

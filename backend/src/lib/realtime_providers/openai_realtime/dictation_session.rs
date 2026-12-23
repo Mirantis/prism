@@ -385,7 +385,7 @@ impl DictationSession {
             let mut state = self.state.lock();
             state.state = State::Recording;
             let commit_requested = state.commit_requested;
-            let pending: Vec<String> = state.pending.drain(..).collect();
+            let pending = std::mem::take(&mut state.pending);
             if let Some(outbound) = &state.outbound {
                 for frame in pending {
                     let _ = outbound.send(Message::text(frame));

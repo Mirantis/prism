@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::TimeZone;
-use diesel::prelude::*;
 use serde_json::json;
 
 use super::*;

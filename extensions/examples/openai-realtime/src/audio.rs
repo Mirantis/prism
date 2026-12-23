@@ -33,10 +33,12 @@ impl Rate {
         if self == Self::Same {
             return pcm;
         }
-        pcm.chunks_exact(4)
-            .flat_map(|pair| {
-                let first = i16::from_le_bytes([pair[0], pair[1]]) as i32;
-                let second = i16::from_le_bytes([pair[2], pair[3]]) as i32;
+        pcm.as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[a, b, c, d]| {
+                let first = i16::from_le_bytes([a, b]) as i32;
+                let second = i16::from_le_bytes([c, d]) as i32;
                 (((first + second) / 2) as i16).to_le_bytes()
             })
             .collect()
@@ -47,8 +49,10 @@ impl Rate {
         if self == Self::Same {
             return pcm;
         }
-        pcm.chunks_exact(2)
-            .flat_map(|sample| [sample[0], sample[1], sample[0], sample[1]])
+        pcm.as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[low, high]| [low, high, low, high])
             .collect()
     }
 }

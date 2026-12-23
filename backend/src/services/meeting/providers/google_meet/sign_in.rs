@@ -531,7 +531,7 @@ mod tests {
         let churn = {
             let (fake, page) = (fake.clone(), page.clone());
             tokio::spawn(async move {
-                for n in 0.. {
+                for n in 0..=u32::MAX {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     commit(&fake, &page, &format!("https://accounts.google.com/{n}"));
                 }

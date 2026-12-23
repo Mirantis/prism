@@ -1103,9 +1103,7 @@ mod tests {
         );
         assert_eq!(
             error,
-            format!(
-                "unsupported Agent Plugins version — plugin.json declares \"https://agent-plugins.org/schemas/2.0.0/plugin.schema.json\", this runtime implements 1.0.0 and 1.1.0"
-            )
+            "unsupported Agent Plugins version — plugin.json declares \"https://agent-plugins.org/schemas/2.0.0/plugin.schema.json\", this runtime implements 1.0.0 and 1.1.0"
         );
     }
 

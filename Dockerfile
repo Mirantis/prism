@@ -14,7 +14,7 @@
 # than the stub build as already compiled, and removes its target directory, so the
 # layer holds the binary alone. Each stage has a registry cache of its own, since two
 # cargo processes unpacking into one fail on the same crate.
-FROM rust:1.94.0-trixie AS rust-base
+FROM rust:1.100.1-trixie AS rust-base
 
 WORKDIR /build
 

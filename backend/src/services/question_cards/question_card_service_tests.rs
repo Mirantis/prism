@@ -4,7 +4,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use diesel::prelude::*;
 use futures::StreamExt;
 use serde_json::{Value, json};
 

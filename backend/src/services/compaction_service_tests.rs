@@ -2,7 +2,6 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use diesel::prelude::*;
 use serde_json::{Value, json};
 
 use super::*;

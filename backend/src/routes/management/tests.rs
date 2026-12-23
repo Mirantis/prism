@@ -1,4 +1,3 @@
-use diesel::prelude::*;
 use serde_json::json;
 
 use super::*;

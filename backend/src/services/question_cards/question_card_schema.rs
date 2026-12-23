@@ -218,10 +218,7 @@ fn is_questions_issue(issue: &Value) -> bool {
 fn parse_with_rules(schema: &Schema, value: &Value) -> anyhow::Result<Value> {
     let (parsed, mut issues) = match schema.validate(value) {
         Ok(parsed) => (Some(parsed), Vec::new()),
-        Err(error) => match error.downcast::<SchemaIssuesError>() {
-            Ok(issues) => (None, issues.issues),
-            Err(error) => return Err(error),
-        },
+        Err(error) => (None, error.downcast::<SchemaIssuesError>()?.issues),
     };
     let questions = value
         .get("questions")
