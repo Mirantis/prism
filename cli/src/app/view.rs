@@ -4,10 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{App, Panel, has_calls, next_target};
-use crate::attachments::format_file_size;
 use crate::protocol::TurnState;
 use crate::term::style::{Color, Style};
-use crate::term::text::{Line, Span, wrap_lines};
+use crate::term::text::{Line, Span};
 use crate::term::theme::{self, spectrum_at};
 use crate::ui::command_popup::{PopupItem, command_popup};
 use crate::ui::diff_panel::SIDE_BY_SIDE_COLUMNS;
@@ -18,6 +17,7 @@ use crate::ui::llm_warning::llm_provider_warning;
 use crate::ui::logo::logo_lines;
 use crate::ui::message_list::{MessageListProps, SHOWN_ENTRIES, Screen, message_list};
 use crate::ui::spinner::{Live, spinner_row};
+use crate::ui::staged_files::staged_files;
 use crate::ui::status_bar::{StatusBarProps, status_bar};
 
 /// The name the composer's drawn width is recorded under.
@@ -287,15 +287,12 @@ impl App {
             }
         };
         if !self.staged.is_empty() {
-            let mut line = Line::from_spans(vec![Span::plain(" ")]);
-            for a in &self.staged {
-                line.push(Span::new(
-                    format!(" 📎 {} ({}) ", a.filename, format_file_size(a.size_bytes)),
-                    theme::info(),
-                ));
-            }
-            line.push(Span::new("  /detach to remove", theme::dim()));
-            out.push(El::Raw(wrap_lines(&[line], self.columns.saturating_sub(1))));
+            out.push(El::Raw(staged_files(
+                &self.staged,
+                self.graphics,
+                &self.images,
+                self.columns,
+            )));
         }
         let live = self.live();
         let working = !matches!(live, Live::Idle);

@@ -15,6 +15,7 @@ pub mod question_card;
 pub mod reasoning;
 pub mod render_cache;
 pub mod spinner;
+pub mod staged_files;
 pub mod status_bar;
 pub mod text_input;
 pub mod theme_editor;
