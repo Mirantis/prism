@@ -181,6 +181,14 @@ days unless [`ATTACHMENT_TTL_HOURS`](configuration.md#core) sets another time;
 expired attachments show `(expired)` in the history and `/save` reports that the
 content is gone.
 
+To stage an image without saving it first, copy it and press `Ctrl+V`. To stage an
+image file, paste its path or drag the file into the terminal. A terminal that draws
+inline images shows each staged image as a thumbnail above the input. `Cmd+V` stages
+the image only in a terminal that sends an empty paste for it. Windows Terminal and
+the VS Code terminal on Linux and Windows keep `Ctrl+V` for their own paste. On Linux, `Ctrl+V` needs
+`wl-paste` (Wayland) or `xclip` (X11), and over SSH it reads the remote machine's
+clipboard.
+
 ### Images in replies
 
 In kitty 0.28 or later, Ghostty, Rio 0.3.11 or later, Rex, and any terminal that

@@ -86,6 +86,7 @@ or **Enter** to complete the selection, then **Enter** to run.
 | `Up` / `Down` | Move one row up or down in the input. On the first row, Up goes back through your message history; on the last row, Down goes forward. Down past the newest message brings back what you were typing. |
 | `Home` / `End`, `Ctrl+A` / `Ctrl+E` | Move to the start or end of the line. `Cmd+Left` / `Cmd+Right` do the same in a terminal that passes them to the program. |
 | `Option+Left` / `Option+Right`, `Meta+B` / `Meta+F`, `Ctrl+Left` / `Ctrl+Right` | Move one word back or forward. |
+| `Ctrl+V` | Stage the image on the clipboard for the next message. |
 | `Ctrl+C` | Quit. |
 
 ### Command popup (while typing `/…`)
