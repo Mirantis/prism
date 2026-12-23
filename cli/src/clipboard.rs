@@ -42,7 +42,7 @@ struct Reader {
 
 /// The readers to try in turn: the next one runs only when a program is not installed.
 #[cfg(target_os = "macos")]
-fn readers(_wayland: bool) -> Vec<Reader> {
+fn readers(_wayland: bool, _x11: bool) -> Vec<Reader> {
     vec![Reader {
         program: "osascript",
         args: vec!["-e", MACOS_SCRIPT],
@@ -51,7 +51,7 @@ fn readers(_wayland: bool) -> Vec<Reader> {
 }
 
 #[cfg(windows)]
-fn readers(_wayland: bool) -> Vec<Reader> {
+fn readers(_wayland: bool, _x11: bool) -> Vec<Reader> {
     vec![Reader {
         program: "powershell",
         args: vec!["-NoProfile", "-NonInteractive", "-Command", WINDOWS_SCRIPT],
@@ -60,28 +60,29 @@ fn readers(_wayland: bool) -> Vec<Reader> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn readers(wayland: bool) -> Vec<Reader> {
-    let xclip = Reader {
-        program: "xclip",
-        args: vec!["-selection", "clipboard", "-t", "image/png", "-o"],
-        to_stdout: true,
-    };
-    if !wayland {
-        return vec![xclip];
-    }
+fn readers(wayland: bool, x11: bool) -> Vec<Reader> {
     let wl_paste = Reader {
         program: "wl-paste",
         args: vec!["--no-newline", "--type", "image/png"],
         to_stdout: true,
     };
-    vec![wl_paste, xclip]
+    let xclip = Reader {
+        program: "xclip",
+        args: vec!["-selection", "clipboard", "-t", "image/png", "-o"],
+        to_stdout: true,
+    };
+    let wl_paste = wayland.then_some(wl_paste);
+    wl_paste.into_iter().chain(x11.then_some(xclip)).collect()
 }
 
 /// Write the clipboard's image to `dest` as a PNG file. The error is one line for
 /// the conversation.
 pub async fn read_image(dest: &Path) -> Result<(), String> {
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-    let readers = readers(wayland);
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let readers = readers(set("WAYLAND_DISPLAY"), set("DISPLAY"));
+    let Some(first) = readers.first() else {
+        return Err("Could not read the clipboard: this session has no display.".into());
+    };
     for reader in &readers {
         if let Ok(result) = run(reader, dest, READ_TIMEOUT).await {
             return result;
@@ -90,7 +91,7 @@ pub async fn read_image(dest: &Path) -> Result<(), String> {
     // The first program is the one this desktop reads its clipboard with.
     Err(format!(
         "Could not read the clipboard: {} is not installed.",
-        readers[0].program
+        first.program
     ))
 }
 
@@ -151,14 +152,16 @@ async fn run(
 mod tests {
     use super::*;
 
-    fn programs(wayland: bool) -> Vec<&'static str> {
-        readers(wayland).iter().map(|r| r.program).collect()
-    }
-
     #[test]
-    fn wayland_reads_with_wl_paste_and_falls_back_to_xclip() {
-        assert_eq!(programs(true), ["wl-paste", "xclip"]);
-        assert_eq!(programs(false), ["xclip"]);
+    fn each_display_server_has_its_own_reader() {
+        let programs = |wayland, x11| -> Vec<_> {
+            let readers = readers(wayland, x11);
+            readers.iter().map(|r| r.program).collect()
+        };
+        assert_eq!(programs(true, true), ["wl-paste", "xclip"]);
+        assert_eq!(programs(true, false), ["wl-paste"]);
+        assert_eq!(programs(false, true), ["xclip"]);
+        assert!(programs(false, false).is_empty());
     }
 
     fn sh(script: &'static str) -> Reader {
