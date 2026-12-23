@@ -4,7 +4,8 @@
 //! clipboard program: `osascript` on macOS, `wl-paste` or `xclip` on Linux, and
 //! PowerShell on Windows. Each writes the image as a PNG file.
 
-use std::path::Path;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -75,9 +76,36 @@ fn readers(wayland: bool, x11: bool) -> Vec<Reader> {
     wl_paste.into_iter().chain(x11.then_some(xclip)).collect()
 }
 
-/// Write the clipboard's image to `dest` as a PNG file. The error is one line for
-/// the conversation.
-pub async fn read_image(dest: &Path) -> Result<(), String> {
+/// The clipboard's image as PNG bytes. The error is one line for the conversation.
+pub async fn read_image() -> Result<Vec<u8>, String> {
+    through_private_file(|path| async move { write_image(&path).await }).await
+}
+
+/// The bytes `write` puts in a file that only this user can open. The file is gone
+/// before the bytes are used, so a quit during the upload leaves no image behind.
+async fn through_private_file<F>(write: impl FnOnce(PathBuf) -> F) -> Result<Vec<u8>, String>
+where
+    F: Future<Output = Result<(), String>>,
+{
+    let failed = |e| format!("Could not save the clipboard image: {e}");
+    let dir = std::env::temp_dir().join(format!("prism-paste-{}", uuid::Uuid::new_v4()));
+    private_dir(&dir).map_err(failed)?;
+    let path = dir.join("image.png");
+    let written = write(path.clone()).await;
+    let bytes = written.and_then(|()| std::fs::read(&path).map_err(failed));
+    let _ = std::fs::remove_dir_all(&dir);
+    bytes
+}
+
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// Write the clipboard's image to `dest` as a PNG file.
+async fn write_image(dest: &Path) -> Result<(), String> {
     let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     let readers = readers(set("WAYLAND_DISPLAY"), set("DISPLAY"));
     let Some(first) = readers.first() else {
@@ -198,6 +226,24 @@ mod tests {
             run(&missing, &dest, READ_TIMEOUT).await,
             Err(Missing)
         ));
+    }
+
+    #[tokio::test]
+    async fn the_private_file_is_gone_when_its_bytes_are_read() {
+        use std::os::unix::fs::PermissionsExt;
+        for result in [Ok(()), Err("failed".to_string())] {
+            let mut dir = PathBuf::new();
+            let bytes = through_private_file(|path| {
+                dir = path.parent().unwrap().to_path_buf();
+                let mode = dir.metadata().unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o700);
+                std::fs::write(&path, "PNG").unwrap();
+                std::future::ready(result.clone())
+            })
+            .await;
+            assert_eq!(bytes, result.map(|()| b"PNG".to_vec()));
+            assert!(!dir.exists());
+        }
     }
 
     #[tokio::test]
