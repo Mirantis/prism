@@ -2,12 +2,12 @@
 //! message's file limit, and a message submitted meanwhile waits until they all end.
 
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::App;
 use crate::attachments::format_file_size;
 use crate::commands::files::limit_reached;
-use crate::event::{AppEvent, Ctx};
+use crate::event::AppEvent;
 use crate::protocol::AttachmentMeta;
 
 #[derive(Default)]
@@ -27,7 +27,10 @@ impl App {
     /// Upload a file and stage it for the next message.
     pub(super) fn stage_file(&mut self, path: PathBuf) {
         let ctx = self.ctx.clone();
-        self.start_upload(async move { upload(&ctx, &path).await });
+        self.start_upload(async move {
+            let uploaded = ctx.api.upload_attachment(&path).await;
+            uploaded.map_err(|e| e.message)
+        });
     }
 
     /// Stage the clipboard's image as `image-<n>.png`. A failure is one line, and
@@ -36,18 +39,9 @@ impl App {
         let ctx = self.ctx.clone();
         let n = self.staged.len() + self.uploads.running + 1;
         self.start_upload(async move {
-            let dir = std::env::temp_dir().join(format!("prism-paste-{}", uuid::Uuid::new_v4()));
-            let path = dir.join(format!("image-{n}.png"));
-            let read = match private_dir(&dir) {
-                Ok(()) => crate::clipboard::read_image(&path).await,
-                Err(e) => Err(format!("Could not save the clipboard image: {e}")),
-            };
-            let result = match read {
-                Ok(()) => upload(&ctx, &path).await,
-                Err(line) => Err(line),
-            };
-            let _ = std::fs::remove_dir_all(&dir);
-            result
+            let png = crate::clipboard::read_image().await?;
+            let uploaded = ctx.api.upload_bytes(png, &format!("image-{n}.png")).await;
+            uploaded.map_err(|e| e.message)
         });
     }
 
@@ -129,19 +123,6 @@ impl App {
         let running = std::mem::take(&mut self.uploads.running);
         (std::mem::take(&mut self.staged), running)
     }
-}
-
-async fn upload(ctx: &Ctx, path: &Path) -> Result<AttachmentMeta, String> {
-    let uploaded = ctx.api.upload_attachment(path).await;
-    uploaded.map_err(|e| e.message)
-}
-
-/// A directory only this user can open, for a clipboard image on its way to the runtime.
-fn private_dir(dir: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
 }
 
 #[cfg(test)]

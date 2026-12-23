@@ -356,6 +356,17 @@ pub struct RuntimeInfo {
     pub on_this_machine: bool,
 }
 
+fn check_size(size: f64) -> ApiResult<()> {
+    if size <= MAX_ATTACHMENT_BYTES {
+        return Ok(());
+    }
+    Err(ApiError::local(format!(
+        "File too large ({}) — max {}.",
+        format_file_size(size),
+        format_file_size(MAX_ATTACHMENT_BYTES)
+    )))
+}
+
 impl ApiClient {
     pub fn new(http_url: &str) -> ApiClient {
         ApiClient {
@@ -678,15 +689,8 @@ impl ApiClient {
                 "{shown} is a directory — attach a single file."
             )));
         }
-        let size = meta.len() as f64;
-        if size > MAX_ATTACHMENT_BYTES {
-            return Err(ApiError::local(format!(
-                "File too large ({}) — max {}.",
-                format_file_size(size),
-                format_file_size(MAX_ATTACHMENT_BYTES)
-            )));
-        }
-        if size == 0.0 {
+        check_size(meta.len() as f64)?;
+        if meta.len() == 0 {
             return Err(ApiError::local(format!("File is empty: {shown}")));
         }
         let data = tokio::fs::read(file_path)
@@ -696,7 +700,13 @@ impl ApiClient {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let body = self.upload(data, &filename).await?;
+        self.upload_bytes(data, &filename).await
+    }
+
+    /// Upload bytes as a shared attachment, after the local size check.
+    pub async fn upload_bytes(&self, data: Vec<u8>, filename: &str) -> ApiResult<AttachmentMeta> {
+        check_size(data.len() as f64)?;
+        let body = self.upload(data, filename).await?;
         AttachmentMeta::parse(&body)
             .ok_or_else(|| ApiError::local("The runtime answered without the file's metadata."))
     }
