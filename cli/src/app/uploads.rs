@@ -15,7 +15,8 @@ pub(super) struct Uploads {
     pub(super) running: usize,
     /// Moves on with `/detach`, so an upload started before it is not staged.
     batch: u64,
-    /// The draft Enter submitted while files uploaded. Editing it takes the submit back.
+    /// The draft Enter submitted while files uploaded. An edit or a new file takes the
+    /// submit back.
     held_draft: Option<String>,
 }
 
@@ -55,6 +56,7 @@ impl App {
             self.append_system(&line);
             return;
         }
+        self.take_back_send();
         self.uploads.running += 1;
         let batch = self.uploads.batch;
         let ctx = self.ctx.clone();
@@ -227,6 +229,21 @@ mod tests {
         assert!(sent(&app).is_empty());
         assert_eq!(app.staged.len(), 1);
         assert_eq!(app.composer.value, "what is this? and that?");
+    }
+
+    #[tokio::test]
+    async fn a_new_file_takes_back_a_waiting_submit() {
+        let mut app = app();
+        start(&mut app);
+        app.on_text("what is this?");
+        app.on_text("\r");
+        assert!(app.send_waits());
+        start(&mut app);
+        end(&mut app, Ok(image("one")));
+        end(&mut app, Ok(image("two")));
+        assert!(sent(&app).is_empty());
+        assert_eq!(app.staged.len(), 2);
+        assert_eq!(app.composer.value, "what is this?");
     }
 
     #[tokio::test]
