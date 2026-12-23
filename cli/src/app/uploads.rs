@@ -18,6 +18,9 @@ pub(super) struct Uploads {
     /// The draft Enter submitted while files uploaded. An edit or a new file takes the
     /// submit back.
     held_draft: Option<String>,
+    /// A file was added, removed or failed while the extension commands were read for a submitted
+    /// `/name …` draft, so the draft is not sent with other files than it was submitted with.
+    pub(super) changed: bool,
 }
 
 impl App {
@@ -57,6 +60,7 @@ impl App {
             return;
         }
         self.take_back_send();
+        self.uploads.changed = true;
         self.uploads.running += 1;
         let batch = self.uploads.batch;
         let ctx = self.ctx.clone();
@@ -75,6 +79,7 @@ impl App {
             return;
         }
         self.uploads.running -= 1;
+        self.uploads.changed |= result.is_err();
         match result {
             Ok(att) => {
                 self.append_system(&format!(
@@ -120,6 +125,7 @@ impl App {
     pub(super) fn take_files(&mut self) -> (Vec<AttachmentMeta>, usize) {
         self.uploads.batch += 1;
         self.take_back_send();
+        self.uploads.changed = true;
         let running = std::mem::take(&mut self.uploads.running);
         (std::mem::take(&mut self.staged), running)
     }
@@ -284,6 +290,54 @@ mod tests {
             last_line(&app),
             "The clipboard holds no image. Your message was not sent."
         );
+    }
+
+    /// The runtime offers no extension command, so a `/name …` draft goes to the chat.
+    fn discovered(app: &mut App, draft: &str) {
+        app.handle(AppEvent::SlashDiscovered {
+            draft: draft.into(),
+            commands: Ok(Vec::new()),
+        });
+    }
+
+    #[tokio::test]
+    async fn a_slash_message_is_not_sent_when_its_files_change_before_it_resolves() {
+        let draft = "/tmp/build is empty, why?";
+        let mut failed = app();
+        start(&mut failed);
+        failed.on_text(draft);
+        failed.on_text("\r");
+        end(&mut failed, Err("failed".into()));
+        discovered(&mut failed, draft);
+        assert!(sent(&failed).is_empty());
+        assert_eq!(failed.composer.value, draft);
+        assert_eq!(
+            last_line(&failed),
+            "The files changed, so your message was not sent."
+        );
+
+        let mut added = app();
+        added.on_text(draft);
+        added.on_text("\r");
+        start(&mut added);
+        discovered(&mut added, draft);
+        end(&mut added, Ok(image("one")));
+        assert!(sent(&added).is_empty());
+        assert_eq!(added.staged.len(), 1);
+        assert_eq!(added.composer.value, draft);
+    }
+
+    #[tokio::test]
+    async fn a_slash_message_goes_with_the_file_that_uploads_before_it_resolves() {
+        let draft = "/tmp/build is empty, why?";
+        let mut app = app();
+        start(&mut app);
+        app.on_text(draft);
+        app.on_text("\r");
+        end(&mut app, Ok(image("one")));
+        assert!(sent(&app).is_empty());
+        discovered(&mut app, draft);
+        assert_eq!(sent(&app), [["one"]]);
     }
 
     #[tokio::test]
