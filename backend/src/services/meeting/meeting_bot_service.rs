@@ -3036,6 +3036,15 @@ impl MeetingBotService {
                 "attribution_rate".to_string(),
                 attribution_rate(stats.as_ref()).to_string(),
             );
+            properties.insert(
+                "backend_input_bytes".to_string(),
+                stat(|s| s.backend_input_bytes),
+            );
+            properties.insert(
+                "backend_input_items".to_string(),
+                stat(|s| s.backend_input_items),
+            );
+            properties.insert("backend_refused".to_string(), stat(|s| s.backend_refused));
             track_event("meeting ended", Some(&user_id), Some(properties));
         }
 

@@ -28,7 +28,7 @@ pub trait VoiceSession: ModelChannel {
     /// Feed captured audio (pcm16 mono, at the options' `sample_rate`) to the model.
     fn push_audio(&self, pcm: &[u8]);
     /// Show the model a recording of the user's own screen, and ask it to answer.
-    /// Returns whether it was sent.
+    /// Returns whether the model heard about it.
     fn show_recording(&self, segments: &[RecordingSegment], note: &str) -> bool;
     /// Cut the agent's answer short because the user took the floor by other means.
     fn stop_speaking(&self);
@@ -172,6 +172,11 @@ pub struct VoiceSessionStats {
     /// How many closed utterances had a speaker attached, and how many did not.
     pub attributed_utterances: i64,
     pub unattributed_utterances: i64,
+    /// How full the model's backend input got, in bytes and items, and the messages it had
+    /// no room for, on a provider whose backend input is bounded per session.
+    pub backend_input_bytes: i64,
+    pub backend_input_items: i64,
+    pub backend_refused: i64,
 }
 
 /// A function tool offered to the model, already in JSON Schema form.

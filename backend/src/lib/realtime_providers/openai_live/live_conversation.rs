@@ -10,12 +10,12 @@ use std::sync::{Arc, Weak};
 use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::lib::inference_gate::INFERENCE_GATE;
 use crate::lib::realtime_providers::model_audio::ModelAudio;
 use crate::lib::realtime_providers::openai_live::live_session::{
-    LiveSession, LiveSessionEvent, LiveSessionOptions,
+    LiveSession, LiveSessionEvent, LiveSessionOptions, NoRoom,
 };
 use crate::lib::realtime_providers::openai_realtime::openai_endpoint::RealtimeEndpoint;
 use crate::lib::realtime_providers::openai_realtime::realtime_session::RealtimeFunctionCall;
@@ -42,6 +42,19 @@ const SPEAK_NOW: &str = "Act on what you were just told, out loud, now.";
 
 /// What the voice model is told before it hears a recording's narration.
 const NARRATION_NOTE: &str = "What follows is what your user said while they recorded their screen, played back now. Your backend has the pictures.";
+
+/// `NARRATION_NOTE` for a recording whose pictures the backend had no room for.
+const NARRATION_WITHOUT_PICTURES: &str = "What follows is what your user said while they recorded their screen, played back now. The recording's pictures did not fit in your backend's room for this call, so tell your user you could not see them.";
+
+/// `NARRATION_NOTE` once the backend's input has no room for anything more.
+const NARRATION_WITHOUT_ROOM: &str = "What follows is what your user said while they recorded their screen, played back now. Your backend has no room left in this call, so tell your user you could not see the recording, and that a new call starts with room again.";
+
+/// What the voice model is told about a recording nobody spoke over whose pictures the
+/// backend had no room for.
+const RECORDING_DID_NOT_FIT: &str = "Your user recorded their screen, but the recording's pictures did not fit in your backend's room for this call. Tell your user now that you could not see the recording, and that a shorter one may fit.";
+
+/// `RECORDING_DID_NOT_FIT` once the backend's input has no room for anything more.
+const RECORDING_WITHOUT_ROOM: &str = "Your user recorded their screen, but your backend has no room left in this call. Tell your user now that you could not see the recording, and that a new call starts with room again.";
 
 /// The stretch of a recording's narration its loudness is measured over: 20 ms of pcm16 at
 /// 24 kHz.
@@ -497,7 +510,8 @@ impl VoiceSession for LiveConversation {
     /// nobody spoke over asks the backend to answer instead: the microphone is recorded the
     /// whole time, so its audio is there either way and only its loudness tells. That request
     /// waits for the outputs a running call owes, which send the held pictures and continue
-    /// the backend.
+    /// the backend. When the backend has no room for the pictures, the voice model is told so
+    /// with the narration, or in place of the request.
     fn show_recording(&self, segments: &[RecordingSegment], note: &str) -> bool {
         if !self.is_live() {
             return false;
@@ -512,8 +526,15 @@ impl VoiceSession for LiveConversation {
                     .map(|image| json!({ "type": "input_image", "image_url": image })),
             );
         }
-        let sent = self.session.send_backend_message(content);
+        let sent = self.session.send_recording(content);
         if INFERENCE_GATE.held() {
+            // The voice model takes no turn while the gate is held, so it learns of a refusal
+            // as context and tells the person once it speaks again.
+            match sent {
+                Ok(_) => {}
+                Err(NoRoom::Bytes) => self.session.send_context(RECORDING_DID_NOT_FIT),
+                Err(NoRoom::Items) => self.session.send_context(RECORDING_WITHOUT_ROOM),
+            }
             return true;
         }
         let narration: Vec<u8> = segments
@@ -521,10 +542,20 @@ impl VoiceSession for LiveConversation {
             .flat_map(|segment| segment.audio.iter().copied())
             .collect();
         if holds_speech(&narration) {
-            self.session.send_context(NARRATION_NOTE);
+            let note = match sent {
+                Ok(_) => NARRATION_NOTE,
+                Err(NoRoom::Bytes) => NARRATION_WITHOUT_PICTURES,
+                Err(NoRoom::Items) => NARRATION_WITHOUT_ROOM,
+            };
+            self.session.send_context(note);
             self.session.replay_audio(&narration);
-        } else if sent {
-            self.session.request_response();
+            return true;
+        }
+        match sent {
+            Ok(true) => self.session.request_response(),
+            Ok(false) => {}
+            Err(NoRoom::Bytes) => self.session.send_instruction(RECORDING_DID_NOT_FIT),
+            Err(NoRoom::Items) => self.session.send_instruction(RECORDING_WITHOUT_ROOM),
         }
         true
     }
@@ -611,8 +642,12 @@ impl VoiceSession for LiveConversation {
     }
 
     fn statistics(&self) -> VoiceSessionStats {
+        let (bytes, items, refused) = self.session.backend_input();
         let state = self.state.lock();
         VoiceSessionStats {
+            backend_input_bytes: bytes as i64,
+            backend_input_items: items as i64,
+            backend_refused: refused,
             responses: state.responses,
             responses_failed: state.responses_failed,
             tool_calls: state.tool_calls,
@@ -680,16 +715,31 @@ impl ModelChannel for LiveConversation {
         self.session.send_context(text);
     }
 
-    /// Show the backend a picture. Returns whether the backend's input took it.
+    /// Show the backend a picture of the screen. Returns whether the backend's input took it.
     fn show_image(&self, image_url: &str, note: &str) -> bool {
-        if !self.is_live() {
-            return false;
-        }
-        self.session.offer_backend_message(vec![
-            json!({ "type": "input_text", "text": note }),
-            json!({ "type": "input_image", "image_url": image_url }),
-        ])
+        self.is_live()
+            && self
+                .session
+                .send_screen_picture(picture(image_url, note))
+                .is_some()
     }
+
+    /// Show the backend an image a tool returned. Returns whether the backend's input took it.
+    fn show_tool_image(&self, image_url: &str, note: &str) -> bool {
+        self.is_live()
+            && self
+                .session
+                .send_tool_image(picture(image_url, note))
+                .is_some()
+    }
+}
+
+/// A picture for the backend, behind the note that says where it came from.
+fn picture(image_url: &str, note: &str) -> Vec<Value> {
+    vec![
+        json!({ "type": "input_text", "text": note }),
+        json!({ "type": "input_image", "image_url": image_url }),
+    ]
 }
 
 #[cfg(test)]

@@ -465,12 +465,45 @@ async fn asks_for_no_answer_after_the_call_is_hung_up() {
     assert!(h.of_type("response.create").is_empty());
 }
 
+/// The tool's failed result reports its image, so the voice model hears nothing of it.
 #[tokio::test]
+async fn leaves_a_tools_image_that_does_not_fit_to_the_tools_result() {
+    let h = harness().await;
+    let image = |len: usize| format!("data:image/png;base64,{}", "A".repeat(len));
+    let note = "This is the image your view_file call returned.";
+    assert!(h.conversation.show_tool_image(
+        &image(crate::lib::realtime_providers::openai_live::live_session::MAX_IMAGE_BASE64_BYTES),
+        note
+    ));
+    assert!(!h.conversation.show_tool_image(&image(100_000), note));
+    // The server reads frames in order, so the image and any notice are there with the marker.
+    h.conversation.session.send_context("settled");
+    eventually("the marker", || {
+        h.of_type("session.thinking.append")
+            .iter()
+            .any(|f| f["content"] == "settled")
+    })
+    .await;
+    let thinking: Vec<Value> = h
+        .of_type("session.thinking.append")
+        .iter()
+        .map(|f| f["content"].clone())
+        .collect();
+    assert_eq!(thinking, vec![json!("settled")]);
+    assert!(h.of_type("session.instructions.append").is_empty());
+    assert_eq!(h.of_type("response.item.create").len(), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn refuses_a_typed_request_that_does_not_fit_the_backends_input() {
     let h = harness().await;
     let long = "a".repeat(4 * 1024 * 1024);
     assert!(!h.conversation.ask_with_gate(&[long], None, false));
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    eventually("the notice", || {
+        !h.of_type("session.instructions.append").is_empty()
+    })
+    .await;
     assert!(h.of_type("session.thinking.append").is_empty());
     assert!(h.of_type("response.item.create").is_empty());
     assert!(h.of_type("response.create").is_empty());
@@ -755,6 +788,118 @@ async fn plays_a_recordings_narration_to_the_voice_model_after_the_pictures() {
         h.of_type("session.thinking.append")[0]["content"],
         NARRATION_NOTE
     );
+}
+
+/// A recording whose pictures pass the backend's room: two of the largest a tool may give.
+fn oversized_segment(audio: &[u8]) -> RecordingSegment {
+    let image = format!(
+        "data:image/png;base64,{}",
+        "A".repeat(
+            crate::lib::realtime_providers::openai_live::live_session::MAX_IMAGE_BASE64_BYTES
+        )
+    );
+    RecordingSegment {
+        images: vec![image.clone(), image],
+        ..segment(audio)
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn tells_the_voice_model_with_the_narration_when_the_pictures_do_not_fit() {
+    let h = harness().await;
+    assert!(h.conversation.show_recording(
+        &[oversized_segment(&tone(500, 3000))],
+        "The user recorded their screen."
+    ));
+    eventually("the narration", || {
+        h.of_type("session.input_audio.append").len() == 5
+    })
+    .await;
+    assert!(h.of_type("response.item.create").is_empty());
+    let thinking: Vec<Value> = h
+        .of_type("session.thinking.append")
+        .iter()
+        .map(|f| f["content"].clone())
+        .collect();
+    assert_eq!(thinking, [json!(NARRATION_WITHOUT_PICTURES)]);
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn tells_the_voice_model_when_a_silent_recording_does_not_fit() {
+    let h = harness().await;
+    assert!(
+        h.conversation
+            .show_recording(&[oversized_segment(&[])], "The user recorded their screen.")
+    );
+    eventually("the notice", || {
+        !h.of_type("session.instructions.append").is_empty()
+    })
+    .await;
+    assert_eq!(
+        h.of_type("session.instructions.append")[0]["content"],
+        RECORDING_DID_NOT_FIT
+    );
+    assert!(h.of_type("response.create").is_empty());
+    assert!(h.of_type("session.thinking.append").is_empty());
+}
+
+/// Once the backend's input holds all the items it can take, a shorter recording would not
+/// fit either, so the voice model is told to send the person to a new call.
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn tells_the_voice_model_to_start_a_new_call_when_the_backends_items_run_out() {
+    let h = harness().await;
+    // Each delegation adds the voice model's request and the backend's answer.
+    for n in 0..60 {
+        h.server.emit(json!({
+            "type": "response.event",
+            "delegation_id": format!("d{n}"),
+            "event": { "type": "response.output_item.done", "item": { "type": "message", "content": [{ "type": "output_text", "text": "Done." }] } },
+        }));
+    }
+    h.handled(61).await;
+
+    assert!(
+        h.conversation
+            .show_recording(&[segment(&[])], "The user recorded their screen.")
+    );
+    eventually("the notice", || {
+        h.of_type("session.instructions.append")
+            .iter()
+            .any(|f| f["content"] == RECORDING_WITHOUT_ROOM)
+    })
+    .await;
+    assert!(
+        !h.of_type("session.instructions.append")
+            .iter()
+            .any(|f| f["content"] == RECORDING_DID_NOT_FIT)
+    );
+}
+
+/// While a secure sign-in holds the gate the voice model takes no turn, so a refused
+/// recording reaches it as context, to tell the person once it speaks again.
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn tells_the_voice_model_of_a_refused_recording_while_the_gate_is_held() {
+    let h = harness().await;
+    INFERENCE_GATE.hold();
+    let shown = h.conversation.show_recording(
+        &[oversized_segment(&tone(500, 3000))],
+        "The user recorded their screen.",
+    );
+    INFERENCE_GATE.free();
+    assert!(shown);
+    eventually("the notice", || {
+        !h.of_type("session.thinking.append").is_empty()
+    })
+    .await;
+    assert_eq!(
+        h.of_type("session.thinking.append")[0]["content"],
+        RECORDING_DID_NOT_FIT
+    );
+    assert!(h.of_type("session.input_audio.append").is_empty());
 }
 
 #[tokio::test]
