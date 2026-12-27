@@ -155,7 +155,7 @@ change the base theme, `Enter` saves and `Esc` goes back to the picker.
 
 ## Settings file
 
-`~/.prism/settings.json` configures the TUI. All keys are optional; missing keys
+`~/.prism/settings.json` configures the TUI and the [Mac app](mac-app.md). All keys are optional; missing keys
 fall back to defaults, and a malformed file is ignored.
 
 ```json
@@ -192,6 +192,58 @@ address as `httpUrl`. The runtime
 (sharing `~/.prism/`) reads `modelId`, `heartbeatModelId`, and `cronModelId`
 from this file only when it **first creates an agent** — see
 [Configuration → Bootstrap model defaults](configuration.md#bootstrap-model-defaults-prismsettingsjson).
+
+### Mac app settings
+
+The Mac app reads `httpUrl`, `lightTheme` and `darkTheme` from the keys above, and keeps its
+own choices under `mac`. An edit of the file shows in the app at once.
+
+```json
+{
+  "httpUrl": "http://localhost:3003",
+  "mac": {
+    "darkTheme": "tokyo-night",
+    "density": "compact",
+    "shortcuts": { "new-window": "" }
+  }
+}
+```
+
+| Keys under `mac` | Values, with the default first |
+|-----|---------|
+| `appearance` | `auto`, `light`, `dark` |
+| `lightTheme`, `darkTheme` | A theme name, or `custom:<name>`. Default: the shared key of the same name |
+| `interfaceStyle` | `glass`, `solid` |
+| `tintInterface`, `swipeSidebar` | `true`, `false` |
+| `windowTransparency` | `0` to `0.6` |
+| `backgroundBlur`, `controlJK` | `false`, `true` |
+| `inactiveWindow` | `system`, `unchanged` |
+| `density` | `comfortable`, `compact` |
+| `conversationWidth` | `normal`, `narrow`, `full` |
+| `toolbar` | `always`, `hover`, `hidden` |
+| `sidebarTextSize` | Points. `0` follows the Mac |
+| `animation` | `snappy`, `natural`, `off` |
+| `messageFont`, `codeFont` | A font family. Default: the system's |
+| `messageSize`, `lineHeight`, `codeSize` | `14`, `1.32`, `12.5` |
+| `ligatures` | `true`, `false` |
+| `copyOnSelect` | `false`, `true` |
+| `appLinks` | `ask`, `always`, `never`, for a link that opens another app |
+| `trustedLinks` | The kinds of link that open without a question |
+| `quickAskShortcut` | A shortcut, such as `opt+space`. Default: none |
+| `quickAskClosesOnBlur`, `hideInScreenSharing` | `true`, `false` |
+| `quickAskDisplay` | `pointer`, `activeWindow`, `menuBar` |
+| `quickAskPosition` | `center`, `top`, `bottom`, `left`, `right` |
+| `quickAskWidth`, `quickAskHeight` | `640`, `460` |
+| `notifyReply`, `notifyQuestion`, `notifyFailure`, `notifyScheduled` | `true`, `false` |
+| `dockBadge`, `sounds` | `true`, `false` |
+| `soundVolume` | `0.6`. From `0` to `1` |
+| `showWindowAtLaunch`, `checkForUpdates`, `downloadUpdates` | `true`, `false` |
+| `presence` | `both`, `dock`, `menuBar` |
+| `defaultFolder` | The folder that new conversations start in. Default: none |
+| `staysOutOfApplications` | `false`, `true`. `true` stops the offer to move to Applications |
+| `shortcuts` | A shortcut for each command that you changed. An empty one removes it |
+| `sendWith` | `return`, `commandReturn` |
+| `microphone`, `speaker` | A device's id. Default: the Mac's |
 
 ## Themes
 

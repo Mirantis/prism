@@ -1,0 +1,3 @@
+import PrismApp
+
+AppDelegate.run()

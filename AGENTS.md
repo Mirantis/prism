@@ -373,6 +373,24 @@ Red CI is your job. A broken `main`, a failing required check and an assertion
 that is flaky by construction all get repaired now — not re-run until they pass,
 not worked around, and not handed back as somebody else's problem.
 
+The Mac app has a suite of its own in `e2e/mac/`, with a scripted model. A runtime behavior stays
+tested once, in the web suite.
+
+## The Mac app
+
+`mac/` holds the native Mac app; `mac/architecture.md` describes it.
+
+- **A change to one client is a question about the others.** A pull request that changes a screen
+  in `web/` or `cli/` makes the same change in `mac/`, or gets the label `mac-unaffected`.
+  `mac/docs/PARITY.md` lists each feature that one client has alone, with the reason.
+- **A changed REST answer is recorded again**, with `RECORD_REST_ANSWERS=1 cargo test rest_answers`
+  in `backend/`. The tests of all three clients read
+  `backend/src/protocol/fixtures/rest-answers.json`.
+- **Development never takes over the person's Mac.** A development build runs in the background:
+  no window on a display, no focus, sound, notification or permission prompt. Use the automation
+  socket to see and press things. Only a person starts the app with `--show`, and XCUITest runs
+  in CI.
+
 ## Security
 
 Never commit real personal or live data: no real phone number, address or name,

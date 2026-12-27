@@ -1,0 +1,123 @@
+{
+  "greeting": [
+    { "hour": 0, "text": "Good evening" },
+    { "hour": 4, "text": "Good evening" },
+    { "hour": 5, "text": "Good morning" },
+    { "hour": 11, "text": "Good morning" },
+    { "hour": 12, "text": "Good afternoon" },
+    { "hour": 17, "text": "Good afternoon" },
+    { "hour": 18, "text": "Good evening" }
+  ],
+  "threadGroup": {
+    "now": "2026-03-10T09:30:00",
+    "cases": [
+      { "createdAt": "2026-03-10T00:00:00", "group": "Today" },
+      { "createdAt": "2026-03-09T23:59:59", "group": "Yesterday" },
+      { "createdAt": "2026-03-09T00:00:00", "group": "Yesterday" },
+      { "createdAt": "2026-03-08T23:59:59", "group": "Previous 7 days" },
+      { "createdAt": "2026-03-03T00:00:00", "group": "Previous 7 days" },
+      { "createdAt": "2026-03-02T23:59:59", "group": "Previous 30 days" },
+      { "createdAt": "2026-02-08T00:00:00", "group": "Previous 30 days" },
+      { "createdAt": "2026-02-07T23:59:59", "group": "Older" }
+    ]
+  },
+  "threadName": [
+    { "title": "State of the build", "workspaceRoot": "/home/ada/prism", "name": "State of the build" },
+    { "title": null, "workspaceRoot": "/home/ada/prism", "name": "prism" },
+    { "title": "", "workspaceRoot": "/home/ada/prism/", "name": "prism" },
+    { "title": null, "workspaceRoot": "C:\\Users\\ada\\prism", "name": "prism" }
+  ],
+  "contextShare": [
+    { "tokens": 0, "window": 200000, "text": "0%" },
+    { "tokens": 50, "window": 200000, "text": "<0.1%" },
+    { "tokens": 1400, "window": 200000, "text": "0.7%" },
+    { "tokens": 8000, "window": 200000, "text": "4%" },
+    { "tokens": 200000, "window": 200000, "text": "100%" }
+  ],
+  "chartScale": [
+    { "values": [3, 5, 2], "min": 0, "max": 6, "ticks": [6, 4, 2, 0] },
+    { "values": [40, -20, 10, 30], "min": -20, "max": 40, "ticks": [40, 20, 0, -20] },
+    { "values": [0, 0], "min": 0, "max": 1, "ticks": [1, 0.5, 0] },
+    { "values": [0.001, 0.004, 0.07], "min": 0, "max": 0.08, "ticks": [0.08, 0.06, 0.04, 0.02, 0] },
+    { "values": [-3, -1], "min": -3, "max": 0, "ticks": [0, -1, -2, -3] },
+    { "values": [1250000], "min": 0, "max": 1500000, "ticks": [1500000, 1000000, 500000, 0] }
+  ],
+  "mentionNames": [
+    { "text": "<@U01ET9F2HK4:Ana Example>: <@U0B7X8UM7FV:Prismith> can you check", "name": "Ana Example: Prismith can you check" },
+    { "text": "<@6f1c2d3e-0000-4000-8000-00000000a001:Ana Example>: hi", "name": "Ana Example: hi" },
+    { "text": "<@U01ET9F2HK4:Ana Exa…", "name": "Ana Exa…" },
+    { "text": "<@U01ET9F2HK4:Li>: <@U0B7…", "name": "Li:…" },
+    { "text": "<@U01ET9F2HK4:Li>: <@...", "name": "Li:..." },
+    { "text": "Fix the flaky test", "name": "Fix the flaky test" }
+  ],
+  "shortModel": [
+    { "model": "global.anthropic.claude-opus-5-5", "name": "claude-opus-5-5" },
+    { "model": "openai.gpt-5.6-terra", "name": "gpt-5.6-terra" },
+    { "model": "gpt-realtime-2.1", "name": "gpt-realtime-2.1" }
+  ],
+  "monthTotals": [
+    {
+      "days": { "2026-10-02": 4, "2026-10-03": 6, "2026-10-04": 100, "2026-11-01": 5, "2026-11-02": 2, "2026-11-03": 1 },
+      "totals": { "today": 1, "thisMonth": 8, "lastMonth": 110, "lastMonthToDate": 10, "dayOfMonth": 3, "lastMonthStart": "2026-10-01" }
+    },
+    {
+      "days": { "2025-12-01": 3, "2026-01-01": 1 },
+      "totals": { "today": 1, "thisMonth": 1, "lastMonth": 3, "lastMonthToDate": 3, "dayOfMonth": 1, "lastMonthStart": "2025-12-01" }
+    }
+  ],
+  "workflowLayout": [
+    {
+      "name": "one step",
+      "workflow": { "start": "a", "steps": [
+        { "id": "a", "name": "a", "kind": "agent", "prompt": "Do it.", "next": [] }
+      ] },
+      "width": 248,
+      "height": 172,
+      "steps": ["a"],
+      "edges": [
+        { "from": "a", "to": "end", "optional": false, "path": "M 124 96 V 132" }
+      ]
+    },
+    {
+      "name": "a branch that joins again",
+      "workflow": { "start": "a", "steps": [
+        { "id": "d", "name": "d", "kind": "agent", "prompt": "Do it.", "next": [] },
+        { "id": "b", "name": "b", "kind": "code", "code": "return { };", "next": ["d"] },
+        { "id": "c", "name": "c", "kind": "agent", "prompt": "Do it.", "next": ["d"] },
+        { "id": "a", "name": "a", "kind": "code", "code": "return { };", "next": ["b", "c"] }
+      ] },
+      "width": 304,
+      "height": 448,
+      "steps": ["a","b","c","d"],
+      "edges": [
+        { "from": "a", "to": "b", "optional": false, "path": "M 124 96 V 132" },
+        { "from": "a", "to": "c", "optional": false, "path": "M 236 60 H 250 V 260 H 236" },
+        { "from": "a", "to": "end", "optional": true, "path": "M 236 60 H 292 V 422 H 156" },
+        { "from": "b", "to": "d", "optional": false, "path": "M 236 152 H 264 V 352 H 236" },
+        { "from": "b", "to": "end", "optional": true, "path": "M 236 152 H 278 V 422 H 156" },
+        { "from": "c", "to": "d", "optional": false, "path": "M 124 280 V 316" },
+        { "from": "d", "to": "end", "optional": false, "path": "M 124 372 V 408" }
+      ]
+    },
+    {
+      "name": "loops back to a step and to itself",
+      "workflow": { "start": "a", "steps": [
+        { "id": "a", "name": "a", "kind": "code", "code": "return { };", "next": ["b"] },
+        { "id": "b", "name": "b", "kind": "code", "code": "return { };", "next": ["a", "b", "c"] },
+        { "id": "c", "name": "c", "kind": "agent", "prompt": "Do it.", "next": [] }
+      ] },
+      "width": 304,
+      "height": 356,
+      "steps": ["a","b","c"],
+      "edges": [
+        { "from": "a", "to": "b", "optional": false, "path": "M 152 96 V 132" },
+        { "from": "a", "to": "end", "optional": true, "path": "M 264 60 H 292 V 330 H 184" },
+        { "from": "b", "to": "a", "optional": false, "path": "M 40 152 H 12 V 76 H 40" },
+        { "from": "b", "to": "b", "optional": false, "path": "M 40 152 H 26 V 168 H 40" },
+        { "from": "b", "to": "c", "optional": false, "path": "M 152 188 V 224" },
+        { "from": "b", "to": "end", "optional": true, "path": "M 264 152 H 278 V 330 H 184" },
+        { "from": "c", "to": "end", "optional": false, "path": "M 152 280 V 316" }
+      ]
+    }
+  ]
+}

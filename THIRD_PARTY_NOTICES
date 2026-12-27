@@ -18,7 +18,7 @@ License:    MIT
 Copyright:  Copyright (c) 2016 Romain Lafourcade
 
 Files in this repository:
-  cli/src/theming/palettes.rs   `APPRENTICE`: the terminal background, foreground and
+  cli/src/theming/themes.json   `apprentice`: the terminal background, foreground and
                                 16 colours, also darkened for the Apprentice Light theme
 
 License text, verbatim:
@@ -56,7 +56,7 @@ License:    MIT
 Copyright:  Copyright (c) 2021 Catppuccin
 
 Files in this repository:
-  cli/src/theming/palettes.rs   `CATPPUCCIN_MOCHA` and `CATPPUCCIN_LATTE`: the terminal
+  cli/src/theming/themes.json   `catppuccin-mocha` and `catppuccin-latte`: the terminal
                                 background, foreground and 16 colours of Mocha and Latte
 
 License text, verbatim:
@@ -559,7 +559,7 @@ License:    MIT
 Copyright:  Copyright (c) 2023 Dracula Theme
 
 Files in this repository:
-  cli/src/theming/palettes.rs   `DRACULA` and `ALUCARD`: the background, foreground and
+  cli/src/theming/themes.json   `dracula` and `alucard`: the background, foreground and
                                 16 ANSI colours of Dracula Classic and Alucard Classic
 
 License text, verbatim:
@@ -959,7 +959,7 @@ License:    MIT
 Copyright:  Copyright (c) 2024 Ilya
 
 Files in this repository:
-  cli/src/theming/palettes.rs   `POSTERPOLE`: the terminal background, foreground and
+  cli/src/theming/themes.json   `posterpole`: the terminal background, foreground and
                                 16 colours, also darkened for the Posterpole Light theme
 
 License text, verbatim:
@@ -998,7 +998,7 @@ Copyright:  Junegunn Choi, the author named in README.md.
             The project publishes no copyright notice of its own.
 
 Files in this repository:
-  cli/src/theming/palettes.rs   `SEOUL256_DARK` and `SEOUL256_LIGHT`: the terminal
+  cli/src/theming/themes.json   `seoul256-dark` and `seoul256-light`: the terminal
                                 background, foreground and 16 colours
 
 License text, verbatim:
@@ -1068,7 +1068,7 @@ License:    MIT
 Copyright:  Copyright (c) 2011 Ethan Schoonover
 
 Files in this repository:
-  cli/src/theming/palettes.rs   `SOLARIZED_DARK`, `SOLARIZED_LIGHT` and `SOLARIZED_ANSI`:
+  cli/src/theming/themes.json   `solarized-dark` and `solarized-light`:
                                 the terminal background, foreground and 16 colours
 
 License text, verbatim:
@@ -1104,7 +1104,7 @@ License:    Apache License 2.0
 Copyright:  Folke Lemaitre. The project publishes no copyright notice of its own.
 
 Files in this repository:
-  cli/src/theming/palettes.rs   `TOKYO_NIGHT` and `TOKYO_NIGHT_DAY`: the terminal
+  cli/src/theming/themes.json   `tokyo-night` and `tokyo-night-day`: the terminal
                                 background, foreground and 16 colours of `night` and `day`
 
 License text, verbatim:
@@ -1322,7 +1322,7 @@ License:    MIT
 Copyright:  Copyright (C) 2011 Chris Kempson (https://github.com/chriskempson)
 
 Files in this repository:
-  cli/src/theming/palettes.rs   `TOMORROW_NIGHT` and `TOMORROW`: the terminal
+  cli/src/theming/themes.json   `tomorrow-night` and `tomorrow`: the terminal
                                 background, foreground and 16 colours
 
 License text, verbatim:

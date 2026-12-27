@@ -3,6 +3,7 @@ dist/
 storageState.json
 test-results/
 tui-test-results/
+mac-test-results/
 playwright-report/
 .features-gen/
 blob-report/

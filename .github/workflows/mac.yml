@@ -1,0 +1,222 @@
+name: Mac app
+
+# Builds and tests Prism for Mac when a change touches the app or a contract that it reads.
+on:
+  pull_request:
+    paths: &paths
+      - 'mac/**'
+      - 'e2e/mac/**'
+      - 'e2e/support/fake-computer.ts'
+      - 'e2e/support/mock-realtime-server.ts'
+      - 'e2e/tui/setup.ts'
+      - 'e2e/tui/harness.ts'
+      - 'backend/src/protocol/**'
+      # The app's palettes and the installers that it has inside or that install it.
+      - 'cli/src/theming/themes.json'
+      # The cases that the web UI's tests and the app's tests share.
+      - 'web/src/lib/shared-cases.json'
+      - 'install.sh'
+      - 'install-mac.sh'
+      - 'scripts/build-mac-app.sh'
+      - '.github/workflows/mac.yml'
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app:
+    name: build and unit tests
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Unit tests
+        run: swift test --package-path mac
+
+      # A shared machine is slower than a person's Mac, so it gets four times the limit.
+      - name: Scroll speed
+        working-directory: mac
+        env:
+          PRISM_SPEED_FACTOR: 4
+        run: |
+          swift build -c release --product PrismBench
+          .build/release/PrismBench scroll 5000
+          .build/release/PrismBench scroll 1000 charts
+
+      - name: Build the app for the end-to-end tests
+        env:
+          AUTOMATION: 1
+          SKIP_ARCHIVE: 1
+        run: ./scripts/build-mac-app.sh
+
+      # An artifact keeps no symbolic links and no file modes, and the bundle needs both.
+      - name: Pack the app
+        run: tar -czf prism-mac-test.tar.gz dist-mac-automation
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mac-app-test-build
+          path: prism-mac-test.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+      # The archive, the disk image and the installer, as a release has them.
+      - name: Build the release package
+        run: ./scripts/build-mac-app.sh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mac-app
+          path: |
+            dist-mac/*.zip
+            dist-mac/*.dmg
+            dist-mac/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  runtime:
+    name: runtime for macOS
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - id: cargo-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend/target
+            extensions/target
+          key: mac-runtime-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'backend/Cargo.lock', 'extensions/Cargo.lock') }}
+          restore-keys: mac-runtime-${{ runner.arch }}-
+
+      - name: Build the runtime
+        run: cargo build --release --locked --manifest-path backend/Cargo.toml --bin prism-server
+
+      - name: Build the example extensions
+        run: cargo build --release --locked
+        working-directory: extensions
+
+      - if: github.event_name == 'push' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend/target
+            extensions/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mac-runtime
+          path: |
+            backend/target/release/prism-server
+            extensions/target/wasm32-wasip2/release/*.wasm
+          if-no-files-found: error
+          retention-days: 3
+
+  e2e:
+    name: e2e-mac (${{ matrix.runtime }} runtime)
+    needs: [app, runtime]
+    runs-on: xcode-27
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The app and the runtime update in either order, so the app also runs against the released runtime.
+        runtime: [this, released]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - run: npm install -g npm@11.12.1
+      - run: npm ci
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: mac-*
+          path: artifacts
+
+      - name: Unpack the app and the runtime
+        run: |
+          tar -xzf artifacts/mac-app-test-build/prism-mac-test.tar.gz
+          cp -R artifacts/mac-runtime/. .
+          chmod +x backend/target/release/prism-server
+
+      - name: Download the released runtime
+        if: matrix.runtime == 'released'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo Mirantis/prism --pattern 'prism-*-darwin-arm64.tar.gz' --dir released
+          tar -xzf released/*.tar.gz -C released
+          echo "PRISM_SERVER_BIN=$(find "$PWD/released" -type f -name prism-server | head -1)" >> "$GITHUB_ENV"
+
+      - name: End-to-end tests
+        run: npm run test:e2e:mac --workspace=prism-agent-e2e
+
+      - name: Limits of speed, memory and size
+        if: matrix.runtime == 'this'
+        env:
+          # The runner is a shared virtual machine, slower than a person's Mac.
+          PRISM_SPEED_FACTOR: 4
+        run: npm run test:speed:mac --workspace=prism-agent-e2e
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-results-mac-${{ matrix.runtime }}
+          path: e2e/mac-test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The menu bar item, notifications and permission prompts need the real window server. These tests take the keyboard
+  # and the pointer, so they run here and never on a developer's Mac.
+  ui:
+    name: XCUITest
+    needs: runtime
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - run: npm install -g npm@11.12.1
+      - run: npm ci
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mac-runtime
+
+      - name: UI tests
+        run: |
+          chmod +x backend/target/release/prism-server
+          npm run test:ui:mac --workspace=prism-agent-e2e
+
+      - name: Upload the result
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mac-ui-tests
+          path: mac/.build/ui-tests.xcresult
+          retention-days: 7

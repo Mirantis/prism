@@ -1,0 +1,895 @@
+{
+  "me": {
+    "agentId": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+    "userId": "7f0c1a52-1111-4a6b-9c1d-000000000002",
+    "name": "Ada",
+    "hasComputer": false,
+    "threadMode": "multi",
+    "hostName": "example-host"
+  },
+  "details": {
+    "agent": {
+      "id": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+      "userId": "7f0c1a52-1111-4a6b-9c1d-000000000002",
+      "name": "Ada",
+      "agentType": "AGENT",
+      "soulMd": "# Soul",
+      "userMd": "# User",
+      "memoryMd": "# Memory",
+      "heartbeatMd": "# Heartbeat",
+      "visionMd": "",
+      "agentMd": "",
+      "bootstrapMd": "",
+      "heartbeatIntervalMs": 28800000,
+      "heartbeatStatus": "ENABLED",
+      "heartbeatDeliverTo": "all",
+      "heartbeatChannelIds": null,
+      "timezone": "UTC",
+      "model": null,
+      "heartbeatModel": null,
+      "cronModel": null,
+      "modelMode": null,
+      "smallModel": null,
+      "mediumModel": null,
+      "largeModel": null,
+      "dailyResetHour": 4,
+      "idleTimeoutMins": null,
+      "webhooksEnabled": false,
+      "verbose": false,
+      "lockedIn": false,
+      "nexusMcpAgentToken": null,
+      "nexusAgentTokenId": null,
+      "status": "IDLE",
+      "lastHeartbeat": null,
+      "nextHeartbeatAt": null,
+      "currentSessionId": null,
+      "createdAt": "2026-12-26T14:41:41.498Z",
+      "updatedAt": "2026-12-26T14:41:41.498Z"
+    }
+  },
+  "threads": [
+    {
+      "id": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+      "agentId": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+      "userId": "7f0c1a52-1111-4a6b-9c1d-000000000002",
+      "title": "State of the build",
+      "titleIsPlaceholder": false,
+      "externalThreadId": null,
+      "threadSource": "DATABASE",
+      "externalChannelId": null,
+      "workspaceRoot": null,
+      "compactionSummary": null,
+      "compactedAt": null,
+      "compactedThroughTs": null,
+      "contextTokens": null,
+      "contextModel": null,
+      "createdAt": "2026-12-26T14:41:41.499Z",
+      "updatedAt": "2026-12-26T14:41:41.499Z"
+    }
+  ],
+  "thread": {
+    "id": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+    "agentId": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+    "userId": "7f0c1a52-1111-4a6b-9c1d-000000000002",
+    "title": "State of the build",
+    "titleIsPlaceholder": false,
+    "externalThreadId": null,
+    "threadSource": "DATABASE",
+    "externalChannelId": null,
+    "workspaceRoot": null,
+    "compactionSummary": null,
+    "compactedAt": null,
+    "compactedThroughTs": null,
+    "contextTokens": null,
+    "contextModel": null,
+    "createdAt": "2026-12-26T14:41:41.499Z",
+    "updatedAt": "2026-12-26T14:41:41.499Z",
+    "messages": [
+      {
+        "id": "7f0c1a52-1111-4a6b-9c1d-000000000006",
+        "threadId": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+        "role": "USER",
+        "content": "How is the build?",
+        "triggeredBy": "USER_INPUT",
+        "triggerName": null,
+        "toolCalls": null,
+        "blocks": null,
+        "senderExternalId": null,
+        "senderName": null,
+        "externalMessageId": null,
+        "isCompacted": false,
+        "internalStep": false,
+        "step": false,
+        "createdAt": "2026-12-26T14:41:41.499Z",
+        "senderId": null,
+        "agentMessageKind": null
+      },
+      {
+        "id": "7f0c1a52-1111-4a6b-9c1d-000000000007",
+        "threadId": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+        "role": "AGENT",
+        "content": "It is green.",
+        "triggeredBy": "USER_INPUT",
+        "triggerName": null,
+        "toolCalls": [
+          {
+            "id": "call-1",
+            "tool": "shell_exec",
+            "input": "{\"command\":\"npm test\"}",
+            "output": "412 passed",
+            "success": true,
+            "timestamp": "2026-01-05T09:00:00.000Z"
+          }
+        ],
+        "blocks": null,
+        "senderExternalId": null,
+        "senderName": null,
+        "externalMessageId": null,
+        "isCompacted": false,
+        "internalStep": false,
+        "step": false,
+        "createdAt": "2026-12-26T14:41:45.499Z",
+        "senderId": null,
+        "agentMessageKind": null
+      }
+    ],
+    "contextUsage": null
+  },
+  "terminalThreads": [
+    {
+      "id": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+      "title": "State of the build",
+      "titleIsPlaceholder": false,
+      "updatedAt": "2026-12-26T14:41:41.499Z",
+      "workspaceRoot": null,
+      "branch": null,
+      "contextUsage": null
+    }
+  ],
+  "terminalMessages": [
+    {
+      "id": "7f0c1a52-1111-4a6b-9c1d-000000000006",
+      "threadId": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+      "role": "USER",
+      "content": "How is the build?",
+      "triggeredBy": "USER_INPUT",
+      "triggerName": null,
+      "toolCalls": null,
+      "blocks": null,
+      "senderExternalId": null,
+      "senderName": null,
+      "externalMessageId": null,
+      "isCompacted": false,
+      "internalStep": false,
+      "step": false,
+      "createdAt": "2026-12-26T14:41:41.499Z",
+      "senderId": null,
+      "agentMessageKind": null
+    },
+    {
+      "id": "7f0c1a52-1111-4a6b-9c1d-000000000007",
+      "threadId": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+      "role": "AGENT",
+      "content": "It is green.",
+      "triggeredBy": "USER_INPUT",
+      "triggerName": null,
+      "toolCalls": [
+        {
+          "id": "call-1",
+          "tool": "shell_exec",
+          "input": "{\"command\":\"npm test\"}",
+          "output": "412 passed",
+          "success": true,
+          "timestamp": "2026-01-05T09:00:00.000Z"
+        }
+      ],
+      "blocks": null,
+      "senderExternalId": null,
+      "senderName": null,
+      "externalMessageId": null,
+      "isCompacted": false,
+      "internalStep": false,
+      "step": false,
+      "createdAt": "2026-12-26T14:41:45.499Z",
+      "senderId": null,
+      "agentMessageKind": null
+    }
+  ],
+  "latestThread": {
+    "id": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+    "agentId": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+    "userId": "7f0c1a52-1111-4a6b-9c1d-000000000002",
+    "title": "State of the build",
+    "titleIsPlaceholder": false,
+    "externalThreadId": null,
+    "threadSource": "DATABASE",
+    "externalChannelId": null,
+    "workspaceRoot": null,
+    "compactionSummary": null,
+    "compactedAt": null,
+    "compactedThroughTs": null,
+    "contextTokens": null,
+    "contextModel": null,
+    "createdAt": "2026-12-26T14:41:41.499Z",
+    "updatedAt": "2026-12-26T14:41:41.499Z"
+  },
+  "createThread": {
+    "id": "08fca2af-c0be-4425-984b-e1d977854fed",
+    "agentId": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+    "userId": "7f0c1a52-1111-4a6b-9c1d-000000000002",
+    "title": null,
+    "titleIsPlaceholder": false,
+    "externalThreadId": null,
+    "threadSource": "DATABASE",
+    "externalChannelId": null,
+    "workspaceRoot": null,
+    "compactionSummary": null,
+    "compactedAt": null,
+    "compactedThroughTs": null,
+    "contextTokens": null,
+    "contextModel": null,
+    "createdAt": "2026-12-26T14:41:41.520Z",
+    "updatedAt": "2026-12-26T14:41:41.520Z"
+  },
+  "threadContext": {
+    "modelId": "anthropic.claude-3-sonnet-20240229-v1:0",
+    "windowTokens": null,
+    "usedTokens": 23331,
+    "measured": false,
+    "categories": [
+      {
+        "id": "systemPrompt",
+        "label": "System prompt",
+        "tokens": 716
+      },
+      {
+        "id": "tools",
+        "label": "Built-in tools",
+        "tokens": 22200
+      },
+      {
+        "id": "mcpTools",
+        "label": "MCP tools",
+        "tokens": 0
+      },
+      {
+        "id": "documents",
+        "label": "Agent documents",
+        "tokens": 3
+      },
+      {
+        "id": "memory",
+        "label": "Memory",
+        "tokens": 2
+      },
+      {
+        "id": "skills",
+        "label": "Skills and plugins",
+        "tokens": 302
+      },
+      {
+        "id": "messages",
+        "label": "Messages",
+        "tokens": 108
+      }
+    ],
+    "freeTokens": null,
+    "compactionThresholdPercent": 90,
+    "mcpTools": 0,
+    "deferredTools": 0,
+    "skills": 1
+  },
+  "threadGoal": {
+    "id": "7f0c1a52-1111-4a6b-9c1d-000000000004",
+    "agentId": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+    "userId": "7f0c1a52-1111-4a6b-9c1d-000000000002",
+    "threadId": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+    "objective": "Get the build green",
+    "status": "paused",
+    "tokenBudget": null,
+    "tokensUsed": 0,
+    "turnCount": 0,
+    "maxTurns": 50,
+    "stallCount": 0,
+    "lastReason": null,
+    "originChannel": "websocket",
+    "originChannelId": null,
+    "createdAt": "2026-12-26T14:41:41.500Z",
+    "updatedAt": "2026-12-26T14:41:41.500Z",
+    "completedAt": null,
+    "searchScope": null
+  },
+  "goals": [
+    {
+      "id": "7f0c1a52-1111-4a6b-9c1d-000000000004",
+      "agentId": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+      "userId": "7f0c1a52-1111-4a6b-9c1d-000000000002",
+      "threadId": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+      "objective": "Get the build green",
+      "status": "paused",
+      "tokenBudget": null,
+      "tokensUsed": 0,
+      "turnCount": 0,
+      "maxTurns": 50,
+      "stallCount": 0,
+      "lastReason": null,
+      "originChannel": "websocket",
+      "originChannelId": null,
+      "createdAt": "2026-12-26T14:41:41.500Z",
+      "updatedAt": "2026-12-26T14:41:41.500Z",
+      "completedAt": null,
+      "searchScope": null
+    }
+  ],
+  "provider": {
+    "provider": "bedrock",
+    "missingSettings": []
+  },
+  "model": {
+    "model": "anthropic.claude-3-sonnet-20240229-v1:0"
+  },
+  "heartbeatModel": {
+    "model": null,
+    "effective": "anthropic.claude-3-sonnet-20240229-v1:0"
+  },
+  "cronModel": {
+    "model": null,
+    "effective": "anthropic.claude-3-sonnet-20240229-v1:0"
+  },
+  "modelSelection": {
+    "mode": {
+      "override": null,
+      "effective": "fixed"
+    },
+    "tiers": {
+      "small": {
+        "override": null,
+        "effective": null
+      },
+      "medium": {
+        "override": null,
+        "effective": null
+      },
+      "large": {
+        "override": null,
+        "effective": null
+      }
+    }
+  },
+  "saveDocument": {
+    "field": "soulMd",
+    "content": "# Soul\n\nBe brief."
+  },
+  "documentHistory": {
+    "field": "soulMd",
+    "bound": 500,
+    "drifted": false,
+    "revisions": [
+      {
+        "id": "c68146b6-4115-4ff3-997a-95d43bdf0555",
+        "actor": "user",
+        "method": "rest",
+        "reason": "Shorter",
+        "createdAt": "2026-12-26T14:41:42.158Z",
+        "matchesCurrent": true
+      }
+    ]
+  },
+  "heartbeatStatus": {
+    "isActive": false,
+    "lastRun": null,
+    "isRunning": false,
+    "consecutiveErrors": 0
+  },
+  "heartbeatDelivery": {
+    "deliverTo": "all",
+    "channelIds": []
+  },
+  "telemetryNotice": {
+    "show": false
+  },
+  "feedback": {
+    "available": false
+  },
+  "updateStatus": {
+    "enabled": false,
+    "reason": "not_sea_install",
+    "currentVersion": "",
+    "latestVersion": null,
+    "updateAvailable": false,
+    "checkedAt": null,
+    "applying": false,
+    "lastAttempt": null
+  },
+  "codingAgents": {
+    "agents": [
+      {
+        "agent": "claude-code",
+        "name": "Claude Code",
+        "available": false,
+        "subscription": false,
+        "forced": false,
+        "account": null,
+        "attempt": null
+      },
+      {
+        "agent": "codex",
+        "name": "Codex",
+        "available": false,
+        "subscription": false,
+        "forced": false,
+        "account": null,
+        "attempt": null
+      }
+    ]
+  },
+  "chatGptStatus": {
+    "enabled": false,
+    "signedIn": false,
+    "email": null,
+    "expiresAt": null,
+    "signInPending": false
+  },
+  "createTask": {
+    "id": "0aa715dc-1088-4ded-bafd-74d93c1717e8",
+    "agentId": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+    "userId": "7f0c1a52-1111-4a6b-9c1d-000000000002",
+    "name": "Morning brief",
+    "schedule": "0 9 * * 1-5",
+    "instruction": "Tell me what needs my attention.",
+    "isActive": true,
+    "lastRunAt": null,
+    "nextRunAt": "2026-12-28T09:00:00.000Z",
+    "threadId": null,
+    "originChannel": null,
+    "originChannelId": null,
+    "deliverTo": "all",
+    "channelIds": [],
+    "createdAt": "2026-12-26T14:41:42.294Z",
+    "updatedAt": "2026-12-26T14:41:42.294Z",
+    "trigger": "scheduled",
+    "check": null,
+    "checkIntervalMinutes": null,
+    "lastCheckAt": null,
+    "failedChecks": 0,
+    "recurring": true,
+    "workflow": {
+      "start": "instruction",
+      "steps": [
+        {
+          "id": "instruction",
+          "name": "Instruction",
+          "kind": "agent",
+          "prompt": "Tell me what needs my attention.",
+          "next": []
+        }
+      ]
+    },
+    "hasWorkflow": false
+  },
+  "tasks": [
+    {
+      "id": "0aa715dc-1088-4ded-bafd-74d93c1717e8",
+      "agentId": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+      "userId": "7f0c1a52-1111-4a6b-9c1d-000000000002",
+      "name": "Morning brief",
+      "schedule": "0 9 * * 1-5",
+      "instruction": "Tell me what needs my attention.",
+      "isActive": true,
+      "lastRunAt": null,
+      "nextRunAt": "2026-12-28T09:00:00.000Z",
+      "threadId": null,
+      "originChannel": null,
+      "originChannelId": null,
+      "deliverTo": "all",
+      "channelIds": [],
+      "createdAt": "2026-12-26T14:41:42.294Z",
+      "updatedAt": "2026-12-26T14:41:42.294Z",
+      "trigger": "scheduled",
+      "check": null,
+      "checkIntervalMinutes": null,
+      "lastCheckAt": null,
+      "failedChecks": 0,
+      "recurring": true,
+      "workflow": {
+        "start": "instruction",
+        "steps": [
+          {
+            "id": "instruction",
+            "name": "Instruction",
+            "kind": "agent",
+            "prompt": "Tell me what needs my attention.",
+            "next": []
+          }
+        ]
+      },
+      "hasWorkflow": false
+    }
+  ],
+  "webhookReceiver": {
+    "enabled": false,
+    "port": 3004,
+    "publicUrl": null
+  },
+  "createWebhook": {
+    "id": "48b8e05b-5eb3-4022-bb3f-cc81b6859d1d",
+    "agentId": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+    "name": "deploys",
+    "description": "Deploys",
+    "events": "push",
+    "prompt": "Say what was deployed.",
+    "deliverTo": "all",
+    "deliverOnly": false,
+    "isActive": true,
+    "coalesceSeconds": null,
+    "authType": "none",
+    "authHeader": null,
+    "authPrefix": null,
+    "authAlgorithm": "sha256",
+    "authEncoding": "hex",
+    "authSignedUrl": null,
+    "createdAt": "2026-12-26T14:41:42.298Z",
+    "updatedAt": "2026-12-26T14:41:42.298Z",
+    "slackChannelIds": [],
+    "hasSecret": false
+  },
+  "webhooks": [
+    {
+      "id": "48b8e05b-5eb3-4022-bb3f-cc81b6859d1d",
+      "agentId": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+      "name": "deploys",
+      "description": "Deploys",
+      "events": "push",
+      "prompt": "Say what was deployed.",
+      "deliverTo": "all",
+      "deliverOnly": false,
+      "isActive": true,
+      "coalesceSeconds": null,
+      "authType": "none",
+      "authHeader": null,
+      "authPrefix": null,
+      "authAlgorithm": "sha256",
+      "authEncoding": "hex",
+      "authSignedUrl": null,
+      "createdAt": "2026-12-26T14:41:42.298Z",
+      "updatedAt": "2026-12-26T14:41:42.298Z",
+      "slackChannelIds": [],
+      "hasSecret": false
+    }
+  ],
+  "slackWorkspaces": {
+    "workspaces": []
+  },
+  "slackLink": {
+    "hasDmMapping": false,
+    "hasChannelMapping": false,
+    "slackUserId": null
+  },
+  "slackChannels": {
+    "channels": []
+  },
+  "teamsWorkspaces": {
+    "workspaces": []
+  },
+  "teamsLink": {
+    "hasDmMapping": false,
+    "hasChannelMapping": false,
+    "teamsUserId": null
+  },
+  "teamsChannels": {
+    "channels": []
+  },
+  "skills": [
+    {
+      "name": "release-notes",
+      "description": "Writes the notes of a release.",
+      "dirName": "release-notes",
+      "source": "global"
+    }
+  ],
+  "plugins": [
+    {
+      "id": "example-plugin",
+      "name": "example-plugin",
+      "version": "1.0.0",
+      "description": "An example.",
+      "skills": [],
+      "mcpServers": [],
+      "hooks": [],
+      "diagnostics": []
+    }
+  ],
+  "extensions": [],
+  "extensionCommands": [],
+  "computers": {
+    "computers": []
+  },
+  "usage": {
+    "windowHours": 24,
+    "totalTokens": 5320,
+    "inputTokens": 5200,
+    "outputTokens": 120,
+    "cacheReadTokens": 4000,
+    "cacheWriteTokens": 0,
+    "noCacheTokens": 1200,
+    "cacheHitPercent": 77,
+    "calls": 1,
+    "byModel": [
+      {
+        "model": "example.large-model",
+        "calls": 1,
+        "totalTokens": 5320,
+        "inputTokens": 5200,
+        "outputTokens": 120
+      }
+    ]
+  },
+  "toolCalls": {
+    "items": [
+      {
+        "tool": "shell_exec",
+        "input": "{\"command\":\"npm test\"}",
+        "output": "412 passed",
+        "success": true,
+        "timestamp": "2026-01-05T09:00:00.000Z",
+        "id": "7f0c1a52-1111-4a6b-9c1d-000000000007-tc-0",
+        "messageId": "7f0c1a52-1111-4a6b-9c1d-000000000007",
+        "threadId": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+        "threadTitle": "State of the build",
+        "triggeredBy": "USER_INPUT"
+      }
+    ],
+    "nextCursor": null
+  },
+  "webhookRuns": {
+    "items": [
+      {
+        "id": "7f0c1a52-1111-4a6b-9c1d-000000000005",
+        "name": "deploys",
+        "event": "push",
+        "status": "failed",
+        "error": "The run stopped.",
+        "createdAt": "2026-12-26T14:41:41.500Z",
+        "finishedAt": "2026-12-26T14:41:41.500Z",
+        "message": null,
+        "coalescedInto": null
+      }
+    ],
+    "nextCursor": null
+  },
+  "webhookRun": {
+    "id": "7f0c1a52-1111-4a6b-9c1d-000000000005",
+    "name": "deploys",
+    "event": "push",
+    "status": "failed",
+    "error": "The run stopped.",
+    "createdAt": "2026-12-26T14:41:41.500Z",
+    "finishedAt": "2026-12-26T14:41:41.500Z",
+    "message": null,
+    "coalescedInto": null,
+    "delivered": null
+  },
+  "spending": {
+    "from": "2000-01-01T00:00:00.000Z",
+    "to": "2100-01-01T00:00:00.000Z",
+    "costUsd": 0.0125,
+    "calls": 1,
+    "unpricedCalls": 0,
+    "inputTokens": 5200,
+    "outputTokens": 120,
+    "cacheReadTokens": 4000,
+    "cacheWriteTokens": 0,
+    "byKind": [
+      {
+        "kind": "main",
+        "costUsd": 0.0125,
+        "calls": 1,
+        "unpricedCalls": 0,
+        "inputTokens": 5200,
+        "outputTokens": 120,
+        "cacheReadTokens": 4000,
+        "cacheWriteTokens": 0
+      }
+    ],
+    "byCategory": [
+      {
+        "category": "conversations",
+        "costUsd": 0.0125,
+        "calls": 1,
+        "unpricedCalls": 0,
+        "inputTokens": 5200,
+        "outputTokens": 120,
+        "cacheReadTokens": 4000,
+        "cacheWriteTokens": 0
+      }
+    ],
+    "byModel": [
+      {
+        "model": "example.large-model",
+        "costUsd": 0.0125,
+        "calls": 1,
+        "unpricedCalls": 0,
+        "inputTokens": 5200,
+        "outputTokens": 120,
+        "cacheReadTokens": 4000,
+        "cacheWriteTokens": 0
+      }
+    ],
+    "byPurpose": [
+      {
+        "purpose": "chat",
+        "costUsd": 0.0125,
+        "calls": 1,
+        "unpricedCalls": 0,
+        "inputTokens": 5200,
+        "outputTokens": 120,
+        "cacheReadTokens": 4000,
+        "cacheWriteTokens": 0
+      }
+    ]
+  },
+  "spendingPeriods": {
+    "period": "day",
+    "timezone": "UTC",
+    "periods": [
+      {
+        "start": "2026-12-24",
+        "from": "2026-12-24T00:00:00.000Z",
+        "to": "2026-12-25T00:00:00.000Z",
+        "costUsd": 0,
+        "calls": 0,
+        "unpricedCalls": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "costUsdByKind": {
+          "main": 0,
+          "coding-agent": 0,
+          "voice": 0
+        }
+      },
+      {
+        "start": "2026-12-25",
+        "from": "2026-12-25T00:00:00.000Z",
+        "to": "2026-12-26T00:00:00.000Z",
+        "costUsd": 0,
+        "calls": 0,
+        "unpricedCalls": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "costUsdByKind": {
+          "main": 0,
+          "coding-agent": 0,
+          "voice": 0
+        }
+      },
+      {
+        "start": "2026-12-26",
+        "from": "2026-12-26T00:00:00.000Z",
+        "to": "2026-12-27T00:00:00.000Z",
+        "costUsd": 0.0125,
+        "calls": 1,
+        "unpricedCalls": 0,
+        "inputTokens": 5200,
+        "outputTokens": 120,
+        "cacheReadTokens": 4000,
+        "cacheWriteTokens": 0,
+        "costUsdByKind": {
+          "main": 0.0125,
+          "coding-agent": 0,
+          "voice": 0
+        }
+      }
+    ]
+  },
+  "spendingThreads": {
+    "from": "2000-01-01T00:00:00.000Z",
+    "to": "2100-01-01T00:00:00.000Z",
+    "threads": [
+      {
+        "threadId": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+        "title": "State of the build",
+        "requests": 1,
+        "firstCallAt": "2026-12-26T14:41:41.499Z",
+        "lastCallAt": "2026-12-26T14:41:41.499Z",
+        "costUsd": 0.0125,
+        "calls": 1,
+        "unpricedCalls": 0,
+        "inputTokens": 5200,
+        "outputTokens": 120,
+        "cacheReadTokens": 4000,
+        "cacheWriteTokens": 0
+      }
+    ],
+    "nextOffset": null
+  },
+  "spendingThread": {
+    "threadId": "7f0c1a52-1111-4a6b-9c1d-000000000003",
+    "title": "State of the build",
+    "opensInChat": true,
+    "costUsd": 0.0125,
+    "calls": 1,
+    "unpricedCalls": 0,
+    "inputTokens": 5200,
+    "outputTokens": 120,
+    "cacheReadTokens": 4000,
+    "cacheWriteTokens": 0,
+    "byKind": [
+      {
+        "kind": "main",
+        "costUsd": 0.0125,
+        "calls": 1,
+        "unpricedCalls": 0,
+        "inputTokens": 5200,
+        "outputTokens": 120,
+        "cacheReadTokens": 4000,
+        "cacheWriteTokens": 0
+      }
+    ],
+    "byCategory": [
+      {
+        "category": "conversations",
+        "costUsd": 0.0125,
+        "calls": 1,
+        "unpricedCalls": 0,
+        "inputTokens": 5200,
+        "outputTokens": 120,
+        "cacheReadTokens": 4000,
+        "cacheWriteTokens": 0
+      }
+    ],
+    "byModel": [
+      {
+        "model": "example.large-model",
+        "costUsd": 0.0125,
+        "calls": 1,
+        "unpricedCalls": 0,
+        "inputTokens": 5200,
+        "outputTokens": 120,
+        "cacheReadTokens": 4000,
+        "cacheWriteTokens": 0
+      }
+    ],
+    "byPurpose": [
+      {
+        "purpose": "chat",
+        "costUsd": 0.0125,
+        "calls": 1,
+        "unpricedCalls": 0,
+        "inputTokens": 5200,
+        "outputTokens": 120,
+        "cacheReadTokens": 4000,
+        "cacheWriteTokens": 0
+      }
+    ],
+    "requests": [
+      {
+        "requestId": "7f0c1a52-1111-4a6b-9c1d-000000000006",
+        "kind": "message",
+        "preview": "How is the build?",
+        "firstCallAt": "2026-12-26T14:41:41.499Z",
+        "costUsd": 0.0125,
+        "calls": 1,
+        "unpricedCalls": 0,
+        "inputTokens": 5200,
+        "outputTokens": 120,
+        "cacheReadTokens": 4000,
+        "cacheWriteTokens": 0
+      }
+    ],
+    "unattributed": null
+  },
+  "documentRevision": {
+    "id": "c68146b6-4115-4ff3-997a-95d43bdf0555",
+    "agentId": "7f0c1a52-1111-4a6b-9c1d-000000000001",
+    "field": "soulMd",
+    "content": "# Soul\n\nBe brief.",
+    "actor": "user",
+    "method": "rest",
+    "reason": "Shorter",
+    "createdAt": "2026-12-26T14:41:42.158Z"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "extended-srgb:0.17000,0.17500,0.21000,1.00000",
+      "extended-srgb:0.07000,0.07500,0.09500,1.00000"
+    ]
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "mark.svg",
+          "name": "mark"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

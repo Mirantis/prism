@@ -1,5 +1,5 @@
 /**
- * A remote computer for the web suite. It adds itself through the REST API, links in on
+ * A remote computer for the web and Mac suites. It adds itself through the REST API, links in on
  * `/api/computer-link` as a computer client does, answers every request, and records
  * them. Its screen is the picture the scenario gives it.
  */
@@ -43,15 +43,16 @@ export class FakeComputer {
   static async connect(
     name: string,
     screen: { jpeg: Buffer; width: number; height: number },
+    runtime = RUNTIME,
   ): Promise<FakeComputer> {
-    const res = await fetch(`${RUNTIME}/agents/computers`, {
+    const res = await fetch(`${runtime}/agents/computers`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name, platform: 'macos', installationId: randomUUID() }),
     });
     if (!res.ok) throw new Error(`adding ${name} failed: ${res.status} ${await res.text()}`);
     const { computer } = (await res.json()) as { computer: { id: string } };
-    const ws = new WebSocket(`${RUNTIME.replace(/^http/, 'ws')}/api/computer-link?computer=${computer.id}`);
+    const ws = new WebSocket(`${runtime.replace(/^http/, 'ws')}/api/computer-link?computer=${computer.id}`);
     await new Promise<void>((resolve, reject) => {
       ws.once('open', () => resolve());
       ws.once('error', reject);

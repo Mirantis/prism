@@ -60,7 +60,7 @@ pub const AGENT_MESSAGES_BODY_LIMIT_BYTES: usize = 1024 * 1024;
 /// revisions, update, activity, cron tasks and agent state; then threads and
 /// messages at the root, ahead of the SPA fallback so these explicit routes win
 /// over the static catch-all.
-fn api_routes() -> Router {
+pub(crate) fn api_routes() -> Router {
     Router::new()
         .route("/health", get(health))
         // Management routes (heartbeat, cron lifecycle)

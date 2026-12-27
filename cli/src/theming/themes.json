@@ -1,0 +1,155 @@
+{
+  "themes": [
+    {"slug": "terminal", "name": "Terminal (native shell colours)", "light": false, "colors": "terminal"},
+    {"slug": "dark", "name": "Dark mode", "light": false, "colors": "standard"},
+    {"slug": "light", "name": "Light mode", "light": true, "colors": "standard"},
+    {"slug": "dark-colorblind", "name": "Dark mode (colour-blind friendly)", "light": false, "colors": "colorblind"},
+    {"slug": "light-colorblind", "name": "Light mode (colour-blind friendly)", "light": true, "colors": "colorblind"},
+    {"slug": "dark-ansi", "name": "Dark mode (ANSI colours only)", "light": false, "colors": "ansi"},
+    {"slug": "light-ansi", "name": "Light mode (ANSI colours only)", "light": true, "colors": "ansi"},
+    {"slug": "tokyo-night", "name": "Tokyo Night", "light": false, "colors": "palette", "palette": "tokyo-night"},
+    {"slug": "tokyo-night-day", "name": "Tokyo Night Day", "light": true, "colors": "palette", "palette": "tokyo-night-day"},
+    {"slug": "solarized-dark", "name": "Solarized Dark", "light": false, "colors": "palette", "palette": "solarized-dark"},
+    {"slug": "solarized-light", "name": "Solarized Light", "light": true, "colors": "palette", "palette": "solarized-light"},
+    {"slug": "apprentice", "name": "Apprentice", "light": false, "colors": "palette", "palette": "apprentice"},
+    {"slug": "apprentice-light", "name": "Apprentice Light", "light": true, "colors": "lightOf", "palette": "apprentice"},
+    {"slug": "catppuccin-mocha", "name": "Catppuccin Mocha", "light": false, "colors": "palette", "palette": "catppuccin-mocha"},
+    {"slug": "catppuccin-latte", "name": "Catppuccin Latte", "light": true, "colors": "palette", "palette": "catppuccin-latte"},
+    {"slug": "tomorrow-night", "name": "Tomorrow Night", "light": false, "colors": "palette", "palette": "tomorrow-night"},
+    {"slug": "tomorrow", "name": "Tomorrow", "light": true, "colors": "palette", "palette": "tomorrow"},
+    {"slug": "seoul256-dark", "name": "seoul256 Dark", "light": false, "colors": "palette", "palette": "seoul256-dark"},
+    {"slug": "seoul256-light", "name": "seoul256 Light", "light": true, "colors": "palette", "palette": "seoul256-light"},
+    {"slug": "posterpole", "name": "Posterpole", "light": false, "colors": "palette", "palette": "posterpole"},
+    {"slug": "posterpole-light", "name": "Posterpole Light", "light": true, "colors": "lightOf", "palette": "posterpole"},
+    {"slug": "dracula", "name": "Dracula", "light": false, "colors": "palette", "palette": "dracula"},
+    {"slug": "alucard", "name": "Alucard (Dracula light)", "light": true, "colors": "palette", "palette": "alucard"}
+  ],
+  "palettes": {
+    "tokyo-night": {
+      "source": "folke/tokyonight.nvim, night",
+      "background": "#1a1b26",
+      "foreground": "#c0caf5",
+      "ansi": [
+        "#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+        "#414868", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5"
+      ]
+    },
+    "tokyo-night-day": {
+      "source": "folke/tokyonight.nvim, day",
+      "background": "#e1e2e7",
+      "foreground": "#3760bf",
+      "ansi": [
+        "#b4b5b9", "#f52a65", "#587539", "#8c6c3e", "#2e7de9", "#9854f1", "#007197", "#6172b0",
+        "#a1a6c5", "#f52a65", "#587539", "#8c6c3e", "#2e7de9", "#9854f1", "#007197", "#3760bf"
+      ]
+    },
+    "solarized-dark": {
+      "source": "altercation/solarized, dark",
+      "background": "#002b36",
+      "foreground": "#839496",
+      "ansi": [
+        "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
+        "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3"
+      ]
+    },
+    "solarized-light": {
+      "source": "altercation/solarized, light",
+      "background": "#fdf6e3",
+      "foreground": "#657b83",
+      "ansi": [
+        "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
+        "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3"
+      ]
+    },
+    "apprentice": {
+      "source": "romainl/Apprentice",
+      "background": "#262626",
+      "foreground": "#bcbcbc",
+      "ansi": [
+        "#1c1c1c", "#af5f5f", "#5f875f", "#87875f", "#5f87af", "#5f5f87", "#5f8787", "#6c6c6c",
+        "#444444", "#ff8700", "#87af87", "#ffffaf", "#87afd7", "#8787af", "#5fafaf", "#ffffff"
+      ]
+    },
+    "catppuccin-mocha": {
+      "source": "catppuccin/catppuccin, Mocha",
+      "background": "#1e1e2e",
+      "foreground": "#cdd6f4",
+      "ansi": [
+        "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8",
+        "#585b70", "#f37799", "#89d88b", "#ebd391", "#74a8fc", "#f2aede", "#6bd7ca", "#bac2de"
+      ]
+    },
+    "catppuccin-latte": {
+      "source": "catppuccin/catppuccin, Latte",
+      "background": "#eff1f5",
+      "foreground": "#4c4f69",
+      "ansi": [
+        "#5c5f77", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#179299", "#acb0be",
+        "#6c6f85", "#de293e", "#49af3d", "#eea02d", "#456eff", "#fe85d8", "#2d9fa8", "#bcc0cc"
+      ]
+    },
+    "tomorrow-night": {
+      "source": "chriskempson/tomorrow-theme, Tomorrow Night",
+      "background": "#1d1f21",
+      "foreground": "#c5c8c6",
+      "ansi": [
+        "#000000", "#cc6666", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#ffffff",
+        "#000000", "#cc6666", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#ffffff"
+      ]
+    },
+    "tomorrow": {
+      "source": "chriskempson/tomorrow-theme, Tomorrow",
+      "background": "#ffffff",
+      "foreground": "#4d4d4c",
+      "ansi": [
+        "#000000", "#c82829", "#718c00", "#eab700", "#4271ae", "#8959a8", "#3e999f", "#ffffff",
+        "#000000", "#c82829", "#718c00", "#eab700", "#4271ae", "#8959a8", "#3e999f", "#ffffff"
+      ]
+    },
+    "seoul256-dark": {
+      "source": "junegunn/seoul256.vim, dark",
+      "background": "#3a3a3a",
+      "foreground": "#d0d0d0",
+      "ansi": [
+        "#4e4e4e", "#d68787", "#5f865f", "#d8af5f", "#85add4", "#d7afaf", "#87afaf", "#d0d0d0",
+        "#626262", "#d75f87", "#87af87", "#ffd787", "#add4fb", "#ffafaf", "#87d7d7", "#e4e4e4"
+      ]
+    },
+    "seoul256-light": {
+      "source": "junegunn/seoul256.vim, light",
+      "background": "#dadada",
+      "foreground": "#4e4e4e",
+      "ansi": [
+        "#4e4e4e", "#af5f5f", "#5f885f", "#af8760", "#5f87ae", "#875f87", "#5f8787", "#e4e4e4",
+        "#3a3a3a", "#870100", "#005f00", "#d8865f", "#0087af", "#87025f", "#008787", "#eeeeee"
+      ]
+    },
+    "posterpole": {
+      "source": "ilof2/posterpole.nvim",
+      "background": "#25222a",
+      "foreground": "#c6c0b9",
+      "ansi": [
+        "#2c2c30", "#a97070", "#778c73", "#cc9166", "#6c7f93", "#b894af", "#8ea4a2", "#afa79d",
+        "#a5a59c", "#bc8f8f", "#92a38f", "#d9ac8c", "#8a99a8", "#ccb3c6", "#aabbba", "#c6c0b9"
+      ]
+    },
+    "dracula": {
+      "source": "The Dracula specification, Dracula Classic",
+      "background": "#282a36",
+      "foreground": "#f8f8f2",
+      "ansi": [
+        "#21222c", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
+        "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff"
+      ]
+    },
+    "alucard": {
+      "source": "The Dracula specification, Alucard Classic",
+      "background": "#fffbeb",
+      "foreground": "#1f1f1f",
+      "ansi": [
+        "#fffbeb", "#cb3a2a", "#14710a", "#846e15", "#644ac9", "#a3144d", "#036a96", "#1f1f1f",
+        "#6c664b", "#d74c3d", "#198d0c", "#9e841a", "#7862d0", "#bf185a", "#047fb4", "#2c2b31"
+      ]
+    }
+  }
+}

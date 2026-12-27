@@ -2,6 +2,8 @@ node_modules
 .node_modules-*
 dist
 dist-sea
+dist-mac
+dist-mac-automation
 build
 # SEA archives produced by `npm run build:binaries` at the repo root.
 prism-*.tar.gz

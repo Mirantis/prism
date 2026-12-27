@@ -16,6 +16,7 @@ Install on macOS or Linux with `curl -fsSL https://raw.githubusercontent.com/Mir
 
 - [Web UI](https://docs.lenshq.io/prism-agent/interfaces/web-ui/): chat, conversations, profile, tasks, computer and spending pages
 - [Terminal UI](https://docs.lenshq.io/prism-agent/interfaces/terminal-ui/): the `prism` command
+- [Mac app](https://github.com/Mirantis/prism/blob/main/docs/mac-app.md): a native app for macOS 26 on Apple silicon
 - [CLI reference](https://docs.lenshq.io/prism-agent/reference/cli-reference/): flags, slash commands and keyboard shortcuts
 - [Slack](https://docs.lenshq.io/prism-agent/channels/slack/): direct messages, channels and threads
 - [Microsoft Teams](https://docs.lenshq.io/prism-agent/channels/teams/): personal chats and channels
