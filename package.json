@@ -102,7 +102,7 @@
     "deepmerge-ts": "^8.0.2",
     "effect": "^3.22.1",
     "katex": "^0.18.2",
-    "mysql2": "^3.24.5",
+    "mysql2": "^3.25.0",
     "smol-toml": "^1.9.1",
     "@prisma/adapter-better-sqlite3": {
       "better-sqlite3": "$better-sqlite3"
