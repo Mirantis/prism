@@ -176,7 +176,7 @@ async fn starts_the_session_with_the_voice_model_its_backend_and_the_agents_tool
     assert_eq!(backend["responses"]["instructions"], "You are Emma.");
     assert_eq!(
         backend["responses"]["tools"],
-        json!([{ "type": "function", "name": "get_time", "description": "The get_time tool.", "parameters": { "type": "object", "properties": {} } }])
+        json!([{ "type": "function", "name": "get_time", "description": "The get_time tool.", "parameters": { "type": "object", "properties": {} }, "strict": false }])
     );
     assert_eq!(
         start["input"],

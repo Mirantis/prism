@@ -1045,6 +1045,8 @@ fn tools_config(tools: &[RealtimeFunctionTool]) -> Value {
                     "name": t.name,
                     "description": t.description,
                     "parameters": t.parameters,
+                    // Keeps the optional fields of a schema optional, as in a chat turn.
+                    "strict": false,
                 })
             })
             .collect(),
