@@ -18,6 +18,7 @@ use crate::db::schema::group_outbox::dsl as o;
 use crate::db::testing::TestDb;
 use crate::invoke::build_turn_request;
 use crate::prompts::context_builder::{ConversationMessage as HistoryRow, build_user_message};
+use crate::prompts::group_prompt::GROUPS_LISTED;
 use crate::protocol::chat_protocol::NackCode;
 use crate::services::context_service::{AgentContextOptions, CONTEXT_SERVICE};
 use crate::services::conversation_engine_service::testing::INVOKE;
@@ -2108,6 +2109,88 @@ async fn answers_when_asked_and_only_a_message_it_has_from_the_person() {
     quiet().await;
     assert_eq!(ask(answered).await, Delivery::Ignored);
     assert_eq!(world.turn_count(), 2);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn messages_of_one_day_do_not_change_the_list_of_groups() {
+    let _world = World::new().await;
+    let mut ids = Vec::new();
+    for n in 0..=GROUPS_LISTED {
+        let id = new_id();
+        GROUP_SERVICE
+            .set_members(GroupMembers {
+                id: id.clone(),
+                name: Some(format!("Group {n}")),
+                you: SUSAN.into(),
+                members: vec![agent_named(SUSAN, "Susan"), agent_named(PETER, "Peter")],
+            })
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    let write = async |group_id: &str, seq: i64| {
+        let message = from_ada(&new_id(), seq, "hello");
+        GROUP_SERVICE
+            .receive(group_id, message, true)
+            .await
+            .unwrap();
+    };
+    for id in &ids {
+        write(id, 1).await;
+    }
+    let titles = async || -> Vec<String> {
+        let listed = GROUP_SERVICE.listings().await.unwrap();
+        listed.into_iter().map(|group| group.title).collect()
+    };
+    let before = titles().await;
+    assert_eq!(before.len(), GROUPS_LISTED);
+    for id in &ids {
+        write(id, 2).await;
+        assert_eq!(titles().await, before);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_turn_reads_its_message_word_for_word_after_a_compaction_while_it_waited() {
+    let world = World::new().await;
+    let release = stubborn_turn(&world).await;
+    let id = new_id();
+    let mut waiting = sent(&id, 1, "@Susan which build?", &[SUSAN]);
+    waiting.group_id = OTHER_GROUP.into();
+    GROUP_SERVICE
+        .set_members(GroupMembers {
+            id: OTHER_GROUP.into(),
+            name: None,
+            you: SUSAN.into(),
+            members: vec![agent_named(SUSAN, "Susan"), agent_named(PETER, "Peter")],
+        })
+        .await
+        .unwrap();
+    let queued = GROUP_SERVICE.accept(waiting).await.unwrap();
+    assert!(queued.queued);
+    drop(queued);
+    until("the message has no turn", async || undecided().await == 0).await;
+
+    let compacted = id.clone();
+    crate::db::run(move |conn| {
+        use crate::db::schema::conversation_messages::dsl as m;
+        diesel::update(m::conversation_messages.find(compacted))
+            .set(m::is_compacted.eq(true))
+            .execute(conn)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    release.add_permits(1);
+    until("the second turn did not start", async || {
+        world.turn_count() == 2
+    })
+    .await;
+    assert!(!row(&id).await.is_compacted);
+    release.add_permits(1);
+    quiet().await;
 }
 
 // ---------------------------------------------------------------- queue and restart

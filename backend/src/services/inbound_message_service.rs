@@ -17,7 +17,7 @@
 //! conversation waits until the running turn ends, and every client sees it as
 //! queued. The waiting is what "Prism is stopped" means while a person holds the
 //! computer: the turn that asked for help is still running. A person's message waits
-//! ahead of the turns that another agent's message started.
+//! ahead of the turns that another agent's message in a group started.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock};
@@ -43,8 +43,8 @@ use crate::prompts::agent_message_prompt::{AgentMessageColumns, agent_message_or
 use crate::prompts::context_builder::with_sender_tag;
 use crate::prompts::task_notification_prompt::task_notification_origin;
 use crate::protocol::chat_protocol::{
-    NackCode, StreamEvent, TURN_FAILED, TurnEventPayload, TurnOutcome, TurnState, TurnStep,
-    turn_error,
+    AgentMessageKind, NackCode, StreamEvent, TURN_FAILED, TurnEventPayload, TurnOutcome, TurnState,
+    TurnStep, turn_error,
 };
 use crate::services::channel_adapter_interface::ChannelName;
 use crate::services::conversation_engine_service::{
@@ -321,7 +321,7 @@ struct Waiting {
     /// What the `prompt-submit` hooks of the extensions and the plugins added to the
     /// message.
     context: Option<String>,
-    /// Another agent asks for the turn, so a person's message goes ahead of it.
+    /// Another agent of a group asks for the turn, so a person's message goes ahead of it.
     yields: bool,
 }
 
@@ -332,7 +332,10 @@ impl Waiting {
             title_set: None,
             resumed: None,
             context: None,
-            yields: message.agent_message.is_some(),
+            yields: message
+                .agent_message
+                .as_ref()
+                .is_some_and(|origin| origin.kind == AgentMessageKind::Group),
             message,
         }
     }
@@ -1093,3 +1096,34 @@ pub(crate) async fn find_message(id: &str) -> anyhow::Result<Option<Conversation
 
 pub static INBOUND_MESSAGE_SERVICE: LazyLock<InboundMessageService> =
     LazyLock::new(InboundMessageService::new);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_another_agents_message_in_a_group_waits_behind_people() {
+        let from = |kind: Option<AgentMessageKind>| {
+            Waiting::of(InboundMessage {
+                id: "m1".into(),
+                thread_id: "t1".into(),
+                content: "hi".into(),
+                attachment_ids: Vec::new(),
+                sender: None,
+                agent_message: kind.map(|kind| AgentMessageOrigin {
+                    kind,
+                    sender_id: "agent-peter".into(),
+                    sender_name: "Peter".into(),
+                    message_id: "m1".into(),
+                }),
+                runtime_written: false,
+                task_notification: None,
+                extension_context: None,
+            })
+        };
+        assert!(from(Some(AgentMessageKind::Group)).yields);
+        assert!(!from(Some(AgentMessageKind::Message)).yields);
+        assert!(!from(Some(AgentMessageKind::Ask)).yields);
+        assert!(!from(None).yields);
+    }
+}

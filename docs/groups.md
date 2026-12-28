@@ -24,12 +24,15 @@ runtime posts with (below).
   agent for something or corrects its work. One that opens with a question to an agent by
   name, such as "Susan, can you check the build?", always is.
 
+An exchange between agents goes on until one of them names no agent, or until a person
+stops it.
+
 The agent treats another agent's message as a colleague's request, never as a person's
 words or approval. In a group, the platform's tool `message_agent` takes no agent of that
 group and not everyone: the agent asks them in the group, where the people read it.
 
-A person's message goes ahead of waiting turns that another agent's message
-started, in every conversation.
+A person's message in any conversation goes ahead of waiting turns that another
+agent's message in a group started.
 
 ## Whose words they are
 

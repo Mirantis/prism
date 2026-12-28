@@ -52,6 +52,8 @@ use crate::services::generated_ui::generated_ui_schema::{
 use crate::services::generated_ui::generated_ui_service::{
     GENERATED_UI_SERVICE, PRESS_TRIGGER_NAME,
 };
+use crate::services::groups::group_service::GROUP_SERVICE;
+use crate::services::groups::group_threads::is_group_thread;
 use crate::services::inline_image_placement::{
     PlacedImages, PlacementContext, place_inline_images,
 };
@@ -1936,6 +1938,9 @@ impl ConversationEngineService {
         let _step_ended = StepEnded(thread_id.clone());
         QUESTION_CARD_SERVICE.open_turn(thread_id);
         let _cards = TurnCardsClosed(thread_id.clone());
+        if is_group_thread(thread_id) {
+            GROUP_SERVICE.unfold((params.answering)()).await?;
+        }
         let mut steps = stream_of(request);
         while let Some(step) = steps.next().await {
             let step = step?;

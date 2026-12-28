@@ -415,7 +415,8 @@ impl GroupService {
     }
 
     /// The groups with the latest messages, for the prompt of the agent's own
-    /// conversation. In name order, so a message in one does not change the list.
+    /// conversation. They are compared by day and listed in name order, so a group's
+    /// messages change the list once a day at most.
     pub async fn listings(&self) -> anyhow::Result<Vec<GroupListing>> {
         let groups = self.active().await?;
         if groups.is_empty() {
@@ -446,10 +447,26 @@ impl GroupService {
                 last_message_at,
             })
             .collect();
-        listings.sort_by_key(|listing| std::cmp::Reverse(listing.last_message_at));
+        listings.sort_by_key(|listing| {
+            std::cmp::Reverse(listing.last_message_at.map(|at| at.date_naive()))
+        });
         listings.truncate(GROUPS_LISTED);
         listings.sort_by(|a, b| a.title.cmp(&b.title));
         Ok(listings)
+    }
+
+    /// Take the messages a turn answers out of the compacted part of the conversation, so
+    /// the turn reads them word for word. For a turn that starts and has the conversation
+    /// to itself: before that, a compaction can fold them again.
+    pub async fn unfold(&self, ids: Vec<String>) -> anyhow::Result<()> {
+        crate::db::run(move |conn| {
+            diesel::update(m::conversation_messages.filter(m::id.eq_any(ids)))
+                .filter(m::is_compacted.eq(true))
+                .set(m::is_compacted.eq(false))
+                .execute(conn)?;
+            Ok(())
+        })
+        .await
     }
 
     /// What the rows of group messages have more than any other row, by row id. A row
@@ -981,11 +998,6 @@ impl GroupService {
                 if claimed == 0 {
                     return Ok(false);
                 }
-                // The turn reads its message word for word, not in the summary.
-                diesel::update(m::conversation_messages.find(&id))
-                    .filter(m::is_compacted.eq(true))
-                    .set(m::is_compacted.eq(false))
-                    .execute(conn)?;
                 if let Some(added) = added {
                     insert_hidden_after(conn, &thread_id, extension_context_id(&id), &added)?;
                 }

@@ -145,7 +145,8 @@ pub fn outside_code(markdown: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// The mark that opens a fenced code block on `line`, such as "```".
+/// The mark that opens or closes a fenced code block on `line`, such as "```". Backticks
+/// with another one later on the line are no fence.
 fn fence_of(line: &str) -> Option<&str> {
     let text = line.trim_start_matches(' ');
     if line.len() - text.len() > 3 {
@@ -156,7 +157,8 @@ fn fence_of(line: &str) -> Option<&str> {
         .next()
         .filter(|mark| matches!(mark, '`' | '~'))?;
     let length = text.len() - text.trim_start_matches(mark).len();
-    (length >= 3).then(|| &text[..length])
+    let (fence, rest) = text.split_at(length);
+    (length >= 3 && !(mark == '`' && rest.contains('`'))).then_some(fence)
 }
 
 /// The parts of `markdown` outside its fenced code blocks.
@@ -393,6 +395,7 @@ mod tests {
             "```\n@Grace\n```",
             "~~~sh\n@Grace\n~~~\n",
             "```\n@Grace is in a block that never ends",
+            "```@Grace``` is in a code span",
             "[@Grace](https://example.com)",
         ] {
             assert!(agents_in(text, &["Grace"]).is_empty(), "{text}");
@@ -400,6 +403,7 @@ mod tests {
         for text in [
             "a ` alone, @Grace",
             "```\ncode\n```\n@Grace",
+            "```npm test``` fails.\n@Grace, can you check it?",
             "[note] @Grace",
             "[a](b) @Grace",
         ] {
