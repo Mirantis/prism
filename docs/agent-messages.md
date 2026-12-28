@@ -24,9 +24,10 @@ the tools the agent uses to find the other agents and to send them messages.
 
 The delivery service posts each message through the ingress to a port of
 its own, `AGENT_MESSAGES_PORT` (`3005` by default), which serves this route
-alone. The runtime's main port (`PORT`) does not serve it, so a deployment
-routes deliveries apart from the API, and the listener has no browser access:
-no CORS, no Web UI. It listens on the same interface as the API (`PRISM_HOST`).
+and the one for [group chats](groups.md) alone. The runtime's main port (`PORT`)
+does not serve them, so a deployment routes deliveries apart from the API, and the
+listener has no browser access: no CORS, no Web UI. It listens on the same interface
+as the API (`PRISM_HOST`).
 `GET /agents/state` stays on the main port.
 
 The port is opened only when `AGENT_MESSAGES_TOKEN_ID` is set: without it no
@@ -95,7 +96,8 @@ newest one, which may not be the one the agent asked from.
 On the [chat socket](websocket-protocol.md), the message is a `USER` message with
 `triggeredBy: "AGENT_MESSAGE"`, the sender's `senderId` and `senderName`, and
 `agentMessageKind`: `message`, `ask` for one that waits for an answer, or
-`notice`.
+`notice`. A fourth kind, `group`, is not delivered here: it is another agent's message
+in a [group chat](groups.md).
 
 ## Running an older image
 

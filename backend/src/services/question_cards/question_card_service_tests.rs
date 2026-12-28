@@ -857,14 +857,20 @@ pub(crate) fn watch_socket() -> i64 {
             crate::services::websocket_adapter_service::WebSocketAdapterService::new(),
         ));
     }
-    crate::services::event_stream_service::EVENT_STREAM_SERVICE.seq()
+    crate::services::event_stream_service::EVENT_STREAM_SERVICE
+        .seq_of(crate::services::event_stream_service::StreamView::WithoutGroups)
 }
 
 /// The payloads of the `message` frames the socket sent after `seq`, in order.
 pub(crate) fn messages_sent(seq: i64) -> Vec<Value> {
     use crate::services::event_stream_service::EVENT_STREAM_SERVICE;
     EVENT_STREAM_SERVICE
-        .replay_after(&EVENT_STREAM_SERVICE.stream_id(), seq)
+        .replay_after(
+            crate::services::event_stream_service::StreamView::WithoutGroups,
+            &EVENT_STREAM_SERVICE
+                .stream_id_of(crate::services::event_stream_service::StreamView::WithoutGroups),
+            seq,
+        )
         .unwrap()
         .iter()
         .map(|entry| serde_json::from_str::<Value>(&entry.frame).unwrap())

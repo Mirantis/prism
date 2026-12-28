@@ -13,12 +13,16 @@ use serde_json::Value;
 use crate::db::models::ConversationMessage;
 use crate::lib::agent_message_kind::agent_message_kind;
 use crate::log_info;
-use crate::protocol::chat_protocol::{AttachmentPayload, MessageEventPayload, StreamEvent};
+use crate::protocol::chat_protocol::{
+    AttachmentPayload, GroupRow, MessageEventPayload, StreamEvent,
+};
 use crate::services::channel_adapter_interface::{
     ChannelAdapter, ChannelContext, ChannelDestination, ChannelName, DeliverableMessage,
 };
 use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::event_stream_service::EVENT_STREAM_SERVICE;
+use crate::services::groups::group_service::GROUP_SERVICE;
+use crate::services::groups::group_threads::is_group_thread;
 use crate::services::inbound_message_service::INBOUND_MESSAGE_SERVICE;
 use crate::services::web_chat_label::web_chat_label;
 use crate::types::ResumedReply;
@@ -29,8 +33,12 @@ use crate::types::ResumedReply;
 /// metadata with no bytes — clients render download chips and fetch bytes from
 /// `GET /agents/attachments/:id`) are `null` when absent; `senderId` is the
 /// message's `senderExternalId`; `agentMessageKind` comes from
-/// `lib::agent_message_kind::agent_message_kind`.
-pub fn message_event_payload(message: &DeliverableMessage) -> MessageEventPayload {
+/// `lib::agent_message_kind::agent_message_kind`. `group` is what the row of a group
+/// message has more.
+pub fn message_event_payload(
+    message: &DeliverableMessage,
+    group: Option<GroupRow>,
+) -> MessageEventPayload {
     // The stored columns hold arrays.
     let as_list = |value: &Option<Value>| value.as_ref().and_then(Value::as_array).cloned();
     MessageEventPayload {
@@ -64,6 +72,9 @@ pub fn message_event_payload(message: &DeliverableMessage) -> MessageEventPayloa
             &message.triggered_by,
             message.trigger_name.as_deref(),
         ),
+        group,
+        // The stream fills it in.
+        group_id: None,
     }
 }
 
@@ -108,9 +119,15 @@ impl ChannelAdapter for WebSocketAdapterService {
         CONVERSATION_SERVICE
             .show_reasoning([&mut shown.inner])
             .await;
+        let group = if is_group_thread(&message.thread_id) {
+            let mut rows = GROUP_SERVICE.rows(vec![message.id.clone()]).await?;
+            rows.remove(&message.id)
+        } else {
+            None
+        };
         // Publishing has no failure to report: the frame always serializes, and a
         // subscriber only queues it for its socket.
-        EVENT_STREAM_SERVICE.publish(StreamEvent::Message(message_event_payload(&shown)));
+        EVENT_STREAM_SERVICE.publish(StreamEvent::Message(message_event_payload(&shown, group)));
         Ok(())
     }
 

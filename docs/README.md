@@ -75,6 +75,8 @@ What the agent can do.
   or a direct notification.
 - **[Agent messages](agent-messages.md)** — the agent receives messages from
   other agents and answers them.
+- **[Group chats](groups.md)** — the agent is in groups of several people and agents,
+  and answers the messages that are for it.
 - **[Voice meetings](voice-meetings.md)** — the agent joins a Google Meet call and
   takes part by voice, listening, speaking and using its tools live.
 - **[Voice chat](voice-chat.md)** — a direct voice conversation with the agent, with

@@ -31,9 +31,14 @@ use crate::lib::context_window::{ContextUsageSnapshot, build_context_snapshot};
 use crate::lib::log_redaction::err_json;
 use crate::lib::spend_context::current_spend_context;
 use crate::lib::telemetry::{agent_props, track_event};
-use crate::protocol::chat_protocol::AgentMessageKind;
+use crate::prompts::relayed_message_prompt::RELAYED_TRIGGER_NAME;
+use crate::protocol::chat_protocol::{AgentMessageKind, GroupRow};
 use crate::services::attachment_service::{ATTACHMENT_SERVICE, HasMessageId, WithAttachments};
 use crate::services::conversation_search_service::CONVERSATION_SEARCH_SERVICE;
+use crate::services::groups::group_names::{may_hold_a_tag, name_people, name_people_in};
+use crate::services::groups::group_people::names_by_id;
+use crate::services::groups::group_service::GROUP_SERVICE;
+use crate::services::groups::group_threads::{GROUP_THREAD_PATTERN, group_of, is_group_thread};
 use crate::services::providers::database_thread_provider::DatabaseThreadProvider;
 use crate::services::runtime_state_service::{
     LAST_CLIENT_THREAD, RUNTIME_STATE_SERVICE, SINGLE_THREAD,
@@ -42,7 +47,7 @@ use crate::services::thread_provider_interface::{
     MessageReadOptions, MessageView, ThreadMessageProvider,
 };
 use crate::services::thread_title_service::THREAD_TITLE_SERVICE;
-use crate::services::web_thread::web_thread;
+use crate::services::web_thread::{is_web_thread, web_thread};
 use crate::support::js;
 use crate::types::StoredMessages;
 use crate::utils::thread_title::derive_thread_title;
@@ -97,6 +102,11 @@ pub struct MessageInput {
     /// What the row adds to the model's conversation, as sent. History replays it in
     /// place of the text and the calls.
     pub model_messages: Option<StoredMessages>,
+    /// When the message was written, for one that arrives later. The row still sorts after
+    /// the ones the thread has. Omitted, now.
+    pub created_at: Option<DateTime<Utc>>,
+    /// No turn answers the row, so no turn measures what it adds to the thread.
+    pub unanswered: bool,
 }
 
 impl MessageInput {
@@ -121,6 +131,8 @@ impl MessageInput {
             step: None,
             withheld: false,
             model_messages: None,
+            created_at: None,
+            unanswered: false,
         }
     }
 }
@@ -162,6 +174,8 @@ pub struct MessageStored {
     pub agent_id: String,
     pub thread_id: String,
     pub triggered_by: MessageTrigger,
+    /// See `MessageInput::unanswered`.
+    pub unanswered: bool,
 }
 
 /// A client's copy of a stored message names its sender as the chat socket's
@@ -175,6 +189,12 @@ pub struct WithSender<T> {
     pub inner: T,
     pub sender_id: Option<String>,
     pub agent_message_kind: Option<AgentMessageKind>,
+    /// Set on a message of a group.
+    #[serde(default, flatten, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupRow>,
+    /// The group whose conversation holds the row, on every row of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 impl<T> Deref for WithSender<T> {
@@ -212,6 +232,8 @@ fn with_sender<T: Borrow<ConversationMessage>>(message: T) -> WithSender<T> {
         inner: message,
         sender_id,
         agent_message_kind: kind,
+        group: None,
+        group_id: None,
     }
 }
 
@@ -289,6 +311,9 @@ pub struct ListThreadsOptions {
 pub struct StoredThreadContext {
     pub compaction_summary: Option<String>,
     pub thread_source: ThreadSource,
+    /// The thread is a conversation of the web UI or the terminal, by the rule of
+    /// `web_thread`.
+    pub is_web_thread: bool,
     pub messages: Vec<ConversationMessage>,
 }
 
@@ -447,6 +472,19 @@ async fn message_rows(
     thread_id: &str,
     input: &mut MessageInput,
 ) -> anyhow::Result<(NewConversationMessage, Option<NewMessageModelMessages>)> {
+    // What the agent writes in a group is read by everyone there. Its model messages stay
+    // as the model wrote them, since history replays them byte for byte.
+    let tagged = |blocks: &Value| may_hold_a_tag(&blocks.to_string());
+    if input.role == MessageRole::Agent
+        && is_group_thread(thread_id)
+        && (may_hold_a_tag(&input.content) || input.blocks.as_ref().is_some_and(tagged))
+    {
+        let names = names_by_id(thread_id).await?;
+        input.content = name_people(&input.content, &names);
+        if let Some(blocks) = &mut input.blocks {
+            name_people_in(blocks, &names);
+        }
+    }
     let mut row = NewConversationMessage::new(
         thread_id,
         input.role,
@@ -464,6 +502,9 @@ async fn message_rows(
     row.external_message_id = input.external_message_id.clone();
     row.internal_step = input.internal_step.unwrap_or(false);
     row.step = input.step.unwrap_or(false);
+    if let Some(created_at) = input.created_at {
+        row.created_at = created_at.into();
+    }
     let Some(stored) = input.model_messages.take() else {
         return Ok((row, None));
     };
@@ -1081,8 +1122,41 @@ impl ConversationService {
             .map(|thread| thread.id))
     }
 
+    /// `get_owned_thread_id` for a client that reads a thread's messages: a group's
+    /// conversation too, also once the agent has left the group.
+    pub async fn get_readable_thread_id(
+        &self,
+        user_id: &str,
+        agent_id: &str,
+        thread_id: &str,
+    ) -> anyhow::Result<Option<String>> {
+        if let Some(owned) = self
+            .get_owned_thread_id(user_id, agent_id, thread_id)
+            .await?
+        {
+            return Ok(Some(owned));
+        }
+        let (id, agent, user) = (
+            thread_id.to_string(),
+            agent_id.to_string(),
+            user_id.to_string(),
+        );
+        crate::db::run(move |conn| {
+            Ok(t::conversation_threads
+                .filter(t::id.eq(id))
+                .filter(t::agent_id.eq(agent))
+                .filter(t::user_id.eq(user))
+                .filter(t::external_thread_id.like(GROUP_THREAD_PATTERN))
+                .select(t::id)
+                .first(conn)
+                .optional()?)
+        })
+        .await
+    }
+
     /// List the threads of a user, newest first. With `workspace_root`, only the
-    /// threads rooted in that folder, so the limit counts those alone.
+    /// threads rooted in that folder, so the limit counts those alone. A group's
+    /// conversation is never listed.
     ///
     /// The DATABASE set is the web/CLI-resumable one. Genuine web/CLI threads are
     /// always created with externalThreadId: null; externalId-keyed DATABASE threads
@@ -1102,6 +1176,11 @@ impl ConversationService {
                 t::conversation_threads
                     .filter(t::agent_id.eq(agent))
                     .filter(t::user_id.eq(user))
+                    .filter(
+                        t::external_thread_id
+                            .is_null()
+                            .or(t::external_thread_id.not_like(GROUP_THREAD_PATTERN)),
+                    )
                     .into_boxed(),
                 &filter,
             );
@@ -1180,6 +1259,7 @@ impl ConversationService {
             agent_id: agent_id.clone(),
             thread_id: thread_id.to_string(),
             triggered_by: input.triggered_by,
+            unanswered: input.unanswered,
         });
         let title_set = self.title_from_message(thread_id, &input).await?;
         // The conversation engine asks for the generated title of a person's message,
@@ -1267,6 +1347,7 @@ impl ConversationService {
             agent_id,
             thread_id: thread_id.to_string(),
             triggered_by,
+            unanswered: false,
         });
         let titled = inputs
             .iter()
@@ -1358,16 +1439,26 @@ impl ConversationService {
                 }),
             )
             .await?;
-        Ok(self
+        let mut messages: Vec<_> = self
             .with_hidden_step_tool_calls(thread_id, messages)
             .await?
             .into_iter()
             .map(with_sender)
-            .collect())
+            .collect();
+        if let Some(group_id) = group_of(thread_id) {
+            let ids = messages.iter().map(|message| message.id.clone()).collect();
+            let mut rows = GROUP_SERVICE.rows(ids).await?;
+            for message in &mut messages {
+                message.group = rows.remove(&message.inner.id);
+                message.group_id = Some(group_id.clone());
+            }
+        }
+        Ok(messages)
     }
 
-    /// Whether two or more people wrote in the thread. Every row counts, compacted
-    /// ones too, and no row is deleted, so once true it stays true.
+    /// Whether two or more people wrote in the thread. Every row they wrote counts,
+    /// compacted ones too, and no row is deleted, so once true it stays true. A group
+    /// message the runtime has not received from its author does not count.
     pub async fn has_several_senders(&self, thread_id: &str) -> anyhow::Result<bool> {
         let id = thread_id.to_string();
         let senders = crate::db::run(move |conn| {
@@ -1375,6 +1466,11 @@ impl ConversationService {
                 .filter(m::thread_id.eq(id))
                 .filter(m::role.eq(MessageRole::User))
                 .filter(m::triggered_by.eq(MessageTrigger::UserInput))
+                .filter(
+                    m::trigger_name
+                        .is_null()
+                        .or(m::trigger_name.ne(RELAYED_TRIGGER_NAME)),
+                )
                 .filter(m::sender_external_id.is_not_null())
                 .select(m::sender_external_id)
                 .distinct()
@@ -1725,15 +1821,19 @@ impl ConversationService {
         let thread = crate::db::run(move |conn| {
             Ok(t::conversation_threads
                 .filter(t::id.eq(id))
-                .select((t::compaction_summary, t::thread_source))
-                .first::<(Option<String>, ThreadSource)>(conn)
+                .select((
+                    t::compaction_summary,
+                    t::thread_source,
+                    t::external_thread_id,
+                ))
+                .first::<(Option<String>, ThreadSource, Option<String>)>(conn)
                 .optional()?)
         })
         .await?;
 
         let thread_source = thread
             .as_ref()
-            .map_or(ThreadSource::Database, |(_, source)| *source);
+            .map_or(ThreadSource::Database, |(_, source, _)| *source);
         let messages = self
             .provider_for(Some(thread_source))
             .get_messages(thread_id, None)
@@ -1751,7 +1851,10 @@ impl ConversationService {
         }
 
         Ok(StoredThreadContext {
-            compaction_summary: thread.and_then(|(summary, _)| summary),
+            is_web_thread: thread
+                .as_ref()
+                .is_some_and(|(_, source, external)| is_web_thread(*source, external.as_deref())),
+            compaction_summary: thread.and_then(|(summary, ..)| summary),
             thread_source,
             messages,
         })

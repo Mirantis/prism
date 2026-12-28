@@ -8,6 +8,9 @@
 //! collection lists the tools again, so a connection added in Mirantis Agent Platform
 //! appears on the next turn. A failed listing replaces the client, which is how
 //! an expired session recovers.
+//!
+//! The runtime calls some of the platform's tools itself (`call_mcp_tool`). The
+//! model never gets those.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +20,7 @@ use std::time::Duration;
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::ai::ToolSet;
 use crate::ai::mcp::{
@@ -28,6 +31,36 @@ use crate::{log_error, log_warn};
 
 /// Bounded because every collection waits on the cached connect: a hung one leaves the cache.
 const CONNECT_TIMEOUT_MS: u64 = 10_000;
+
+/// How long the runtime waits for the answer to a tool call of its own.
+const RUNTIME_CALL_TIMEOUT_MS: u64 = 60_000;
+
+/// The platform's connector that serves the delivery service's tools. The platform names
+/// a tool after its connector, `<connector>__<tool>`.
+const CLIENT_CONNECTOR: &str = "lens-agents-client";
+
+/// Sends a message to another agent of the project.
+pub const MESSAGE_AGENT_TOOL: &str = "message_agent";
+
+/// The delivery service's tools that the runtime calls itself.
+pub const RUNTIME_TOOL_NAMES: [&str; 2] = [POST_GROUP_MESSAGE_TOOL, REPORT_GROUP_VERDICT_TOOL];
+
+/// Posts what the agent wrote in a group.
+pub const POST_GROUP_MESSAGE_TOOL: &str = "post_group_message";
+
+/// Reports whether the agent answers a person's group message that names nobody.
+pub const REPORT_GROUP_VERDICT_TOOL: &str = "report_group_verdict";
+
+/// Whether `listed`, a tool's name at the platform, is the delivery service's tool `name`:
+/// the bare name, or the name after that service's own connector. Another connector's tool
+/// with the same ending is not.
+pub fn is_client_tool(listed: &str, name: &str) -> bool {
+    listed == name
+        || listed
+            .strip_prefix(CLIENT_CONNECTOR)
+            .and_then(|rest| rest.strip_prefix("__"))
+            == Some(name)
+}
 
 /// Bounded so a slow gateway does not hold up shutdown.
 const SHUTDOWN_TIMEOUT_MS: u64 = 2_000;
@@ -65,7 +98,8 @@ async fn connect_over_http(url: String) -> anyhow::Result<MCPClient> {
     create_mcp_client(config).await
 }
 
-/// The tools of the MCP server at `url`, listed through the cached client.
+/// The tools of the MCP server at `url` that the model may call, listed through the
+/// cached client: all but `RUNTIME_TOOL_NAMES`.
 ///
 /// A failed listing removes the client from the cache and connects once more.
 /// That client stays open, because tools another turn already holds, such as a
@@ -73,7 +107,68 @@ async fn connect_over_http(url: String) -> anyhow::Result<MCPClient> {
 ///
 /// Returns the tools, or an empty set if the connection fails.
 pub async fn get_mcp_tools(config: MCPConnectionConfig) -> ToolSet {
-    MCP_CLIENTS.clone().get_tools(&config.url).await
+    without_runtime_tools(MCP_CLIENTS.clone().get_tools(&config.url).await)
+}
+
+/// `tools` without the ones the runtime calls itself.
+fn without_runtime_tools(tools: ToolSet) -> ToolSet {
+    tools
+        .into_iter()
+        .filter(|(name, _)| {
+            !RUNTIME_TOOL_NAMES
+                .iter()
+                .any(|own| is_client_tool(name, own))
+        })
+        .collect()
+}
+
+/// Call the delivery service's tool `name` at the MCP server `url`, through the cached
+/// client, and answer its result. `None` when the server does not list it.
+///
+/// A failed call replaces the client and is made once more, so an expired session is not
+/// taken for the tool's refusal. The tool may therefore see the same call twice.
+pub async fn call_mcp_tool(
+    config: MCPConnectionConfig,
+    name: &str,
+    arguments: Value,
+) -> anyhow::Result<Option<Value>> {
+    MCP_CLIENTS
+        .clone()
+        .call_tool(&config.url, name, arguments)
+        .await
+}
+
+/// One listing and one call, through one client.
+async fn call_named(
+    client: &MCPClient,
+    name: &str,
+    arguments: Value,
+) -> anyhow::Result<Option<Value>> {
+    let options = || RequestOptions {
+        timeout: Some(RUNTIME_CALL_TIMEOUT_MS),
+        ..RequestOptions::default()
+    };
+    let mut cursor = None;
+    loop {
+        // Reworded, so a refused listing is not read as the tool's own refusal.
+        let page = client
+            .list_tools(cursor, options())
+            .await
+            .map_err(|error| anyhow::anyhow!("listing the tools failed: {error:#}"))?;
+        if let Some(tool) = page
+            .tools
+            .iter()
+            .find(|tool| is_client_tool(&tool.name, name))
+        {
+            return Ok(Some(
+                client.call_tool(&tool.name, arguments, options()).await?,
+            ));
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            return Ok(None);
+        }
+    }
 }
 
 /// Close every cached client, a connect in flight included. Bounded.
@@ -135,6 +230,41 @@ impl McpClients {
         log_error!(logged, "[MCPClient] Failed to connect to {}", url);
         self.uncache(url, &fresh);
         ToolSet::new()
+    }
+
+    async fn call_tool(
+        self: Arc<Self>,
+        url: &str,
+        name: &str,
+        arguments: Value,
+    ) -> anyhow::Result<Option<Value>> {
+        let cached = self.connect(url);
+        let client = cached
+            .clone()
+            .await
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        match call_named(&client, name, arguments.clone()).await {
+            Ok(result) => return Ok(result),
+            Err(error) => {
+                log_warn!(
+                    json!({ "err": err_json(&error), "tool": name }),
+                    "[MCPClient] A tool call at {} failed; connecting again",
+                    url
+                );
+                self.uncache(url, &cached);
+            }
+        }
+
+        let fresh = self.connect(url);
+        let client = fresh
+            .clone()
+            .await
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        let result = call_named(&client, name, arguments).await;
+        if result.is_err() {
+            self.uncache(url, &fresh);
+        }
+        result
     }
 
     async fn close(&self) {
@@ -211,7 +341,6 @@ mod tests {
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::{IntoResponse, Response};
     use axum::routing::post;
-    use serde_json::Value;
 
     /// A Streamable HTTP MCP server: JSON answers and one session per
     /// `initialize`. `tools/list` fails with 404 for the expired session.
@@ -225,6 +354,10 @@ mod tests {
         tools: Mutex<Vec<&'static str>>,
         initialize_delay_ms: AtomicUsize,
         refuse: AtomicBool,
+        /// The status every `tools/call` answers, when it is set.
+        call_status: AtomicUsize,
+        /// The name and the arguments of each `tools/call` that was answered.
+        calls: Mutex<Vec<(String, Value)>>,
     }
 
     async fn handle(
@@ -282,6 +415,25 @@ mod tests {
                     .map(|name| json!({ "name": name, "inputSchema": { "type": "object" } }))
                     .collect();
                 reply(json!({ "tools": tools }))
+            }
+            "tools/call" => {
+                let session = headers
+                    .get("mcp-session-id")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                if session.is_some() && *gateway.expired_session.lock() == session {
+                    return (StatusCode::NOT_FOUND, "session expired").into_response();
+                }
+                let status = gateway.call_status.load(Ordering::SeqCst);
+                if status != 0 {
+                    return StatusCode::from_u16(status as u16).unwrap().into_response();
+                }
+                let params = &message["params"];
+                gateway.calls.lock().push((
+                    params["name"].as_str().unwrap().to_string(),
+                    params["arguments"].clone(),
+                ));
+                reply(json!({ "content": [{ "type": "text", "text": "{\"ok\":true}" }] }))
             }
             _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
         }
@@ -483,5 +635,88 @@ mod tests {
 
         assert_eq!(gateway.sessions.load(Ordering::SeqCst), 1);
         assert_eq!(gateway.terminated.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn keeps_the_runtimes_own_tools_from_the_model() {
+        let mut tools = ToolSet::new();
+        for name in [
+            "lens-agents-client__list_agents",
+            "lens-agents-client__post_group_message",
+            "report_group_verdict",
+            "other__post_group_message",
+        ] {
+            tools.insert(name.to_string(), crate::ai::Tool::default());
+        }
+        assert_eq!(
+            names(&without_runtime_tools(tools)),
+            [
+                "lens-agents-client__list_agents",
+                "other__post_group_message"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn calls_the_delivery_services_tool_and_no_other_with_the_same_ending() {
+        let gateway = gateway_with(vec![
+            "other__post_group_message",
+            "other__lens-agents-client__post_group_message",
+            "other__report_group_verdict",
+            "lens-agents-client__post_group_message",
+        ]);
+        let url = serve(gateway.clone()).await;
+        let clients = clients();
+        let result = clients
+            .clone()
+            .call_tool(&url, POST_GROUP_MESSAGE_TOOL, json!({ "id": "m1" }))
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap()["content"][0]["text"], "{\"ok\":true}");
+        assert_eq!(
+            *gateway.calls.lock(),
+            [(
+                "lens-agents-client__post_group_message".to_string(),
+                json!({ "id": "m1" })
+            )]
+        );
+        let missing = clients
+            .call_tool(&url, REPORT_GROUP_VERDICT_TOOL, json!({}))
+            .await
+            .unwrap();
+        assert!(missing.is_none());
+    }
+
+    #[tokio::test]
+    async fn calls_again_in_a_new_session_when_the_session_expired() {
+        let gateway = gateway_with(vec!["lens-agents-client__post_group_message"]);
+        let url = serve(gateway.clone()).await;
+        let clients = clients();
+        clients.clone().get_tools(&url).await;
+        expire(&gateway, "session-1");
+        let result = clients
+            .call_tool(&url, POST_GROUP_MESSAGE_TOOL, json!({}))
+            .await
+            .unwrap();
+        assert!(result.is_some());
+        assert_eq!(gateway.sessions.load(Ordering::SeqCst), 2);
+        assert_eq!(gateway.calls.lock().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn reports_the_status_a_new_session_was_refused_with() {
+        let gateway = gateway_with(vec!["lens-agents-client__post_group_message"]);
+        gateway.call_status.store(403, Ordering::SeqCst);
+        let url = serve(gateway.clone()).await;
+        let error = clients()
+            .call_tool(&url, POST_GROUP_MESSAGE_TOOL, json!({}))
+            .await
+            .unwrap_err();
+        let status = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<crate::ai::mcp::MCPClientError>())
+            .and_then(|error| error.status_code);
+        assert_eq!(status, Some(403));
+        assert_eq!(gateway.sessions.load(Ordering::SeqCst), 2);
     }
 }

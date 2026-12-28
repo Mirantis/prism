@@ -5,6 +5,9 @@
 
 export type ChatPlatform = 'slack' | 'teams';
 
+/** Where a thread the reply gate judges is: a chat platform, or a group chat. */
+export type GatePlace = ChatPlatform | 'group';
+
 export type ModelTier = 'small' | 'medium' | 'large';
 
 export interface AttachmentMeta {

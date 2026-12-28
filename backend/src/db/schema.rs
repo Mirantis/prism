@@ -784,6 +784,58 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::db::sql_types::*;
+
+    groups (id) {
+        id -> Text,
+        name -> Nullable<Text>,
+        you -> Text,
+        members -> PrismaJson,
+        removed -> Bool,
+        #[sql_name = "threadId"]
+        thread_id -> Text,
+        #[sql_name = "createdAt"]
+        created_at -> PrismaDateTime,
+        #[sql_name = "updatedAt"]
+        updated_at -> PrismaDateTime,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::db::sql_types::*;
+
+    group_messages (message_id) {
+        #[sql_name = "messageId"]
+        message_id -> Text,
+        #[sql_name = "groupId"]
+        group_id -> Text,
+        seq -> Nullable<BigInt>,
+        mentions -> PrismaJson,
+        everyone -> Bool,
+        acted -> Bool,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::db::sql_types::*;
+
+    group_outbox (id) {
+        id -> BigInt,
+        #[sql_name = "groupId"]
+        group_id -> Text,
+        #[sql_name = "messageId"]
+        message_id -> Text,
+        #[sql_name = "replyTo"]
+        reply_to -> Nullable<Text>,
+        #[sql_name = "createdAt"]
+        created_at -> PrismaDateTime,
+    }
+}
+
 diesel::joinable!(agent_workspace_revisions -> agent_workspaces (agent_id));
 diesel::joinable!(conversation_threads -> agent_workspaces (agent_id));
 diesel::joinable!(conversation_messages -> conversation_threads (thread_id));
@@ -791,6 +843,11 @@ diesel::joinable!(message_attachments -> conversation_messages (message_id));
 diesel::joinable!(channel_messages -> conversation_threads (thread_id));
 diesel::joinable!(message_search_entries -> conversation_messages (message_id));
 diesel::joinable!(message_model_messages -> conversation_messages (message_id));
+diesel::joinable!(groups -> conversation_threads (thread_id));
+diesel::joinable!(group_messages -> conversation_messages (message_id));
+diesel::joinable!(group_messages -> groups (group_id));
+diesel::joinable!(group_outbox -> conversation_messages (message_id));
+diesel::joinable!(group_outbox -> groups (group_id));
 diesel::joinable!(conversation_participants -> conversation_threads (thread_id));
 diesel::joinable!(cron_task_items -> cron_tasks (task_id));
 diesel::joinable!(cron_tasks -> agent_workspaces (agent_id));
@@ -843,4 +900,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     pending_work,
     extensions,
     extension_store_entries,
+    groups,
+    group_messages,
+    group_outbox,
 );

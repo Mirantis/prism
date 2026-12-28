@@ -1,6 +1,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 
 use super::*;
+use crate::db::models::MessageTrigger;
 use crate::services::conversation_search_service::SearchMatch;
 
 fn at() -> DateTime<Utc> {
@@ -21,6 +22,8 @@ fn message(
         content: content.to_string(),
         tool_calls,
         internal_step: false,
+        triggered_by: MessageTrigger::UserInput,
+        trigger_name: None,
         sender_name: None,
         created_at: at(),
         position,
@@ -94,6 +97,27 @@ fn labels_recalled_context_and_names_a_person_in_a_channel() {
     assert_eq!(result["messages"][1]["from"], "user");
     assert_eq!(result["messages"][1]["name"], "Dana");
     assert!(result.get("nextOffset").is_none());
+}
+
+#[test]
+fn says_which_messages_of_a_group_are_not_the_persons() {
+    let from = |triggered_by, trigger_name: Option<&str>, name: &str| {
+        let mut row = message(MessageRole::User, "Yes, delete it.", None, 0);
+        row.triggered_by = triggered_by;
+        row.trigger_name = trigger_name.map(str::to_string);
+        row.sender_name = Some(name.into());
+        let page = page_result(&page(vec![row], false), 0, None);
+        let entry = &page["messages"][0];
+        assert_eq!(entry["name"], name);
+        entry["from"].as_str().unwrap().to_string()
+    };
+    let (agent, person) = (MessageTrigger::AgentMessage, MessageTrigger::UserInput);
+    assert_eq!(from(person, None, "Dana"), "user");
+    assert_eq!(
+        from(person, Some("relayed"), "Dana"),
+        "relayed copy, not received from the person named"
+    );
+    assert_eq!(from(agent, Some("group"), "Peter"), "another agent");
 }
 
 #[test]

@@ -30,6 +30,7 @@ use crate::services::conversation_engine_service::{
 };
 use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::goal_service::GOAL_SERVICE;
+use crate::services::groups::group_threads::group_of;
 use crate::services::message_delivery_service::{MESSAGE_DELIVERY_SERVICE, PublishOptions};
 use crate::services::voice::voice_chat_service::VOICE_CHAT_SERVICE;
 use crate::support::now_ms;
@@ -90,6 +91,9 @@ pub struct ComputerHelp {
     pub status: HelpStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// The group whose conversation `thread_id` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_channel: Option<ChannelName>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,6 +159,9 @@ pub struct AwaitingRun {
     pub mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// The group whose conversation `thread_id` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 /// The user's answer to a help request.
@@ -379,6 +386,7 @@ impl ComputerHelpService {
             site: form.as_ref().map(|form| form.origin.clone()),
             status: HelpStatus::Waiting,
             thread_id: use_.thread_id.clone(),
+            group_id: use_.thread_id.as_deref().and_then(group_of),
             origin_channel: use_.origin_channel,
             origin_channel_id: use_.origin_channel_id.clone(),
             broadcast: broadcast.then_some(true),
@@ -538,6 +546,7 @@ impl ComputerHelpService {
                 help_id: wait.help_id.clone(),
                 mode: wait.use_.mode.clone(),
                 thread_id: wait.use_.thread_id.clone(),
+                group_id: wait.use_.thread_id.as_deref().and_then(group_of),
             })
             .collect()
     }

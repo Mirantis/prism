@@ -196,7 +196,8 @@ async fn the_chat_socket_delivers_a_message_with_its_reasoning_after_its_own_blo
         .inner
         .inner;
     row.blocks = Some(json!([{ "type": "card" }]));
-    let seq = EVENT_STREAM_SERVICE.seq();
+    let seq = EVENT_STREAM_SERVICE
+        .seq_of(crate::services::event_stream_service::StreamView::WithoutGroups);
 
     WEB_SOCKET_ADAPTER_SERVICE
         .deliver(USER, &DeliverableMessage::bare(row), None)
@@ -204,7 +205,12 @@ async fn the_chat_socket_delivers_a_message_with_its_reasoning_after_its_own_blo
         .unwrap();
 
     let events = EVENT_STREAM_SERVICE
-        .replay_after(&EVENT_STREAM_SERVICE.stream_id(), seq)
+        .replay_after(
+            crate::services::event_stream_service::StreamView::WithoutGroups,
+            &EVENT_STREAM_SERVICE
+                .stream_id_of(crate::services::event_stream_service::StreamView::WithoutGroups),
+            seq,
+        )
         .unwrap();
     let sent = events
         .iter()

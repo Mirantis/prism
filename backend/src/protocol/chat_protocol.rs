@@ -53,6 +53,15 @@ pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 /// at worst still leaves it inside `MAX_FRAME_BYTES`.
 pub const MAX_MESSAGE_CHARS: usize = 200_000;
 
+/// The longest text of a message to a group, in UTF-16 code units.
+pub const MAX_GROUP_MESSAGE_CHARS: usize = 40_000;
+
+/// The most agents one group message names.
+pub const MAX_GROUP_MENTIONS: usize = 5;
+
+/// The longest id of an agent.
+pub const MAX_AGENT_ID_CHARS: usize = 64;
+
 /// How often a client pings, and how long it waits for the `pong`, before it treats the socket as dead.
 pub const CLIENT_PING_INTERVAL_MS: i64 = 25_000;
 pub const CLIENT_PONG_DEADLINE_MS: i64 = 10_000;
@@ -120,6 +129,9 @@ pub struct HelloPayload {
     pub client: HelloClient,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<HelloResume>,
+    /// `true` asks for the events of group conversations too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<bool>,
 }
 
 /// `{ type: 'hello', id, payload }`, the first frame a client sends.
@@ -130,19 +142,37 @@ pub struct HelloFrame {
     pub payload: HelloPayload,
 }
 
+/// The group a sent message is for, and whom it names there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendGroup {
+    /// The group's id, a v4 uuid.
+    pub id: String,
+    /// The message's place in the group, from 1.
+    pub seq: i64,
+    /// The ids of the agents it names, at most `MAX_GROUP_MENTIONS`.
+    pub mentions: Vec<String>,
+    /// It names every agent of the group.
+    pub everyone: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendMessage {
     /// A v4 uuid (`must be a uuid v4`).
     pub id: String,
-    /// A uuid (`must be a uuid`).
-    pub thread_id: String,
-    /// At most `MAX_MESSAGE_CHARS` characters.
+    /// A uuid (`must be a uuid`). Absent on a message to a group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// At most `MAX_MESSAGE_CHARS` characters, and `MAX_GROUP_MESSAGE_CHARS` to a group.
     pub content: String,
     /// Uuids, at most `MAX_ATTACHMENTS_PER_MESSAGE`; `[]` when absent. A message
-    /// needs text or an attachment (`a message needs text or an attachment`).
+    /// needs text or an attachment (`a message needs text or an attachment`). A
+    /// message to a group has none.
     #[serde(default)]
     pub attachment_ids: Vec<String>,
+    /// Set on a message to a group, in place of `thread_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<SendGroup>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -247,8 +277,8 @@ impl ClientFrame {
 /// `id` is 1 to 64 characters, `payload.protocol` an integer, `payload.client.name`
 /// 1 to 64 characters, `payload.client.version` at most 64, and `payload.resume`,
 /// when present, has a `streamId` of 1 to 64 characters and a non-negative
-/// integer `seq`. Unknown keys are dropped. `Err` holds the first issue's message,
-/// worded as zod 4 words it.
+/// integer `seq`. `payload.groups` is a boolean when present. Unknown keys are
+/// dropped. `Err` holds the first issue's message, worded as zod 4 words it.
 pub fn parse_hello_frame(raw: &Value) -> Result<HelloFrame, String> {
     let mut issues = zod::Issues::default();
     let frame = zod::object(Some(raw), &mut issues).map(|obj| {
@@ -282,12 +312,16 @@ pub fn parse_hello_frame(raw: &Value) -> Result<HelloFrame, String> {
                     }
                 }),
             };
-            (protocol, client, resume)
+            let groups = match payload.get("groups") {
+                None => None,
+                some => zod::boolean(some, &mut issues),
+            };
+            (protocol, client, resume, groups)
         });
         (id, payload)
     });
     issues.first()?;
-    let Some((Some(id), Some((Some(protocol), Some(client), resume)))) = frame else {
+    let Some((Some(id), Some((Some(protocol), Some(client), resume, groups)))) = frame else {
         return Err(zod::INVALID_INPUT.to_string());
     };
     Ok(HelloFrame {
@@ -296,6 +330,7 @@ pub fn parse_hello_frame(raw: &Value) -> Result<HelloFrame, String> {
             protocol: protocol as i64,
             client,
             resume,
+            groups,
         },
     })
 }
@@ -306,11 +341,13 @@ pub fn parse_hello_frame(raw: &Value) -> Result<HelloFrame, String> {
 /// `threadId` (`must be a uuid`), `content` of at most `MAX_MESSAGE_CHARS`
 /// characters, at most `MAX_ATTACHMENTS_PER_MESSAGE` uuid `attachmentIds`
 /// (`[]` when absent), and text or an attachment
-/// (`a message needs text or an attachment`, checked after the fields). A
-/// `cancel` payload has a uuid `threadId`. Voice and dictation payloads are any
-/// object (`{}` when absent); `dictation_stop`'s `commit` is a boolean when
-/// present. Unknown keys are dropped. `Err` holds the first issue's message, as
-/// the gateway's `nack` sends it, worded as zod 4 words it.
+/// (`a message needs text or an attachment`, checked after the fields). One with a
+/// `group` (`SendGroup`) has no `threadId` and no attachments, and text of at most
+/// `MAX_GROUP_MESSAGE_CHARS` characters. A `cancel` payload has a uuid `threadId`.
+/// Voice and dictation payloads are any object (`{}` when absent);
+/// `dictation_stop`'s `commit` is a boolean when present. Unknown keys are dropped.
+/// `Err` holds the first issue's message, as the gateway's `nack` sends it, worded as
+/// zod 4 words it.
 pub fn parse_client_frame(raw: &Value) -> Result<ClientFrame, String> {
     let mut issues = zod::Issues::default();
     let Some(obj) = zod::object(Some(raw), &mut issues) else {
@@ -413,8 +450,9 @@ mod zod {
     use serde_json::{Map, Value};
 
     use super::{
-        MAX_ATTACHMENTS_PER_MESSAGE, MAX_MESSAGE_CHARS, SendMessage, UUID, UUID_MESSAGE, UUID_V4,
-        UUID_V4_MESSAGE,
+        MAX_AGENT_ID_CHARS, MAX_ATTACHMENTS_PER_MESSAGE, MAX_GROUP_MENTIONS,
+        MAX_GROUP_MESSAGE_CHARS, MAX_MESSAGE_CHARS, SendGroup, SendMessage, UUID, UUID_MESSAGE,
+        UUID_V4, UUID_V4_MESSAGE,
     };
     use crate::support::js;
 
@@ -589,13 +627,27 @@ mod zod {
         let start = issues.len();
         let message = object(value, issues)?;
         let id = matching(message.get("id"), &UUID_V4, UUID_V4_MESSAGE, None, issues);
-        let thread_id = matching(message.get("threadId"), &UUID, UUID_MESSAGE, None, issues);
-        let content = string(
-            message.get("content"),
-            None,
-            Some(MAX_MESSAGE_CHARS),
-            issues,
-        );
+        let to_group = message.contains_key("group");
+        let thread_id = if to_group {
+            if message.contains_key("threadId") {
+                issues.push("a message to a group has no threadId", false);
+            }
+            None
+        } else {
+            Some(matching(
+                message.get("threadId"),
+                &UUID,
+                UUID_MESSAGE,
+                None,
+                issues,
+            )?)
+        };
+        let max_chars = if to_group {
+            MAX_GROUP_MESSAGE_CHARS
+        } else {
+            MAX_MESSAGE_CHARS
+        };
+        let content = string(message.get("content"), None, Some(max_chars), issues);
         let attachment_ids = match message.get("attachmentIds") {
             None => Some(Vec::new()),
             Some(Value::Array(items)) => {
@@ -618,20 +670,67 @@ mod zod {
                 None
             }
         };
+        let group = match message.get("group") {
+            None => None,
+            some => Some(send_group(some, issues)),
+        };
         if !issues.aborted_since(start) {
             let has_text = content
                 .as_deref()
                 .is_some_and(|content| !js::trim(content).is_empty());
             let has_file = attachment_ids.as_ref().is_some_and(|ids| !ids.is_empty());
+            if to_group && has_file {
+                issues.push("a message to a group has no attachments", false);
+            }
             if !has_text && !has_file {
                 issues.push("a message needs text or an attachment", false);
             }
         }
         Some(SendMessage {
             id: id?,
-            thread_id: thread_id?,
+            thread_id,
             content: content?,
             attachment_ids: attachment_ids?,
+            group: match group {
+                Some(group) => Some(group?),
+                None => None,
+            },
+        })
+    }
+
+    /// The `group` of a `send` request's message.
+    fn send_group(value: Option<&Value>, issues: &mut Issues) -> Option<SendGroup> {
+        let group = object(value, issues)?;
+        let id = matching(group.get("id"), &UUID_V4, UUID_V4_MESSAGE, None, issues);
+        let seq = int(group.get("seq"), issues);
+        if seq.is_some_and(|seq| seq < 1.0) {
+            issues.push("Too small: expected number to be >=1", false);
+        }
+        let mentions = match group.get("mentions") {
+            Some(Value::Array(items)) => {
+                let ids: Vec<Option<String>> = items
+                    .iter()
+                    .map(|item| string(Some(item), Some(1), Some(MAX_AGENT_ID_CHARS), issues))
+                    .collect();
+                if items.len() > MAX_GROUP_MENTIONS {
+                    issues.push(
+                        format!("Too big: expected array to have <={MAX_GROUP_MENTIONS} items"),
+                        false,
+                    );
+                }
+                ids.into_iter().collect::<Option<Vec<String>>>()
+            }
+            other => {
+                invalid_type("array", other, issues);
+                None
+            }
+        };
+        let everyone = boolean(group.get("everyone"), issues);
+        Some(SendGroup {
+            id: id?,
+            seq: seq? as i64,
+            mentions: mentions?,
+            everyone: everyone?,
         })
     }
 }
@@ -699,6 +798,9 @@ pub struct TurnEventPayload {
     /// The step of a `running` turn, once a tool call started one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<TurnStep>,
+    /// The group whose conversation this is. Sent for a group's conversation alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 /// The `error` of a failed turn. The details go to the log.
@@ -731,13 +833,15 @@ pub struct AttachmentPayload {
 }
 
 /// What a message from another agent is: a `message`, an `ask` that waits for an
-/// answer, or a `notice` the delivery service itself sends.
+/// answer, a `notice` the delivery service itself sends, or a message in a `group` both
+/// are in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentMessageKind {
     Message,
     Ask,
     Notice,
+    Group,
 }
 
 impl AgentMessageKind {
@@ -746,6 +850,7 @@ impl AgentMessageKind {
             Self::Message => "message",
             Self::Ask => "ask",
             Self::Notice => "notice",
+            Self::Group => "group",
         }
     }
 }
@@ -1066,6 +1171,19 @@ pub struct UiButtonProps {
     pub style: Option<UiButtonStyle>,
 }
 
+/// What the row of a group message has more than any other row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupRow {
+    /// The message's id in the group.
+    pub group_message_id: String,
+    /// Its place in the group, null until the runtime has it.
+    pub group_seq: Option<i64>,
+    /// Sent only when true: the runtime has not received the message from its author.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relayed: bool,
+}
+
 /// One message, for any role. A client upserts it by `id`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1093,6 +1211,12 @@ pub struct MessageEventPayload {
     /// on every other message.
     #[serde(default)]
     pub agent_message_kind: Option<AgentMessageKind>,
+    /// Sent on a message of a group alone.
+    #[serde(default, flatten, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupRow>,
+    /// The group whose conversation this is. Sent for a group's conversation alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1106,6 +1230,9 @@ pub struct ThreadEventPayload {
     /// first message naming the thread replaces. Sent only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub title_is_placeholder: bool,
+    /// The group whose conversation this is. Sent for a group's conversation alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 /// An extension's page has new data, so an open copy of it reads the page again.
@@ -1145,6 +1272,33 @@ impl StreamEvent {
             Self::Page(_) => "page",
         }
     }
+
+    /// The conversation the event is about, when it is about one.
+    pub fn thread_id(&self) -> Option<&str> {
+        match self {
+            Self::Message(message) => Some(&message.thread_id),
+            Self::Turn(turn) => Some(&turn.thread_id),
+            Self::Thread(thread) => Some(&thread.thread_id),
+            Self::Context(payload) | Self::Compaction(payload) => {
+                payload.get("threadId").and_then(Value::as_str)
+            }
+            Self::Computer(_) | Self::Update(_) | Self::Page(_) => None,
+        }
+    }
+
+    /// Name the group whose conversation the event is about.
+    pub fn set_group_id(&mut self, group_id: &str) {
+        let id = Some(group_id.to_string());
+        match self {
+            Self::Message(message) => message.group_id = id,
+            Self::Turn(turn) => turn.group_id = id,
+            Self::Thread(thread) => thread.group_id = id,
+            Self::Context(payload) | Self::Compaction(payload) => {
+                payload.insert("groupId".to_string(), Value::from(group_id));
+            }
+            Self::Computer(_) | Self::Update(_) | Self::Page(_) => {}
+        }
+    }
 }
 
 /// A stream event with its position: `{ type, payload, seq }`.
@@ -1172,6 +1326,9 @@ pub struct SnapshotTurn {
     /// The step of a `running` turn, once a tool call started one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<TurnStep>,
+    /// The group whose conversation this is. Sent for a group's conversation alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 /// A question card that waits for an answer, in the `welcome` snapshot.
@@ -1180,6 +1337,9 @@ pub struct SnapshotTurn {
 pub struct SnapshotQuestionCard {
     pub id: String,
     pub thread_id: String,
+    /// The group whose conversation this is. Sent for a group's conversation alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1206,6 +1366,9 @@ pub struct WelcomePayload {
     /// `single`: the agent has one conversation, which `POST /threads` returns and
     /// `GET /threads` lists alone, so a client shows no way to start or switch one.
     pub thread_mode: ThreadMode,
+    /// The runtime has group chats. Left out by a runtime without them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub groups: bool,
     pub snapshot: WelcomeSnapshot,
 }
 
@@ -1219,6 +1382,12 @@ pub struct SendAckPayload {
     pub queued: bool,
     /// True when this id was already stored and nothing new happened.
     pub duplicate: bool,
+    /// The conversation of the group, on a message to a group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// The group whose conversation this is. Sent for a group's conversation alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 /// An `ack` payload: a send's, or `{}` for any other request.
@@ -1608,5 +1777,151 @@ mod tests {
             parse_hello_frame(&json!({ "type": "chat", "id": "h", "payload": {} })).unwrap_err(),
             "Invalid input: expected \"hello\""
         );
+    }
+
+    const GROUP_ID: &str = "9b2f6c1e-4a77-4c0e-8f3d-2d1c5b6a7e80";
+
+    fn group_message(change: impl FnOnce(&mut Value)) -> Value {
+        let mut message = json!({
+            "id": MESSAGE_ID,
+            "content": "@Susan hi",
+            "group": { "id": GROUP_ID, "seq": 13, "mentions": ["agent-susan"], "everyone": false },
+        });
+        change(&mut message);
+        send(message)
+    }
+
+    #[test]
+    fn reads_a_message_to_a_group() {
+        let ClientFrame::Send(frame) = parse_client_frame(&group_message(|_| {})).unwrap() else {
+            panic!("a send");
+        };
+        let message = frame.payload.message;
+        assert_eq!(message.thread_id, None);
+        assert_eq!(
+            message.group,
+            Some(SendGroup {
+                id: GROUP_ID.into(),
+                seq: 13,
+                mentions: vec!["agent-susan".into()],
+                everyone: false,
+            })
+        );
+    }
+
+    #[test]
+    fn refuses_a_message_to_a_group_of_another_shape() {
+        let cases: [(Value, &str); 9] = [
+            (
+                group_message(|m| m["threadId"] = json!(THREAD_ID)),
+                "a message to a group has no threadId",
+            ),
+            (
+                group_message(|m| m["attachmentIds"] = json!([THREAD_ID])),
+                "a message to a group has no attachments",
+            ),
+            (
+                group_message(|m| m["content"] = json!(" ")),
+                "a message needs text or an attachment",
+            ),
+            (
+                group_message(|m| m["content"] = json!("x".repeat(40_001))),
+                "Too big: expected string to have <=40000 characters",
+            ),
+            (
+                group_message(|m| m["group"]["id"] = json!("g")),
+                "must be a uuid v4",
+            ),
+            (
+                group_message(|m| m["group"]["seq"] = json!(0)),
+                "Too small: expected number to be >=1",
+            ),
+            (
+                group_message(|m| m["group"]["mentions"] = json!(["", "b"])),
+                "Too small: expected string to have >=1 characters",
+            ),
+            (
+                group_message(|m| {
+                    m["group"].as_object_mut().unwrap().remove("everyone");
+                }),
+                "Invalid input: expected boolean, received undefined",
+            ),
+            (
+                group_message(|m| m["group"] = Value::Null),
+                "Invalid input: expected object, received null",
+            ),
+        ];
+        for (frame, message) in cases {
+            assert_eq!(parse_client_frame(&frame).unwrap_err(), message, "{frame}");
+        }
+    }
+
+    #[test]
+    fn reads_whether_a_hello_asks_for_groups() {
+        let hello = |payload: Value| {
+            let mut full = json!({ "protocol": 2, "client": { "name": "web" } });
+            for (key, value) in payload.as_object().unwrap() {
+                full[key] = value.clone();
+            }
+            parse_hello_frame(&json!({ "type": "hello", "id": "h", "payload": full }))
+                .map(|frame| frame.payload.groups)
+        };
+        assert_eq!(hello(json!({})), Ok(None));
+        assert_eq!(hello(json!({ "groups": true })), Ok(Some(true)));
+        assert_eq!(
+            hello(json!({ "groups": "yes" })),
+            Err("Invalid input: expected boolean, received string".into())
+        );
+    }
+
+    #[test]
+    fn writes_the_group_fields_of_a_group_message_alone() {
+        let payload = |group: Option<GroupRow>| {
+            serde_json::to_value(MessageEventPayload {
+                group_id: None,
+                id: MESSAGE_ID.into(),
+                thread_id: THREAD_ID.into(),
+                role: MessageRole::User,
+                content: "hi".into(),
+                triggered_by: "USER_INPUT".into(),
+                tool_calls: None,
+                blocks: None,
+                is_compacted: false,
+                step: false,
+                created_at: "2026-12-28T10:15:00.000Z".into(),
+                attachments: None,
+                sender_id: None,
+                sender_name: None,
+                agent_message_kind: None,
+                group,
+            })
+            .unwrap()
+        };
+        let row = |seq: Option<i64>, relayed: bool| {
+            let group = GroupRow {
+                group_message_id: MESSAGE_ID.into(),
+                group_seq: seq,
+                relayed,
+            };
+            let mut written = payload(Some(group.clone()));
+            let read: MessageEventPayload = serde_json::from_value(written.clone()).unwrap();
+            assert_eq!(read.group, Some(group));
+            let fields = written.as_object_mut().unwrap();
+            fields
+                .retain(|key, _| ["groupMessageId", "groupSeq", "relayed"].contains(&key.as_str()));
+            written
+        };
+        assert_eq!(
+            row(Some(13), true),
+            json!({ "groupMessageId": MESSAGE_ID, "groupSeq": 13, "relayed": true })
+        );
+        assert_eq!(
+            row(None, false),
+            json!({ "groupMessageId": MESSAGE_ID, "groupSeq": null })
+        );
+        let plain = payload(None);
+        assert!(plain.get("groupMessageId").is_none() && plain.get("groupSeq").is_none());
+        let read: MessageEventPayload = serde_json::from_value(plain).unwrap();
+        assert_eq!(read.group, None);
     }
 }

@@ -901,9 +901,9 @@ The tree under `backend/src/` and each file's header comment describe the module
 2. Register channel adapters with `message_delivery_service` (WebSocket adapter, Slack adapter)
 3. Assert `AGENT_ID` is set (or auto-bootstrap one on first boot).
 4. Load the one agent identified by `AGENT_ID`. In single-thread mode, choose its one conversation (create one if it has none) and store its id in `runtime_state`; in multi-thread mode, clear that id.
-5. Read the work a restart interrupted: `pending_work_service.interrupted()`.
+5. Record which threads are groups', then read the work a restart interrupted: `pending_work_service.interrupted()`.
 6. Initialize the channel adapters — `lib/slack_config.rs` synthesizes one Slack connection from env (`SLACK_BOT_TOKEN`) via `auth.test`.
-7. Continue the interrupted work: `pending_work_service.resume_all()` gives each owner its `pending_work` rows.
+7. Continue the interrupted work: `pending_work_service.resume_all()` gives each owner its `pending_work` rows. Send the group posts that wait.
 8. Start the heartbeat timer (a check already due runs about a minute later), then answer the trigger messages still pending
 9. Fetch all active cron tasks directly from the database via `cron_scheduler_service.list_active_cron_tasks()`
 10. Schedule all cron jobs (a task whose stored next run is due runs once at once)
@@ -925,11 +925,12 @@ registration's client secret. `GOOGLE_BOT_PASSWORD` is always the real value.
 
 ## Chat Flow
 
-There are three entry points for chat, all handled locally by the agent-runtime:
+There are four entry points for chat, all handled locally by the agent-runtime:
 
 1. **WebSocket**: Client -> Mirantis Agent Platform ingress -> WS gateway -> `inbound_message_service.accept()` (stores the message, confirms it) -> `conversation_engine_service.chat()` (local, no HTTP)
 2. **Slack**: Socket Mode event (`services/slack_socket_mode.rs`) -> `conversation_engine_service.chat()` (local, no HTTP)
 3. **Agent messages**: delivery service -> `POST /agents/agent-messages` (`routes/agent_messages.rs`, the service's API token id as the ingress names it, 403 when the ingress names a person) -> `inbound_message_service.accept()` into the web conversation that holds its `conversationId` -> `conversation_engine_service.chat()`
+4. **Groups**: a person's `send` with a `group`, or the delivery service's `POST /agents/groups` (`routes/group_deliveries.rs`, the same check) -> `GROUP_SERVICE` stores it and decides who acts -> `inbound_message_service.schedule_message()` -> `conversation_engine_service.chat()`
 
 In every case, `conversation_engine_service.chat()` manages the thread, **iterates `invoke_stream()` directly** (no queue, no HTTP), and `message_delivery_service.publish()`'es each text-bearing step the moment its `on_step_finish` fires. Each delivery uses a `channelContext` that scopes the publish to the originating channel only (WebSocket or Slack), so users see intermediate text from multi-step responses in real time instead of one big block at the end.
 
@@ -977,15 +978,78 @@ only `inbound_message_service` sets it, for the agent-message route.
   for requests through the ingress.
 - **Its own port.** `POST /agents/agent-messages` is served by
   `create_agent_messages_app` (`server.rs`) on `AGENT_MESSAGES_PORT` (default
-  3005, on `PRISM_HOST`), with a 1 MB JSON body limit and nothing else: no
-  origin guard, no CORS, no other route. `create_app` does not mount it, so the
-  main port answers 404. `create_agent_messages_server` gives no server when
-  `AGENT_MESSAGES_TOKEN_ID` is unset, so the port is not opened at all.
+  3005, on `PRISM_HOST`), with a 1 MB JSON body limit, `POST /agents/groups`
+  beside it and nothing else: no origin guard, no CORS, no other route. `create_app`
+  does not mount it, so the main port answers 404. `create_agent_messages_server`
+  gives no server when `AGENT_MESSAGES_TOKEN_ID` is unset, so the port is not opened
+  at all.
   Otherwise `index.rs` opens it after the API and closes it with the webhook
   receiver on shutdown; a port that cannot be opened is logged and the runtime
   keeps running.
 - **`GET /agents/state`** (`routes/agent_state.rs`) answers `working` or `idle`
   from `is_agent_idle`.
+
+### Groups
+
+A group chat of several people and agents (`docs/groups.md`, `services/groups/`)
+has a database thread of its own, with `externalThreadId` and `externalChannelId`
+`group:<group id>`, so no web-thread filter finds it and a turn in it searches that
+conversation alone. A group message's row id is its id in the group. `group_messages`
+holds its place and the agents it names.
+
+- **Whose words.** A person's message that the delivery service brings is a `USER_INPUT`
+  row with `triggerName` `relayed`. `relayed_message_prompt.rs` renders it inside a tag,
+  and `RELAYED_TRIGGER_NAME` keeps it out of every count of the person's messages. The
+  same id on that person's own socket makes the row theirs (`take_over`), when the sender
+  id, the trimmed text, `mentions` and `everyone` are the same. A copy that differs gets
+  `id_conflict`, also once the row is the person's own, and a delivered copy that differs
+  from the person's own row changes nothing. A socket without a sender id cannot write in
+  a group. Another agent's message is an `AGENT_MESSAGE` row of the kind `group`.
+- **Who acts.** `group_addressing.rs` is the rule: named, others named, nobody named, own
+  message. `GROUP_SERVICE` applies it before any turn is scheduled, and a message for
+  others makes no model call. For one that names nobody the thread classifier decides,
+  with definitions of its own for a group (`ThreadSurface::Group`): people there talk to
+  the agents, and agents mostly report. An agent's message that opens with a question to
+  this agent by name is decided in code. A name alone is not enough, since nothing else
+  ends an exchange of thanks and reports between agents. Compare an edit of the
+  definitions on the `gate.group.` cases of the eval set. A failed classifier call answers
+  a person, and leaves another agent's message, so two agents with a failing classifier do
+  not answer each other.
+- **Once.** A message is owed a decision in a `group-message` row of `pending_work` from
+  before it is stored. `group_messages.acted` changes in the transaction that writes the
+  `chat` row, so the two copies, the delivery service's `answer` and a restart start one
+  turn at most.
+- **What goes out.** `message_delivery_service.publish` stores a finished text or a
+  generated UI with its `group_outbox` row in one transaction, when the thread is a
+  group's. `GROUP_OUTBOX` posts the rows of a group in order, through the platform tool
+  `post_group_message`, and drops one that keeps failing for 24 hours in one process.
+  `mentions_in` also gets the names of the people who wrote there (`group_people.rs`), so
+  a longer name of a person names no agent. `get_mcp_tools` leaves out the tools the
+  runtime calls itself (`RUNTIME_TOOL_NAMES`), so no model gets them. `is_client_tool`
+  matches a platform tool by its bare name or the client connector's prefix, never by the
+  end of another connector's tool name.
+- **Names.** `group_names.rs` cleans every name of a group before a prompt, a title or the
+  classifier has it, and turns a sender tag that the agent copied into `@Name` before the
+  row is stored, for the ids that the conversation has and outside code. The stored model
+  messages keep the model's own words, since the history replays them.
+- **Asking a colleague.** In a turn of a group, `group_colleagues.rs` answers a
+  `message_agent` call to an agent of the group, or to everyone, without the platform. The
+  tool definition stays the same, so the cached tools block does too.
+- **The stream has two views.** A client that did not ask for groups gets neither a
+  group's events nor a gap in `seq` (`StreamView` in `event_stream_service.rs`).
+  `group_threads.rs` keeps the ids of the group threads in memory, since `publish` is
+  synchronous. `publish` also fills in `groupId`, so an event without it is never a
+  group's.
+- **Leaving.** `GROUP_SERVICE.leave` marks the group as left under the lock that every
+  delivery takes, so nothing new starts there. `stop_work` then stops the goal and the turns
+  without that lock, and returns once the `idle` event is out. When the work does not end in
+  time, the delivery fails and the delivery service asks again.
+- **The queue.** A person's message waits ahead of the turns that another agent's message
+  or `answer` started (`Waiting::yields`).
+- **The prompt.** A turn in a group restates the messages it answers when the history has
+  messages for others after them. The agent's own conversation lists its groups after the
+  cached part, with the day of the last message, so a message in a group leaves the cached
+  prefix as it is until the day changes.
 
 ### Task notifications
 
@@ -1277,7 +1341,7 @@ The agent-runtime owns the chat socket, `/api/ws`, which the web UI, the TUI and
 
 ### WebSocket Architecture
 
-- **Auth**: terminated at the Mirantis Agent Platform ingress; every socket is the owner. The ingress's `x-forwarded-user-id` and percent-encoded `x-forwarded-user-display-name` name the person, and `x-forwarded-user` is used for whichever of the two is missing. They are for attribution and display only, never for a decision.
+- **Auth**: terminated at the Mirantis Agent Platform ingress; every socket is the owner. The ingress's `x-forwarded-user-id` and percent-encoded `x-forwarded-user-display-name` name the person, and `x-forwarded-user` is used for whichever of the two is missing. The name is for display. The id also decides whose words a [group](#groups) message is, so the runtime's port has to be behind the ingress.
 - **One stream, numbered**: every message (the person's own included), turn state, thread and desktop change is an event with a `seq`, sent to every socket. A reconnecting client names its cursor and is replayed the gap from memory, or told `resumed: false` and reloads history over REST. A message published with nobody connected is therefore never lost.
 - **Store first**: a send is stored under the client's uuid before anything else and only then confirmed, so a client resends anything unconfirmed and the same id is never stored twice.
 - **One turn at a time for the agent**: a message for another conversation waits, shown to every client as `queued`. The wait is also what keeps the agent quiet while a person holds the computer.

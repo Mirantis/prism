@@ -575,6 +575,8 @@ mod tests {
             posting_ceiling: None,
             last_send: None,
             runtime_notices: None,
+            group: None,
+            groups: Vec::new(),
         }
     }
 

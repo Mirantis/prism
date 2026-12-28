@@ -19,7 +19,9 @@ use diesel::sqlite::{Sqlite, SqliteConnection};
 use indexmap::IndexMap;
 use serde_json::Value;
 
-use crate::db::models::{ChannelMessage, ConversationMessage, MessageRole, NewChannelMessage};
+use crate::db::models::{
+    ChannelMessage, ConversationMessage, MessageRole, MessageTrigger, NewChannelMessage,
+};
 use crate::db::schema::channel_messages::dsl as c;
 use crate::db::schema::conversation_messages::dsl as m;
 use crate::db::schema::conversation_threads::dsl as t;
@@ -38,6 +40,8 @@ pub struct HistoryMessage {
     pub content: String,
     pub tool_calls: Option<Value>,
     pub internal_step: bool,
+    pub triggered_by: MessageTrigger,
+    pub trigger_name: Option<String>,
     pub sender_name: Option<String>,
     pub created_at: DateTime<Utc>,
     pub position: i64,
@@ -194,18 +198,32 @@ type StoredRow = (
     String,
     Option<Value>,
     bool,
+    MessageTrigger,
+    Option<String>,
     Option<String>,
     DateTime<Utc>,
 );
 
 fn from_stored(row: StoredRow, position: i64) -> HistoryMessage {
-    let (id, role, content, tool_calls, internal_step, sender_name, created_at) = row;
+    let (
+        id,
+        role,
+        content,
+        tool_calls,
+        internal_step,
+        triggered_by,
+        trigger_name,
+        sender_name,
+        created_at,
+    ) = row;
     HistoryMessage {
         id,
         role,
         content,
         tool_calls,
         internal_step,
+        triggered_by,
+        trigger_name,
         sender_name,
         created_at,
         position,
@@ -219,6 +237,8 @@ fn from_channel(row: ChannelMessage, position: i64) -> HistoryMessage {
         content: row.content,
         tool_calls: None,
         internal_step: false,
+        triggered_by: MessageTrigger::UserInput,
+        trigger_name: None,
         sender_name: row.sender_name,
         created_at: row.created_at,
         position,
@@ -681,6 +701,8 @@ const STORED_COLUMNS: (
     m::content,
     m::tool_calls,
     m::internal_step,
+    m::triggered_by,
+    m::trigger_name,
     m::sender_name,
     m::created_at,
 ) = (
@@ -689,6 +711,8 @@ const STORED_COLUMNS: (
     m::content,
     m::tool_calls,
     m::internal_step,
+    m::triggered_by,
+    m::trigger_name,
     m::sender_name,
     m::created_at,
 );

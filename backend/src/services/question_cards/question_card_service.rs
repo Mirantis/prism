@@ -28,12 +28,13 @@ use crate::protocol::chat_protocol::{
 use crate::services::channel_adapter_interface::ChannelName;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::extensions::hooks::{PromptOutcome, prompt_submit};
+use crate::services::groups::group_threads::active_group;
 use crate::services::inbound_message_service::{
     INBOUND_MESSAGE_SERVICE, InboundMessage, InboundMessageError, InboundSender,
 };
 use crate::services::message_delivery_service::{MESSAGE_DELIVERY_SERVICE, PublishOptions};
 use crate::services::pending_work_service::{PENDING_WORK_SERVICE, PendingWorkKind};
-use crate::services::web_thread::web_thread;
+use crate::services::web_thread::is_web_thread;
 use crate::types::PromptSource;
 
 use super::question_card_schema::{MAX_OTHER_CHARS, parse_question_card};
@@ -546,7 +547,8 @@ impl QuestionCardService {
     }
 
     /// Every card that waits in `user_id`'s conversations with the agent that a
-    /// client sees, oldest first: the cards `find` answers.
+    /// client sees, and in the groups the agent is in, oldest first: the cards `find`
+    /// answers.
     pub async fn waiting(&self, agent_id: &str, user_id: &str) -> anyhow::Result<Vec<WaitingCard>> {
         let filter = CONVERSATION_SERVICE
             .client_thread_filter(agent_id, user_id)
@@ -557,7 +559,6 @@ impl QuestionCardService {
                 .inner_join(conversation_threads::table)
                 .filter(conversation_threads::agent_id.eq(agent_id))
                 .filter(conversation_threads::user_id.eq(user_id))
-                .filter(web_thread())
                 .filter(conversation_messages::blocks.is_not_null())
                 .order((
                     conversation_messages::created_at.asc(),
@@ -572,7 +573,13 @@ impl QuestionCardService {
         .await?;
         Ok(rows
             .into_iter()
-            .filter(|(row, thread)| is_waiting(row.blocks.as_ref()) && filter.allows(thread))
+            .filter(|(_, thread)| {
+                let shown =
+                    is_web_thread(thread.thread_source, thread.external_thread_id.as_deref())
+                        || active_group(&thread.id).is_some();
+                shown && filter.allows(thread)
+            })
+            .filter(|(row, _)| is_waiting(row.blocks.as_ref()))
             .filter_map(|(row, _)| {
                 card_of(&row).map(|card| WaitingCard {
                     id: card.id,

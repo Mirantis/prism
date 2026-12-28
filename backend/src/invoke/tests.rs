@@ -38,6 +38,8 @@ pub(super) fn context(rows: Vec<Value>) -> AgentContext {
         posting_ceiling: None,
         last_send: None,
         runtime_notices: None,
+        group: None,
+        groups: Vec::new(),
     }
 }
 
@@ -61,7 +63,7 @@ fn a_follow_up_restates_the_newer_message_after_the_appended_prompt() {
         row("r1", "AGENT", "Done."),
         row("m2", "USER", "skip tests"),
     ]);
-    let restated = restated_after_follow_up(&context, &ids(&["m1"]), false);
+    let restated = restated_after_follow_up(&context, &ids(&["m1"]), None, false);
     assert_eq!(
         texts(&restated),
         [json!({ "role": "user", "content": "skip tests" })]
@@ -75,7 +77,7 @@ fn a_follow_up_restates_no_row_of_the_appended_prompt_itself() {
         row("r1", "AGENT", "Done."),
         row("m1", "USER", "run tests"),
     ]);
-    assert!(restated_after_follow_up(&context, &ids(&["m1"]), false).is_empty());
+    assert!(restated_after_follow_up(&context, &ids(&["m1"]), None, false).is_empty());
 }
 
 #[test]
@@ -85,7 +87,7 @@ fn a_follow_up_restates_nothing_when_history_gives_the_rows_ids_of_its_own() {
         row("live-r1", "AGENT", "Done."),
         row("live-m1", "USER", "run tests"),
     ]);
-    assert!(restated_after_follow_up(&context, &ids(&["m1"]), false).is_empty());
+    assert!(restated_after_follow_up(&context, &ids(&["m1"]), None, false).is_empty());
 }
 
 /// A message sent after Stop is stored before the stopped turn stores its last

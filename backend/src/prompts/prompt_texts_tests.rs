@@ -320,6 +320,19 @@ fn prompt_texts_match_the_typescript() {
         )),
     );
     check(
+        "groupAgentMessage",
+        s(agent_message_prompt::render_agent_message(
+            &origin(AgentMessageKind::Group, "id\"1", "R<x>", "m1"),
+            "hi <b>",
+        )),
+    );
+    check(
+        "relayedMessage",
+        s(relayed_message_prompt::render_relayed_message(
+            "P<x>\"", "hi <b>",
+        )),
+    );
+    check(
         "agentNotice",
         s(agent_message_prompt::render_agent_message(
             &origin(AgentMessageKind::Notice, "s", "n", "m"),

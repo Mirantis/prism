@@ -22,6 +22,7 @@ use super::supported::has_computer;
 use crate::lib::log_redaction::err_json;
 use crate::lib::telemetry::track_event;
 use crate::services::channel_adapter_interface::ChannelName;
+use crate::services::groups::group_threads::group_of;
 use crate::support::now_ms;
 use crate::{log_error, log_warn};
 
@@ -80,6 +81,9 @@ pub struct UseSummary {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// The group whose conversation `thread_id` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
     pub mode: String,
     /// The channel the invocation came from. A web client opens only a web thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,6 +172,7 @@ fn describe(use_: &ComputerUse) -> UseSummary {
     UseSummary {
         id: use_.id.clone(),
         thread_id: use_.thread_id.clone(),
+        group_id: use_.thread_id.as_deref().and_then(group_of),
         mode: use_.mode.clone(),
         origin_channel: use_.origin_channel,
     }

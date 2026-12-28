@@ -16,9 +16,12 @@ use crate::ai::{
     zod_schema,
 };
 use crate::db::models::MessageRole;
+use crate::lib::agent_message_kind::agent_message_kind;
 use crate::lib::llm_providers::llm_provider::ImageLimit;
 use crate::lib::tool_output_limiter::{RenderToolResultOptions, render_tool_result};
 use crate::lib::tool_output_store::tool_output_path;
+use crate::prompts::relayed_message_prompt::RELAYED_TRIGGER_NAME;
+use crate::protocol::chat_protocol::AgentMessageKind;
 use crate::services::conversation_search_service::{
     CONVERSATION_SEARCH_SERVICE, HistoryMessage, HistoryPage, SearchOptions, SearchOutcome,
     SearchScope,
@@ -412,11 +415,19 @@ fn message_part(
 
 /// `from`, and `name` when the message names the person or agent who wrote it.
 /// A user row that is an internal step holds context the runtime added, such as
-/// recalled memories.
+/// recalled memories. In a group, one that another agent wrote, or that the runtime has
+/// not received from its author, is not the user's.
 fn author(entry: &mut Map<String, Value>, message: &HistoryMessage) {
+    let trigger_name = message.trigger_name.as_deref();
     let from = match message.role {
         MessageRole::User if message.internal_step => "context",
-        MessageRole::User => "user",
+        MessageRole::User => match agent_message_kind(&message.triggered_by, trigger_name) {
+            Some(AgentMessageKind::Group) => "another agent",
+            None if trigger_name == Some(RELAYED_TRIGGER_NAME) => {
+                "relayed copy, not received from the person named"
+            }
+            _ => "user",
+        },
         MessageRole::Agent => "you",
         MessageRole::System => "system",
     };

@@ -651,7 +651,9 @@ pub struct ConversationMessage {
     pub triggered_by: MessageTrigger,
     /// The webhook subscription that produced a WEBHOOK message. The model's
     /// history names it; clients show the content alone. On an AGENT_MESSAGE row it
-    /// is the kind: `message`, `ask` (the sender waits for an answer) or `notice`.
+    /// is the kind: `message`, `ask` (the sender waits for an answer), `notice` or
+    /// `group`. On a USER_INPUT row, `relayed` marks a group message the runtime has not
+    /// received from its author.
     pub trigger_name: Option<String>,
     pub tool_calls: Option<Value>,
     pub blocks: Option<Value>,
@@ -2690,4 +2692,86 @@ pub struct NewExtensionStoreEntry {
     pub key: String,
     pub value: Vec<u8>,
     pub updated_at: DbDateTime,
+}
+
+// ---------------------------------------------------------------- Group
+
+/// A group chat this agent is in, as the delivery service last described it. What the
+/// tables are for is on the models in `prisma/sqlite/schema.prisma`.
+#[derive(Debug, Clone, PartialEq, Queryable, Selectable, Identifiable)]
+#[diesel(table_name = groups, check_for_backend(Sqlite))]
+pub struct Group {
+    pub id: String,
+    pub name: Option<String>,
+    /// This agent's id among `members`.
+    pub you: String,
+    /// `[{ id, name }]`.
+    pub members: Value,
+    pub removed: bool,
+    pub thread_id: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One `Group` row to insert.
+#[derive(Debug, Clone, PartialEq, Insertable)]
+#[diesel(table_name = groups, check_for_backend(Sqlite), treat_none_as_default_value = false)]
+pub struct NewGroup {
+    pub id: String,
+    pub name: Option<String>,
+    pub you: String,
+    pub members: DbJson,
+    pub removed: bool,
+    pub thread_id: String,
+    pub created_at: DbDateTime,
+    pub updated_at: DbDateTime,
+}
+
+/// What a message of a group has beside its `ConversationMessage` row.
+#[derive(Debug, Clone, PartialEq, Queryable, Selectable, Identifiable)]
+#[diesel(table_name = group_messages, primary_key(message_id), check_for_backend(Sqlite))]
+pub struct GroupMessage {
+    pub message_id: String,
+    pub group_id: String,
+    /// Its place in the group, once the delivery service has given it.
+    pub seq: Option<i64>,
+    /// The agent ids it names.
+    pub mentions: Value,
+    pub everyone: bool,
+    /// A turn of this agent has started on it, or it is the agent's own.
+    pub acted: bool,
+}
+
+/// One `GroupMessage` row to insert.
+#[derive(Debug, Clone, PartialEq, Insertable)]
+#[diesel(table_name = group_messages, check_for_backend(Sqlite), treat_none_as_default_value = false)]
+pub struct NewGroupMessage {
+    pub message_id: String,
+    pub group_id: String,
+    pub seq: Option<i64>,
+    pub mentions: DbJson,
+    pub everyone: bool,
+    pub acted: bool,
+}
+
+/// A message of this agent that its group does not have yet.
+#[derive(Debug, Clone, PartialEq, Queryable, Selectable, Identifiable)]
+#[diesel(table_name = group_outbox, check_for_backend(Sqlite))]
+pub struct GroupPost {
+    pub id: i64,
+    pub group_id: String,
+    pub message_id: String,
+    /// The group message it answers.
+    pub reply_to: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// One `GroupPost` row to insert. The database numbers it.
+#[derive(Debug, Clone, PartialEq, Insertable)]
+#[diesel(table_name = group_outbox, check_for_backend(Sqlite), treat_none_as_default_value = false)]
+pub struct NewGroupPost {
+    pub group_id: String,
+    pub message_id: String,
+    pub reply_to: Option<String>,
+    pub created_at: DbDateTime,
 }

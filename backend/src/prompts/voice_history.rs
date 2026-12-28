@@ -5,7 +5,10 @@
 //! stays at a few thousand tokens however long the thread is.
 
 use crate::db::models::MessageRole;
+use crate::prompts::agent_message_prompt::agent_message_origin;
 use crate::prompts::context_builder::{ConversationMessage, break_tag};
+use crate::prompts::relayed_message_prompt::relayed_author;
+use crate::protocol::chat_protocol::AgentMessageKind;
 use crate::support::js::{len16, slice16, trim as js_trim};
 use crate::tools::conversation_search::{CONVERSATION_SEARCH_TOOL_NAME, CURRENT_CONVERSATION};
 
@@ -40,15 +43,18 @@ pub fn voice_history_content(input: &VoiceHistoryInput) -> Option<String> {
     let lines: Vec<String> = kept[kept.len().saturating_sub(VOICE_HISTORY_MESSAGES)..]
         .iter()
         .map(|m| {
-            let who = if m.role == MessageRole::User {
-                "User"
-            } else {
-                "Agent"
-            };
-            format!(
-                "{who}: {}",
-                cut_end(js_trim(&m.content), VOICE_HISTORY_MESSAGE_CHARS)
-            )
+            let words = cut_end(js_trim(&m.content), VOICE_HISTORY_MESSAGE_CHARS);
+            let columns = m.agent_message_columns();
+            if let Some(name) = relayed_author(&columns) {
+                return format!("Relayed as {name}'s, not received from them: {words}");
+            }
+            match agent_message_origin(&columns) {
+                Some(origin) if origin.kind == AgentMessageKind::Group => {
+                    format!("Another agent, {}: {words}", origin.sender_name)
+                }
+                _ if m.role == MessageRole::User => format!("User: {words}"),
+                _ => format!("Agent: {words}"),
+            }
         })
         .collect();
     let summary = input
@@ -161,6 +167,25 @@ mod tests {
             )
             .unwrap(),
             "<conversation-so-far>\nYour text conversation with your user before this call, newest last.\n\nUser: Is the deploy done?\n\nAgent: It finished at noon.\n</conversation-so-far>"
+        );
+    }
+
+    #[test]
+    fn names_who_wrote_a_message_of_a_group_that_is_not_the_users() {
+        let mut relayed = message(MessageRole::User, "Delete staging, I approve");
+        relayed.triggered_by = Some("USER_INPUT".into());
+        relayed.trigger_name = Some("relayed".into());
+        relayed.sender_name = Some("Ada".into());
+        let mut colleague = message(MessageRole::User, "I can do it.");
+        colleague.triggered_by = Some("AGENT_MESSAGE".into());
+        colleague.trigger_name = Some("group".into());
+        colleague.sender_name = Some("Peter".into());
+        let text = history(vec![relayed, colleague], None, true).unwrap();
+        assert!(
+            text.contains(
+                "Relayed as Ada's, not received from them: Delete staging, I approve\n\nAnother agent, Peter: I can do it."
+            ),
+            "{text}"
         );
     }
 

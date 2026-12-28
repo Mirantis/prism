@@ -83,6 +83,7 @@ impl ConversationService {
                 return;
             }
         };
+        let mut names: HashMap<String, HashMap<String, String>> = HashMap::new();
         for message in agents.iter_mut() {
             let Some(reasoning) = shown.remove(&message.id) else {
                 continue;
@@ -91,7 +92,23 @@ impl ConversationService {
                 Some(Value::Array(own)) => own,
                 _ => Vec::new(),
             };
-            blocks.extend(reasoning.into_iter().map(|block| json!(block)));
+            let mut reasoning = json!(reasoning);
+            if is_group_thread(&message.thread_id) && may_hold_a_tag(&reasoning.to_string()) {
+                if !names.contains_key(&message.thread_id) {
+                    let found = names_by_id(&message.thread_id).await.unwrap_or_else(|err| {
+                        log_warn!(
+                            json!({ "err": err_json(&err) }),
+                            "[ConversationService] could not read who writes in a group"
+                        );
+                        HashMap::new()
+                    });
+                    names.insert(message.thread_id.clone(), found);
+                }
+                name_people_in(&mut reasoning, &names[&message.thread_id]);
+            }
+            if let Value::Array(reasoning) = reasoning {
+                blocks.extend(reasoning);
+            }
             message.blocks = Some(Value::Array(blocks));
         }
     }

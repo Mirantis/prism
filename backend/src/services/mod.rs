@@ -29,6 +29,7 @@ pub mod extensions;
 pub mod feedback_service;
 pub mod generated_ui;
 pub mod goal_service;
+pub mod groups;
 pub mod heartbeat_schedule;
 pub mod heartbeat_service;
 pub mod inbound_message_service;

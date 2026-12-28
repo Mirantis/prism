@@ -14,6 +14,7 @@ use crate::ai::ModelMessage;
 use crate::lib::model_selection::ModelSelection;
 use crate::lib::tool_lifecycle::ToolLifecycleListener;
 use crate::prompts::context_builder::{ConversationMessage, SteeringMessage};
+use crate::prompts::group_prompt::{GroupChat, GroupListing};
 use crate::protocol::chat_protocol::AgentMessageKind;
 use crate::services::channel_adapter_interface::ChannelName;
 use crate::services::conversation_search_service::SearchScope;
@@ -71,6 +72,10 @@ pub struct AgentContext {
     pub last_send: Option<TaskLastSend>,
     /// Per-turn runtime events surfaced authoritatively in the system prompt.
     pub runtime_notices: Option<Vec<String>>,
+    /// Set when the thread is a group's conversation.
+    pub group: Option<GroupChat>,
+    /// The groups the agent is in, for a thread that is the agent's own conversation.
+    pub groups: Vec<GroupListing>,
 }
 
 // ============================================================================
@@ -137,6 +142,9 @@ crate::support::display_as_str!(InvokeMode);
 /// Mid-turn steering source, awaited at every step boundary.
 pub type SteeringSource = Arc<dyn Fn() -> BoxFuture<'static, Vec<SteeringMessage>> + Send + Sync>;
 
+/// Gives the ids of the messages a turn answers.
+pub type AnsweringMessages = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
 /// Called once the turn has read the thread's history, with the rows it read.
 pub type HistoryReadListener = Arc<dyn Fn(&[ConversationMessage]) + Send + Sync>;
 
@@ -199,6 +207,10 @@ pub struct InvokeRequest {
     /// message handed to the turn that is among them, with all of its files, reaches
     /// the model through history, so it must not be injected again by `steering`.
     pub on_history_read: Option<HistoryReadListener>,
+    /// The ids of the messages the turn answers, as they stand when it is asked. A turn in
+    /// a group's conversation reads there the messages for others too, and is told which
+    /// ones are its own.
+    pub answering: Option<AnsweringMessages>,
     /// Fired around each tool execution (started/completed).
     /// Purely observational; listener errors never affect the turn.
     pub on_tool_event: Option<ToolLifecycleListener>,

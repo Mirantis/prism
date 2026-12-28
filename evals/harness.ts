@@ -17,6 +17,7 @@ import type {
   ChatPlatform,
   CodingTaskOutcome,
   GateAgent,
+  GatePlace,
   HeartbeatTrigger,
   LinkedTarget,
   ModelTier,
@@ -375,14 +376,16 @@ export async function summarizeThread(history: HistoryEntry[]): Promise<string> 
 
 /**
  * The thread reply classifier's verdict on the last of `lines`. Throws when the
- * call fails, since the adapters answer a failure with `respond`.
+ * call fails, since the adapters answer a failure with `respond`. `others` are the
+ * names of a group's other agents.
  */
 export async function threadGateAction(
-  platform: ChatPlatform,
+  platform: GatePlace,
   agent: GateAgent,
   lines: ThreadLine[],
+  others: string[] = [],
 ): Promise<'respond' | 'ignore'> {
-  return call<'respond' | 'ignore'>('threadGate', { platform, agent, lines });
+  return call<'respond' | 'ignore'>('threadGate', { platform, agent, others, lines });
 }
 
 /**

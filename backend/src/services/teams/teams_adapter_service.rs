@@ -72,7 +72,7 @@ use crate::services::teams::teams_attachments::{
 use crate::services::teams::teams_mapping_service::TEAMS_MAPPING_SERVICE;
 use crate::services::thread_reply_classifier_service::{
     ClassifyInput, THREAD_REPLY_CLASSIFIER_SERVICE, THREAD_TRANSCRIPT_LINES, ThreadAction,
-    ThreadAuthor, ThreadAuthorKind, ThreadLine, ThreadPlatform, load_gate_agent,
+    ThreadAuthor, ThreadAuthorKind, ThreadLine, ThreadPlatform, ThreadSurface, load_gate_agent,
 };
 use crate::support::http::{
     DEFAULT_JSON_LIMIT_BYTES, JsonBody, JsonOptions, empty, finish, json, with_json_body,
@@ -1804,10 +1804,10 @@ impl TeamsAdapterService {
         });
         Ok(THREAD_REPLY_CLASSIFIER_SERVICE
             .classify(&ClassifyInput {
-                platform: ThreadPlatform {
+                surface: ThreadSurface::Channel(ThreadPlatform {
                     channel: ChatPlatform::Teams,
                     name: "Microsoft Teams".to_string(),
-                },
+                }),
                 agent_id: agent_id.to_string(),
                 agent,
                 lines,

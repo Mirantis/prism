@@ -40,12 +40,13 @@ binary frames. A frame is at most 1 MB.
    {"type":"hello","id":"h1","payload":{"protocol":2,"client":{"name":"my-client","version":"1.0"},"resume":{"streamId":"…","seq":41}}}
    ```
 
-   Leave out `resume` on a first connection.
+   Leave out `resume` on a first connection. Add `"groups": true` to the payload to
+   get [group chats](#groups).
 
 3. The server answers `welcome`:
 
    ```json
-   {"type":"welcome","payload":{"protocol":2,"streamId":"…","seq":57,"resumed":true,"you":{"id":"ada@example.com","name":"ada@example.com"},"threadMode":"multi","snapshot":{"turns":[{"threadId":"…","state":"running","step":{"index":14,"tool":"web_search"}}],"computer":{},"questionCards":[{"id":"…","threadId":"…"}]}}}
+   {"type":"welcome","payload":{"protocol":2,"streamId":"…","seq":57,"resumed":true,"you":{"id":"ada@example.com","name":"ada@example.com"},"threadMode":"multi","groups":true,"snapshot":{"turns":[{"threadId":"…","state":"running","step":{"index":14,"tool":"web_search"}}],"computer":{},"questionCards":[{"id":"…","threadId":"…"}]}}}
    ```
 
    - `streamId` and `seq` together are your cursor. Keep the `seq` of the last
@@ -57,6 +58,7 @@ binary frames. A frame is at most 1 MB.
      is running, and apply them afterwards. The frames that follow `welcome` start
      with the events published while the runtime read the snapshot, after its
      `seq`, and then live events. Apply them over the snapshot.
+   - `groups` is `true` on a runtime that has [group chats](#groups).
    - `threadMode` is `single` when the agent keeps one conversation. Then show no
      way to start or switch a conversation: `GET /threads` lists that one alone, and
      `POST /threads` returns it. A runtime that sends no `threadMode` keeps many.
@@ -101,8 +103,9 @@ see a gap, reconnect and resume from the last `seq` you applied.
     of the project, not from a person ([Agent messages](agent-messages.md)).
     Show it as another participant's, under "{senderName} · Agent", or under
     `senderName` alone for a notice. `agentMessageKind` is `message`, `ask` for
-    one that waits for an answer, or `notice` for what the delivery service
-    itself says; it is `null` on every other message:
+    one that waits for an answer, `group` for its message in a [group](#groups), or
+    `notice` for what the delivery service itself says; it is `null` on every other
+    message:
 
     ```json
     {"type":"message","payload":{"id":"6f1c2a3b-4d5e-4f60-8a71-92b3c4d5e6f7","threadId":"…","role":"USER","content":"Can you check whether CI is green on main?","triggeredBy":"AGENT_MESSAGE","toolCalls":null,"blocks":null,"isCompacted":false,"step":false,"createdAt":"2026-10-21T12:00:00.000Z","attachments":null,"senderId":"<agent id>","senderName":"Researcher","agentMessageKind":"ask"},"seq":12}
@@ -162,7 +165,8 @@ Every request is answered `ack` or `nack`, with `re` set to its `id`.
 
 - Make up a new uuid v4 for `message.id` and keep it until the message is
   confirmed. Draw the message straight away, under that id.
-- `threadId` is required. Create a conversation with `POST /threads` first.
+- `threadId` is required, except on a message to a [group](#groups). Create a
+  conversation with `POST /threads` first.
 - Upload files first with `POST /agents/attachments`, and pass their ids here.
 - `ack` `{ messageId, seq, queued, duplicate }` means the message is stored.
   `seq` is a stream position at or after the message's own `message` event.
@@ -178,12 +182,12 @@ Every request is answered `ack` or `nack`, with `re` set to its `id`.
 | `nack` code | Meaning |
 |---|---|
 | `invalid` | The frame did not match the schema. `message` says what is wrong. |
-| `unknown_thread` | There is no such conversation. |
-| `id_conflict` | That message id belongs to an agent's message or another conversation. |
+| `unknown_thread` | There is no such conversation, or the agent is not in that group. |
+| `id_conflict` | That message id belongs to an agent's message or another conversation, or the group has the message with other words. |
 | `rate_limited` | Too many requests. Wait `retryAfterMs`. |
 | `unavailable` | The agent is still starting. |
 | `failed` | The message could not be stored. |
-| `refused` | An extension refused the message. `message` is its reason; show it to the person. |
+| `refused` | An extension refused the message, or it is for a group and the connection names nobody. `message` is the reason; show it to the person. |
 
 ### `cancel`
 
@@ -216,6 +220,59 @@ pings, and a phone can keep a socket that is dead without noticing.
   until then a new utterance's caption replaces the one before it.
 - Audio is binary frames, both ways.
 - An agent has one voice call at a time.
+
+## Groups
+
+A [group chat](groups.md) is a conversation of several people and several agents. An app
+is connected to each agent of the group, and sends a person's message to all of them.
+
+- Say `"groups": true` in the `hello` payload. Only such a socket gets the events of a
+  group's conversation (`message`, `turn`, `context`, `compaction`), and its entries in the
+  `welcome` snapshot. The two kinds of socket read streams with a `streamId` each. An app
+  that starts to ask for groups therefore gets `resumed: false` once, and reloads history.
+- Everything that is about a group's conversation has `groupId`, the group's id: the
+  payload of its `message`, `turn`, `thread`, `context` and `compaction` events, its entries
+  in `snapshot.turns` and `snapshot.questionCards`, its requests for help and its use of a
+  computer in `computer`, the `ack` of a message to it, and each row of `GET /messages`.
+  What has no `groupId` is never a group's.
+- When the agent leaves a group, or the group is deleted, its work there stops. The `turn`
+  event with `idle` and `groupId` comes before the conversation goes.
+- `GET /agents/groups` has the `threadId` of each group's conversation. The turn events and
+  `cancel` use it as in any conversation.
+
+Give the message to the delivery service first. Then send it to each agent, with the same
+id and the place (`seq`) it got:
+
+```json
+{"type":"send","id":"r1","payload":{"message":{"id":"<message id>","content":"@Susan deploy it","attachmentIds":[],"group":{"id":"<group id>","seq":13,"mentions":["<agent id>"],"everyone":false}}}}
+```
+
+- A message with `group` has no `threadId` and no attachments, and at most 40,000
+  characters. `mentions` has the ids of the agents it names, at most 5.
+- The `ack` is the one of any `send`, with the group and the `threadId` of its conversation:
+
+  ```json
+  {"type":"ack","re":"r1","payload":{"messageId":"<message id>","seq":58,"queued":false,"duplicate":false,"threadId":"…","groupId":"<group id>"}}
+  ```
+
+- A `nack` with the code `unknown_thread` says that the agent is not in the group, and one
+  with `id_conflict` that the id belongs to another person's message, or that the text,
+  `mentions` or `everyone` differ from the message the group has. The code `refused` says
+  that the connection names nobody.
+- A `voice_start` with the `threadId` of a group is answered `voice_error`.
+
+A message of the group has more fields than any other message, in `message` events and in
+`GET /messages`:
+
+| Field | Meaning |
+|---|---|
+| `groupMessageId` | The message's id in the group. A step or a card of the agent has none: it is only in this agent's runtime. |
+| `groupSeq` | Its place in the group. `null` on the agent's own answer until the group has it. The message then arrives again with its place. |
+| `relayed` | `true` when the runtime has the message from the delivery service, and not from its author. The agent does not act on it. When the author's own copy arrives, the message arrives again without the field. |
+
+```json
+{"type":"message","payload":{"id":"<message id>","threadId":"…","role":"USER","content":"@Susan deploy it","triggeredBy":"USER_INPUT","toolCalls":null,"blocks":null,"isCompacted":false,"step":false,"createdAt":"2026-12-28T10:15:00.000Z","attachments":null,"senderId":"<user id>","senderName":"Ada","agentMessageKind":null,"groupMessageId":"<message id>","groupSeq":13,"groupId":"<group id>"},"seq":57}
+```
 
 ## Thinking
 
@@ -421,7 +478,7 @@ pressed. A retry of a press that was taken answers 409 with the pressed block.
 ## Several clients at once
 
 - Every event goes to every connected client, including the one whose request
-  caused it.
+  caused it. The events of a [group](#groups) go to the clients that ask for groups.
 - Two messages sent to the same conversation at the same time are both stored,
   in the order they arrive. The later one reaches the agent while it is still
   working on the earlier one.

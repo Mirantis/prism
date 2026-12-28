@@ -12,6 +12,7 @@ use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::attachment_service::ATTACHMENT_SERVICE;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::generated_ui::generated_ui_schema::is_generated_ui;
+use crate::services::groups::group_service::GROUP_SERVICE;
 use crate::support::js;
 use crate::types::AgentContext;
 
@@ -73,6 +74,8 @@ impl ContextService {
             posting_ceiling: None,
             last_send: None,
             runtime_notices: None,
+            group: None,
+            groups: Vec::new(),
         };
 
         // 2. Resolve thread and fetch conversation
@@ -84,8 +87,14 @@ impl ContextService {
             resolved_thread_id = thread.map(|thread| thread.id);
         }
 
+        if let Some(thread_id) = &resolved_thread_id {
+            context.group = GROUP_SERVICE.chat_of(thread_id).await?;
+        }
         if let Some(thread_id) = resolved_thread_id.filter(|_| include_conversation) {
             let thread_context = CONVERSATION_SERVICE.get_thread_context(&thread_id).await?;
+            if thread_context.is_web_thread {
+                context.groups = GROUP_SERVICE.listings().await?;
+            }
             context.conversation_summary = thread_context.compaction_summary;
             context.compacted_history_readable =
                 thread_context.thread_source == ThreadSource::Database;
