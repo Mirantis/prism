@@ -76,12 +76,17 @@
         <div class="install-card hero-install" data-install>
           <div class="seg" role="tablist" aria-label="Install method">
             <button role="tab" data-os="unix" aria-selected="true">macOS / Linux</button>
+            <button role="tab" data-os="mac-app" aria-selected="false">Mac app</button>
             <button role="tab" data-os="windows" aria-selected="false">Windows</button>
             <button role="tab" data-os="docker" aria-selected="false">Docker</button>
           </div>
           <div class="cmd" data-for="unix">
             <code><span class="pr">$</span> curl -fsSL https://raw.githubusercontent.com/Mirantis/prism/main/install.sh | bash</code>
             <button class="copy" data-copy="curl -fsSL https://raw.githubusercontent.com/Mirantis/prism/main/install.sh | bash" aria-label="Copy install command">Copy</button>
+          </div>
+          <div class="cmd" data-for="mac-app" hidden>
+            <code><span class="pr">$</span> curl -fsSL https://raw.githubusercontent.com/Mirantis/prism/main/install-mac.sh | bash</code>
+            <button class="copy" data-copy="curl -fsSL https://raw.githubusercontent.com/Mirantis/prism/main/install-mac.sh | bash" aria-label="Copy install command">Copy</button>
           </div>
           <div class="cmd" data-for="windows" hidden>
             <code><span class="pr">PS&gt;</span> irm https://raw.githubusercontent.com/Mirantis/prism/main/install.ps1 | iex</code>

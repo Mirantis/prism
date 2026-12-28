@@ -8,7 +8,7 @@ use crate::term::input::KeyEvent;
 use crate::term::style::Style;
 use crate::term::text::{Line, Span};
 use crate::term::theme::{self, theme};
-use crate::theming::builtin::{BUILTINS, Builtin};
+use crate::theming::builtin::{Builtin, builtins};
 use crate::theming::choice::{Choice, ThemeSettings};
 use crate::theming::custom::CustomTheme;
 use crate::ui::card::card;
@@ -65,7 +65,7 @@ pub struct ThemePicker {
 
 fn rows(customs: &[CustomTheme]) -> Vec<Row> {
     let mut rows = vec![Row::Auto];
-    rows.extend(BUILTINS.iter().map(Row::Builtin));
+    rows.extend(builtins().iter().map(Row::Builtin));
     rows.extend(customs.iter().map(|c| Row::Custom {
         slug: c.slug.clone(),
         name: c.name.clone(),
@@ -310,7 +310,7 @@ mod tests {
         let customs = vec![CustomTheme {
             slug: "dusk".into(),
             name: "Dusk".into(),
-            base: crate::theming::builtin::DARK,
+            base: crate::theming::builtin::dark(),
             overrides: Vec::new(),
         }];
         ThemePicker::open(&ThemeSettings::default(), &customs)

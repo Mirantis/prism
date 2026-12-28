@@ -31,7 +31,7 @@ keep building it.
 
 Full user docs live in **[`docs/`](docs/README.md)** — installation (native,
 and Docker), the [Web UI](docs/web-ui.md) and
-[Terminal UI](docs/terminal-ui.md), [Slack](docs/slack.md),
+[Terminal UI](docs/terminal-ui.md), [Mac app](docs/mac-app.md), [Slack](docs/slack.md),
 [Microsoft Teams](docs/teams.md), and a guide to every
 feature: [identity](docs/agent-identity.md), [memory](docs/memory.md),
 [heartbeat](docs/heartbeat.md), [tasks](docs/scheduled-tasks.md),
@@ -45,6 +45,10 @@ feature: [identity](docs/agent-identity.md), [memory](docs/memory.md),
 
 ![Prism Agent Terminal UI](docs/images/terminal-ui.png)
 
+## Mac app
+
+![Prism for Mac](docs/images/mac-app.png)
+
 ## Quick Start
 
 ### One-line install
@@ -53,6 +57,15 @@ feature: [identity](docs/agent-identity.md), [memory](docs/memory.md),
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Mirantis/prism/main/install.sh | bash
+```
+
+#### The Mac app
+
+A native app for macOS 26 and Apple silicon. It uses the runtime that you have, or offers to
+install one:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Mirantis/prism/main/install-mac.sh | bash
 ```
 
 #### Windows
@@ -193,6 +206,8 @@ Prism Agent exposes the following surfaces:
   and watch heartbeat history. Available on the same port as the runtime.
 - **[TUI](docs/terminal-ui.md)** — a terminal UI for chatting with the agent and managing its
   state from the shell. Useful for headless servers and SSH sessions.
+- **[Mac app](docs/mac-app.md)** — a native macOS app: windows and tabs, Quick Ask over any
+  app, notifications, voice, and the agent's computer beside the conversation.
 - **[Editors](docs/editors.md)** — use the agent from Zed, a JetBrains IDE or any other
   editor that supports the Agent Client Protocol. The agent works in the project the
   editor has open.

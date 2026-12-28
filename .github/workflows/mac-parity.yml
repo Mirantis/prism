@@ -1,0 +1,31 @@
+name: Mac app parity
+
+# A feature of the web UI ships with the same feature in the Mac app, or with an entry in mac/docs/PARITY.md. A pull
+# request whose web change adds or changes no feature has the label `mac-unaffected`.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths:
+      - 'web/src/routes/**'
+      - 'web/src/components/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      # The merge commit, whose first parent is the base branch.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 2
+
+      - name: Check that the Mac app has the change too
+        env:
+          IS_UNAFFECTED: ${{ contains(github.event.pull_request.labels.*.name, 'mac-unaffected') }}
+        run: ./scripts/check-mac-parity.sh HEAD^1 HEAD

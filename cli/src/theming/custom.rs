@@ -21,7 +21,9 @@ pub const TOKENS: &[&str] = &[
 ];
 
 /// The base when a file names none, or one Prism does not ship.
-pub const DEFAULT_BASE: &Builtin = builtin::DARK;
+pub fn default_base() -> &'static Builtin {
+    builtin::dark()
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomTheme {
@@ -94,7 +96,9 @@ pub fn parse(slug: &str, raw: &str) -> Result<CustomTheme, String> {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
     };
-    let base = text("base").and_then(builtin::find).unwrap_or(DEFAULT_BASE);
+    let base = text("base")
+        .and_then(builtin::find)
+        .unwrap_or_else(default_base);
     let overrides = obj
         .get("overrides")
         .and_then(Value::as_object)
@@ -136,7 +140,7 @@ pub fn parse_color(value: &str) -> Option<Color> {
     Some(Color::Basic(index + bright))
 }
 
-fn parse_hex(hex: &str) -> Option<Rgb> {
+pub(super) fn parse_hex(hex: &str) -> Option<Rgb> {
     if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }

@@ -6,8 +6,8 @@ use crate::term::input::KeyEvent;
 use crate::term::style::Style;
 use crate::term::text::{Line, Span};
 use crate::term::theme::{self, Theme};
-use crate::theming::builtin::{BUILTINS, find};
-use crate::theming::custom::{CustomTheme, DEFAULT_BASE, TOKENS, parse_color, token_color};
+use crate::theming::builtin::{builtins, find};
+use crate::theming::custom::{CustomTheme, TOKENS, default_base, parse_color, token_color};
 use crate::ui::card::card;
 use crate::ui::text_input::{Edit, TextInput};
 use crate::ui::tool_call::fit;
@@ -76,7 +76,7 @@ impl ThemeEditor {
         CustomTheme {
             slug: self.slug.clone().unwrap_or_default(),
             name: self.name.value.trim().to_string(),
-            base: &BUILTINS[self.base],
+            base: &builtins()[self.base],
             overrides: TOKENS
                 .iter()
                 .zip(&self.values)
@@ -104,7 +104,7 @@ impl ThemeEditor {
             return EditorAction::None;
         }
         if self.row == BASE {
-            let n = BUILTINS.len();
+            let n = builtins().len();
             if k.left {
                 self.base = (self.base + n - 1) % n;
             } else if k.right {
@@ -161,7 +161,7 @@ impl ThemeEditor {
         body.push((name, self.row == NAME));
         let base = Line::from_spans(vec![
             label("base", self.row == BASE),
-            Span::new(format!("‹ {} ›", BUILTINS[self.base].name), Style::new()),
+            Span::new(format!("‹ {} ›", builtins()[self.base].name), Style::new()),
         ]);
         body.push((base, self.row == BASE));
         for (i, (token, value)) in TOKENS.iter().zip(&self.values).enumerate() {
@@ -191,8 +191,8 @@ impl ThemeEditor {
 }
 
 fn base_index(slug: &str) -> usize {
-    let slug = find(slug).map_or(DEFAULT_BASE.slug, |b| b.slug);
-    BUILTINS.iter().position(|b| b.slug == slug).unwrap_or(0)
+    let slug = find(slug).map_or(default_base().slug, |b| b.slug);
+    builtins().iter().position(|b| b.slug == slug).unwrap_or(0)
 }
 
 #[cfg(test)]

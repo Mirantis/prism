@@ -123,6 +123,26 @@ npm run test:e2e:tui --workspace=prism-agent-e2e
 credentials in the shell. Boot, slash-command, panel, and management-command
 scenarios don't call the LLM.
 
+## Mac app tests
+
+The Mac app's end-to-end tests live in `mac/`. They use a build of the app against a live
+runtime, and are written in Gherkin as the TUI suite is. A scripted model in
+`mac/scripted-model.ts` answers, so they need no credentials. They need a Mac with macOS 26 and
+Xcode.
+
+```bash
+cargo build --release --manifest-path backend/Cargo.toml
+AUTOMATION=1 SKIP_ARCHIVE=1 ./scripts/build-mac-app.sh
+npm run test:e2e:mac --workspace=prism-agent-e2e     # every feature
+npm run test:speed:mac --workspace=prism-agent-e2e   # launch time, memory, processor time and size
+```
+
+The app runs in the background: it shows no window, takes no focus and makes no sound. Its
+settings, data and clipboard are its own.
+
+`npm run test:ui:mac` runs the tests that need a visible window, a menu bar and permission
+prompts. They take over the screen, so they run in CI, or where `PRISM_ALLOW_UI_TESTS=1` is set.
+
 ## Slack E2E Setup
 
 The `@slack` tagged tests require a real Slack workspace and app. Without credentials, these tests are skipped automatically.

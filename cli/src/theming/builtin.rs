@@ -5,10 +5,14 @@
 //! foreground to its own while it is active, so its colours sit on the background
 //! they were made for.
 
-use super::palettes::{self, Palette};
+use serde::Deserialize;
+
+use super::palettes::{self, Name, SHIPPED};
 use crate::term::style::Color;
 use crate::term::theme::{Canvas, Hues, Rgb, Theme, hex, is_light, mix, standard_bg};
 
+#[derive(Deserialize)]
+#[serde(tag = "colors", content = "palette", rename_all = "camelCase")]
 enum Kind {
     /// The Prism colours.
     Standard,
@@ -18,15 +22,19 @@ enum Kind {
     Ansi,
     /// The terminal's own colours, whatever its background.
     Terminal,
-    Palette(&'static Palette),
+    Palette(#[serde(deserialize_with = "palettes::name")] Name),
     /// A dark palette's colours, darkened to read on a light background.
-    LightOf(&'static Palette),
+    LightOf(#[serde(deserialize_with = "palettes::name")] Name),
 }
 
+#[derive(Deserialize)]
 pub struct Builtin {
-    pub slug: &'static str,
-    pub name: &'static str,
+    #[serde(deserialize_with = "palettes::name")]
+    pub slug: Name,
+    #[serde(deserialize_with = "palettes::name")]
+    pub name: Name,
     light: bool,
+    #[serde(flatten)]
     kind: Kind,
 }
 
@@ -43,151 +51,18 @@ impl std::fmt::Debug for Builtin {
     }
 }
 
-const fn theme(slug: &'static str, name: &'static str, light: bool, kind: Kind) -> Builtin {
-    Builtin {
-        slug,
-        name,
-        light,
-        kind,
-    }
+/// The themes in the order the picker lists them.
+pub fn builtins() -> &'static [Builtin] {
+    &SHIPPED.themes
 }
 
-pub const BUILTINS: &[Builtin] = &[
-    theme(
-        "terminal",
-        "Terminal (native shell colours)",
-        false,
-        Kind::Terminal,
-    ),
-    theme("dark", "Dark mode", false, Kind::Standard),
-    theme("light", "Light mode", true, Kind::Standard),
-    theme(
-        "dark-colorblind",
-        "Dark mode (colour-blind friendly)",
-        false,
-        Kind::Colorblind,
-    ),
-    theme(
-        "light-colorblind",
-        "Light mode (colour-blind friendly)",
-        true,
-        Kind::Colorblind,
-    ),
-    theme(
-        "dark-ansi",
-        "Dark mode (ANSI colours only)",
-        false,
-        Kind::Ansi,
-    ),
-    theme(
-        "light-ansi",
-        "Light mode (ANSI colours only)",
-        true,
-        Kind::Ansi,
-    ),
-    theme(
-        "tokyo-night",
-        "Tokyo Night",
-        false,
-        Kind::Palette(&palettes::TOKYO_NIGHT),
-    ),
-    theme(
-        "tokyo-night-day",
-        "Tokyo Night Day",
-        true,
-        Kind::Palette(&palettes::TOKYO_NIGHT_DAY),
-    ),
-    theme(
-        "solarized-dark",
-        "Solarized Dark",
-        false,
-        Kind::Palette(&palettes::SOLARIZED_DARK),
-    ),
-    theme(
-        "solarized-light",
-        "Solarized Light",
-        true,
-        Kind::Palette(&palettes::SOLARIZED_LIGHT),
-    ),
-    theme(
-        "apprentice",
-        "Apprentice",
-        false,
-        Kind::Palette(&palettes::APPRENTICE),
-    ),
-    theme(
-        "apprentice-light",
-        "Apprentice Light",
-        true,
-        Kind::LightOf(&palettes::APPRENTICE),
-    ),
-    theme(
-        "catppuccin-mocha",
-        "Catppuccin Mocha",
-        false,
-        Kind::Palette(&palettes::CATPPUCCIN_MOCHA),
-    ),
-    theme(
-        "catppuccin-latte",
-        "Catppuccin Latte",
-        true,
-        Kind::Palette(&palettes::CATPPUCCIN_LATTE),
-    ),
-    theme(
-        "tomorrow-night",
-        "Tomorrow Night",
-        false,
-        Kind::Palette(&palettes::TOMORROW_NIGHT),
-    ),
-    theme(
-        "tomorrow",
-        "Tomorrow",
-        true,
-        Kind::Palette(&palettes::TOMORROW),
-    ),
-    theme(
-        "seoul256-dark",
-        "seoul256 Dark",
-        false,
-        Kind::Palette(&palettes::SEOUL256_DARK),
-    ),
-    theme(
-        "seoul256-light",
-        "seoul256 Light",
-        true,
-        Kind::Palette(&palettes::SEOUL256_LIGHT),
-    ),
-    theme(
-        "posterpole",
-        "Posterpole",
-        false,
-        Kind::Palette(&palettes::POSTERPOLE),
-    ),
-    theme(
-        "posterpole-light",
-        "Posterpole Light",
-        true,
-        Kind::LightOf(&palettes::POSTERPOLE),
-    ),
-    theme(
-        "dracula",
-        "Dracula",
-        false,
-        Kind::Palette(&palettes::DRACULA),
-    ),
-    theme(
-        "alucard",
-        "Alucard (Dracula light)",
-        true,
-        Kind::Palette(&palettes::ALUCARD),
-    ),
-];
-
 /// Dark mode, the Prism colours on a dark background.
-pub const DARK: &Builtin = &BUILTINS[1];
+pub fn dark() -> &'static Builtin {
+    find("dark").expect("themes.json has the dark theme")
+}
 
 pub fn find(slug: &str) -> Option<&'static Builtin> {
-    BUILTINS.iter().find(|b| b.slug == slug)
+    builtins().iter().find(|b| b.slug == slug)
 }
 
 const DARK_COLORBLIND: Hues = Hues {
@@ -230,11 +105,15 @@ impl Builtin {
             }
             Kind::Ansi => ansi(self.light),
             Kind::Terminal => terminal(background.is_some_and(is_light)),
-            Kind::Palette(p) => from_palette(hex(p.bg), hex(p.fg), &p.ansi.map(hex), tints),
-            Kind::LightOf(p) => {
-                let bg = mix(hex(p.bg), (0xff, 0xff, 0xff), 0.94);
-                let ansi = p.ansi.map(|c| readable_on(hex(c), bg));
-                from_palette(bg, hex(p.bg), &ansi, tints)
+            Kind::Palette(name) => {
+                let p = SHIPPED.palette(name);
+                from_palette(p.background, p.foreground, &p.ansi, tints)
+            }
+            Kind::LightOf(name) => {
+                let p = SHIPPED.palette(name);
+                let bg = mix(p.background, (0xff, 0xff, 0xff), 0.94);
+                let ansi = p.ansi.map(|c| readable_on(c, bg));
+                from_palette(bg, p.background, &ansi, tints)
             }
         }
     }
@@ -342,10 +221,10 @@ mod tests {
 
     #[test]
     fn every_slug_is_unique_and_none_is_auto() {
-        let mut slugs: Vec<&str> = BUILTINS.iter().map(|b| b.slug).collect();
+        let mut slugs: Vec<&str> = builtins().iter().map(|b| b.slug).collect();
         slugs.sort();
         slugs.dedup();
-        assert_eq!(slugs.len(), BUILTINS.len());
+        assert_eq!(slugs.len(), builtins().len());
         assert!(find("auto").is_none());
     }
 
@@ -418,7 +297,7 @@ mod tests {
 
     #[test]
     fn dark_is_dark_mode() {
-        assert_eq!(DARK.slug, "dark");
+        assert_eq!(dark().slug, "dark");
     }
 
     #[test]

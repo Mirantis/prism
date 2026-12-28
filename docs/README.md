@@ -46,6 +46,8 @@ How you talk to the agent.
 - **[Terminal UI](terminal-ui.md)** — the `prism` TUI for chatting and managing
   the agent from the shell, including slash commands, the `--resume` picker, and
   the schedules/config panels.
+- **[Mac app](mac-app.md)** — a native app for macOS: windows and tabs, Quick Ask over any
+  app, notifications, and its own updates.
 - **[Editors](editors.md)** — use the agent from Zed, a JetBrains IDE or any
   other editor that supports the Agent Client Protocol.
 - **[Slack](slack.md)** — run the agent in Slack DMs and channels: linking,

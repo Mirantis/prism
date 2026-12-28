@@ -116,6 +116,12 @@ The answer `{"status":"ok",…}` (in PowerShell, a `status` of `ok`) means the r
 
 Tell the person to open <http://localhost:3003> in a browser, or to run `prism` in a terminal. On the first conversation, the agent asks who they are and what it should do for them. Let the person answer those questions.
 
+On a Mac with Apple silicon and macOS 26 or later, offer the native app too. It uses the runtime that you installed:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Mirantis/prism/main/install-mac.sh | bash
+```
+
 ## Next steps to offer
 
 - Slack: <https://docs.lenshq.io/prism-agent/channels/slack/>

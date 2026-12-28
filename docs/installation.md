@@ -48,6 +48,14 @@ The Windows installer needs no admin elevation and pulls in no dependencies —
 Windows already ships everything it uses. (On Windows arm64 it installs the x64
 build, which runs under emulation.)
 
+### The Mac app
+
+Prism also has a [native Mac app](mac-app.md), which is a download of its own:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Mirantis/prism/main/install-mac.sh | bash
+```
+
 ## What gets installed
 
 | Item | macOS / Linux | Windows |

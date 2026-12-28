@@ -7,6 +7,8 @@
 pub(crate) mod coding_agents;
 mod extensions;
 mod feedback;
+#[cfg(test)]
+mod rest_answers_tests;
 pub(crate) mod thread_reports;
 mod workflow;
 

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>Prism</string>
+	<key>CFBundleDisplayName</key><string>Prism</string>
+	<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+	<key>NSHumanReadableCopyright</key><string>Copyright © Mirantis, Inc.</string>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSSupportsAutomaticTermination</key><false/>
+	<key>NSMicrophoneUsageDescription</key><string>Prism uses the microphone for voice chat and dictation, only while one is on.</string>
+	<key>NSLocalNetworkUsageDescription</key><string>Prism connects to its agent when the agent runs on another computer in your network.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key><true/>
+	</dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>Prism conversation</string>
+			<key>CFBundleURLSchemes</key><array><string>prism</string></array>
+		</dict>
+	</array>
+	<key>SUFeedURL</key><string>$(PRISM_FEED_URL)</string>
+	<key>SUPublicEDKey</key><string>$(PRISM_UPDATE_KEY)</string>
+	<key>SUEnableAutomaticChecks</key><true/>
+	<key>SUEnableInstallerLauncherService</key><false/>
+	<key>SUVerifyUpdateBeforeExtraction</key><true/>
+</dict>
+</plist>
