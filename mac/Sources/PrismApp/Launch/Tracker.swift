@@ -5,7 +5,6 @@ import Observation
 @MainActor
 final class Tracker {
     private let body: @MainActor () -> Void
-    private var isPending = false
 
     init(_ body: @escaping @MainActor () -> Void) {
         self.body = body
@@ -13,15 +12,8 @@ final class Tracker {
     }
 
     private func run() {
-        isPending = false
         withObservationTracking(body) { [weak self] in
-            Task { @MainActor in self?.schedule() }
+            Task { @MainActor in self?.run() }
         }
-    }
-
-    private func schedule() {
-        guard !isPending else { return }
-        isPending = true
-        run()
     }
 }

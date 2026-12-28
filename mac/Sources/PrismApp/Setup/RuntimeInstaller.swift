@@ -42,6 +42,9 @@ final class RuntimeInstaller {
         state = code == 0 ? .done : .failed(output.split(separator: "\n").last.map(String.init) ?? "The installer stopped with code \(code).")
     }
 
+    /// The runtime is installed, and nothing answers at its address.
+    func didNotStart() { state = .failed("Prism is installed, but it does not answer at \(options.installedAddress). Another program can be using that port.") }
+
     private static func run(_ process: Process) async throws -> Int32 {
         try await withCheckedThrowingContinuation { next in
             process.terminationHandler = { next.resume(returning: $0.terminationStatus) }

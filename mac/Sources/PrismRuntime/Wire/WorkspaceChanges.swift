@@ -26,6 +26,8 @@ public struct WorkspaceChanges: Codable, Sendable, Hashable {
     public func lines() -> [[Line]] {
         var result: [[Line]] = []
         var isInHeader = false
+        // Swift reads the two characters of a Windows line end as one, which is not a newline.
+        let patch = patch.replacing("\r\n", with: "\n")
         for (id, text) in patch.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             if text.hasPrefix("diff --git ") {
                 result.append([])

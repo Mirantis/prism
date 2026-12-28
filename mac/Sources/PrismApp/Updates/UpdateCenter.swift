@@ -57,8 +57,11 @@ final class UpdateCenter {
             defer { hasAsked = false }
             if app.chat.status == .unsupported || [.available, .failed].contains(app.chat.update?.status) {
                 do { try await app.chat.client.applyUpdate() } catch {
-                    // The app's own update can still go on.
-                    if updater.state == .none { problem = error.localizedDescription }
+                    switch updater.state {
+                    // The app's own update still goes on, and it can be the one that helps.
+                    case .available, .ready, .downloading: break
+                    case .none, .checking, .current, .failed: problem = error.localizedDescription
+                    }
                 }
             }
             if app.chat.status == .unsupported { updater.update() } else {

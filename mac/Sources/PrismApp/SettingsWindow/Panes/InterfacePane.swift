@@ -25,7 +25,7 @@ struct InterfacePane: View {
                 SettingPicker(store, Settings.conversationWidth, "Width")
             }
             Section("Sidebar") {
-                SettingSlider(store, Settings.sidebarTextSize, "Text size", 0...20, step: 1) { $0 < 9 ? "System" : "\(Int($0)) pt" }
+                SettingSlider(store, Settings.sidebarTextSize, "Text size", 0...20, step: 1) { $0 < Settings.smallestSidebarText ? "System" : "\(Int($0)) pt" }
                 SettingToggle(store, Settings.swipeSidebar, "Swipe to show or hide the sidebar")
             }
             Section {

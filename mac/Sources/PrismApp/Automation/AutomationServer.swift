@@ -136,7 +136,7 @@
 
         private var windows: [NSWindow] {
             let main = app.windows.compactMap(\.window)
-            let panel = [app.quickAsk.window].compactMap { $0 }.filter(\.isVisible)
+            let panel = [app.quickAsk.window, app.quickAsk.openSheet].compactMap { $0 }.filter(\.isVisible)
             return main + app.uiWindows.compactMap(\.window) + panel + app.windows.compactMap(\.openSheet) + [SettingsWindowController.window].compactMap { $0 }.filter(\.isVisible)
         }
 

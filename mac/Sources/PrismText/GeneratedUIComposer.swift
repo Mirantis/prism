@@ -29,7 +29,7 @@ extension RowComposer {
                 }
             }
         case .heading(let text): place(style.plain(text, size: style.bodySize * 1.07, bold: true, ink: .strong))
-        case .text(let text): place(style.plain(text, size: style.bodySize))
+        case .text(let text): add(MarkdownParser.blocks(text))
         case .note(let text): place(style.plain(text, size: style.labelSize, ink: .secondary))
         case .divider:
             decorate(.rule, CGRect(x: left, y: y, width: width, height: 1))

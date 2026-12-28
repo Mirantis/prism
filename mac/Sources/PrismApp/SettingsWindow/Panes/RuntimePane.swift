@@ -8,6 +8,8 @@ struct RuntimePane: View {
     let app: AppModel
     @State private var update: Remote<RuntimeUpdate>
     @State private var message: String?
+    /// Why the text in the address field was not taken.
+    @State private var refusal: String?
     @State private var restoreFile: URL?
     @Environment(\.theme) private var theme
 
@@ -19,8 +21,9 @@ struct RuntimePane: View {
     var body: some View {
         Form {
             Section {
-                NamedField(id: "setting:httpUrl", title: "Address", prompt: LaunchOptions.standardAddress, value: app.settings[Settings.httpURL]) { app.settings[Settings.httpURL] = $0 }
+                NamedField(id: "setting:httpUrl", title: "Address", prompt: LaunchOptions.standardAddress, value: app.settings[Settings.httpURL], save: setAddress)
                     .disabled(app.options.address != nil)
+                if let problem = refusal ?? app.addressProblem { Text(problem).foregroundStyle(theme.err.color).control("address-problem", problem) }
                 LabeledContent("Connection") {
                     HStack(spacing: 8) {
                         Text(connection)
@@ -53,6 +56,12 @@ struct RuntimePane: View {
                 if let message { Text(message).foregroundStyle(theme.secondary.color).control("backup-message", message) }
             }
         }
+    }
+
+    private func setAddress(_ text: String) {
+        let address = AppModel.url(of: text)
+        refusal = text.isEmpty || address != nil ? nil : AppModel.problem(with: text)
+        if refusal == nil { app.settings[Settings.httpURL] = address?.absoluteString ?? "" }
     }
 
     private var connection: String {

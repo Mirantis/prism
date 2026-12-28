@@ -28,6 +28,15 @@ import Testing
         }
     }
 
+    @Test func aValueNearTheLargestNumberStillDraws() throws {
+        for values in [[1.7e308], [-1.7e308, 1.7e308], [5e-324]] {
+            let scale = ChartScale(values)
+            #expect(scale.min.isFinite && scale.max.isFinite && scale.max > scale.min && scale.ticks.count < 12)
+        }
+        #expect(ChartScale([]).ticks == [1, 0.5, 0])
+        for kind in ["bar", "line"] { #expect(drawing(try chart(kind, ["Production": [1.7e308, 1, 0]])).plot.width > 0) }
+    }
+
     @Test func thePointerReadsTheCategoryUnderIt() throws {
         let bars = drawing(try chart("bar"))
         let tuesday = bars.region(of: 1)

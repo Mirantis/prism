@@ -5,7 +5,7 @@ import SwiftUI
 
 /// A window: the sidebar, and a conversation or another page beside it.
 @MainActor
-final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSToolbarItemValidation {
     let app: AppModel
     let model: WindowModel
     let chat: ChatViewController
@@ -17,6 +17,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var shownPage: WindowModel.Page?
     private var trackers: [Tracker] = []
     private var gestures: WindowGestures?
+    private var panel: PanelSheet?
 
     init(app: AppModel, thread: String?) {
         self.app = app
@@ -72,9 +73,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 guard let model = self?.model, model.isFresh, app.hasReopened, app.chat.isAgentLoaded else { return }
                 Task { await model.showLatest() }
             },
-            Tracker { [weak self] in self?.updatePanel() },
             Tracker { [weak self] in self?.updateInspector() },
         ]
+        panel = PanelSheet(app: app, model: model, window: window)
         if !app.options.isBackground { gestures = WindowGestures(self) }
     }
 
@@ -86,16 +87,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func windowWillClose(_ notification: Notification) {
-        model.composer.saveNow()
+        // Another window can have the same conversation, with a newer draft.
+        if model.composer.isUnsaved { model.composer.saveNow() }
+        app.voice.leave(model.composer)
         chat.savePosition()
         trackers = []
+        panel = nil
         gestures = nil
         app.windowClosed(self)
     }
 
     /// Closing the window of a voice chat ends the chat, so the app asks first.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard app.voice.call.status != .idle, app.voice.call.thread == model.thread, !app.options.isBackground else { return true }
+        guard app.voice.call.status != .idle, app.voice.call.thread == model.thread || isLastWithCall, !app.options.isBackground else { return true }
         let alert = NSAlert()
         alert.messageText = "End the voice chat?"
         alert.informativeText = "The voice chat ends when this window closes."
@@ -109,6 +113,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             }
         }
         return false
+    }
+
+    /// True when no other window or panel can end the call.
+    private var isLastWithCall: Bool {
+        let isInQuickAsk = app.quickAsk.window?.isVisible == true && app.quickAsk.model.thread == app.voice.call.thread
+        return app.windows.allSatisfy { $0 === self } && !isInQuickAsk
     }
 
     // MARK: Look
@@ -202,28 +212,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// The transcript on the screen: the conversation's, or an extension page's.
     var transcript: TranscriptView? { model.page == .chat ? chat.transcript.isHidden ? nil : chat.transcript : (pageView as? ExtensionPageController)?.transcript }
 
-    private var sheet: NSWindow?
-
-    private func updatePanel() {
-        let panel = model.panel
-        if let sheet {
-            window?.endSheet(sheet)
-            self.sheet = nil
-        }
-        guard let panel, let window else { return }
-        let view = Themed(app: app) { [app, model] in
-            // A sheet has a material of its own, which takes the colour of the desktop.
-            PanelView(app: app, window: model, panel: panel).background(app.theme.background.color, ignoresSafeAreaEdges: .all)
-        }
-        let sheet = PrismWindow(contentViewController: NSHostingController(rootView: view))
-        sheet.isInBackground = app.options.isBackground
-        sheet.appearance = window.appearance
-        sheet.preventsApplicationTerminationWhenModal = panel.holdsText
-        self.sheet = sheet
-        window.beginSheet(sheet)
-    }
-
-    var openSheet: NSWindow? { sheet }
+    var openSheet: NSWindow? { panel?.sheet }
 
     // MARK: Sidebar
 
@@ -273,8 +262,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     @objc private func runToolbarItem(_ item: NSToolbarItem) {
-        let context = AppCommand.Context(app: app, controller: self)
-        AppCommand.all.first { $0.id == item.itemIdentifier.rawValue }?.run(context)
+        if let command = command(of: item) { command.run(context) }
+    }
+
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool { command(of: item) != nil }
+
+    private var context: AppCommand.Context { AppCommand.Context(app: app, controller: self) }
+
+    /// The command behind a button, when it is available now.
+    private func command(of item: NSToolbarItem) -> AppCommand? {
+        AppCommand.all.first { $0.id == item.itemIdentifier.rawValue && $0.isEnabled(context) }
     }
 
     @objc override func newWindowForTab(_ sender: Any?) { app.openWindow(tabOf: window) }

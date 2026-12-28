@@ -25,6 +25,8 @@ public final class Conversation: Identifiable {
     public internal(set) var notes: [Note] = []
     public internal(set) var hasOlder = false
     public internal(set) var isLoaded = false
+    /// True from the moment that a window shows it, also while it waits for the runtime.
+    @ObservationIgnored var isOpened = false
     public internal(set) var isLoadingOlder = false
     public internal(set) var loadError: String?
     /// True when the runtime no longer has it.
@@ -32,9 +34,10 @@ public final class Conversation: Identifiable {
     public internal(set) var turn: TurnState = .idle
     public internal(set) var step: TurnStep?
     public internal(set) var isCompacting = false
+    /// The last message when somebody stopped a turn. The turn gives no reply to it or to what is before it.
+    @ObservationIgnored var stoppedAfter: String?
     /// The parts of messages that the person opened.
     public private(set) var open: Set<String> = []
-    public var captions: [(own: Bool, text: String)] = []
     private var ids: Set<String> = []
     private var noteCount = 0
 
@@ -65,6 +68,8 @@ public final class Conversation: Identifiable {
 
     /// Puts a message in its place, or replaces an earlier copy of it.
     func upsert(_ message: Message) {
+        // An edit of a message from a page that is not loaded comes with that page.
+        if hasOlder, !ids.contains(message.id), let first = messages.first, Message.isInOrder(message, first) { return }
         if ids.contains(message.id), let index = messages.lastIndex(where: { $0.id == message.id }) {
             messages.remove(at: index)
         }
@@ -87,8 +92,6 @@ public final class Conversation: Identifiable {
     public func toggle(_ part: String) {
         if open.remove(part) == nil { open.insert(part) }
     }
-
-    var lastReply: Message? { messages.last { $0.role == .agent && $0.step != true } }
 
     /// The rows on the screen: stored messages in order with the notes among them, then what is on its way.
     func rows(pending: [PendingMessage], viewer: Viewer?, now: Date = Date()) -> [TranscriptRow] {
@@ -120,7 +123,6 @@ public final class Conversation: Identifiable {
             addNotes(after: message.id)
         }
         for item in pending where !ids.contains(item.id) { add(item.message, item.failure.map { .failed($0) } ?? .sending) }
-        for (index, caption) in captions.enumerated() { rows.append(TranscriptRow(id: "caption-\(index)", kind: .caption(own: caption.own, caption.text), side: caption.own ? .own : .agent)) }
         if turn != .idle { rows.append(TranscriptRow(id: "working", kind: .working(queued: turn == .queued))) }
         return rows
     }

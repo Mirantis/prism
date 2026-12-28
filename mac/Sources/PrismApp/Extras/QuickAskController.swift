@@ -9,6 +9,7 @@ final class QuickAskController: NSWindowController, NSWindowDelegate {
     let model: WindowModel
     let chat: ChatViewController
     private var trackers: [Tracker] = []
+    private var sheet: PanelSheet?
     private var isAsking = false
 
     init(app: AppModel) {
@@ -35,7 +36,6 @@ final class QuickAskController: NSWindowController, NSWindowDelegate {
             Tracker { [weak self] in
                 panel.appearance = NSAppearance(named: app.theme.isLight ? .aqua : .darkAqua)
                 panel.backgroundColor = app.theme.background.nsColor
-                panel.sharingType = app.settings[Settings.hideInScreenSharing] && !app.options.isBackground ? .none : .readOnly
                 self?.place()
             },
             Tracker { [weak self] in
@@ -44,9 +44,12 @@ final class QuickAskController: NSWindowController, NSWindowDelegate {
                 self?.place()
             },
         ]
+        sheet = PanelSheet(app: app, model: model, window: panel)
     }
 
     required init?(coder: NSCoder) { nil }
+
+    var openSheet: NSWindow? { sheet?.sheet }
 
     func toggle() { window?.isVisible == true ? close() : show() }
 
@@ -58,14 +61,18 @@ final class QuickAskController: NSWindowController, NSWindowDelegate {
     }
 
     override func close() {
-        model.composer.saveNow()
+        if model.composer.isUnsaved { model.composer.saveNow() }
+        model.panel = nil
         window?.orderOut(nil)
+        // Nothing would show that the microphone is still on.
+        app.voice.leave(model.composer)
+        app.voice.endCall(in: model.thread)
         // The next question starts a conversation of its own.
         if model.conversation?.turn == .idle { model.open(thread: nil) }
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        if app.settings[Settings.quickAskClosesOnBlur], !isAsking, window?.attachedSheet == nil { close() }
+        if app.settings[Settings.quickAskClosesOnBlur], !isAsking, window?.attachedSheet == nil, !app.voice.isUsed(by: model) { close() }
     }
 
     /// Moves the conversation into a window.

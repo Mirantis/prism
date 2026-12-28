@@ -230,7 +230,7 @@ own choices under `mac`. An edit of the file shows in the app at once.
 | `appLinks` | `ask`, `always`, `never`, for a link that opens another app |
 | `trustedLinks` | The kinds of link that open without a question |
 | `quickAskShortcut` | A shortcut, such as `opt+space`. Default: none |
-| `quickAskClosesOnBlur`, `hideInScreenSharing` | `true`, `false` |
+| `quickAskClosesOnBlur` | `true`, `false` |
 | `quickAskDisplay` | `pointer`, `activeWindow`, `menuBar` |
 | `quickAskPosition` | `center`, `top`, `bottom`, `left`, `right` |
 | `quickAskWidth`, `quickAskHeight` | `640`, `460` |

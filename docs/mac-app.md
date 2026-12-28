@@ -47,7 +47,7 @@ stops the agent.
 
 Quick Ask is a small panel that opens over any app. Choose its shortcut in
 **Settings → Quick Ask**. You can attach a picture of your screen, and the reply shows in
-the panel. macOS asks once for permission to record the screen.
+the panel. macOS asks for permission to record the screen, and can ask again after an update.
 
 The Shortcuts app and Spotlight have the actions **Ask Prism**, **New Conversation** and
 **Open Conversation**.

@@ -36,14 +36,15 @@ struct TextPane: View {
             }
         }
         HStack {
-            TextField("Trust links that start with", text: $link, prompt: Text("obsidian:")).onSubmit(add)
+            TextField("Always open links of the kind", text: $link, prompt: Text("obsidian:")).onSubmit(add)
                 .control("trusted-link", "Trusted link", value: link, fill: { link = $0 })
             PressButton("add-link", "Add", action: add).disabled(link.isEmpty)
         }
     }
 
     private func add() {
-        let next = link.trimmingCharacters(in: .whitespaces)
+        // The part of a link before its first colon says which app opens it.
+        let next = String(link.trimmingCharacters(in: .whitespaces).lowercased().prefix { $0 != ":" })
         guard !next.isEmpty, !app.settings[Settings.trustedLinks].contains(next) else { return }
         app.settings[Settings.trustedLinks].append(next)
         link = ""

@@ -38,7 +38,9 @@ final class WindowModel {
     /// The computer that the person took control of beside the conversation. It fills the window until control is back.
     private(set) var takeover: ComputerTakeover?
     /// The conversation on the screen. `nil` until the app knows the latest one, and in Quick Ask until the first message.
-    private(set) var thread: String?
+    private(set) var thread: String? { didSet { shown = conversation } }
+    /// Keeps the conversation in memory while the window shows it.
+    @ObservationIgnored private var shown: Conversation?
     var panel: Panel?
     /// Counts the saved forms, so a page reads its list again.
     private(set) var edits = 0
@@ -60,6 +62,7 @@ final class WindowModel {
         isFresh = thread == nil && !isQuickAsk
         composer = ComposerModel(app: app, newDraft: isQuickAsk ? "quick-ask" : "new")
         composer.load(thread)
+        if let thread, !isQuickAsk { show(thread) } else { shown = conversation }
     }
 
     /// The folder that the conversation works in.
@@ -78,10 +81,30 @@ final class WindowModel {
         isFresh = false
         page = .chat
         guard id != thread else { return }
-        isFinding = false
-        findText = ""
+        leave()
         composer.load(id)
         show(id)
+    }
+
+    /// Lets go of the conversation on the screen.
+    private func leave() {
+        making = nil
+        isFinding = false
+        findText = ""
+        app.voice.leave(composer)
+        if isQuickAsk { app.voice.endCall(in: thread) }
+    }
+
+    /// The app uses another runtime now, which has other conversations. Each draft stays with the runtime that it was written for.
+    func runtimeChanged() {
+        leave()
+        panel = nil
+        computer = nil
+        target = nil
+        page = .chat
+        thread = nil
+        composer.load(nil)
+        isFresh = !isQuickAsk
     }
 
     private func show(_ id: String?) {
@@ -100,16 +123,19 @@ final class WindowModel {
     /// Makes a conversation. The window is empty and ready at once, and what the person types goes with it.
     func newConversation(folder: String? = nil, text: String = "") {
         let folder = folder ?? app.settings[Settings.defaultFolder].nonEmpty.flatMap { app.isRuntimeLocal ? $0 : nil }
-        // An agent that keeps one conversation has no new ones.
-        let isSingle = app.chat.agent?.threadMode == .single
+        let isSingle = !app.canStartConversation
         let before = thread
         open(thread: nil)
         if !text.isEmpty { composer.restore(text: text, files: [], error: nil) }
-        let making = Task { [chat = app.chat] in isSingle ? try await chat.latestThread() : try await chat.createThread(folder: folder).id }
+        let chat = app.chat
+        let making = Task { isSingle ? try await chat.latestThread() : try await chat.createThread(folder: folder).id }
         self.making = making
         Task {
-            do { adopt(try await making.value) } catch {
-                guard thread == nil else { return }
+            do {
+                let id = try await making.value
+                if self.making == making { adopt(id) }
+            } catch {
+                guard self.making == nil || self.making == making, thread == nil, app.chat === chat else { return }
                 self.making = nil
                 if let before { open(thread: before) }
                 composer.error = error.localizedDescription
@@ -177,39 +203,40 @@ final class WindowModel {
         let text = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = composer.files
         guard composer.canSend else { return }
-        if text.hasPrefix("/"), files.isEmpty { return runCommand(text) }
         composer.clear()
+        if text.hasPrefix("/"), files.isEmpty { return runCommand(text, isTyped: true) }
         deliver(text, files.compactMap(\.attachment))
     }
 
-    /// Runs a command. A line that names none is sent as a message.
-    func runCommand(_ line: String) {
-        composer.clear()
+    /// Runs a command. A line that names none is sent as a message. A line that the person typed comes back when it can't run.
+    func runCommand(_ line: String, isTyped: Bool = false) {
+        let chat = app.chat
         Task {
             do {
                 let id = try await currentThread()
-                let isCommand = await app.chat.run(line, in: id) { panel in
+                let isCommand = await chat.run(line, in: id) { panel in
                     switch panel {
                     case .context(let breakdown): self.panel = .context(breakdown)
                     case .changes(let changes): self.panel = .changes(changes)
                     case .feedback: self.panel = .feedback
                     }
                 }
-                if !isCommand { app.chat.send(line, in: id) }
+                if !isCommand { chat.send(line, in: id) }
             } catch {
-                composer.restore(text: line, files: [], error: error.localizedDescription)
+                if isTyped { composer.restore(text: line, files: [], error: error.localizedDescription) } else { composer.error = error.localizedDescription }
             }
         }
     }
 
     func deliver(_ text: String, _ attachments: [Attachment]) {
+        let chat = app.chat
         if let thread {
-            app.chat.send(text, attachments: attachments, in: thread)
+            chat.send(text, attachments: attachments, in: thread)
             return
         }
         Task {
             do {
-                app.chat.send(text, attachments: attachments, in: try await currentThread())
+                chat.send(text, attachments: attachments, in: try await currentThread())
             } catch {
                 composer.restore(text: text, files: attachments, error: error.localizedDescription)
             }
@@ -223,13 +250,29 @@ final class WindowModel {
         }
     }
 
+    func stopReply() {
+        guard let thread else { return }
+        Task { [chat = app.chat] in await chat.cancel(thread) }
+    }
+
+    /// The conversation on the screen, or the one that is made for this window. The person can open another one during the
+    /// request, and what they sent still belongs to the first.
     private func currentThread() async throws -> String {
         if let thread { return thread }
-        let id = if let making { try await making.value } else { isQuickAsk ? try await app.chat.createThread().id : try await app.chat.latestThread() }
-        isFresh = false
-        adopt(id)
-        // The window can have got its conversation during the request. The message belongs to the one on the screen.
-        return thread ?? id
+        let isNew = isQuickAsk && app.canStartConversation
+        let making = making ?? Task { [chat = app.chat] in isNew ? try await chat.createThread().id : try await chat.latestThread() }
+        self.making = making
+        do {
+            let id = try await making.value
+            if self.making == making {
+                isFresh = false
+                adopt(id)
+            }
+            return id
+        } catch {
+            if self.making == making { self.making = nil }
+            throw error
+        }
     }
 
     /// Puts a message that was not sent back into the composer.

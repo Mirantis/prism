@@ -44,6 +44,7 @@ public struct AgentDetails: Codable, Sendable, Hashable {
     public let timezone: String?
     public let status: String?
     public let lastHeartbeat: Date?
+    public let heartbeatIntervalMs: Int?
     public let createdAt: Date
     public let updatedAt: Date
 

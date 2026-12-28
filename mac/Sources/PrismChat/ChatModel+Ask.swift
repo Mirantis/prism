@@ -11,7 +11,11 @@ extension ChatModel {
             try await Task.sleep(for: .milliseconds(80))
             if let reason = outbox.messages.first(where: { $0.id == id })?.failure { throw RuntimeError(message: reason) }
             if let failure = conversation.notes.dropFirst(notes).last(where: \.isError) { throw RuntimeError(message: failure.text) }
-            guard conversation.turn == .idle, let own = conversation.messages.firstIndex(where: { $0.id == id }) else { continue }
+            guard let own = conversation.messages.firstIndex(where: { $0.id == id }) else { continue }
+            if let last = conversation.stoppedAfter, let end = conversation.messages.firstIndex(where: { $0.id == last }), own <= end {
+                throw RuntimeError(message: "The reply was stopped.")
+            }
+            guard conversation.turn == .idle else { continue }
             if let reply = conversation.messages[own...].last(where: { $0.role == .agent && $0.step != true }) { return reply.content }
         }
     }

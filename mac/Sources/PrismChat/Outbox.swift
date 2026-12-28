@@ -11,6 +11,7 @@ public struct PendingMessage: Codable, Sendable, Hashable, Identifiable {
 
 /// The messages on their way. Each keeps its id, so sending one again never stores it twice.
 public struct Outbox: Sendable {
+    /// In UTF-16 units, as the runtime counts them.
     public static let longestText = 200_000
     public private(set) var messages: [PendingMessage] = []
 

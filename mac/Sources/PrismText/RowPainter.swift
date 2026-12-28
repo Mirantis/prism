@@ -41,7 +41,9 @@ extension RowLayout {
             attributedString: attributed.attributedSubstring(from: NSRange(location: range.lowerBound, length: range.count)))
         let all = NSRange(location: 0, length: part.length)
         part.enumerateAttributes(in: all) { attributes, range, _ in
-            var kept: [NSAttributedString.Key: Any] = [NSAttributedString.Key("NSFont"): attributes[.ctFont] as Any]
+            var kept: [NSAttributedString.Key: Any] = [:]
+            // What separates two blocks has no font.
+            if let font = attributes[.ctFont] { kept[NSAttributedString.Key("NSFont")] = font }
             if let url = attributes[.target] { kept[NSAttributedString.Key("NSLink")] = url }
             if attributes[.strike] != nil { kept[NSAttributedString.Key("NSStrikethrough")] = 1 }
             part.setAttributes(kept, range: range)

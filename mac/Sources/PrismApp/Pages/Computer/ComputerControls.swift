@@ -87,7 +87,7 @@ struct ComputerControls: View {
         if let start = share.recordingStart {
             Text(start, style: .timer).monospacedDigit().foregroundStyle(theme.err.color)
             PressButton("record-screen", "Stop Recording") { share.stop() }
-        } else {
+        } else if model.app.voice.call.isAboutComputer {
             PressButton("record-screen", "Record My Screen…") { share.choose(records: true) { [model] in model.stream.send($0) } }
                 .help("Records your screen and your voice, for up to five minutes, and gives both to the agent.")
                 .disabled(!call.isLive || model.stream.client == nil)

@@ -9,11 +9,12 @@ public struct ChartScale: Equatable, Sendable {
 
     public init(_ values: [Double]) {
         let low = Swift.min(0, values.min() ?? 0), high = Swift.max(0, values.max() ?? 0)
-        guard low < high else { (min, max, ticks) = (0, 1, [1, 0.5, 0]); return }
         let rough = (high - low) / 4
         let power = pow(10, floor(log10(rough)))
         let step = [1, 2, 5, 10].map { $0 * power }.first { $0 >= rough } ?? 10 * power
         let bottom = floor(low / step) * step, top = ceil(high / step) * step
+        // Values close to the largest number that exists have no round steps.
+        guard low < high, step > 0, step.isFinite, (top - bottom).isFinite else { (min, max, ticks) = (0, 1, [1, 0.5, 0]); return }
         (min, max) = (bottom, top)
         // Twelve digits remove what binary fractions add, such as 0.30000000000000004.
         ticks = (0...Int(((top - bottom) / step).rounded())).map { (Double(String(format: "%.12g", top - Double($0) * step)) ?? 0) + 0 }

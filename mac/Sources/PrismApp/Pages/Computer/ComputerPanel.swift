@@ -25,11 +25,15 @@ struct ComputerPanel: View {
         }
         .padding(16)
         .task(id: window.computer) {
-            guard let id = window.computer else { return summary = nil }
+            // The controls of the last computer must not stay under the name of the next one.
+            (summary, error) = (nil, nil)
+            guard let id = window.computer else { return }
             do {
-                summary = try await app.chat.client.computers().first { $0.id == id }
-                error = summary == nil ? "This computer is not there any more." : nil
-            } catch { self.error = error.localizedDescription }
+                let next = try await app.chat.client.computers().first { $0.id == id }
+                guard !Task.isCancelled else { return }
+                summary = next
+                error = next == nil ? "This computer is not there any more." : nil
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }
 }

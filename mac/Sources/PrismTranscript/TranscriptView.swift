@@ -155,10 +155,13 @@ public final class TranscriptView: NSScrollView {
     /// How tall the whole conversation is.
     public var contentHeight: CGFloat { document.frame.height }
 
-    public func restore(_ position: ReadingPosition) {
-        guard let entry = document.stack.entry(position.row) else { return }
+    /// False when the row is not there.
+    @discardableResult
+    public func restore(_ position: ReadingPosition) -> Bool {
+        guard let entry = document.stack.entry(position.row) else { return false }
         jump(to: entry.top + position.offset - contentInsets.top)
         updateFollowing()
+        return true
     }
 
     public func scrollToEnd(animated: Bool) {
@@ -252,27 +255,26 @@ public final class TranscriptView: NSScrollView {
 
     // MARK: Find
 
-    public private(set) var matchCount = 0
-    public private(set) var currentMatch = 0
+    public var matchCount: Int { document.matches.count }
+    /// From 1, or 0 when there is none.
+    public var currentMatch: Int { document.current.map { $0 + 1 } ?? 0 }
 
     /// Marks each match and shows the one nearest to the end. Returns how many there are.
     @discardableResult
     public func find(_ text: String) -> Int {
         document.find(text)
-        matchCount = document.matches.count
-        currentMatch = matchCount
+        document.current = matchCount > 0 ? matchCount - 1 : nil
         showMatch()
         return matchCount
     }
 
     public func findNext(_ step: Int) {
         guard matchCount > 0 else { return }
-        currentMatch = (currentMatch - 1 + step + matchCount) % matchCount + 1
+        document.current = ((document.current ?? 0) + step + matchCount) % matchCount
         showMatch()
     }
 
     private func showMatch() {
-        document.current = currentMatch > 0 ? currentMatch - 1 : nil
         document.arrange()
         if let rect = document.currentRect { reveal(rect) }
     }

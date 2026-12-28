@@ -128,6 +128,28 @@ import Testing
         #expect(view.find("") == 0)
     }
 
+    @Test func findGoesOnWhenRowsWithMatchesGoAway() {
+        let rows = (0..<5).map { reply("m\($0)", "Same words") }
+        view.show(rows)
+        #expect(view.find("same") == 5)
+        view.show(Array(rows.prefix(3)))
+        #expect(view.matchCount == 3 && view.currentMatch == 3)
+        view.findNext(-1)
+        #expect(view.currentMatch == 2)
+        view.show([reply("other", "Nothing")])
+        view.findNext(1)
+        #expect(view.matchCount == 0 && view.currentMatch == 0)
+    }
+
+    @Test func aCopyOfSeveralParagraphsHasRichText() throws {
+        view.show([reply("a", "One **bold**.\n\nTwo.")])
+        document.selectAll(nil)
+        document.copy(nil)
+        let data = try #require(Clipboard.board.data(forType: .rtf))
+        let text = try NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil)
+        #expect(text.string.contains("One bold.") && text.string.contains("Two."))
+    }
+
     @Test func aFailedMessageOffersRetryAndEdit() throws {
         var pressed: [String] = []
         view.handlers.action = { pressed.append($0) }

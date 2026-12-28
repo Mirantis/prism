@@ -1,8 +1,9 @@
 import PrismChat
+import PrismRuntime
 import PrismUI
 import SwiftUI
 
-/// ⌘K: finds a conversation or a command by its name.
+/// ⌘K: finds a conversation, a command, a skill or a setting by its name.
 struct PaletteView: View {
     struct Entry: Identifiable {
         let id: String
@@ -17,6 +18,7 @@ struct PaletteView: View {
     let window: WindowModel
     @State private var text = ""
     @State private var selected = 0
+    @State private var skills: [Skill] = []
     @FocusState private var isFocused: Bool
     @Environment(\.theme) private var theme
 
@@ -25,7 +27,7 @@ struct PaletteView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(theme.secondary.color)
-                TextField("Search conversations and commands", text: $text)
+                TextField("Search conversations, commands, skills and settings", text: $text)
                     .textFieldStyle(.plain)
                     .font(.system(size: 17))
                     .focused($isFocused)
@@ -53,6 +55,7 @@ struct PaletteView: View {
         }
         .frame(width: 560, height: 400)
         .onAppear { isFocused = true }
+        .task { skills = (try? await app.chat.client.skills(thread: window.thread)) ?? [] }
         .onChange(of: text) { selected = 0 }
         .onExitCommand { window.panel = nil }
     }
@@ -84,7 +87,19 @@ struct PaletteView: View {
         let threads = app.chat.threads.filter { matches($0.displayName) }.sorted { $0.updatedAt > $1.updatedAt }.prefix(words.isEmpty ? 6 : 30).map { thread in
             Entry(id: "thread:" + thread.id, title: thread.displayName, detail: thread.updatedAt.formatted(.relative(presentation: .named)), symbol: "bubble.left") { window.open(thread: thread.id) }
         }
-        return threads + commands
+        guard !words.isEmpty else { return threads + commands }
+        let skills = skills.filter { matches($0.name) }.map { skill in
+            Entry(id: "skill:" + skill.name, title: skill.name, detail: "Run skill", symbol: "wand.and.stars") {
+                window.page = .chat
+                window.runCommand("/skills run \(skill.name)")
+            }
+        }
+        let panes = SettingsPane.allCases.compactMap { pane in
+            pane.matches(text.trimmingCharacters(in: .whitespaces)).map { found in
+                Entry(id: "settings:" + pane.id, title: found.first ?? pane.title, detail: found.isEmpty ? "Settings" : "Settings, \(pane.title)", symbol: pane.symbol) { SettingsWindowController.show(app, pane: pane) }
+            }
+        }
+        return threads + commands + skills + panes
     }
 
     private func move(_ step: Int, _ count: Int) -> KeyPress.Result {

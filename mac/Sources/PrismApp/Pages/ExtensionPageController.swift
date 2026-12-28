@@ -15,6 +15,7 @@ final class ExtensionPageController: NSViewController {
     private var slots: SlotFactory!
     private var trackers: [Tracker] = []
     private var loading: Task<Void, Never>?
+    private var interval: Double?
     private var shown: TranscriptRow?
 
     init(app: AppModel, window: WindowModel, id: String, page: String) {
@@ -35,7 +36,7 @@ final class ExtensionPageController: NSViewController {
         transcript.opensAtTop = true
         view.addSubview(transcript)
         transcript.handlers.makeSlot = { [weak self] in self?.slots.view(for: $0) }
-        transcript.handlers.link = { [app] in LinkOpener.open($0, settings: app.settings, window: nil) }
+        transcript.handlers.link = { [weak self, app] in LinkOpener.open($0, settings: app.settings, window: self?.view.window) }
         trackers = [
             Tracker { [weak self] in
                 guard let self else { return }
@@ -49,9 +50,10 @@ final class ExtensionPageController: NSViewController {
                 _ = app.chat.pageChanges.first { $0.key.extensionId == self.id && $0.key.page == self.page }?.value
                 Task { await self.load() }
             },
+            // A page that came back at launch shows before the app knows its extension.
+            Tracker { [weak self] in self?.repeatLoading() },
         ]
         transcript.cover = (60, 24)
-        repeatLoading()
     }
 
     override func viewDidDisappear() {
@@ -62,7 +64,11 @@ final class ExtensionPageController: NSViewController {
     private var details: Extension.Page? { app.chat.extensions.first { $0.id == id }?.pages.first { $0.name == page } }
 
     private func repeatLoading() {
-        guard let seconds = details?.refreshSeconds else { return }
+        let seconds = details?.refreshSeconds
+        guard seconds != interval else { return }
+        interval = seconds
+        loading?.cancel()
+        guard let seconds else { return }
         loading = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(max(seconds, 1)))

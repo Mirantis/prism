@@ -25,7 +25,7 @@ struct ExtensionsPane: View {
                     PressButton("install-address", "Install", action: installFromAddress).disabled(!address.hasPrefix("https://"))
                 }
                 LabeledContent("A file on this Mac") { PressButton("install-file", "Choose File…", action: choose) }
-                    .control("extension-file", "A file on this Mac", fill: { install(URL(filePath: $0)) })
+                    .control("extension-file", "A file on this Mac", fill: { install([URL(filePath: $0)]) })
             } header: { Text("Install") } footer: {
                 Text("You can also drop a .wasm file here. Prism turns a new extension on and allows the network access and variables it asks for, so install only what you trust.").foregroundStyle(theme.secondary.color)
             }
@@ -37,15 +37,22 @@ struct ExtensionsPane: View {
         .overlay { if isTarget { RoundedRectangle(cornerRadius: 12).stroke(theme.accent.color, lineWidth: 3).padding(6) } }
         .dropDestination(for: URL.self) { files, _ in
             let extensions = files.filter { $0.pathExtension.lowercased() == "wasm" }
-            extensions.forEach(install)
+            if !extensions.isEmpty { install(extensions) }
             return !extensions.isEmpty
         } isTargeted: { isTarget = $0 }
     }
 
-    private func install(_ file: URL) {
+    /// Installs each file that works, and says which ones did not.
+    private func install(_ files: [URL]) {
         remote.change {
-            _ = try await app.chat.client.installExtension(try Data(contentsOf: file))
+            var failures: [String] = []
+            for file in files {
+                do { _ = try await app.chat.client.installExtension(try Data(contentsOf: file)) } catch {
+                    failures.append((files.count > 1 ? file.lastPathComponent + ": " : "") + error.localizedDescription)
+                }
+            }
             await app.chat.loadCommands()
+            if !failures.isEmpty { throw RuntimeError(message: failures.joined(separator: "\n")) }
         }
     }
 
@@ -64,6 +71,6 @@ struct ExtensionsPane: View {
         guard !app.options.isBackground else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "wasm") ?? .data]
-        if panel.runModal() == .OK, let url = panel.url { install(url) }
+        if panel.runModal() == .OK, let url = panel.url { install([url]) }
     }
 }

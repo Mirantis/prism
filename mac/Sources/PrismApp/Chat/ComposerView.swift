@@ -11,6 +11,7 @@ struct ComposerView: View {
     let state: ChatViewState
     let resized: (CGFloat) -> Void
     let toEnd: () -> Void
+    let attach: () -> Void
     @State private var textHeight: CGFloat = 20
     @Environment(\.theme) private var theme
 
@@ -49,14 +50,14 @@ struct ComposerView: View {
                 .frame(height: min(max(textHeight, 20), 240))
                 .padding(.horizontal, 4)
             HStack(spacing: 4) {
-                PressButton("attach", "Attach files") { AppCommand.run("attach", app) } content: { icon("plus") }.help("Attach files (⇧⌘A)")
+                PressButton("attach", "Attach files") { attach() } content: { icon("plus") }.help("Attach files (⇧⌘A)")
                 Spacer(minLength: 8)
                 if app.voice.dictation.status == .idle, app.voice.call.status == .idle {
-                    PressButton("dictate", "Dictate") { AppCommand.run("dictate", app) } content: { icon("mic") }.help("Dictate (⇧⌘D)").disabled(!model.isConnected)
-                    PressButton("voice-chat", "Voice chat") { AppCommand.run("voice-chat", app) } content: { icon("waveform") }.help("Talk with the agent (⌥⌘V)").disabled(!model.isConnected)
+                    PressButton("dictate", "Dictate") { app.voice.toggleDictation(into: model) } content: { icon("mic") }.help("Dictate (⇧⌘D)").disabled(!model.isConnected)
+                    PressButton("voice-chat", "Voice chat") { window.startCall() } content: { icon("waveform") }.help("Talk with the agent (⌥⌘V)").disabled(!model.isConnected)
                 }
                 if isWorking {
-                    PressButton("stop", "Stop response") { AppCommand.run("stop", app) } content: { icon("stop.fill") }.help("Stop response (⌘.)")
+                    PressButton("stop", "Stop response") { window.stopReply() } content: { icon("stop.fill") }.help("Stop response (⌘.)")
                 }
                 sendButton
             }

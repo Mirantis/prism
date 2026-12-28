@@ -44,7 +44,11 @@ main() {
   local archive="prism-$version-mac-app.zip"
   local base="${PRISM_DOWNLOAD_BASE:-https://github.com/Mirantis/prism/releases/download/$version}"
   echo "Downloading Prism ${version}…"
-  curl -fsSL -o "$work/$archive" "$base/$archive" || fail "Could not download $base/$archive"
+  if ! curl -fsSL -o "$work/$archive" "$base/$archive"; then
+    [ "$(curl -sIL -o /dev/null -w '%{http_code}' "$base/$archive" || true)" != 404 ] \
+      || fail "Prism $version has no Mac app. See which releases have one: https://github.com/Mirantis/prism/releases"
+    fail "Could not download $base/$archive"
+  fi
   curl -fsSL -o "$work/$archive.sha256" "$base/$archive.sha256" || fail "Could not download the checksum of $archive"
   (cd "$work" && shasum -a 256 -c "$archive.sha256" >/dev/null 2>&1) || fail "The download is damaged: its checksum is wrong. Nothing was changed."
   ditto -x -k "$work/$archive" "$work/new"

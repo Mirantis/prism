@@ -12,6 +12,8 @@ struct HeartbeatRows: View {
 
     @State private var other: String?
     @State private var isStarting = false
+    /// The interval that was chosen last. The runtime tells none for a heartbeat that is off.
+    @State private var chosen: Int?
 
     /// The runtime takes from one minute to one week.
     private static let range = 1...10_080
@@ -19,7 +21,7 @@ struct HeartbeatRows: View {
 
     var body: some View {
         let isRunning = status.isRunning || isStarting
-        let minutes = (status.intervalMs ?? 28_800_000) / 60_000
+        let minutes = interval / 60_000
         NamedToggle(id: "heartbeat", title: "Heartbeat", note: "The agent looks at its list by itself.",
                     isOn: Binding { status.isActive } set: { on in remote.change { if on { try await client.startHeartbeat(agent) } else { try await client.stopHeartbeat() } } })
         NamedPicker(id: "heartbeat-interval", title: "Every",
@@ -53,6 +55,8 @@ struct HeartbeatRows: View {
         }
     }
 
+    private var interval: Int { status.intervalMs ?? chosen ?? agent.heartbeatIntervalMs ?? 28_800_000 }
+
     private func runNow() {
         isStarting = true
         Task {
@@ -63,7 +67,10 @@ struct HeartbeatRows: View {
 
     private func set(_ minutes: Int) {
         other = nil
-        remote.change { _ = try await client.setHeartbeatInterval(ms: minutes * 60_000) }
+        remote.change {
+            _ = try await client.setHeartbeatInterval(ms: minutes * 60_000)
+            chosen = minutes * 60_000
+        }
     }
 
     static func text(_ minutes: Int) -> String {

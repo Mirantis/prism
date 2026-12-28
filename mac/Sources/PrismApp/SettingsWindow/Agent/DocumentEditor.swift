@@ -37,8 +37,8 @@ struct DocumentEditor: View {
         // The agent may have written the document after the pane read it.
         .task {
             guard let fresh = try? await app.chat.client.details().text(of: field), fresh != saved else { return }
-            if text == saved { text = fresh }
-            saved = fresh
+            // Words that the person typed since then are based on the older text, and `save` says so.
+            if text == saved { (saved, text) = (fresh, fresh) }
         }
     }
 
@@ -50,6 +50,7 @@ struct DocumentEditor: View {
             .padding(10)
             .background(theme.card.color, in: .rect(cornerRadius: 10))
             .overlay { RoundedRectangle(cornerRadius: 10).stroke(theme.border.color) }
+            .accessibilityLabel(field.title)
             .control("document-text", field.title, value: text, fill: { text = $0 })
         HStack {
             TextField("What changed (optional)", text: $reason).textFieldStyle(.roundedBorder)

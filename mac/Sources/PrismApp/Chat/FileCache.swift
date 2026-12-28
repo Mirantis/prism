@@ -1,3 +1,4 @@
+import CoreServices
 import Foundation
 import PrismRuntime
 
@@ -6,6 +7,14 @@ actor FileCache {
     static let shared = FileCache()
     private let folder = URL.cachesDirectory.appending(path: "Prism/Attachments")
     private var loading: [String: Task<URL, any Error>] = [:]
+
+    /// Marks a file as one that came from elsewhere, so macOS checks it before it opens, as it does for a download.
+    static func quarantine(_ file: URL) throws {
+        var file = file
+        var values = URLResourceValues()
+        values.quarantineProperties = [kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String, kLSQuarantineAgentNameKey as String: "Prism"]
+        try file.setResourceValues(values)
+    }
 
     /// The file under its own name, so Quick Look and a drag to Finder show that name.
     func file(_ file: Attachment, from client: RuntimeClient) async throws -> URL {
@@ -16,7 +25,11 @@ actor FileCache {
         let task = Task {
             let data = try await client.attachment(file.id)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
+            // The file gets its name only once it has the mark.
+            let part = url.deletingLastPathComponent().appending(path: "." + UUID().uuidString)
+            try data.write(to: part)
+            try Self.quarantine(part)
+            try FileManager.default.moveItem(at: part, to: url)
             return url
         }
         loading[file.id] = task

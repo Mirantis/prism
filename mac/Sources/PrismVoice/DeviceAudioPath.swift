@@ -8,6 +8,14 @@ public final class DeviceAudioPath: AudioPath, @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let queue = DispatchQueue(label: "voice-audio", qos: .userInteractive)
+    private struct Request {
+        let rate: Double
+        let onAudio: @Sendable (Data) -> Void
+        let onLevel: @Sendable (Float) -> Void
+        let onLost: @Sendable () -> Void
+    }
+    /// What `start` asked for, until `stop`.
+    private var request: Request?
     private var format: AVAudioFormat?
     private var pending = Data()
     private var observer: (any NSObjectProtocol)?
@@ -18,14 +26,33 @@ public final class DeviceAudioPath: AudioPath, @unchecked Sendable {
         self.speaker = speaker
     }
 
-    public func start(rate: Double, onAudio: @escaping @Sendable (Data) -> Void, onLevel: @escaping @Sendable (Float) -> Void) async throws {
+    public func start(rate: Double, onAudio: @escaping @Sendable (Data) -> Void, onLevel: @escaping @Sendable (Float) -> Void, onLost: @escaping @Sendable () -> Void) async throws {
         guard await AVCaptureDevice.requestAccess(for: .audio) else { throw AudioProblem.microphoneBlocked }
-        try queue.sync { try open(rate, onAudio, onLevel) }
+        let request = Request(rate: rate, onAudio: onAudio, onLevel: onLevel, onLost: onLost)
+        try queue.sync {
+            try? engine.inputNode.setVoiceProcessingEnabled(true)
+            engine.attach(player)
+            try open(request)
+            self.request = request
+            // The engine stops when a device comes or goes, such as a headset.
+            observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+                guard let self else { return }
+                queue.async { self.reopen() }
+            }
+        }
     }
 
-    private func open(_ rate: Double, _ onAudio: @escaping @Sendable (Data) -> Void, _ onLevel: @escaping @Sendable (Float) -> Void) throws {
+    /// Goes on with the devices that are there now, which can have another sample rate.
+    private func reopen() {
+        guard let request, !engine.isRunning else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        player.stop()
+        do { try open(request) } catch { request.onLost() }
+    }
+
+    private func open(_ request: Request) throws {
+        let (rate, onAudio, onLevel) = (request.rate, request.onAudio, request.onLevel)
         let input = engine.inputNode
-        try? input.setVoiceProcessingEnabled(true)
         let devices = AudioDevices.current()
         use(devices.inputs.first { $0.id == microphone }, for: input.audioUnit)
         use(devices.outputs.first { $0.id == speaker }, for: engine.outputNode.audioUnit)
@@ -37,6 +64,7 @@ public final class DeviceAudioPath: AudioPath, @unchecked Sendable {
               let converter = AVAudioConverter(from: mono, to: wire)
         else { throw AudioProblem.noMicrophone }
         format = playing
+        pending = Data()
         let part = Int(rate / 50) * 2
         input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(source.sampleRate / 50), format: source) { [weak self] buffer, _ in
             guard let self, let audio = Self.convert(buffer, mono, converter, wire) else { return }
@@ -50,20 +78,10 @@ public final class DeviceAudioPath: AudioPath, @unchecked Sendable {
                 }
             }
         }
-        engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: playing)
         engine.prepare()
         try engine.start()
         player.play()
-        // A headset that is connected during the call restarts the engine.
-        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            guard let self else { return }
-            queue.async {
-                guard !self.engine.isRunning else { return }
-                try? self.engine.start()
-                self.player.play()
-            }
-        }
     }
 
     private func use(_ device: AudioDevice?, for unit: AudioUnit?) {
@@ -107,6 +125,7 @@ public final class DeviceAudioPath: AudioPath, @unchecked Sendable {
 
     public func stop() {
         queue.sync {
+            request = nil
             if let observer { NotificationCenter.default.removeObserver(observer) }
             engine.inputNode.removeTap(onBus: 0)
             player.stop()

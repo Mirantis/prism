@@ -1,4 +1,5 @@
 import Foundation
+import PrismRuntime
 import Testing
 @testable import PrismText
 
@@ -32,6 +33,24 @@ import Testing
         #expect(row.text.hasPrefix("Name\tText\na\tlong"))
         #expect(row.lines[0].baseline == row.lines[1].baseline)
         #expect(row.decorations.allSatisfy { $0.rect.maxX <= 301 })
+    }
+
+    @Test func aTableWithManyColumnsGoesOnBelow() throws {
+        let names = (1...20).map { "Column\($0)" }
+        let row = layout("|" + names.joined(separator: "|") + "|\n|" + String(repeating: "---|", count: 20) + "\n|" + names.map { $0.lowercased() }.joined(separator: "|") + "|", width: 720)
+        #expect(row.decorations.allSatisfy { $0.rect.maxX <= 721 })
+        #expect(row.lines.allSatisfy { $0.x + $0.width <= 721 })
+        for name in names { #expect(row.text.contains(name)) }
+        #expect(row.tables.count == 2)
+        for table in row.tables { #expect(table.text == names.joined(separator: "\t") + "\n" + names.map { $0.lowercased() }.joined(separator: "\t")) }
+    }
+
+    @Test func theTextOfAGeneratedUIIsMarkdown() throws {
+        let ui: JSONValue = ["id": "u", "type": "generated_ui", "version": 1, "root": "t", "elements": ["t": ["type": "Text", "props": ["text": "See **the** [page](https://example.com/a)"]]]]
+        let made = try ui.decoded(as: GeneratedUI.self)
+        let row = RowLayout(width: 400) { $0.add(made) }
+        #expect(row.text == "See the page")
+        #expect(row.links.map(\.url.absoluteString) == ["https://example.com/a"])
     }
 
     @Test func separatesListMarkersFromBlocks() {

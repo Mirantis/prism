@@ -60,10 +60,12 @@ struct SetupView: View {
             await installer.install()
             guard installer.state == .done else { return }
             // The runtime makes its database at its first start.
-            for _ in 0..<120 where app.chat.status != .connected || !app.chat.isAgentLoaded {
+            for _ in 0..<120 {
+                if app.chat.status == .connected, app.chat.isAgentLoaded { return }
                 await app.chat.reconnect()
                 try? await Task.sleep(for: .milliseconds(500))
             }
+            installer.didNotStart()
         }
     }
 }

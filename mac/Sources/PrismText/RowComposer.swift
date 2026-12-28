@@ -189,11 +189,27 @@ public struct RowComposer {
         })
     }
 
-    /// Lays cells out in columns. The first row is the header.
+    private static let cellPadding: CGFloat = 10
+    private static let narrowestColumn: CGFloat = 40
+
+    /// Lays cells out in columns. The first row is the header. A table with more columns than fit goes on below, where
+    /// the first column stands again.
     mutating func table(_ cells: [[NSAttributedString]], hasHeader: Bool = true) {
         let columns = cells.map(\.count).max() ?? 0
+        let most = max(2, Int(width / (Self.narrowestColumn + Self.cellPadding * 2)))
+        let whole = cells.map { $0.map(\.string) }
+        guard columns > most else { return addPart(cells, of: whole, hasHeader: hasHeader) }
+        for first in stride(from: 1, to: columns, by: most - 1) {
+            if first > 1 { y += style.blockSpacing }
+            addPart(cells.map { Array($0.prefix(1) + $0.dropFirst(first).prefix(most - 1)) }, of: whole, hasHeader: hasHeader)
+        }
+    }
+
+    /// Copying a part copies the whole table.
+    private mutating func addPart(_ cells: [[NSAttributedString]], of whole: [[String]], hasHeader: Bool) {
+        let columns = cells.map(\.count).max() ?? 0
         guard columns > 0 else { return }
-        let padding: CGFloat = 10
+        let padding = Self.cellPadding
         let widths = columnWidths(cells, count: columns, available: width - padding * 2 * CGFloat(columns))
         let start = decorations.count
         let top = y
@@ -218,7 +234,7 @@ public struct RowComposer {
         }
         let frame = CGRect(x: left, y: top, width: tableWidth, height: y - top)
         decorations.insert(Decoration(kind: .tableFrame, rect: frame), at: start)
-        tables.append(RowTable(rect: frame, cells: cells.map { $0.map(\.string) }))
+        tables.append(RowTable(rect: frame, cells: whole))
     }
 
     /// A column that fits keeps its natural width. The others share what is left.
@@ -230,7 +246,7 @@ public struct RowComposer {
             }
         }
         var result = natural
-        var left = max(available, CGFloat(count) * 40)
+        var left = max(available, CGFloat(count) * Self.narrowestColumn)
         var open = Array(natural.indices)
         while !open.isEmpty {
             let share = left / CGFloat(open.count)

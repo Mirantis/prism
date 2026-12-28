@@ -15,12 +15,13 @@ extension AppCommand {
         AppCommand("open-app", "Open Prism", .window, 1, symbol: "macwindow") { ($0.controller ?? $0.app.openWindow()).present() },
         AppCommand("quick-ask", "Quick Ask", .file, 0, symbol: "bolt.horizontal") { $0.app.quickAsk.toggle() },
 
-        AppCommand("new-conversation", "New Conversation", .file, 0, Shortcut("n"), symbol: "square.and.pencil") { context in
+        AppCommand("new-conversation", "New Conversation", .file, 0, Shortcut("n"), symbol: "square.and.pencil",
+                   isEnabled: { $0.app.canStartConversation }) { context in
             (context.controller ?? context.app.openWindow()).model.newConversation()
             context.controller?.present()
         },
         AppCommand("new-conversation-in-folder", "New Conversation in Folder…", .file, 0, Shortcut("n", [.command, .option]), symbol: "folder.badge.plus",
-                   isEnabled: { $0.app.isRuntimeLocal }) { context in
+                   isEnabled: { $0.app.isRuntimeLocal && $0.app.canStartConversation }) { context in
             (context.controller ?? context.app.openWindow()).chooseFolder()
         },
         AppCommand("new-window", "New Window", .file, 1, Shortcut("n", [.command, .shift]), symbol: "macwindow.badge.plus") { $0.app.openWindow() },
@@ -53,9 +54,8 @@ extension AppCommand {
         AppCommand("next-conversation", "Next Conversation", .conversation, 0, Shortcut("\u{F701}", [.command, .option]), symbol: "chevron.down") { $0.window?.step(1) },
         AppCommand("previous-conversation", "Previous Conversation", .conversation, 0, Shortcut("\u{F700}", [.command, .option]), symbol: "chevron.up") { $0.window?.step(-1) },
         AppCommand("stop", "Stop Response", .conversation, 1, Shortcut("."), symbol: "stop.fill",
-                   isEnabled: { context in context.window?.conversation.map { $0.turn != .idle } ?? false }) { context in
-            guard let thread = context.window?.thread else { return }
-            Task { await context.app.chat.cancel(thread) }
+                   isEnabled: { context in context.window?.conversation.map { $0.turn != .idle } ?? false }) {
+            $0.window?.stopReply()
         },
         AppCommand("voice-chat", "Voice Chat", .conversation, 0, Shortcut("v", [.command, .option]), symbol: "phone", isEnabled: { $0.app.voice.call.status != .idle || isChat($0) },
                    isOn: { $0.app.voice.call.status != .idle }) {

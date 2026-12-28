@@ -115,8 +115,9 @@ public final class ScreenSurface: NSView {
     public override func mouseUp(with event: NSEvent) { button("left", false, event) }
     public override func rightMouseDown(with event: NSEvent) { button("right", true, event) }
     public override func rightMouseUp(with event: NSEvent) { button("right", false, event) }
-    public override func otherMouseDown(with event: NSEvent) { button("middle", true, event) }
-    public override func otherMouseUp(with event: NSEvent) { button("middle", false, event) }
+    // The computer has three buttons, so Back and Forward of a mouse do nothing there.
+    public override func otherMouseDown(with event: NSEvent) { if event.buttonNumber == 2 { button("middle", true, event) } }
+    public override func otherMouseUp(with event: NSEvent) { if event.buttonNumber == 2 { button("middle", false, event) } }
 
     public override func scrollWheel(with event: NSEvent) {
         guard hasControl, event.scrollingDeltaY != 0 else { return super.scrollWheel(with: event) }

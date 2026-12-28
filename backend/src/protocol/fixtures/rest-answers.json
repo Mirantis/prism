@@ -323,7 +323,9 @@
   ],
   "provider": {
     "provider": "bedrock",
-    "missingSettings": []
+    "missingSettings": [
+      "AWS_BEARER_TOKEN_BEDROCK"
+    ]
   },
   "model": {
     "model": "anthropic.claude-3-sonnet-20240229-v1:0"

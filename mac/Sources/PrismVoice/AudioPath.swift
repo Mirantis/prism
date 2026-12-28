@@ -1,9 +1,10 @@
 import Foundation
 
 /// Where a call's sound comes from and goes to. Audio is 16-bit samples of one channel.
-public protocol AudioPath: Sendable {
+public protocol AudioPath: AnyObject, Sendable {
     /// Starts to send the microphone, 20 ms at a time, and to play. `onLevel` gets the loudness of each part, 0 to 1.
-    func start(rate: Double, onAudio: @escaping @Sendable (Data) -> Void, onLevel: @escaping @Sendable (Float) -> Void) async throws
+    /// `onLost` tells that a device went away and no other one could take its place.
+    func start(rate: Double, onAudio: @escaping @Sendable (Data) -> Void, onLevel: @escaping @Sendable (Float) -> Void, onLost: @escaping @Sendable () -> Void) async throws
     func play(_ audio: Data)
     /// Drops the sound that is not played yet.
     func clear()
@@ -11,12 +12,13 @@ public protocol AudioPath: Sendable {
 }
 
 public enum AudioProblem: LocalizedError {
-    case microphoneBlocked, noMicrophone
+    case microphoneBlocked, noMicrophone, deviceLost
 
     public var errorDescription: String? {
         switch self {
         case .microphoneBlocked: "Prism may not use the microphone. Allow it in System Settings, under Privacy & Security."
         case .noMicrophone: "The microphone could not be opened."
+        case .deviceLost: "The microphone or the speaker was disconnected."
         }
     }
 }

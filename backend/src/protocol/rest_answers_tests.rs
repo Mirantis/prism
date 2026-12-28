@@ -319,6 +319,17 @@ async fn answers() -> Map<String, Value> {
     );
     // The name of the machine that records.
     answers["me"]["hostName"] = json!("example-host");
+    // The answer depends on the AWS credentials of that machine.
+    assert!(answers["provider"]["missingSettings"].is_array());
+    answers["provider"]["missingSettings"] = json!(["AWS_BEARER_TOKEN_BEDROCK"]);
+    // So does this one, on the command-line tools that it has.
+    for agent in answers["codingAgents"]["agents"]
+        .as_array_mut()
+        .expect("the agents")
+    {
+        assert!(agent["available"].is_boolean());
+        agent["available"] = json!(false);
+    }
     answers
 }
 

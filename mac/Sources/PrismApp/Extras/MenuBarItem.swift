@@ -60,7 +60,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         state.isEnabled = false
         menu.addItem(.separator())
         add("Quick Ask", "quick-ask", to: menu, shortcut: Shortcut(text: app.settings[Settings.quickAskShortcut]))
-        add("New Conversation", "new-conversation", to: menu)
+        if app.canStartConversation { add("New Conversation", "new-conversation", to: menu) }
         add("Open Prism", "open-app", to: menu)
         let threads = app.chat.threads.sorted { (app.chat.waiting[$0.id] != nil ? 1 : 0, $0.updatedAt) > (app.chat.waiting[$1.id] != nil ? 1 : 0, $1.updatedAt) }.prefix(5)
         if !threads.isEmpty { menu.addItem(.sectionHeader(title: "Conversations")) }

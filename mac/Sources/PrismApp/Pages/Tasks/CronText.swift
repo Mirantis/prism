@@ -20,7 +20,7 @@ enum CronText {
         let time = String(format: "%02d:%02d", h, m)
         if day == "*", weekday == "*" { return "Every day at \(time)" }
         if day == "*", weekday == "1-5" { return "Weekdays at \(time)" }
-        if day == "*", let number = Int(weekday), number <= 7 { return "Every \(days[number % 7]) at \(time)" }
+        if day == "*", let number = Int(weekday), (0...7).contains(number) { return "Every \(days[number % 7]) at \(time)" }
         if weekday == "*", let number = Int(day) { return "Day \(number) of every month at \(time)" }
         return line
     }

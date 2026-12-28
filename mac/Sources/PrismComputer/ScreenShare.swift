@@ -16,6 +16,8 @@ public final class ScreenShare: NSObject {
     @ObservationIgnored private var stream: SCStream?
     @ObservationIgnored private var send: (ScreenInput) -> Void = { _ in }
     @ObservationIgnored private var recordsNext = false
+    /// False once nobody waits for what the person chooses in the picker.
+    @ObservationIgnored private var isWanted = false
     @ObservationIgnored private var limit: Task<Void, Never>?
 
     /// Opens the picker, and shares what the person chooses. With `records`, a recording of it starts at once.
@@ -24,6 +26,7 @@ public final class ScreenShare: NSObject {
         recordsNext = records
         error = nil
         if isSharing { return records ? record() : () }
+        isWanted = true
         let picker = SCContentSharingPicker.shared
         picker.add(self)
         picker.isActive = true
@@ -33,14 +36,20 @@ public final class ScreenShare: NSObject {
     /// Ends the share. A recording that is under way goes to the agent first.
     public func stop() {
         endRecording("user")
+        closePicker()
         guard isSharing else { return }
         isSharing = false
         send(.sharing(false))
         let old = stream
         (stream, output) = (nil, nil)
+        Task { try? await old?.stopCapture() }
+    }
+
+    private func closePicker() {
+        guard isWanted else { return }
+        isWanted = false
         SCContentSharingPicker.shared.remove(self)
         SCContentSharingPicker.shared.isActive = false
-        Task { try? await old?.stopCapture() }
     }
 
     /// Ends the share and throws the recording away, because it can't arrive any more.
@@ -82,6 +91,7 @@ public final class ScreenShare: NSObject {
     }
 
     private func start(_ filter: SCContentFilter) async {
+        guard isWanted else { return }
         let points = filter.contentRect.size
         let scale = min(1, 1280 / max(points.width * CGFloat(filter.pointPixelScale), 1)) * CGFloat(filter.pointPixelScale)
         let size = CGSize(width: points.width * scale, height: points.height * scale)
@@ -101,10 +111,18 @@ public final class ScreenShare: NSObject {
         do {
             try next.addStreamOutput(output, type: .screen, sampleHandlerQueue: DispatchQueue(label: "screen-share"))
             try await next.startCapture()
+            // The call can end while macOS starts the capture.
+            guard isWanted else {
+                try? await next.stopCapture()
+                return
+            }
             (stream, self.output, isSharing) = (next, output, true)
             send(.sharing(true))
             if recordsNext { record() }
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            closePicker()
+            self.error = error.localizedDescription
+        }
     }
 
     private static func configuration(_ size: CGSize, every seconds: Double) -> SCStreamConfiguration {
@@ -117,13 +135,18 @@ public final class ScreenShare: NSObject {
 }
 
 extension ScreenShare: SCContentSharingPickerObserver {
-    public nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {}
+    public nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
+        Task { @MainActor in if !self.isSharing { self.closePicker() } }
+    }
     public nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
         nonisolated(unsafe) let filter = filter
         Task { @MainActor in await self.start(filter) }
     }
     public nonisolated func contentSharingPickerStartDidFailWithError(_ error: any Error) {
         let text = error.localizedDescription
-        Task { @MainActor in self.error = text }
+        Task { @MainActor in
+            self.closePicker()
+            self.error = text
+        }
     }
 }

@@ -36,7 +36,7 @@ struct ChatTopBar: View {
     }
 
     /// The call shows in every conversation, so the person can always end it.
-    private var isInCall: Bool { app.voice.call.status != .idle && !window.isQuickAsk }
+    private var isInCall: Bool { app.voice.call.status != .idle && (!window.isQuickAsk || app.voice.call.thread != nil && app.voice.call.thread == window.thread) }
 
     private var findBar: some View {
         HStack(spacing: 8) {
@@ -82,6 +82,9 @@ struct ChatTopBar: View {
                          action: ("Update", { app.updates.update() }))
         }
         if app.needsRuntime { return nil }
+        if let problem = app.addressProblem {
+            return .init(id: "address", text: problem, isError: true, action: ("Settings…", { SettingsWindowController.show(app, pane: .runtime) }))
+        }
         if let error = chat.connectError, chat.status != .connected {
             return .init(id: "disconnected", text: "Can’t reach Prism at \(app.address.absoluteString). \(error)", isError: true,
                          action: ("Try Again", { Task { await chat.reconnect() } }))

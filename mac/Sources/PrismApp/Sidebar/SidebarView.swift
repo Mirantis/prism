@@ -77,7 +77,7 @@ struct SidebarView: View {
 
     private var textSize: CGFloat {
         let size = app.settings[Settings.sidebarTextSize]
-        return size > 0 ? size : NSFont.preferredFont(forTextStyle: .body).pointSize
+        return size >= Settings.smallestSidebarText ? size : NSFont.preferredFont(forTextStyle: .body).pointSize
     }
 
     @ViewBuilder private var background: some View {

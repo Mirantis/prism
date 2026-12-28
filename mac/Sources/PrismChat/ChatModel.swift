@@ -29,12 +29,14 @@ public final class ChatModel {
     public let client: RuntimeClient
     public let store: LocalStore
     @ObservationIgnored let socket: ChatSocket
-    @ObservationIgnored private var conversations: [String: Conversation] = [:]
-    @ObservationIgnored private var recent: [String] = []
+    private struct Reference { weak var conversation: Conversation? }
+    /// Each conversation that something uses: a window that shows it, or `recent`.
+    @ObservationIgnored private var references: [String: Reference] = [:]
+    /// The conversations used last stay ready, the newest at the end.
+    @ObservationIgnored private var recent: [Conversation] = []
     @ObservationIgnored private var listening: Task<Void, Never>?
-    /// The conversations being loaded again after a gap. Their events wait, so an old page can't undo a new event.
-    @ObservationIgnored private var held: [String: [Message]] = [:]
-    @ObservationIgnored private var hasRuntimeState = false
+    /// The conversations being loaded again. Their events wait until the last of the reads ends, so an old page can't undo a new event.
+    @ObservationIgnored private var held: [String: (reads: Int, messages: [Message])] = [:]
 
     /// Things other parts of the app react to, such as a notification for a reply.
     public enum Moment: Sendable {
@@ -57,10 +59,13 @@ public final class ChatModel {
 
     // MARK: Start
 
+    @ObservationIgnored private var isStopped = false
+
     public func start() async {
         outbox = Outbox(await store.all(PendingMessage.self, in: .outbox).values.sorted { $0.message.createdAt < $1.message.createdAt })
         if agent == nil { agent = await store.get(AgentSummary.self, "agent", in: .state) }
         if threads.isEmpty { threads = await store.get([ConversationThread].self, "threads", in: .threads) ?? [] }
+        guard !isStopped else { return }
         listening = Task { [weak self, events = socket.events] in
             for await event in events { await self?.handle(event) }
         }
@@ -69,6 +74,7 @@ public final class ChatModel {
     }
 
     public func stop() async {
+        isStopped = true
         listening?.cancel()
         await socket.stop()
     }
@@ -123,20 +129,30 @@ public final class ChatModel {
     // MARK: Conversations
 
     public func conversation(_ id: String) -> Conversation {
-        recent.removeAll { $0 == id }
-        recent.append(id)
-        if let conversation = conversations[id] { return conversation }
+        let conversation = loaded(id) ?? make(id)
+        recent.removeAll { $0 === conversation }
+        recent.append(conversation)
+        if recent.count > Self.mostRecent { recent.removeFirst() }
+        return conversation
+    }
+
+    static let mostRecent = 12
+
+    private func loaded(_ id: String) -> Conversation? { references[id]?.conversation }
+    private var loaded: [Conversation] { references.values.compactMap(\.conversation) }
+
+    private func make(_ id: String) -> Conversation {
         let conversation = Conversation(id: id)
         conversation.turn = turns[id] ?? .idle
-        conversations[id] = conversation
-        // A few recent conversations stay ready. The others are loaded again when they open.
-        if recent.count > 12 { conversations[recent.removeFirst()] = nil }
+        references = references.filter { $0.value.conversation != nil }
+        references[id] = Reference(conversation: conversation)
         return conversation
     }
 
     /// Shows the copy on disk at once, then the runtime's newest page.
     public func open(_ id: String) async {
         let conversation = conversation(id)
+        conversation.isOpened = true
         if !conversation.isLoaded, conversation.messages.isEmpty, let copy = await store.get([Message].self, id, in: .conversation), !conversation.isLoaded {
             conversation.load(copy, hasOlder: true)
             conversation.isLoaded = false
@@ -145,19 +161,29 @@ public final class ChatModel {
     }
 
     func reload(_ conversation: Conversation) async {
+        held[conversation.id, default: (0, [])].reads += 1
+        defer { release(conversation) }
         guard let agent else { return }
-        if held[conversation.id] == nil { held[conversation.id] = [] }
         do {
             let page = try await client.thread(conversation.id, of: agent, limit: Conversation.pageSize)
             conversation.load(page.messages ?? [], hasOlder: (page.messages?.count ?? 0) >= Conversation.pageSize)
-            for message in held.removeValue(forKey: conversation.id) ?? [] { conversation.upsert(message) }
+            for message in held[conversation.id]?.messages ?? [] { conversation.upsert(message) }
             findWaiting(in: conversation)
             await keepCopy(of: conversation)
         } catch {
-            for message in held.removeValue(forKey: conversation.id) ?? [] { conversation.upsert(message) }
             conversation.isMissing = (error as? RuntimeError)?.isMissing == true
             conversation.loadError = conversation.isMissing ? "This conversation no longer exists." : error.localizedDescription
         }
+    }
+
+    /// Ends a read. The events that waited go in with the last one.
+    private func release(_ conversation: Conversation) {
+        guard var entry = held[conversation.id] else { return }
+        entry.reads -= 1
+        guard entry.reads <= 0 else { return held[conversation.id] = entry }
+        held[conversation.id] = nil
+        for message in entry.messages { conversation.upsert(message) }
+        if !entry.messages.isEmpty { findWaiting(in: conversation) }
     }
 
     public func loadOlder(_ conversation: Conversation) async {
@@ -228,15 +254,15 @@ public final class ChatModel {
         let message = Message(id: UUID().uuidString.lowercased(), threadId: thread, role: .user, content: text,
                               createdAt: Date(), attachments: attachments.isEmpty ? nil : attachments, senderId: viewer?.id, senderName: viewer?.name)
         outbox.add(message)
-        guard text.count <= Outbox.longestText else {
-            outbox.fail(message.id, "The message is too long. The limit is \(Outbox.longestText.formatted()) characters.")
-            return message.id
-        }
         deliver(message)
         return message.id
     }
 
+    /// Sends a message, or says why it can't go. The runtime closes the connection on a frame that is too large.
     private func deliver(_ message: Message) {
+        guard message.content.utf16.count <= Outbox.longestText else {
+            return outbox.fail(message.id, "The message is too long. The limit is \(Outbox.longestText.formatted()) characters.")
+        }
         Task {
             await store.set(outbox.messages.first { $0.id == message.id }, message.id, in: .outbox)
             await socket.send(message)
@@ -285,10 +311,7 @@ public final class ChatModel {
 
     private func findWaiting(in conversation: Conversation) {
         var ids: Set<String> = []
-        for message in conversation.messages.suffix(20) {
-            if let card = message.questionCard, card.status == .waiting { ids.insert(card.id) }
-            for help in message.computerHelp where help.status == "waiting" { ids.insert(help.id) }
-        }
+        for message in conversation.messages.suffix(20) { ids.formUnion(message.requests.waiting) }
         waiting[conversation.id] = ids.isEmpty ? nil : ids
     }
 
@@ -325,36 +348,42 @@ public final class ChatModel {
         viewer = welcome.you
         if let computer = welcome.snapshot.computer { self.computer = computer }
         turns = Dictionary(welcome.snapshot.turns.map { ($0.threadId, $0.state) }, uniquingKeysWith: { $1 })
-        for (id, conversation) in conversations {
-            conversation.turn = turns[id] ?? .idle
-            conversation.step = welcome.snapshot.turns.first { $0.threadId == id }?.step
+        for conversation in loaded {
+            conversation.turn = turns[conversation.id] ?? .idle
+            conversation.step = welcome.snapshot.turns.first { $0.threadId == conversation.id }?.step
         }
         waiting = Dictionary(grouping: welcome.snapshot.questionCards ?? [], by: \.threadId).mapValues { Set($0.map(\.id)) }
         for message in outbox.unsent { await socket.send(message) }
-        let isFirst = !hasRuntimeState
-        hasRuntimeState = true
-        guard !welcome.resumed, !isFirst || !isAgentLoaded else { return }
-        for conversation in conversations.values where conversation.isLoaded { held[conversation.id] = [] }
+        guard !welcome.resumed else { return }
+        let old = loaded.filter { $0.isLoaded || $0.isOpened }
+        for conversation in old { held[conversation.id, default: (0, [])].reads += 1 }
         Task {
             await loadAgent()
-            for conversation in conversations.values where conversation.isLoaded || conversation.id == recent.last { await reload(conversation) }
+            for conversation in old {
+                await reload(conversation)
+                release(conversation)
+            }
         }
     }
 
     private func handle(_ message: Message) async {
         if outbox.remove(message.id) != nil { await store.remove(message.id, in: .outbox) }
-        if held[message.threadId] != nil { held[message.threadId]?.append(message) }
+        held[message.threadId]?.messages.append(message)
         let isNew: Bool
-        if let conversation = conversations[message.threadId] {
-            isNew = !conversation.messages.contains { $0.id == message.id }
+        if let conversation = loaded(message.threadId) {
+            isNew = !message.isAnswered && !conversation.messages.contains { $0.id == message.id }
             if held[message.threadId] == nil { conversation.upsert(message) }
             findWaiting(in: conversation)
             if message.role == .agent, message.step != true { await keepCopy(of: conversation) }
         } else {
-            isNew = true
-            if message.questionCard?.status == .waiting, let id = message.questionCard?.id { waiting[message.threadId, default: []].insert(id) }
+            isNew = !message.isAnswered
+            let requests = message.requests
+            let open = (waiting[message.threadId] ?? []).subtracting(requests.closed).union(requests.waiting)
+            waiting[message.threadId] = open.isEmpty ? nil : open
         }
-        if let index = threads.firstIndex(where: { $0.id == message.threadId }) { threads[index].updatedAt = message.createdAt } else { await loadThreads() }
+        if let index = threads.firstIndex(where: { $0.id == message.threadId }) {
+            threads[index].updatedAt = max(threads[index].updatedAt, message.createdAt)
+        } else { await loadThreads() }
         guard isNew, message.role == .agent, message.step != true else { return }
         if message.questionCard?.status == .waiting || message.computerHelp.contains(where: { $0.status == "waiting" }) || !message.signInRequests.isEmpty {
             onMoment(.question(message))
@@ -365,9 +394,10 @@ public final class ChatModel {
 
     private func handle(_ turn: TurnEvent) {
         turns[turn.threadId] = turn.state == .idle ? nil : turn.state
-        let conversation = conversations[turn.threadId]
+        let conversation = loaded(turn.threadId)
         conversation?.turn = turn.state
         conversation?.step = turn.step
+        if turn.outcome == .cancelled { conversation?.stoppedAfter = conversation?.messages.last?.id }
         guard turn.outcome == .failed else { return }
         let reason = turn.error ?? "The agent could not finish its reply."
         conversation?.addNote(reason, isError: true)
@@ -384,7 +414,7 @@ public final class ChatModel {
     }
 
     private func handle(_ event: CompactionEvent) {
-        guard let conversation = conversations[event.threadId] else { return }
+        guard let conversation = loaded(event.threadId) else { return }
         conversation.isCompacting = event.status == .started
         let isManual = event.trigger == "manual"
         switch event.status {
@@ -423,4 +453,15 @@ public final class ChatModel {
     public func startDictation() async -> Bool { await socket.startDictation() }
     public func stopDictation(commit: Bool) async { await socket.stopDictation(commit: commit) }
     public func sendAudio(_ data: Data) async { await socket.sendAudio(data) }
+}
+
+extension Message {
+    /// The questions and the requests for help in this message, by whether they still wait for the person.
+    var requests: (waiting: Set<String>, closed: Set<String>) {
+        let all = (questionCard.map { [($0.id, $0.status == .waiting)] } ?? []) + computerHelp.map { ($0.id, $0.status == "waiting") }
+        return (Set(all.filter(\.1).map(\.0)), Set(all.filter { !$0.1 }.map(\.0)))
+    }
+
+    /// The runtime sends a message again when somebody answers its card or presses its button.
+    var isAnswered: Bool { !requests.closed.isEmpty && requests.waiting.isEmpty || generatedUI?.pressed != nil }
 }

@@ -12,7 +12,6 @@ struct QuickAskPane: View {
                     ShortcutField(id: "setting:quickAskShortcut", shortcut: Shortcut(text: store[Settings.quickAskShortcut])) { store[Settings.quickAskShortcut] = $0?.text ?? "" }
                 } label: { SettingLabel(title: "Shortcut", note: "Opens Quick Ask from any app.") }
                 SettingToggle(store, Settings.quickAskClosesOnBlur, "Close when you click elsewhere")
-                SettingToggle(store, Settings.hideInScreenSharing, "Hide during screen sharing")
             }
             Section("Position") {
                 SettingPicker(store, Settings.quickAskDisplay, "Open on")

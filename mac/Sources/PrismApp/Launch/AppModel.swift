@@ -11,9 +11,10 @@ import PrismUI
 final class AppModel {
     let options: LaunchOptions
     let settings: SettingsStore
-    let store: LocalStore
     private(set) var catalog: ThemeCatalog
     private(set) var chat: ChatModel
+    /// The app's own data about the runtime that it uses now.
+    var store: LocalStore { chat.store }
     /// True once the windows of the last run are back, so a window without a conversation can show the latest one.
     var hasReopened = false
     /// The Mac's own appearance, for the Auto setting.
@@ -36,12 +37,11 @@ final class AppModel {
         self.options = options
         let settings = SettingsStore(file: options.settingsFile, canWrite: options.canWriteSettings)
         self.settings = settings
-        store = LocalStore(file: options.dataFolder.appending(path: "app.db"))
         catalog = ThemeCatalog(customThemes: options.themesFolder)
-        chat = ChatModel(client: RuntimeClient(baseURL: Self.address(options, settings)), store: store, version: Self.version)
+        chat = Self.chat(at: Self.address(options, settings), options)
         readAppearance()
         listen()
-        themeWatcher = FileWatcher(options.themesFolder.appending(path: "any.json")) { [weak self] in
+        themeWatcher = FileWatcher(folder: options.themesFolder) { [weak self] in
             guard let self else { return }
             catalog = ThemeCatalog(customThemes: options.themesFolder)
         }
@@ -60,7 +60,33 @@ final class AppModel {
 
     static func address(_ options: LaunchOptions, _ settings: SettingsStore) -> URL {
         let text = options.address ?? settings[Settings.httpURL]
-        return URL(string: text).flatMap { $0.host() == nil ? nil : $0 } ?? URL(string: options.installedAddress)!
+        return text.isEmpty ? URL(string: options.installedAddress)! : url(of: text) ?? unusable
+    }
+
+    /// Stands for an address that names no computer. Nothing answers there, so no message goes to another runtime.
+    private static let unusable = URL(string: "http://address.invalid")!
+
+    /// The address that a text means, with `http://` when it has no scheme. `nil` when it names no computer.
+    nonisolated static func url(of text: String) -> URL? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.contains(where: \.isWhitespace), let url = URL(string: text.contains("://") ? text : "http://" + text),
+              ["http", "https"].contains(url.scheme?.lowercased()), url.host()?.isEmpty == false
+        else { return nil }
+        return url.absoluteString.hasSuffix("/") ? URL(string: String(url.absoluteString.dropLast())) : url
+    }
+
+    nonisolated static func problem(with address: String) -> String { "“\(address)” is not an address. Use one such as \(LaunchOptions.standardAddress)." }
+
+    /// Why the address in use can't work.
+    var addressProblem: String? {
+        let text = options.address ?? settings[Settings.httpURL]
+        return text.isEmpty || Self.url(of: text) != nil ? nil : Self.problem(with: text)
+    }
+
+    /// Each runtime has a file of its own, because its conversations, drafts and unsent messages mean nothing to another one.
+    private static func chat(at address: URL, _ options: LaunchOptions) -> ChatModel {
+        let name = address.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: ".-"))) ?? "runtime"
+        return ChatModel(client: RuntimeClient(baseURL: address), store: LocalStore(file: options.dataFolder.appending(path: name + ".db")), version: version)
     }
 
     var address: URL { chat.client.baseURL }
@@ -73,18 +99,26 @@ final class AppModel {
         return installer.state != .idle || chat.connectError != nil && !installer.isInstalled
     }
 
+    /// An agent that keeps one conversation has no new ones.
+    var canStartConversation: Bool { chat.agent?.threadMode != .single }
     var hasComputer: Bool { chat.agent?.hasComputer == true || chat.computer?.computers?.isEmpty == false }
 
     /// Connects to the address in the settings when it changed.
     func followAddress() {
         let next = Self.address(options, settings)
         guard next != address else { return }
+        voice.connectionLost()
         let old = chat
-        chat = ChatModel(client: RuntimeClient(baseURL: next), store: LocalStore(file: nil), version: Self.version)
+        let new = Self.chat(at: next, options)
+        chat = new
         listen()
+        // The windows show conversations that the new runtime does not have.
+        closedWindows = []
+        uiWindows.forEach { $0.close() }
+        for window in windows.map(\.model) + [quickAsk.model] { window.runtimeChanged() }
         Task {
             await old.stop()
-            await chat.start()
+            await new.start()
         }
     }
 

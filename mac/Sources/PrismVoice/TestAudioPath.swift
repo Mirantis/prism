@@ -7,7 +7,7 @@ public final class TestAudioPath: AudioPath, @unchecked Sendable {
 
     public init() {}
 
-    public func start(rate: Double, onAudio: @escaping @Sendable (Data) -> Void, onLevel: @escaping @Sendable (Float) -> Void) async throws {
+    public func start(rate: Double, onAudio: @escaping @Sendable (Data) -> Void, onLevel: @escaping @Sendable (Float) -> Void, onLost: @escaping @Sendable () -> Void) async throws {
         let count = Int(rate / 50)
         let samples = (0..<count).map { Int16(3000 * sin(Double($0) * 2 * .pi * 400 / rate)) }
         let tone = samples.withUnsafeBufferPointer { Data(buffer: $0) }

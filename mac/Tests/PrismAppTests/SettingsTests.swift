@@ -45,6 +45,31 @@ import Testing
         }
     }
 
+    @Test func aFileThatCannotBeReadIsLeftAlone() throws {
+        let url = try file(nil)
+        let data = try #require("{\"theme\": \"nord\"}".data(using: .utf16))
+        try data.write(to: url)
+        let store = SettingsStore(file: url)
+        store[Settings.density] = .compact
+        #expect(try Data(contentsOf: url) == data)
+        #expect(store.problem != nil)
+    }
+
+    @Test func onlyTheWatchedFileCounts() async throws {
+        let url = try file("{}")
+        try await Task.sleep(for: .milliseconds(200))
+        var changes = 0
+        let watcher = FileWatcher(file: url) { changes += 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        for index in 0..<5 { try "x".write(to: url.deletingLastPathComponent().appending(path: "agent-\(index).db"), atomically: false, encoding: .utf8) }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(changes == 0)
+        try "{ }".write(to: url, atomically: true, encoding: .utf8)
+        for _ in 0..<100 where changes == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(changes > 0)
+        withExtendedLifetime(watcher) {}
+    }
+
     @Test func unknownValuesCountAsNotSet() throws {
         let store = SettingsStore(file: try file(#"{"mac":{"density":"huge","messageSize":"big","ligatures":false}}"#))
         #expect(store[Settings.density] == .comfortable)

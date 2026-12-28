@@ -5,7 +5,8 @@ app draws them, and adds what a Mac app can do and a browser tab cannot.
 
 ## Principles
 
-1. **The main thread only draws.** Network, decoding, Markdown and text layout run off it.
+1. **The main thread draws and places rows.** Network, decoding and Markdown run off it. It waits for one layout pass,
+   which runs on every core, when rows change and when the window gets another width.
 2. **Speed comes before memory.** Recent conversations stay ready. Every cache still has a limit.
 3. **An idle app does almost nothing.** No animation runs. While a window shows, the app reads the agent's
    state every 30 seconds. A covered app has only the socket's ping.
@@ -24,7 +25,7 @@ app draws them, and adds what a Mac app can do and a browser tab cannot.
 | Composer | `NSTextView` |
 | Minimum system | macOS 26 on Apple silicon |
 | Network | `URLSession` for REST and the sockets, `Codable` wire types |
-| Local state | One small SQLite file, through the system's `libsqlite3` |
+| Local state | One small SQLite file for each runtime, through the system's `libsqlite3` |
 | Voice and dictation | `AVAudioEngine`, PCM16 on the chat socket |
 | Computer screen | `AVSampleBufferDisplayLayer` shows the H.264 stream |
 | Charts | Core Graphics and Core Text |
@@ -66,7 +67,7 @@ A module imports only modules below it.
 
 ## Transcript
 
-The runtime delivers whole messages, so a message is laid out once per width, off the main thread.
+The runtime delivers whole messages, so a message is laid out once per width.
 
 - The document draws in strips of 256 points. A scroll moves finished strips and draws at most the next
   one.
@@ -118,16 +119,17 @@ launch, because its machines are slower.
 - **Runtime.** The app shows the state from the `update` event and calls `POST /agents/update`.
 - One notice covers both, and one press starts both. The two update in any order: CI also tests the app
   against the latest released runtime.
-- `release-production.yml` builds the app when the repository has the variable `MAC_UPDATE_PUBLIC_KEY`
-  and the secret `MAC_UPDATE_PRIVATE_KEY`. Sparkle's `generate_keys` makes the pair.
+- `release-production.yml` builds the app when the repository has the variable `MAC_UPDATE_PUBLIC_KEY`. The
+  `production` environment has the secret `MAC_UPDATE_PRIVATE_KEY`, so only an approved release can sign an
+  update. Sparkle's `generate_keys` makes the pair.
 
 ## Development
 
 ```bash
 cd mac
 swift build && swift test
-.build/debug/Prism          # in the background
-.build/debug/Prism --show   # with a window
+.build/debug/PrismDev          # in the background
+.build/debug/PrismDev --show   # with a window
 ```
 
 A background run has no window on a display, no Dock icon, menu bar item, sound, notification, global

@@ -21,22 +21,37 @@ final class ComposerModel {
         var files: [Attachment]
     }
 
+    /// Where a draft is kept.
+    struct Place {
+        let key: String
+        let store: LocalStore
+    }
+
     static let mostFiles = 100
+    /// The runtime takes no larger file.
+    static let largestFile = 10 * 1024 * 1024
 
     let app: AppModel
     var text = "" { didSet { if text != oldValue { textChanged() } } }
     private(set) var files: [File] = []
     /// What the person needs to know about the last action, such as why a message was not sent.
     var error: String?
-    private(set) var selected = 0
+    private var chosen = 0
+    /// The list can get shorter while it shows.
+    var selected: Int { min(chosen, max(commands.count - 1, 0)) }
     private var isListClosed = false
     private var thread: String?
+    /// The store of the draft on the screen. It stays the same one when the app turns to another runtime.
+    @ObservationIgnored private var store: LocalStore
+    /// The drafts of files that still upload for a conversation that the person left.
+    @ObservationIgnored private var left: [UUID: Place] = [:]
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored var focus: () -> Void = {}
 
     init(app: AppModel, newDraft: String = "new") {
         self.app = app
         self.newDraft = newDraft
+        store = app.store
     }
 
     // MARK: Drafts
@@ -44,35 +59,40 @@ final class ComposerModel {
     /// The name of the draft that has no conversation yet.
     private let newDraft: String
     private var key: String { thread ?? newDraft }
+    var place: Place { Place(key: key, store: store) }
 
     /// Shows the draft of a conversation.
     func load(_ thread: String?) {
         if saving != nil { saveNow() }
+        for file in files where file.isUploading { left[file.id] = place }
         self.thread = thread
+        store = app.store
         text = ""
         files = []
         error = nil
         saving?.cancel()
         saving = nil
         isUnsaved = false
-        Task {
-            guard let draft = await app.store.get(Draft.self, key, in: .draft), self.thread == thread, text.isEmpty else { return }
+        Task { [place] in
+            guard let draft = await place.store.get(Draft.self, place.key, in: .draft), isShown(place), text.isEmpty else { return }
             text = draft.text
             files += draft.files.map { File(id: UUID(), name: $0.filename, attachment: $0) }
         }
     }
 
+    private func isShown(_ place: Place) -> Bool { place.key == key && place.store === store }
+
     /// Goes on in a conversation with what the person already wrote.
     func move(to thread: String) {
         guard !text.isEmpty || !files.isEmpty else { return load(thread) }
-        let old = key
+        let old = place
         self.thread = thread
         saveNow()
-        Task { await app.store.remove(old, in: .draft) }
+        Task { await old.store.remove(old.key, in: .draft) }
     }
 
     private func textChanged() {
-        selected = 0
+        chosen = 0
         isListClosed = false
         error = nil
         save()
@@ -100,7 +120,7 @@ final class ComposerModel {
     func saveNow() {
         saving?.cancel()
         saving = nil
-        Task { [draft, store = app.store] in
+        Task { [draft, store] in
             await store.set(draft.value, draft.key, in: .draft)
             if saving == nil, self.draft.key == draft.key { isUnsaved = false }
         }
@@ -123,8 +143,27 @@ final class ComposerModel {
 
     /// Adds dictated words to the end of the text.
     func insert(_ words: String) {
-        text += (text.isEmpty || text.last?.isWhitespace == true ? "" : " ") + words
+        text = Self.joined(text, words)
         focus()
+    }
+
+    /// Adds to a draft that the person left, and that can be on the screen again.
+    func add(_ words: String = "", files: [Attachment] = [], to place: Place) {
+        Task {
+            await place.store.change(place.key, in: .draft, from: Draft(text: "", files: [])) { draft in
+                draft.text = Self.joined(draft.text, words)
+                draft.files += files
+            }
+            guard isShown(place) else { return }
+            guard isUnsaved else { return load(thread) }
+            text = Self.joined(text, words)
+            self.files += files.map { File(id: UUID(), name: $0.filename, attachment: $0) }
+            save()
+        }
+    }
+
+    private nonisolated static func joined(_ text: String, _ words: String) -> String {
+        text + (words.isEmpty || text.isEmpty || text.last?.isWhitespace == true ? "" : " ") + words
     }
 
     // MARK: Sending
@@ -141,10 +180,10 @@ final class ComposerModel {
 
     func moveSelection(_ step: Int) {
         let count = commands.count
-        if count > 0 { selected = (selected + step + count) % count }
+        if count > 0 { chosen = (selected + step + count) % count }
     }
 
-    func select(_ index: Int) { selected = index }
+    func select(_ index: Int) { chosen = index }
     func closeList() { isListClosed = true }
 
     func complete() {
@@ -158,30 +197,43 @@ final class ComposerModel {
 
     func add(_ urls: [URL]) {
         for url in urls {
-            guard let data = try? Data(contentsOf: url) else {
-                files.append(File(id: UUID(), name: url.lastPathComponent, error: "The file could not be read."))
-                continue
-            }
-            add(data, name: url.lastPathComponent, type: UTType(filenameExtension: url.pathExtension) ?? .data)
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            guard add(name: url.lastPathComponent, type: UTType(filenameExtension: url.pathExtension) ?? .data, size: size, { try await Self.read(url) }) else { return }
         }
     }
 
-    func add(_ data: Data, name: String, type: UTType) {
+    func add(_ data: Data, name: String, type: UTType) { add(name: name, type: type, size: data.count) { data } }
+
+    /// False when the message has no room for another file.
+    @discardableResult
+    private func add(name: String, type: UTType, size: Int, _ read: @escaping @Sendable () async throws -> Data) -> Bool {
         guard files.count < Self.mostFiles else {
             error = "A message can have \(Self.mostFiles) files."
-            return
+            return false
         }
-        let file = File(id: UUID(), name: name)
+        var file = File(id: UUID(), name: name)
+        if size > Self.largestFile { file.error = "The file is larger than \(Self.largestFile / 1024 / 1024) MB." }
         files.append(file)
-        Task {
+        guard file.error == nil else { return true }
+        Task { [id = file.id, thread, client = app.chat.client] in
             do {
-                let attachment = try await app.chat.client.upload(data, name: name, type: type.preferredMIMEType ?? "application/octet-stream", thread: thread)
-                change(file.id) { $0.attachment = attachment }
-                save()
+                let attachment = try await client.upload(try await read(), name: name, type: type.preferredMIMEType ?? "application/octet-stream", thread: thread)
+                if files.contains(where: { $0.id == id }) {
+                    change(id) { $0.attachment = attachment }
+                    save()
+                } else if let place = left.removeValue(forKey: id) {
+                    add(files: [attachment], to: place)
+                }
             } catch {
-                change(file.id) { $0.error = error.localizedDescription }
+                left[id] = nil
+                change(id) { $0.error = error.localizedDescription }
             }
         }
+        return true
+    }
+
+    @concurrent private nonisolated static func read(_ url: URL) async throws -> Data {
+        do { return try Data(contentsOf: url) } catch { throw RuntimeError(message: "The file could not be read.") }
     }
 
     func remove(_ id: UUID) {

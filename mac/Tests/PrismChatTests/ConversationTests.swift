@@ -60,6 +60,17 @@ func message(_ id: String, _ seconds: Double, _ role: MessageRole = .agent, _ te
         #expect(conversation.hasOlder)
     }
 
+    @Test func anEditOfAMessageThatIsNotLoadedLeavesNoGap() {
+        let conversation = Conversation(id: "t")
+        conversation.load((50..<100).map { message("m\($0)", Double($0)) }, hasOlder: true)
+        conversation.upsert(message("m10", 10, .agent, "edited"))
+        #expect(conversation.messages.first?.id == "m50")
+        conversation.upsert(message("m50", 50, .agent, "edited"))
+        #expect(conversation.messages.first?.content == "edited")
+        conversation.prepend((0..<50).map { message("m\($0)", Double($0)) }, hasOlder: false)
+        #expect(conversation.messages.map(\.id) == (0..<100).map { "m\($0)" })
+    }
+
     @Test func longConversationsLetTheOldestMessagesGo() {
         let conversation = Conversation(id: "t")
         for index in 0..<Conversation.longest + 10 { conversation.upsert(message("m\(index)", Double(index))) }

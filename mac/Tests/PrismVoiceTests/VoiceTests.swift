@@ -14,24 +14,30 @@ private final class Connection: VoiceConnection {
     func stopVoice() async { log.append("stop") }
     func startDictation() async -> Bool { log.append("dictate"); return isOnline }
     func stopDictation(commit: Bool) async { log.append(commit ? "commit" : "cancel") }
-    func sendAudio(_ audio: Data) async { self.audio += audio }
+    func sendAudio(_ audio: Data) async {
+        await Task.yield()
+        self.audio += audio
+        log.append("audio")
+    }
 }
 
 private final class Path: AudioPath {
-    struct State { var onAudio: (@Sendable (Data) -> Void)?; var played = Data(); var isRunning = false }
+    struct State { var onAudio: (@Sendable (Data) -> Void)?; var onLost: (@Sendable () -> Void)?; var rate = 0.0; var played = Data(); var isRunning = false }
     struct Refused: LocalizedError { var errorDescription: String? { "No microphone." } }
     let state = Mutex(State())
     let isRefused: Bool
     init(isRefused: Bool = false) { self.isRefused = isRefused }
 
-    func start(rate: Double, onAudio: @escaping @Sendable (Data) -> Void, onLevel: @escaping @Sendable (Float) -> Void) async throws {
+    func start(rate: Double, onAudio: @escaping @Sendable (Data) -> Void, onLevel: @escaping @Sendable (Float) -> Void, onLost: @escaping @Sendable () -> Void) async throws {
         if isRefused { throw Refused() }
-        state.withLock { $0.onAudio = onAudio; $0.isRunning = true }
+        state.withLock { $0.onAudio = onAudio; $0.onLost = onLost; $0.rate = rate; $0.isRunning = true }
     }
     func play(_ audio: Data) { state.withLock { $0.played += audio } }
     func clear() { state.withLock { $0.played = Data() } }
     func stop() { state.withLock { $0.isRunning = false } }
     func speak(_ audio: Data) { state.withLock { $0.onAudio }?(audio) }
+    func disconnect() { state.withLock { $0.onLost }?() }
+    var rate: Double { state.withLock { $0.rate } }
     var isRunning: Bool { state.withLock { $0.isRunning } }
     var played: Data { state.withLock { $0.played } }
 }
@@ -62,7 +68,7 @@ private func until(_ condition: () -> Bool) async {
         #expect(call.captions["agent"]?.text == "Hello")
         await call.stop()
         #expect(call.status == .idle && !path.isRunning && call.captions.isEmpty)
-        #expect(connection.log == ["start t", "stop"])
+        #expect(connection.log == ["start t", "audio", "stop"])
     }
 
     @Test func aMutedCallSendsNothing() async {
@@ -89,6 +95,36 @@ private func until(_ condition: () -> Bool) async {
         await call.stop()
         call.narrate(true)
         #expect(!call.isNarrating)
+    }
+
+    @Test func aCallAboutTheComputerHasTheRateOfAMeeting() async {
+        let (call, path) = (VoiceCall(), Path())
+        await call.start(thread: nil, computer: true, on: Connection(), path: path)
+        #expect(path.rate == 48_000 && call.isAboutComputer)
+        call.handle(.ready(AudioFormat(encoding: "pcm16", sampleRate: 48_000, channels: 1)))
+        call.handle(.live(hasDesktop: true))
+        #expect(call.status == .live && call.error == nil)
+    }
+
+    @Test func aDeviceThatGoesAwayEndsTheCall() async {
+        let (call, connection, path) = (VoiceCall(), Connection(), Path())
+        await call.start(thread: nil, on: connection, path: path)
+        path.disconnect()
+        await until { connection.log.last == "stop" }
+        #expect(call.status == .idle && call.error != nil && !path.isRunning)
+        await call.start(thread: nil, on: connection, path: Path())
+        path.disconnect()
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(call.status == .starting)
+    }
+
+    @Test func theLastWordsGoOutBeforeTheCommit() async {
+        let (dictation, connection, path) = (Dictation(), Connection(), Path())
+        await dictation.start(on: connection, path: path) { _ in }
+        for part in 0..<20 { path.speak(Data([UInt8(part)])) }
+        await dictation.finish()
+        #expect(connection.audio == Data(0..<20))
+        #expect(connection.log.last == "commit")
     }
 
     @Test func aCallThatCannotGoOnSaysWhy() async {

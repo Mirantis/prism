@@ -19,6 +19,7 @@ struct TextArea: View {
                 .background(alignment: .topLeading) { if text.isEmpty { Text(prompt).foregroundStyle(theme.faint.color).padding(.horizontal, 11).padding(.vertical, 6).allowsHitTesting(false) } }
                 .background(theme.background.color, in: .rect(cornerRadius: 8))
                 .overlay { RoundedRectangle(cornerRadius: 8).stroke(problem == nil ? theme.border.color : theme.err.color) }
+                .accessibilityLabel(title)
                 .control(id, title, value: text, fill: { text = $0 })
             if let problem {
                 Text(problem).font(.callout).foregroundStyle(theme.err.color).control("problem:" + id, problem)

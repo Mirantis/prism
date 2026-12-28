@@ -29,4 +29,10 @@ import Testing
         #expect(lines[1][0].text == "Not a text file")
         #expect(Set(lines.joined().map(\.id)).count == 6)
     }
+
+    @Test func splitsAFileWithWindowsLineEnds() {
+        let patch = "diff --git a/a.txt b/a.txt\n@@ -1,2 +1,2 @@\n one\r\n-two\r\n+2\r\ndiff --git a/b.txt b/b.txt\n@@ -1 +1 @@\n+b\n"
+        let lines = WorkspaceChanges(workspaceRoot: "/w", files: [], patch: patch, truncated: false).lines()
+        #expect(lines.map { $0.map(\.text) } == [["@@ -1,2 +1,2 @@", "one", "two", "2"], ["@@ -1 +1 @@", "b"]])
+    }
 }

@@ -19,7 +19,7 @@ final class SettingsStore {
         self.file = file
         self.canWrite = canWrite
         read()
-        watcher = FileWatcher(file) { [weak self] in self?.read() }
+        watcher = FileWatcher(file: file) { [weak self] in self?.read() }
     }
 
     subscript<Value>(setting: Setting<Value>) -> Value {
@@ -50,8 +50,15 @@ final class SettingsStore {
     private func write(_ key: String, _ value: JSONValue?) {
         guard canWrite else { return }
         let target = file.resolvingSymlinksInPath()
-        let current = try? String(contentsOf: target, encoding: .utf8)
-        guard var text = current.map(SettingsText.init) ?? .empty else { return }
+        var text = SettingsText.empty
+        if FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) {
+            guard let current = try? String(contentsOf: target, encoding: .utf8) else {
+                problem = "\(file.lastPathComponent) can’t be read as UTF-8 text, so the app does not save its settings."
+                return
+            }
+            guard let object = SettingsText(current) else { return }
+            text = object
+        }
         text.set(key, to: value)
         let mode = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.posixPermissions]
         try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)

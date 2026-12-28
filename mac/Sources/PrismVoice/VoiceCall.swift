@@ -20,6 +20,8 @@ public final class VoiceCall {
 
     public private(set) var status = Status.idle
     public private(set) var thread: String?
+    /// True for a call about the agent's computer. Only such a call takes a recording of the person's screen.
+    public private(set) var isAboutComputer = false
     public private(set) var error: String?
     public private(set) var level: Float = 0
     public private(set) var startedAt: Date?
@@ -30,19 +32,24 @@ public final class VoiceCall {
     @ObservationIgnored private var path: (any AudioPath)?
     @ObservationIgnored private var sending: AsyncStream<Data>.Continuation?
     @ObservationIgnored private weak var connection: (any VoiceConnection)?
-    private static let rate = 24_000.0
+    /// The runtime gives a call about its computer the sound of a meeting, which has a higher rate.
+    private var rate: Double { isAboutComputer ? 48_000 : 24_000 }
 
     public init() {}
 
     /// With `computer`, the call is about the agent's computer, and the microphone starts muted.
     public func start(thread: String?, computer: Bool = false, on connection: any VoiceConnection, path: any AudioPath) async {
         guard status == .idle else { return }
-        (self.connection, self.thread, self.path, error, isMuted, captions) = (connection, thread, path, nil, computer, [:])
+        (self.connection, self.thread, self.path, error, isMuted, captions, isAboutComputer) = (connection, thread, path, nil, computer, [:], computer)
         status = .starting
         let (stream, sending) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(50))
         self.sending = sending
         do {
-            try await path.start(rate: Self.rate) { sending.yield($0) } onLevel: { [weak self] level in Task { @MainActor in self?.heard(level) } }
+            try await path.start(rate: rate) { sending.yield($0) } onLevel: { [weak self] level in
+                Task { @MainActor in self?.heard(level) }
+            } onLost: { [weak self, weak path] in
+                Task { @MainActor in if let path { await self?.deviceLost(path) } }
+            }
         } catch { return end(error.localizedDescription) }
         // The person ended the call while macOS asked for the microphone.
         guard status == .starting else { return path.stop() }
@@ -69,7 +76,7 @@ public final class VoiceCall {
         guard status != .idle else { return }
         switch event {
         case .ready(let format):
-            guard format.encoding == "pcm16", format.sampleRate == Self.rate, format.channels == 1 else {
+            guard format.encoding == "pcm16", format.sampleRate == rate, format.channels == 1 else {
                 end("The agent offered sound that this app can’t play.")
                 Task { await connection?.stopVoice() }
                 return
@@ -85,6 +92,12 @@ public final class VoiceCall {
     }
 
     public func connectionLost() { if status != .idle { end("The connection dropped, so the call ended.") } }
+
+    private func deviceLost(_ lost: any AudioPath) async {
+        guard path === lost else { return }
+        end(AudioProblem.deviceLost.localizedDescription)
+        await connection?.stopVoice()
+    }
 
     private func heard(_ next: Float) { if status != .idle { level = isMuted && !isNarrating ? 0 : max(next, level * 0.8) } }
 

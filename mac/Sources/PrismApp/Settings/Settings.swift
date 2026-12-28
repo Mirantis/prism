@@ -17,6 +17,8 @@ enum Settings {
     static let conversationWidth = Setting("conversationWidth", ConversationWidth.normal)
     static let toolbar = Setting("toolbar", ToolbarVisibility.always)
     static let sidebarTextSize = Setting("sidebarTextSize", 0.0)
+    /// A smaller size means the size of the system.
+    static let smallestSidebarText = 9.0
     static let swipeSidebar = Setting("swipeSidebar", true)
     static let animation = Setting("animation", AnimationStyle.snappy)
     static let controlJK = Setting("controlJK", false)
@@ -39,7 +41,6 @@ enum Settings {
     static let quickAskPosition = Setting("quickAskPosition", QuickAskPosition.center)
     static let quickAskWidth = Setting("quickAskWidth", 640.0)
     static let quickAskHeight = Setting("quickAskHeight", 460.0)
-    static let hideInScreenSharing = Setting("hideInScreenSharing", true)
 
     // Notifications
     static let notifyReply = Setting("notifyReply", true)

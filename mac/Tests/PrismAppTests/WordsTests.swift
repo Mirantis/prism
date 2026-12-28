@@ -42,7 +42,7 @@ import Testing
     @Test(arguments: [
         ("* * * * *", "Every minute"), ("*/15 * * * *", "Every 15 minutes"), ("0 * * * *", "Every hour"), ("0 */6 * * *", "Every 6 hours"),
         ("5 9 * * *", "Every day at 09:05"), ("0 9 * * 1-5", "Weekdays at 09:00"), ("0 9 * * 7", "Every Sunday at 09:00"), ("30 8 1 * *", "Day 1 of every month at 08:30"),
-        ("0 9 * 1 *", "0 9 * 1 *"), ("0 9,17 * * *", "0 9,17 * * *"), ("not a schedule", "not a schedule"),
+        ("0 9 * 1 *", "0 9 * 1 *"), ("0 9,17 * * *", "0 9,17 * * *"), ("0 9 * * -1", "0 9 * * -1"), ("0 9 * * 8", "0 9 * * 8"), ("not a schedule", "not a schedule"),
     ])
     func saysAScheduleInWords(line: String, words: String) { #expect(CronText.describe(line) == words) }
 

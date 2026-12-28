@@ -15,6 +15,8 @@ public final class Dictation {
     public private(set) var levels = [Float](repeating: 0, count: 48)
     @ObservationIgnored private var path: (any AudioPath)?
     @ObservationIgnored private var sending: AsyncStream<Data>.Continuation?
+    /// Sends the recorded audio. It ends after the last part.
+    @ObservationIgnored private var delivery: Task<Void, Never>?
     @ObservationIgnored private weak var connection: (any VoiceConnection)?
     @ObservationIgnored private var done: (String) -> Void = { _ in }
     @ObservationIgnored private var limit: Task<Void, Never>?
@@ -29,13 +31,17 @@ public final class Dictation {
         let (stream, sending) = AsyncStream.makeStream(of: Data.self)
         self.sending = sending
         do {
-            try await path.start(rate: 24_000) { sending.yield($0) } onLevel: { [weak self] level in Task { @MainActor in self?.heard(level) } }
+            try await path.start(rate: 24_000) { sending.yield($0) } onLevel: { [weak self] level in
+                Task { @MainActor in self?.heard(level) }
+            } onLost: { [weak self, weak path] in
+                Task { @MainActor in if let path { await self?.deviceLost(path) } }
+            }
         } catch { return end(error.localizedDescription) }
         guard status == .starting else { return path.stop() }
         guard await connection.startDictation() else { return end("Not connected to the agent right now.") }
         status = .recording
         startedAt = Date()
-        Task { for await audio in stream { await connection.sendAudio(audio) } }
+        delivery = Task { for await audio in stream { await connection.sendAudio(audio) } }
     }
 
     /// Ends the recording and waits for its text.
@@ -48,6 +54,9 @@ public final class Dictation {
             try? await Task.sleep(for: .seconds(35))
             if !Task.isCancelled { self?.end("The text did not arrive. Try again.") }
         }
+        // The runtime drops audio that comes after the commit.
+        await delivery?.value
+        guard status == .transcribing else { return }
         await connection?.stopDictation(commit: true)
     }
 
@@ -69,6 +78,9 @@ public final class Dictation {
         }
     }
 
+    /// What was said until then still becomes text.
+    private func deviceLost(_ lost: any AudioPath) async { if path === lost { await finish() } }
+
     public func connectionLost() { if status != .idle { end("The connection dropped, so the dictation ended.") } }
 
     /// One bar for each 60 ms.
@@ -85,7 +97,7 @@ public final class Dictation {
         limit?.cancel()
         path?.stop()
         sending?.finish()
-        (path, sending, limit, status, startedAt, error) = (nil, nil, nil, .idle, nil, message)
+        (path, sending, delivery, limit, status, startedAt, error) = (nil, nil, nil, nil, .idle, nil, message)
         levels = levels.map { _ in 0 }
     }
 }

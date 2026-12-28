@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "Prism",
     platforms: [.macOS(.v26)],
-    products: [.executable(name: "Prism", targets: ["Prism"]), .library(name: "PrismApp", targets: ["PrismApp"])],
+    products: [.executable(name: "PrismDev", targets: ["PrismDev"]), .library(name: "PrismApp", targets: ["PrismApp"])],
     dependencies: [.package(url: "https://github.com/sparkle-project/Sparkle", from: "2.8.0")],
     targets: [
         .target(name: "PrismRuntime"),
@@ -21,8 +21,9 @@ let package = Package(
                 "PrismRuntime", "PrismText", "PrismChat", "PrismVoice", "PrismComputer", "PrismUI", "PrismGeneratedUI",
                 "PrismTranscript", .product(name: "Sparkle", package: "Sparkle"),
             ]),
+        // Xcode takes a product with the name of the app in place of the app.
         .executableTarget(
-            name: "Prism", dependencies: ["PrismApp"],
+            name: "PrismDev", dependencies: ["PrismApp"],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
         .executableTarget(name: "PrismBench", dependencies: ["PrismRuntime", "PrismText", "PrismTranscript", "PrismUI", "PrismGeneratedUI"]),
         .testTarget(name: "PrismRuntimeTests", dependencies: ["PrismRuntime"]),

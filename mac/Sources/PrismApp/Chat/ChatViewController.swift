@@ -21,6 +21,8 @@ final class ChatViewController: NSViewController {
     private var slots: SlotFactory!
     private var trackers: [Tracker] = []
     private var shown: String?
+    /// Where the reading position of `shown` is kept.
+    private var store: LocalStore
     private var preview: FilePreview?
     private(set) var composerHeight: CGFloat = 90
     /// Tells the panel that the composer has another height.
@@ -30,13 +32,14 @@ final class ChatViewController: NSViewController {
     init(app: AppModel, window: WindowModel) {
         self.app = app
         self.window = window
+        store = app.store
         composerBar = NSHostingView(rootView: AnyView(EmptyView()))
         topBar = NSHostingView(rootView: AnyView(EmptyView()))
         welcome = NSHostingView(rootView: AnyView(EmptyView()))
         super.init(nibName: nil, bundle: nil)
         slots = SlotFactory(app: app, window: window, transcript: transcript)
         composerBar.rootView = AnyView(Themed(app: app) { [state, weak self] in
-            ComposerView(app: app, window: window, model: window.composer, state: state) { self?.composerResized($0) } toEnd: { self?.scrollToEnd() }
+            ComposerView(app: app, window: window, model: window.composer, state: state) { self?.composerResized($0) } toEnd: { self?.scrollToEnd() } attach: { self?.chooseFiles() }
         })
         topBar.rootView = AnyView(Themed(app: app) { [state, weak self] in
             ChatTopBar(app: app, window: window, state: state) { self?.findNext($0) } resized: { self?.barResized($0) }
@@ -142,10 +145,12 @@ final class ChatViewController: NSViewController {
         if isOther {
             savePosition()
             shown = conversation?.id
+            store = app.store
             transcript.show([])
         }
         transcript.show(rows, animated: !isOther && app.settings[Settings.animation] != .off)
-        if isOther, let id = shown { restorePosition(id) }
+        if window.isFinding { state.matches = (transcript.currentMatch, transcript.matchCount) }
+        if isOther, let conversation { restorePosition(conversation) }
     }
 
     /// Where the person reads. `nil` as the value means the newest message.
@@ -156,13 +161,25 @@ final class ChatViewController: NSViewController {
 
     func savePosition() {
         guard let position else { return }
-        Task { [store = app.store] in await store.set(position.value, position.key, in: .position) }
+        Task { [store] in await store.set(position.value, position.key, in: .position) }
     }
 
-    private func restorePosition(_ id: String) {
-        Task {
-            guard let position = await app.store.get(TranscriptView.ReadingPosition.self, id, in: .position), shown == id, transcript.isAtEnd else { return }
-            transcript.restore(position)
+    private func restorePosition(_ conversation: Conversation) {
+        Task { [store] in
+            guard let position = await store.get(TranscriptView.ReadingPosition.self, conversation.id, in: .position), shown == conversation.id, transcript.isAtEnd else { return }
+            if transcript.restore(position) { return }
+            // The row is on an older page. A day's row has the id of the message under it.
+            let message = position.row.hasPrefix("day-") ? String(position.row.dropFirst(4)) : position.row
+            for await isDone in Observations({ conversation.isLoaded || conversation.loadError != nil }) where isDone { break }
+            await app.chat.load(conversation, until: message)
+            // The person can have gone elsewhere or scrolled since then.
+            guard shown == conversation.id, transcript.isAtEnd else { return }
+            updateRows()
+            var place = position
+            if !transcript.restore(place) {
+                place.row = message
+                transcript.restore(place)
+            }
         }
     }
 
@@ -240,6 +257,7 @@ final class ChatViewController: NSViewController {
                 do {
                     let data = try Data(contentsOf: await FileCache.shared.file(file, from: app.chat.client))
                     try data.write(to: target, options: .atomic)
+                    try FileCache.quarantine(target)
                 } catch { window.composer.error = error.localizedDescription }
             }
         }

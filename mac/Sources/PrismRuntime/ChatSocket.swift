@@ -73,23 +73,24 @@ public actor ChatSocket {
     }
 
     private func keepConnected() async {
+        var isUnsupported = false
         while !Task.isCancelled {
-            output.yield(.status(.connecting))
-            let ending = await connect()
+            if !isUnsupported { output.yield(.status(.connecting)) }
+            isUnsupported = await connect() == .unsupported
             if Task.isCancelled { return }
-            if ending == .unsupported {
-                output.yield(.status(.unsupported))
-                return
-            }
-            output.yield(.status(.disconnected))
-            await waitForRetry()
+            output.yield(.status(isUnsupported ? .unsupported : .disconnected))
+            // An update of the runtime changes its version, so the app asks again from time to time.
+            await waitForRetry(isUnsupported ? timing.longestRetry : nextDelay())
         }
     }
 
-    private func waitForRetry() async {
+    private func nextDelay() -> Duration {
         let factor = pow(2, Double(min(attempts, 10)))
-        let delay = min(timing.longestRetry, timing.firstRetry * factor) * Double.random(in: 0.5...1)
         attempts += 1
+        return min(timing.longestRetry, timing.firstRetry * factor) * Double.random(in: 0.5...1)
+    }
+
+    private func waitForRetry(_ delay: Duration) async {
         let wait = Task<Void, Never> { try? await Task.sleep(for: delay) }
         retry = wait
         await wait.value

@@ -33,6 +33,13 @@ public actor LocalStore {
         }
     }
 
+    /// Changes a value in one step, so no other write comes between.
+    public func change<T: Codable & Sendable>(_ key: String, in scope: Scope, from empty: T, _ body: @Sendable (inout T) -> Void) {
+        var value = get(T.self, key, in: scope) ?? empty
+        body(&value)
+        set(value, key, in: scope)
+    }
+
     public func get<T: Decodable & Sendable>(_ type: T.Type, _ key: String, in scope: Scope) -> T? {
         var result: T?
         run("SELECT value FROM entries WHERE scope = ?1 AND key = ?2") { statement in
@@ -42,7 +49,7 @@ public actor LocalStore {
         return result
     }
 
-    /// Every value of a scope, oldest first.
+    /// Every value of a scope by its key.
     public func all<T: Decodable & Sendable>(_ type: T.Type, in scope: Scope) -> [String: T] {
         var result: [String: T] = [:]
         run("SELECT value, key FROM entries WHERE scope = ?1") { statement in

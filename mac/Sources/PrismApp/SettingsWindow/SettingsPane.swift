@@ -53,7 +53,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
             ["Appearance", "Light theme", "Dark theme", "Glass or solid", "Tint", "Window transparency", "Background blur", "Inactive windows", "Density",
              "Conversation width", "Toolbar", "Sidebar text size", "Swipe to show the sidebar", "Animation", "Control J and K"]
         case .text: ["Message font", "Message size", "Line height", "Code font", "Code size", "Ligatures", "Copy on selection", "Links", "Trusted links"]
-        case .quickAsk: ["Shortcut", "Close when it loses focus", "Display", "Position", "Width and height", "Hide during screen sharing"]
+        case .quickAsk: ["Shortcut", "Close when it loses focus", "Display", "Position", "Width and height"]
         case .notifications: ["Replies", "Questions", "Failures", "Scheduled messages", "Dock badge", "Sounds", "Volume"]
         case .keyboard: ["Shortcuts", "Send with Return"]
         case .voice: ["Microphone", "Speaker"]

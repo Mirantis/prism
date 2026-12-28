@@ -40,6 +40,80 @@ func testApp(_ environment: [String: String] = [:]) throws -> AppModel {
         #expect(composer.text == "Earlier words")
     }
 
+    @Test func anAddressNeedsNoSchemeButNamesAComputer() throws {
+        #expect(AppModel.url(of: "myserver:3003")?.absoluteString == "http://myserver:3003")
+        #expect(AppModel.url(of: " https://prism.example.com/ ")?.absoluteString == "https://prism.example.com")
+        for text in ["", "http://", "file:///etc", "my server", "ftp://a"] { #expect(AppModel.url(of: text) == nil, "\(text)") }
+        #expect(try testApp(["PRISM_HTTP_URL": "myserver:3003"]).address.absoluteString == "http://myserver:3003")
+        let wrong = try testApp(["PRISM_HTTP_URL": "http://"])
+        #expect(!wrong.isRuntimeLocal && wrong.addressProblem != nil)
+        #expect(try testApp(["PRISM_HTTP_URL": ""]).address.absoluteString == LaunchOptions.standardAddress)
+    }
+
+    @Test func eachRuntimeKeepsItsOwnDrafts() async throws {
+        let app = try testApp(["PRISM_HTTP_URL": ""])
+        app.settings[Settings.httpURL] = "http://127.0.0.1:1"
+        app.followAddress()
+        let first = app.store
+        let window = WindowModel(app: app, thread: nil)
+        window.composer.text = "For the first"
+        app.settings[Settings.httpURL] = "http://127.0.0.1:2"
+        app.followAddress()
+        window.runtimeChanged()
+        #expect(app.store !== first && window.composer.text.isEmpty && window.thread == nil && window.isFresh)
+        for _ in 0..<500 where await first.get(ComposerModel.Draft.self, "new", in: .draft) == nil { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(await first.get(ComposerModel.Draft.self, "new", in: .draft)?.text == "For the first")
+        #expect(await app.store.get(ComposerModel.Draft.self, "new", in: .draft) == nil)
+    }
+
+    @Test func wordsForADraftThatIsNotOnTheScreenGoToItsConversation() async throws {
+        let app = try testApp()
+        let composer = ComposerModel(app: app)
+        composer.load("a")
+        composer.text = "Buy"
+        let place = composer.place
+        composer.load("b")
+        composer.text = "Other"
+        for _ in 0..<500 where await app.store.get(ComposerModel.Draft.self, "a", in: .draft) == nil { try await Task.sleep(for: .milliseconds(2)) }
+        composer.add("milk", to: place)
+        for _ in 0..<500 where await app.store.get(ComposerModel.Draft.self, "a", in: .draft)?.text != "Buy milk" { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(composer.text == "Other")
+        composer.load("a")
+        for _ in 0..<500 where composer.text.isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(composer.text == "Buy milk")
+    }
+
+    @Test func aCommandOfAMenuKeepsTheDraft() throws {
+        let window = WindowModel(app: try testApp(), thread: "t")
+        window.composer.text = "Half a thought"
+        window.runCommand("/context")
+        #expect(window.composer.text == "Half a thought")
+    }
+
+    @Test func aFileThatIsTooLargeIsNotRead() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "prism-tests-\(UUID().uuidString).bin")
+        #expect(FileManager.default.createFile(atPath: file.path(), contents: nil))
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: UInt64(ComposerModel.largestFile + 1))
+        let composer = ComposerModel(app: try testApp())
+        composer.add([file])
+        #expect(composer.files.count == 1 && composer.files[0].error?.contains("10 MB") == true)
+    }
+
+    @Test func aFileFromTheAgentIsMarkedForMacOS() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "prism-tests-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let (file, copy) = (folder.appending(path: "run.command"), folder.appending(path: "copy.command"))
+        try "echo hi".write(to: file, atomically: true, encoding: .utf8)
+        try FileCache.quarantine(file)
+        // A drag to Finder copies the file from the cache.
+        try FileManager.default.copyItem(at: file, to: copy)
+        for item in [file, copy] {
+            let properties = try URL(filePath: item.path()).resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties
+            #expect(properties?["LSQuarantineAgentName"] as? String == "Prism", "\(item.lastPathComponent)")
+        }
+    }
+
     @Test func thereIsNoUpdateNoticeWithoutAnUpdate() throws {
         let app = try testApp()
         #expect(app.updates.notice == nil)

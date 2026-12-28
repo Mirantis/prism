@@ -10,7 +10,6 @@ public struct TranscriptRow: Sendable, Hashable, Identifiable {
         case note(String, isError: Bool)
         case day(String)
         case working(queued: Bool)
-        case caption(own: Bool, String)
         /// The page of an extension.
         case page(GeneratedUI)
     }
@@ -48,9 +47,9 @@ public struct TranscriptRow: Sendable, Hashable, Identifiable {
     /// What VoiceOver says before the text.
     public var speaker: String {
         switch (kind, side) {
-        case (.message, .own), (.caption(own: true, _), _): "You"
+        case (.message, .own): "You"
         case (.message, .other(let name)): name
-        case (.message, .agent), (.caption, _): "Agent"
+        case (.message, .agent): "Agent"
         case (.note(_, let isError), _): isError ? "Error" : "Note"
         case (.day, _), (.working, _), (.page, _): ""
         }
@@ -67,8 +66,6 @@ public struct TranscriptRow: Sendable, Hashable, Identifiable {
                 row.centeredRule(day)
             case .working(let queued): row.slot("working", .working(queued: queued), height: 22)
             case .page(let ui): row.add(ui, pressable: false)
-            case .caption(let own, let text):
-                row.inset(left: own ? width * 0.2 : 0) { $0.place($0.style.plain(text, size: style.bodySize, ink: .secondary)) }
             }
             row.space(style.rowPadding)
         }
