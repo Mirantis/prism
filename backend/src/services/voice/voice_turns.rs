@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::ai::messages::{ModelMessage, UserContent, UserContentPart};
 use crate::db::models::{MessageRole, MessageTrigger};
 use crate::lib::forwarded_sender::ForwardedSender;
+use crate::lib::realtime_providers::speaker_timeline::Participant;
 use crate::lib::realtime_providers::voice_transcript::VoiceTranscript;
 use crate::prompts::context_builder::{SteeringMessage, build_steering_message};
 use crate::prompts::voice_chat_prompt::typed_during_call;
@@ -46,6 +47,9 @@ pub enum CaptionRole {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VoiceCaption {
     pub role: CaptionRole,
+    /// Whose words a user caption holds on a group's call, by the call server's id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub participant: Option<String>,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heard: Option<usize>,
@@ -57,8 +61,11 @@ pub type CaptionSink = Arc<dyn Fn(VoiceCaption) + Send + Sync>;
 /// One row of the conversation, in the order it is stored.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TurnRow {
-    /// What the person said.
-    Person(String),
+    /// What was heard on the call. `by` is who said it on a group's call.
+    Heard {
+        by: Option<Participant>,
+        text: String,
+    },
     /// A tool call, a hidden step of the reply `reply`.
     Step { reply: Uuid, call: ToolCallRecord },
     /// The agent's words. `reply` is the id its steps were stored under; empty `text`
@@ -88,7 +95,11 @@ pub struct ConversationTurns {
 impl TurnStore for ConversationTurns {
     async fn store(&self, row: TurnRow) -> anyhow::Result<()> {
         match row {
-            TurnRow::Person(text) => {
+            // Stored as the words of the person whose call this is (`sender`).
+            TurnRow::Heard { by: Some(_), .. } => {
+                anyhow::bail!("words of a group's call belong to the group")
+            }
+            TurnRow::Heard { by: None, text } => {
                 let mut input =
                     MessageInput::new(&text, MessageRole::User, MessageTrigger::UserInput);
                 input.sender_external_id = self.sender.as_ref().map(|sender| sender.id.clone());
@@ -161,9 +172,9 @@ struct TurnPlan {
 }
 
 impl TurnPlan {
-    fn heard(&mut self, text: String) -> Vec<TurnRow> {
+    fn heard(&mut self, by: Option<Participant>, text: String) -> Vec<TurnRow> {
         let mut rows: Vec<TurnRow> = self.close().into_iter().collect();
-        rows.push(TurnRow::Person(text));
+        rows.push(TurnRow::Heard { by, text });
         rows
     }
 
@@ -213,7 +224,7 @@ impl TurnPlan {
 }
 
 enum Part {
-    Heard(String),
+    Heard(Option<Participant>, String),
     ToolStarted,
     Said(String),
     Told(u64),
@@ -265,7 +276,7 @@ impl Storing {
                 self.plan.finish()
             }
             _ if self.finished => return,
-            Part::Heard(text) => self.plan.heard(text),
+            Part::Heard(by, text) => self.plan.heard(by, text),
             Part::ToolStarted => self.plan.tool_started(),
             Part::Said(text) => self.plan.said(text),
             Part::Called(record) => self.plan.called(record),
@@ -342,13 +353,13 @@ impl VoiceTurns {
                 if let Part::Caption(caption) = part {
                     // While the rows wait, a caption still shows the words in progress,
                     // and the empty caption sent after told words waits with their rows.
-                    // A newer caption of the role replaces the empty one waiting.
+                    // A newer caption of the same speaker replaces the empty one waiting.
                     if !open && caption.text.is_empty() {
                         waiting.push_back(Part::Caption(caption));
                     } else {
                         if !open {
                             waiting.retain(|part| {
-                                !matches!(part, Part::Caption(queued) if queued.role == caption.role)
+                                !matches!(part, Part::Caption(queued) if queued.role == caption.role && queued.participant == caption.participant)
                             });
                         }
                         captions(caption);
@@ -410,9 +421,10 @@ async fn store_all(store: &dyn TurnStore, rows: Vec<TurnRow>) -> bool {
 }
 
 impl VoiceTranscript for VoiceTurns {
-    fn listening(&self, text: &str) {
+    fn listening(&self, by: Option<&Participant>, text: &str) {
         self.send(Part::Caption(VoiceCaption {
             role: CaptionRole::User,
+            participant: by.map(|by| by.id.clone()),
             text: text.to_string(),
             heard: None,
         }));
@@ -421,13 +433,14 @@ impl VoiceTranscript for VoiceTurns {
     fn speaking(&self, text: &str, heard: usize) {
         self.send(Part::Caption(VoiceCaption {
             role: CaptionRole::Agent,
+            participant: None,
             text: text.to_string(),
             heard: Some(heard),
         }));
     }
 
-    fn heard(&self, text: &str) {
-        self.send(Part::Heard(text.to_string()));
+    fn heard(&self, by: Option<&Participant>, text: &str) {
+        self.send(Part::Heard(by.cloned(), text.to_string()));
     }
 
     fn tool_started(&self) {
@@ -690,7 +703,7 @@ async fn stored_row(id: &str) -> Option<crate::db::models::ConversationMessage> 
 }
 
 /// A message of a person's as the call reads it: as history shows it, with a stub per
-/// file it has, marked as typed, and named when someone other than `caller` wrote it.
+/// file it has, marked as typed, and named when someone other than the caller wrote it.
 /// The context the `prompt-submit` hooks added follows it, as it follows the message in
 /// a text turn.
 async fn spoken_form(message: &PendingMessage, caller: Option<&ForwardedSender>) -> String {
@@ -784,6 +797,13 @@ mod tests {
         }
     }
 
+    fn caller_said(text: &str) -> TurnRow {
+        TurnRow::Heard {
+            by: None,
+            text: text.into(),
+        }
+    }
+
     fn step_reply(row: &TurnRow) -> Uuid {
         match row {
             TurnRow::Step { reply, .. } => *reply,
@@ -795,8 +815,8 @@ mod tests {
     fn stores_steps_under_the_reply_that_follows_them() {
         let mut plan = TurnPlan::default();
         assert_eq!(
-            plan.heard("Are the PRs merged?".into()),
-            vec![TurnRow::Person("Are the PRs merged?".into())]
+            plan.heard(None, "Are the PRs merged?".into()),
+            vec![caller_said("Are the PRs merged?")]
         );
         assert_eq!(
             plan.said("Let me look.".into()),
@@ -846,13 +866,13 @@ mod tests {
         plan.tool_started();
         let reply = step_reply(&plan.called(call("web_fetch"))[0]);
         assert_eq!(
-            plan.heard("Never mind.".into()),
+            plan.heard(None, "Never mind.".into()),
             vec![
                 TurnRow::Reply {
                     reply: Some(reply),
                     text: String::new()
                 },
-                TurnRow::Person("Never mind.".into()),
+                caller_said("Never mind."),
             ]
         );
         // A record that arrives before the call ends is stored with its own empty reply.
@@ -888,9 +908,9 @@ mod tests {
             }),
             None,
         );
-        turns.listening("What time");
-        turns.heard("What time is it?");
-        turns.listening("");
+        turns.listening(None, "What time");
+        turns.heard(None, "What time is it?");
+        turns.listening(None, "");
         turns.speaking("It is two.", 3);
         turns.said("It is two.");
         turns.speaking("", 0);
@@ -898,7 +918,7 @@ mod tests {
         assert_eq!(
             *rows.0.lock(),
             vec![
-                TurnRow::Person("What time is it?".into()),
+                caller_said("What time is it?"),
                 TurnRow::Reply {
                     reply: None,
                     text: "It is two.".into()
@@ -931,7 +951,7 @@ mod tests {
         turns.told(1);
         // Nor does a tool call, whose result may never be said.
         turns.tool_started();
-        turns.heard("Thanks.");
+        turns.heard(None, "Thanks.");
         eventually("the rows", || rows.0.lock().len() == 2).await;
         assert_eq!(*answered.borrow_and_update(), 0);
         turns.said("You're welcome.");
@@ -954,8 +974,8 @@ mod tests {
             Arc::new(move |c: VoiceCaption| into.lock().push(c.text)),
             Some(taken_by_call),
         );
-        turns.listening("How far");
-        turns.heard("How far are you?");
+        turns.listening(None, "How far");
+        turns.heard(None, "How far are you?");
         turns.said("Halfway.");
         // Captions are sent while the rows wait.
         eventually("the caption", || !captions.lock().is_empty()).await;
@@ -966,7 +986,7 @@ mod tests {
         assert_eq!(
             *rows.0.lock(),
             vec![
-                TurnRow::Person("How far are you?".into()),
+                caller_said("How far are you?"),
                 TurnRow::Reply {
                     reply: None,
                     text: "Halfway.".into()
@@ -988,7 +1008,7 @@ mod tests {
         assert_eq!(*answered.borrow_and_update(), 0);
         taken.send_replace(true);
         // Sent after the gate opened, so it is stored after the rows that waited.
-        turns.heard("Thanks.");
+        turns.heard(None, "Thanks.");
         tokio::time::timeout(std::time::Duration::from_secs(2), answered.changed())
             .await
             .expect("the answer")
@@ -1002,7 +1022,7 @@ mod tests {
                     reply: None,
                     text: "Use staging, then.".into()
                 },
-                TurnRow::Person("Thanks.".into()),
+                caller_said("Thanks."),
             ]
         );
     }
@@ -1012,7 +1032,7 @@ mod tests {
         let rows = Arc::new(Rows(Mutex::new(Vec::new())));
         let (taken, taken_by_call) = watch::channel(false);
         let turns = VoiceTurns::new(rows.clone(), Arc::new(|_| {}), Some(taken_by_call));
-        turns.heard("How far are you?");
+        turns.heard(None, "How far are you?");
         drop(taken);
         eventually("the row", || rows.0.lock().len() == 1).await;
         turns.finish().await;
@@ -1072,7 +1092,7 @@ mod tests {
         let rows = Arc::new(Rows(Mutex::new(Vec::new())));
         let (_taken, taken_by_call) = watch::channel(false);
         let turns = VoiceTurns::new(rows.clone(), Arc::new(|_| {}), Some(taken_by_call));
-        turns.heard("How far are you?");
+        turns.heard(None, "How far are you?");
         turns.said("Halfway.");
         tokio::time::timeout(std::time::Duration::from_secs(2), turns.finish())
             .await
@@ -1153,7 +1173,7 @@ mod tests {
         };
         let reply = Uuid::new_v4();
         for row in [
-            TurnRow::Person("Are the PRs merged?".into()),
+            caller_said("Are the PRs merged?"),
             TurnRow::Step {
                 reply,
                 call: call("github_search"),

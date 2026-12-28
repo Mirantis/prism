@@ -31,6 +31,11 @@
 //! behind the rest of the sentence, and most of the machinery here existed to
 //! reconcile the two verdicts that produced.
 //!
+//! On a group's call, this closes an utterance too, when another voice joins: the turn
+//! detector hears one voice after another as one speech. It also closes one the detector
+//! leaves open after everyone has stopped. The model reads who said an utterance in front of
+//! it.
+//!
 //! The one subtlety left is the ordering between a new utterance and a pending pause.
 //! When the model starts speaking again while a barge-in pause is still undecided,
 //! the stale audio has to be dropped *before* the new audio queues, or the two get
@@ -46,6 +51,7 @@ use parking_lot::Mutex;
 
 use crate::config::CONFIG;
 use crate::lib::inference_gate::INFERENCE_GATE;
+use crate::lib::realtime_providers::call_voices::CallVoices;
 use crate::lib::realtime_providers::model_audio::ModelAudio;
 use crate::lib::realtime_providers::openai_realtime::addressed_audio_gate::{
     ADDRESSED_DEADLINE_MS, JudgeAddressedInput, judge_addressed,
@@ -58,7 +64,9 @@ use crate::lib::realtime_providers::openai_realtime::realtime_session::{
 use crate::lib::realtime_providers::openai_realtime::response_policy::{
     ResponsePolicy, ResponsePolicyOptions, TurnDecision,
 };
+use crate::lib::realtime_providers::openai_realtime::utterances::Utterances;
 use crate::lib::realtime_providers::room_readings::RoomReadings;
+use crate::lib::realtime_providers::speaker_timeline::{Participant, Speaker, SpeakerTimeline};
 use crate::lib::realtime_providers::voice_session::{
     EffectiveMode, RecordingSegment, VoiceSession, VoiceSessionOptions, VoiceSessionStats,
 };
@@ -66,6 +74,7 @@ use crate::lib::realtime_providers::voice_tools::{CallOutcome, VoiceTools};
 use crate::lib::realtime_providers::voice_transcript::{
     ItemTranscript, MODEL_BYTES_PER_MS, SoundTags, Spoken, heard_chars, tell,
 };
+use crate::prompts::voice_chat_prompt::speaking_now;
 use crate::services::computer::agent_computer::ModelChannel;
 use crate::services::meeting::audio_playback::{AudioPlayback, PlaybackSnapshot, clock_ms};
 use crate::services::meeting::meeting_provider_interface::SpeakerReading;
@@ -125,8 +134,12 @@ struct ConversationState {
     /// Messages given while a response was open, marked once it ends: that response was
     /// asked for before them, so it does not answer them.
     told_later: Vec<u64>,
-    /// Set from the person starting to speak until the utterance is committed.
-    person_speaking: bool,
+    /// Which part of the audio given to the model each utterance holds.
+    utterances: Utterances,
+    /// Who could be heard when, on a group's call.
+    speakers: Option<SpeakerTimeline>,
+    /// The voices heard now on it, to tell when another one joins.
+    voices: CallVoices,
     /// The item a cut ended while it was captioned, so its caption is emptied once its words
     /// are stored.
     clear_caption: Option<String>,
@@ -137,6 +150,13 @@ const CAPTION_TICK_MS: u64 = 250;
 
 /// How far short of an item's audio the playback may count it as played, for rounding.
 const PLAYED_SLACK_MS: f64 = 50.0;
+
+/// The least speech an utterance closed here holds, in ms. The shortest words are longer.
+const SPEECH_MS: f64 = 200.0;
+
+/// How long everyone has been quiet when an utterance still open is closed here, in ms. The
+/// turn detector waits 4 s at most, but closes none while the account is over its token limit.
+const QUIET_MS: f64 = 5_000.0;
 
 /// How long a call that ends waits for the transcript of the person's last words.
 const HEAR_OUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -167,11 +187,19 @@ impl VoiceConversation {
         let rate = options.sample_rate;
         let audio = ModelAudio::new(rate)?;
         let tools = VoiceTools::new(options.tools.clone(), options.spend.clone());
+        let mut state = ConversationState {
+            speakers: options.group.is_some().then(SpeakerTimeline::default),
+            ..Default::default()
+        };
+        let others = options.group.as_ref().map(|group| group.names.as_slice());
+        let names = others
+            .and_then(|others| state.room.set_others(&options.agent_name, others))
+            .unwrap_or_else(|| vec![options.agent_name.clone()]);
         let session = RealtimeSession::new(RealtimeSessionOptions {
             instructions: options.instructions_with_catalog(),
             tools: tools.declared().as_ref().clone(),
             voice: options.voice.clone(),
-            agent_name: Some(options.agent_name.clone()),
+            names,
             endpoint_override,
             spend: options.spend.clone(),
             transcribe: options.transcript.is_some(),
@@ -211,7 +239,7 @@ impl VoiceConversation {
                 playback,
                 barge_in,
                 response_policy: Mutex::new(response_policy),
-                state: Mutex::new(ConversationState::default()),
+                state: Mutex::new(state),
                 cuts: Mutex::new(()),
                 this: this.clone(),
                 options,
@@ -327,13 +355,19 @@ impl VoiceConversation {
         if agent_stored {
             state.captioned = None;
         }
-        let person_stored = released.iter().any(|part| matches!(part, Spoken::Heard(_)));
+        let heard: Vec<Speaker> = released
+            .iter()
+            .filter_map(|part| match part {
+                Spoken::Heard(by, _) => Some(by.clone()),
+                _ => None,
+            })
+            .collect();
         tell(&**transcript, released);
         if agent_stored {
             transcript.speaking("", 0);
         }
-        if person_stored {
-            transcript.listening("");
+        for by in heard {
+            transcript.listening(by.as_deref(), "");
         }
     }
 
@@ -397,14 +431,22 @@ impl VoiceConversation {
     fn on_session_event(&self, event: &RealtimeSessionEvent) {
         match event {
             RealtimeSessionEvent::Audio { pcm, item_id } => self.on_audio(pcm, item_id),
-            RealtimeSessionEvent::SpeechStarted => {
-                self.state.lock().person_speaking = true;
+            RealtimeSessionEvent::SpeechStarted { at_ms } => {
+                {
+                    let mut state = self.state.lock();
+                    state.utterances.speech_started(*at_ms);
+                }
                 self.barge_in.on_speech_started();
             }
-            RealtimeSessionEvent::SpeechStopped => {
-                // The room's clock starts here, not at the turn boundary: the detector takes
-                // its own time to close an utterance, and the silence is already running.
-                self.state.lock().silence_since = Some(clock_ms());
+            RealtimeSessionEvent::SpeechStopped { item_id, at_ms } => {
+                {
+                    let mut state = self.state.lock();
+                    // The room's clock starts here, not at the turn boundary: the detector
+                    // takes its own time to close an utterance, and the silence is already
+                    // running.
+                    state.silence_since = Some(clock_ms());
+                    state.utterances.speech_stopped(item_id, *at_ms);
+                }
                 self.barge_in.on_speech_stopped();
             }
             RealtimeSessionEvent::ResponseDone { called_tool } => {
@@ -439,16 +481,14 @@ impl VoiceConversation {
             // earliest the agent should speak, so deciding here needs no transcript, holds
             // nothing back for a later boundary, and cannot produce two verdicts for one
             // sentence.
-            RealtimeSessionEvent::UtteranceCommitted { item_id } => {
-                {
-                    let mut state = self.state.lock();
-                    state.person_speaking = false;
-                    if self.options.transcript.is_some() {
-                        state.items.person_committed(item_id);
-                    }
-                }
+            RealtimeSessionEvent::UtteranceCommitted {
+                item_id,
+                previous_item_id,
+            } => {
+                self.place_utterance(item_id, previous_item_id.as_deref());
                 self.on_utterance_committed(item_id)
             }
+            RealtimeSessionEvent::NothingToCommit => self.state.lock().utterances.refused(),
             RealtimeSessionEvent::AgentTranscript { item_id, delta } => {
                 if self.options.transcript.is_none() {
                     return;
@@ -479,9 +519,10 @@ impl VoiceConversation {
                         let mut state = self.state.lock();
                         let words = SoundTags::strip_all(text);
                         if !state.stopped && !words.trim().is_empty() {
-                            transcript.listening(words.trim());
+                            let by = state.items.speaker_of(item_id).cloned().flatten();
+                            transcript.listening(by.as_deref(), words.trim());
                         }
-                        state.items.person_text(item_id, text);
+                        state.items.heard_text(item_id, text);
                     }
                     self.release();
                 }
@@ -499,14 +540,10 @@ impl VoiceConversation {
                 message,
                 refused_answer,
             } => {
-                // After the hang-up, the commit it sent is all an error can answer.
-                let mut state = self.state.lock();
-                if state.stopped {
-                    state.person_speaking = false;
+                if self.state.lock().stopped {
                     log_debug!("[Realtime] After the hang-up: {}", message);
                     return;
                 }
-                drop(state);
                 log_warn!("[Meeting] Realtime API reported: {}", message);
                 // A refused answer ends with no `response.done`, so the answer counts as
                 // finished once the tools end.
@@ -643,6 +680,50 @@ impl VoiceConversation {
                 }
             }
             TurnDecision::Ignore => {}
+        }
+    }
+
+    /// Find who said an utterance in the audio given to the model. On a group's call the model
+    /// reads it in front of the utterance, ahead of anything asked about it.
+    fn place_utterance(&self, item_id: &str, previous_item_id: Option<&str>) {
+        let given_ms = self.session.given_ms();
+        let mut state = self.state.lock();
+        let (from_ms, to_ms) = state.utterances.committed(item_id, given_ms);
+        if self.options.transcript.is_some() {
+            let speakers = state.speakers.as_ref();
+            let by = speakers.map(|speakers| speakers.speaker(Some((from_ms, to_ms)), None));
+            state.items.heard_committed(item_id, by);
+        }
+        let Some(group) = self.options.group.as_ref().filter(|_| !state.stopped) else {
+            return;
+        };
+        if let Some(speakers) = &state.speakers {
+            // The model reads an utterance as one person's "yes" when it names them alone, so
+            // whoever is not signed in is named for the shortest word.
+            let least_ms = |who: &Participant| {
+                if (group.signed_in)(who) {
+                    SPEECH_MS
+                } else {
+                    0.0
+                }
+            };
+            let note = speaking_now(
+                &speakers.speakers(from_ms, to_ms, least_ms),
+                &group.signed_in,
+            );
+            self.session.send_context_after(previous_item_id, &note);
+        }
+    }
+
+    /// Close the utterance in progress where the audio given to the model ends. A group's call
+    /// has none before somebody has said a word since the last one.
+    fn close_utterance(&self, state: &mut ConversationState) {
+        let now_ms = self.session.given_ms();
+        let from_ms = state.utterances.open_from_ms();
+        let speakers = state.speakers.as_ref();
+        if speakers.is_none_or(|speakers| speakers.voice_ms(from_ms, now_ms) >= SPEECH_MS) {
+            state.utterances.close(now_ms);
+            self.session.commit_input();
         }
     }
 
@@ -842,10 +923,22 @@ impl VoiceSession for VoiceConversation {
 
     /// Feed captured audio (pcm16 mono, at the configured rate) to the model.
     fn push_audio(&self, pcm: &[u8]) {
-        if self.state.lock().stopped || !self.session.is_open() {
+        let mut state = self.state.lock();
+        if state.stopped || !self.session.is_open() {
             return;
         }
-        self.session.send_audio(&self.audio.to_model(pcm));
+        let audio = self.audio.to_model(pcm);
+        self.session.send_audio(&audio);
+        let ms = audio.len() as f64 / MODEL_BYTES_PER_MS;
+        state.voices.audio(ms);
+        let speakers = state.speakers.as_ref();
+        let quiet_ms = speakers.map(|speakers| speakers.quiet_ms(self.session.given_ms()));
+        // Once for each silence, with the audio that makes it long enough.
+        if quiet_ms.is_some_and(|quiet_ms| quiet_ms >= QUIET_MS && quiet_ms - ms < QUIET_MS)
+            && state.utterances.in_speech()
+        {
+            self.close_utterance(&mut state);
+        }
     }
 
     /// Show the model a recording of the user's own screen, with the narration over it.
@@ -917,6 +1010,23 @@ impl VoiceSession for VoiceConversation {
         state.room.set_current_speaker(reading);
     }
 
+    /// The change begins where the audio given to the model ends, since it comes ahead of the
+    /// audio it is in. Closes the utterance in progress when another voice joins, so the words
+    /// that follow are in one of their own.
+    fn set_speaking(&self, speaking: Vec<Arc<Participant>>) {
+        let mut state = self.state.lock();
+        if state.stopped || state.speakers.is_none() {
+            return;
+        }
+        if state.voices.change(speaking.clone()) {
+            self.close_utterance(&mut state);
+        }
+        let from_ms = self.session.given_ms();
+        if let Some(speakers) = &mut state.speakers {
+            speakers.change(from_ms, speaking);
+        }
+    }
+
     /// The human who currently has the floor, or `None`.
     ///
     /// The whole reading rather than the name, because a name cannot say whether it belongs
@@ -982,6 +1092,21 @@ impl VoiceSession for VoiceConversation {
         // Sent as context rather than folded into the system prompt, because the prompt is
         // fixed when the session is created and the roster is not.
         self.notify(&change.note);
+    }
+
+    /// The gate's roster and the transcriber's keywords follow the names.
+    fn set_others(&self, names: &[String], note: &str) {
+        let keywords = {
+            let mut state = self.state.lock();
+            if state.stopped {
+                return;
+            }
+            state.room.set_others(&self.options.agent_name, names)
+        };
+        if let Some(keywords) = keywords {
+            self.session.set_transcription_keywords(&keywords);
+        }
+        self.notify(note);
     }
 
     /// What the policy is doing right now — reported by `meeting_status`.
@@ -1056,17 +1181,16 @@ impl VoiceSession for VoiceConversation {
             && tokio::time::Instant::now() < until
             && self.session.is_open()
         {
-            let (speaking, awaiting) = {
-                let state = self.state.lock();
-                (state.person_speaking, state.items.awaiting_person())
-            };
-            if !speaking && !awaiting {
-                break;
-            }
-            // The turn detector closes no utterance once the audio stops.
-            if speaking && !committed {
-                self.session.commit_input();
-                committed = true;
+            {
+                let mut state = self.state.lock();
+                // The turn detector closes no utterance once the audio stops.
+                if state.utterances.in_speech() && !committed {
+                    self.close_utterance(&mut state);
+                    committed = true;
+                }
+                if !state.utterances.closing() && !state.items.awaiting_heard() {
+                    break;
+                }
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }

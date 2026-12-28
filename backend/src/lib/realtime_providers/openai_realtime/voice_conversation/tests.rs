@@ -10,8 +10,10 @@ use crate::lib::realtime_providers::openai_realtime::realtime_session::set_trans
 use crate::lib::realtime_providers::openai_realtime::realtime_session::tests::{
     MockServer, eventually, settle, sync,
 };
-use crate::lib::realtime_providers::voice_session::RealtimeFunctionTool;
-use crate::lib::realtime_providers::voice_session::ResponseMode;
+use crate::lib::realtime_providers::speaker_timeline::{Participant, ParticipantKind};
+use crate::lib::realtime_providers::voice_session::{
+    GroupVoices, RealtimeFunctionTool, ResponseMode,
+};
 use crate::lib::realtime_providers::voice_transcript::VoiceTranscript;
 use crate::services::meeting::audio_playback::PlaybackSink;
 use crate::services::meeting::meeting_provider_interface::SpeakerDetails;
@@ -50,6 +52,7 @@ fn options(sample_rate: u32) -> VoiceSessionOptions {
         // Named, so every utterance goes to the gate rather than being answered outright.
         response_mode: ResponseMode::Addressed,
         agent_name: "Emma".into(),
+        group: None,
         voice: None,
         spend: RealtimeSpend {
             purpose: RealtimePurpose::Meeting,
@@ -118,6 +121,30 @@ impl Harness {
         self.server
             .emit(json!({ "type": "input_audio_buffer.committed", "item_id": item_id }));
     }
+
+    fn commit_after(&self, previous: Option<&str>, item_id: &str) {
+        self.server.emit(json!({
+            "type": "input_audio_buffer.committed",
+            "previous_item_id": previous,
+            "item_id": item_id,
+        }));
+    }
+
+    fn speech_stopped(&self, item_id: &str, at_ms: i64) {
+        self.server.emit(json!({
+            "type": "input_audio_buffer.speech_stopped",
+            "audio_end_ms": at_ms,
+            "item_id": item_id,
+        }));
+    }
+
+    fn transcribe(&self, item_id: &str, text: &str) {
+        self.server.emit(json!({
+            "type": "conversation.item.input_audio_transcription.completed",
+            "item_id": item_id,
+            "transcript": text,
+        }));
+    }
 }
 
 async fn harness_with(sample_rate: u32, change: impl FnOnce(&mut VoiceSessionOptions)) -> Harness {
@@ -140,6 +167,34 @@ async fn harness_with(sample_rate: u32, change: impl FnOnce(&mut VoiceSessionOpt
 
 async fn harness() -> Harness {
     harness_with(MEETING_SAMPLE_RATE, |_| {}).await
+}
+
+/// A group's call with these others on it, of whom only Ada can be signed in.
+fn group(names: &[&str]) -> Option<GroupVoices> {
+    Some(GroupVoices {
+        names: names.iter().map(|name| name.to_string()).collect(),
+        signed_in: Arc::new(|who| who.id == "user-ada"),
+    })
+}
+
+fn someone(id: &str, name: &str, kind: ParticipantKind) -> Arc<Participant> {
+    Arc::new(Participant {
+        id: id.into(),
+        name: name.into(),
+        kind,
+    })
+}
+
+fn ada() -> Arc<Participant> {
+    someone("user-ada", "Ada", ParticipantKind::Person)
+}
+
+fn ben() -> Arc<Participant> {
+    someone("user-ben", "Ben", ParticipantKind::Person)
+}
+
+fn peter() -> Arc<Participant> {
+    someone("agent-peter", "Peter", ParticipantKind::Agent)
 }
 
 fn reading(name: &str) -> SpeakerReading {
@@ -273,6 +328,147 @@ async fn hints_the_transcriber_when_the_log_will_carry_the_words() {
     assert_eq!(h.sent().len(), before);
     transcript_log::set_full_for_test(None);
     set_transcription_model_for_test(None);
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn knows_from_the_start_the_others_it_was_given() {
+    transcript_log::set_full_for_test(Some(true));
+    set_transcription_model_for_test(Some("gpt-live-transcribe"));
+    let h = harness_with(MEETING_SAMPLE_RATE, |o| {
+        o.group = group(&["Susan", "Jordan"]);
+    })
+    .await;
+    assert_eq!(
+        h.of_type("session.update")[0]["session"]["audio"]["input"]["transcription"]["keywords"],
+        json!(["Emma", "Jordan", "Susan"])
+    );
+    assert_eq!(h.conversation.roster(), vec!["Jordan", "Susan"]);
+    // The instructions name them, so the model gets no note.
+    assert!(h.of_type("conversation.item.create").is_empty());
+    transcript_log::set_full_for_test(None);
+    set_transcription_model_for_test(None);
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn follows_the_others_of_a_groups_call() {
+    transcript_log::set_full_for_test(Some(true));
+    set_transcription_model_for_test(Some("gpt-live-transcribe"));
+    let h = harness_with(MEETING_SAMPLE_RATE, |o| {
+        o.group = group(&[]);
+    })
+    .await;
+    let names = ["Susan".to_string(), "Jordan".to_string()];
+    h.conversation.set_others(&names, "Joined this call.");
+    eventually("the note", || {
+        !h.of_type("conversation.item.create").is_empty()
+    })
+    .await;
+    let note = &h.of_type("conversation.item.create")[0];
+    assert_eq!(note["item"]["content"][0]["text"], "Joined this call.");
+    let keywords = h.of_type("session.update").pop().unwrap();
+    assert_eq!(
+        keywords["session"]["audio"]["input"]["transcription"]["keywords"],
+        json!(["Emma", "Jordan", "Susan"])
+    );
+    assert_eq!(h.conversation.roster(), vec!["Jordan", "Susan"]);
+    h.conversation.set_others(&[], "Left this call.");
+    assert!(h.conversation.roster().is_empty());
+    transcript_log::set_full_for_test(None);
+    set_transcription_model_for_test(None);
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn says_of_each_speaker_on_a_groups_call_whether_they_are_signed_in() {
+    let h = harness_with(REALTIME_SAMPLE_RATE, |o| {
+        o.group = group(&["Ada", "Ben", "Peter"]);
+    })
+    .await;
+    let mut from = 0;
+    let mut previous = None;
+    for (item_id, speaker) in [("u1", ada()), ("u2", ben()), ("u3", peter())] {
+        h.server
+            .emit(json!({ "type": "input_audio_buffer.speech_started", "audio_start_ms": from }));
+        h.conversation.set_speaking(vec![speaker]);
+        h.conversation.push_audio(&vec![0u8; 48_000]);
+        from += 1_000;
+        h.speech_stopped(item_id, from);
+        h.commit_after(previous, item_id);
+        previous = Some(item_id);
+        h.settle().await;
+        h.conversation.set_speaking(Vec::new());
+    }
+    let notes: Vec<Value> = h
+        .of_type("conversation.item.create")
+        .iter()
+        .map(|f| f["item"]["content"][0]["text"].clone())
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "Speaking now: \"Ada\", a person who is signed in.",
+            "Speaking now: \"Ben\", a person who is not signed in.",
+            "Speaking now: \"Peter\", another agent.",
+        ]
+    );
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn names_someone_who_is_not_signed_in_for_the_shortest_word() {
+    let h = harness_with(REALTIME_SAMPLE_RATE, |o| o.group = group(&["Ada", "Ben"])).await;
+    let mut told = Vec::new();
+    for (item_id, short, long) in [("u1", ben(), ada()), ("u2", ada(), ben())] {
+        // 100 ms of one, too little for an utterance of its own, then a second of the other.
+        h.conversation.set_speaking(vec![short]);
+        h.conversation.push_audio(&vec![0u8; 4_800]);
+        h.conversation.set_speaking(vec![long]);
+        h.conversation.push_audio(&vec![0u8; 48_000]);
+        h.conversation.set_speaking(Vec::new());
+        h.commit_after(None, item_id);
+        h.settle().await;
+        let notes = h.of_type("conversation.item.create");
+        let note = notes.last().unwrap()["item"]["content"][0]["text"].clone();
+        told.push(note.as_str().unwrap().to_string());
+    }
+    let signed_in = "\"Ada\", a person who is signed in";
+    let not = "\"Ben\", a person who is not signed in";
+    assert_eq!(
+        told,
+        [
+            format!("Speaking now: {not}, and {signed_in}."),
+            format!("Speaking now: {not}."),
+        ]
+    );
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn names_nobody_for_an_utterance_nobody_can_be_heard_in() {
+    let h = harness_with(REALTIME_SAMPLE_RATE, |o| o.group = group(&["Ada", "Ben"])).await;
+    // "Hmm", and a quiet "yes" right after it that the call server names nobody for.
+    h.conversation.set_speaking(vec![ada()]);
+    h.conversation.push_audio(&[0u8; 24_000]);
+    h.conversation.set_speaking(Vec::new());
+    h.commit_after(None, "u1");
+    h.settle().await;
+    h.conversation.push_audio(&[0u8; 24_000]);
+    h.commit_after(Some("u1"), "u2");
+    h.settle().await;
+    let notes: Vec<Value> = h
+        .of_type("conversation.item.create")
+        .iter()
+        .map(|f| f["item"]["content"][0]["text"].clone())
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "Speaking now: \"Ada\", a person who is signed in.",
+            "Speaking now: someone you were not told of.",
+        ]
+    );
     h.conversation.stop();
 }
 
@@ -678,10 +874,11 @@ async fn runs_a_tool_inside_the_sessions_spend_context() {
 struct Told(Mutex<Vec<String>>);
 
 impl VoiceTranscript for Told {
-    fn listening(&self, _text: &str) {}
+    fn listening(&self, _by: Option<&Participant>, _text: &str) {}
     fn speaking(&self, _text: &str, _heard: usize) {}
-    fn heard(&self, text: &str) {
-        self.0.lock().push(format!("heard {text}"));
+    fn heard(&self, by: Option<&Participant>, text: &str) {
+        let by = by.map(|by| format!("{}: ", by.name)).unwrap_or_default();
+        self.0.lock().push(format!("heard {by}{text}"));
     }
     fn tool_started(&self) {
         self.0.lock().push("tool".into());
@@ -692,6 +889,248 @@ impl VoiceTranscript for Told {
     fn told(&self, mark: u64) {
         self.0.lock().push(format!("told {mark}"));
     }
+}
+
+#[tokio::test]
+async fn tells_the_transcript_who_said_each_utterance() {
+    let told = Arc::new(Told::default());
+    let transcript: Arc<dyn VoiceTranscript> = told.clone();
+    let h = harness_with(REALTIME_SAMPLE_RATE, |o| {
+        o.transcript = Some(transcript);
+        o.group = group(&["Ada", "Peter"]);
+    })
+    .await;
+    // One second each: Ada, Peter, nobody, Ada.
+    for speaking in [vec![ada()], vec![peter()], vec![], vec![ada()]] {
+        h.conversation.set_speaking(speaking);
+        h.conversation.push_audio(&[0u8; 48_000]);
+    }
+    for (item_id, from, to, text) in [
+        ("u1", 100, Some(900), "Is it done?"),
+        ("u2", 950, Some(2_500), "Yes."),
+        // Cut by the hang-up, so the detector never says where it ends.
+        ("u3", 3_100, None, "Bye."),
+    ] {
+        h.server
+            .emit(json!({ "type": "input_audio_buffer.speech_started", "audio_start_ms": from }));
+        if let Some(to) = to {
+            h.speech_stopped(item_id, to);
+        }
+        h.commit(item_id);
+        h.transcribe(item_id, text);
+        if item_id == "u2" {
+            // The runtime closed this one as well, in the silence after it.
+            h.server.emit(json!({
+                "type": "error",
+                "error": { "code": "input_audio_buffer_commit_empty", "message": "buffer too small" },
+            }));
+        }
+    }
+    h.settle().await;
+    assert_eq!(
+        *told.0.lock(),
+        [
+            "heard Ada: Is it done?",
+            "heard Peter: Yes.",
+            "heard Ada: Bye."
+        ]
+    );
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn gives_whoever_starts_to_speak_an_utterance_of_their_own() {
+    let told = Arc::new(Told::default());
+    let transcript: Arc<dyn VoiceTranscript> = told.clone();
+    let h = harness_with(REALTIME_SAMPLE_RATE, |o| {
+        o.transcript = Some(transcript);
+        o.group = group(&["Ada", "Peter"]);
+    })
+    .await;
+    let before = h.sent().len();
+    for (speaking, ms) in [
+        (vec![ada()], 1_000),
+        // Peter starts before Ada has finished.
+        (vec![ada(), peter()], 400),
+        (vec![peter()], 1_000),
+        // A sound at Ada's end, too short for a word.
+        (vec![ada()], 100),
+        (vec![peter()], 1_000),
+        (vec![ada()], 1_000),
+    ] {
+        h.conversation.set_speaking(speaking);
+        h.conversation.push_audio(&vec![0u8; 48 * ms]);
+    }
+    h.settle().await;
+    let frames: Vec<String> = h.sent()[before..]
+        .iter()
+        .map(|f| f["type"].as_str().unwrap())
+        .map(|kind| kind.replace("input_audio_buffer.", ""))
+        .collect();
+    let expected = [
+        &["append"][..],
+        &["commit", "append", "append"],
+        &["commit", "append", "append"],
+        &["commit", "append"],
+    ];
+    assert_eq!(frames, expected.concat());
+
+    // What the server makes of it, as one speech. The turn detector closes the second one
+    // itself, right before the runtime does.
+    h.server
+        .emit(json!({ "type": "input_audio_buffer.speech_started", "audio_start_ms": 0 }));
+    h.commit_after(None, "u1");
+    h.speech_stopped("u2", 2_380);
+    h.commit_after(Some("u1"), "u2");
+    h.server.emit(json!({
+        "type": "error",
+        "error": { "code": "input_audio_buffer_commit_empty", "message": "buffer too small" },
+    }));
+    h.commit_after(Some("u2"), "u3");
+    h.speech_stopped("u4", 4_450);
+    h.commit_after(Some("u3"), "u4");
+    for (item_id, text) in [
+        ("u1", "Is it done?"),
+        ("u2", "Yes, since this morning."),
+        ("u3", "Shall I send it?"),
+        ("u4", "Please do."),
+    ] {
+        h.transcribe(item_id, text);
+    }
+    h.settle().await;
+    assert_eq!(
+        *told.0.lock(),
+        [
+            "heard Ada: Is it done?",
+            "heard Peter: Yes, since this morning.",
+            "heard Peter: Shall I send it?",
+            "heard Ada: Please do.",
+        ]
+    );
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn puts_who_speaks_in_front_of_each_utterance_before_it_asks_about_it() {
+    let h = harness_with(REALTIME_SAMPLE_RATE, |o| o.group = group(&["Ada", "Peter"])).await;
+    let before = h.sent().len();
+    let mut from = 0;
+    let mut previous = None;
+    for (item_id, speaking) in [
+        ("u1", &[(vec![ada()], 1_000)][..]),
+        // Each of them long enough to be named.
+        ("u2", &[(vec![ada(), peter()], 400), (vec![peter()], 1_000)]),
+        ("u3", &[(vec![ada()], 100), (vec![peter()], 1_000)]),
+    ] {
+        h.server
+            .emit(json!({ "type": "input_audio_buffer.speech_started", "audio_start_ms": from }));
+        for (speaking, ms) in speaking {
+            h.conversation.set_speaking(speaking.clone());
+            h.conversation.push_audio(&vec![0u8; 48 * ms]);
+            from += *ms as i64;
+        }
+        h.speech_stopped(item_id, from);
+        h.commit_after(previous, item_id);
+        previous = Some(item_id);
+        h.settle().await;
+        h.conversation.set_speaking(Vec::new());
+    }
+    let asked: Vec<Value> = h.sent()[before..]
+        .iter()
+        .filter(|f| {
+            !f["type"]
+                .as_str()
+                .unwrap()
+                .starts_with("input_audio_buffer")
+        })
+        .cloned()
+        .collect();
+    let notes = [
+        ("root", "Speaking now: \"Ada\", a person who is signed in."),
+        (
+            "u1",
+            "Speaking now: \"Ada\", a person who is signed in, and \"Peter\", another agent.",
+        ),
+        ("u2", "Speaking now: \"Peter\", another agent."),
+    ];
+    assert_eq!(asked.len(), 6);
+    for (pair, (after, text)) in asked.chunks(2).zip(notes) {
+        let (note, gate) = (&pair[0], &pair[1]);
+        assert_eq!(note["type"], "conversation.item.create");
+        assert_eq!(note["previous_item_id"], after);
+        assert_eq!(note["item"]["content"][0]["text"], text);
+        assert_eq!(gate["type"], "response.create");
+    }
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn closes_an_utterance_the_turn_detector_leaves_open() {
+    let h = harness_with(REALTIME_SAMPLE_RATE, |o| o.group = group(&["Ada", "Peter"])).await;
+    let say = |speaking: Vec<Arc<Participant>>, seconds: usize| {
+        h.conversation.set_speaking(speaking);
+        for _ in 0..seconds * 50 {
+            h.conversation.push_audio(&[0u8; 960]);
+        }
+    };
+    let commits = || h.of_type("input_audio_buffer.commit").len();
+    h.server
+        .emit(json!({ "type": "input_audio_buffer.speech_started", "audio_start_ms": 0 }));
+    h.settle().await;
+    say(vec![ada()], 1);
+    say(Vec::new(), 4);
+    h.settle().await;
+    assert_eq!(commits(), 0);
+    say(Vec::new(), 30);
+    h.settle().await;
+    assert_eq!(commits(), 1);
+
+    // One the detector closes in time.
+    h.commit_after(None, "u1");
+    say(vec![peter()], 1);
+    h.speech_stopped("u2", 36_000);
+    h.commit_after(Some("u1"), "u2");
+    h.settle().await;
+    say(Vec::new(), 30);
+    h.settle().await;
+    assert_eq!(commits(), 1);
+    h.conversation.stop();
+}
+
+#[tokio::test]
+async fn takes_no_silence_for_the_last_words_of_a_groups_call() {
+    let told = Arc::new(Told::default());
+    let transcript: Arc<dyn VoiceTranscript> = told.clone();
+    let h = harness_with(REALTIME_SAMPLE_RATE, |o| {
+        o.transcript = Some(transcript);
+        o.group = group(&["Ada", "Peter"]);
+    })
+    .await;
+    h.server
+        .emit(json!({ "type": "input_audio_buffer.speech_started", "audio_start_ms": 0 }));
+    h.settle().await;
+    h.conversation.set_speaking(vec![ada()]);
+    h.conversation.push_audio(&[0u8; 48_000]);
+    h.conversation.set_speaking(vec![peter()]);
+    h.commit_after(None, "u1");
+    h.transcribe("u1", "Delete it.");
+    h.conversation.set_speaking(Vec::new());
+    h.conversation.push_audio(&[0u8; 48_000]);
+    h.settle().await;
+    // The detector still hears the first speech, which the runtime closed when Peter joined.
+    h.conversation.hang_up().await;
+    assert_eq!(h.of_type("input_audio_buffer.commit").len(), 1);
+    assert_eq!(*told.0.lock(), ["heard Ada: Delete it."]);
+}
+
+#[tokio::test]
+async fn names_nobody_on_a_call_with_one_person() {
+    let h = harness().await;
+    h.conversation.push_audio(&[0u8; 48_000]);
+    h.commit_after(None, "u1");
+    h.settle().await;
+    assert!(h.of_type("conversation.item.create").is_empty());
+    h.conversation.stop();
 }
 
 #[tokio::test]
@@ -907,6 +1346,12 @@ async fn closes_and_keeps_an_utterance_the_turn_detector_had_not_closed_at_the_h
         !h.of_type("input_audio_buffer.commit").is_empty()
     })
     .await;
+    // Another request fails meanwhile. The call goes on waiting for the words.
+    h.server.emit(json!({
+        "type": "error",
+        "error": { "type": "invalid_request_error", "message": "Item not found." },
+    }));
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     h.commit("u1");
     h.server.emit(json!({
         "type": "conversation.item.input_audio_transcription.completed",

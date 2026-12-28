@@ -717,6 +717,7 @@ impl VoiceChatService {
             sample_rate,
             response_mode: mode.response_mode(),
             agent_name: voice.agent_name.clone(),
+            group: None,
             voice: Some(agent_voice.voice.clone()),
             spend: RealtimeSpend::new(RealtimePurpose::VoiceChat, thread_id.clone()),
             on_session_lost: Some(Arc::new(move |reason: String| {

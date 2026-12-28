@@ -150,6 +150,47 @@ async fn harness() -> Harness {
     harness_with(options()).await
 }
 
+/// The stretch `given` places a piece in that is 200 ms long, ends at `end_ms` on the
+/// session's timeline and arrives as soon as one can.
+fn placed(given: &mut GivenAudio, start: Instant, end_ms: f64) -> (f64, f64) {
+    let arrives = start + Duration::from_secs_f64((end_ms + PIECE_ARRIVES_MS) / 1_000.0);
+    let (from, to) = given.said_in(end_ms - 200.0, end_ms, arrives);
+    (from.round(), to.round())
+}
+
+#[test]
+fn places_a_piece_in_the_audio_given_after_a_stretch_without_any() {
+    let start = Instant::now();
+    let mut given = GivenAudio::default();
+    given.give(2_000.0, start + Duration::from_secs(2));
+    // A word is stamped 500 ms after it was said.
+    assert_eq!(placed(&mut given, start, 1_800.0), (1_100.0, 1_300.0));
+    // Nothing is given for 3 s, and the last words before them arrive meanwhile.
+    assert_eq!(placed(&mut given, start, 2_400.0), (1_700.0, 1_900.0));
+    // The session filled the 3 s, so its timeline is 3 s ahead from here on.
+    given.give(2_000.0, start + Duration::from_secs(7));
+    assert_eq!(placed(&mut given, start, 6_800.0), (3_100.0, 3_300.0));
+}
+
+#[test]
+fn forgets_an_odd_stamp_once_enough_pieces_follow_it() {
+    let start = Instant::now();
+    let mut given = GivenAudio::default();
+    given.give(60_000.0, start + Duration::from_secs(60));
+    // Stamped 5 s after the audio there is.
+    given.said_in(65_000.0, 65_200.0, start + Duration::from_secs(60));
+    let ends_ms = |nth: usize| 60_100.0 + 100.0 * nth as f64;
+    for nth in 1..PIECES_KEPT {
+        let (_, to) = placed(&mut given, start, ends_ms(nth));
+        assert!(to < ends_ms(nth) - 5_000.0, "{to}");
+    }
+    let last = ends_ms(PIECES_KEPT);
+    assert_eq!(
+        placed(&mut given, start, last),
+        (last - 700.0, last - 500.0)
+    );
+}
+
 #[tokio::test]
 async fn starts_the_session_with_the_voice_model_its_backend_and_the_agents_tools() {
     let h = harness_with(LiveSessionOptions {

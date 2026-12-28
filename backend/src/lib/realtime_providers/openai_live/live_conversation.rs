@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use crate::lib::inference_gate::INFERENCE_GATE;
+use crate::lib::realtime_providers::call_voices::CallVoices;
 use crate::lib::realtime_providers::model_audio::ModelAudio;
 use crate::lib::realtime_providers::openai_live::live_session::{
     LiveSession, LiveSessionEvent, LiveSessionOptions, NoRoom,
@@ -20,12 +21,13 @@ use crate::lib::realtime_providers::openai_live::live_session::{
 use crate::lib::realtime_providers::openai_realtime::openai_endpoint::RealtimeEndpoint;
 use crate::lib::realtime_providers::openai_realtime::realtime_session::RealtimeFunctionCall;
 use crate::lib::realtime_providers::room_readings::RoomReadings;
+use crate::lib::realtime_providers::speaker_timeline::{Participant, Speaker, SpeakerTimeline};
 use crate::lib::realtime_providers::voice_session::{
     EffectiveMode, RecordingSegment, VoiceSession, VoiceSessionOptions, VoiceSessionStats,
 };
 use crate::lib::realtime_providers::voice_tools::{CallOutcome, VoiceTools};
 use crate::lib::realtime_providers::voice_transcript::{
-    MODEL_BYTES_PER_MS, SETTLE_MS, TimedTranscript, tell,
+    MODEL_BYTES_PER_MS, SETTLE_MS, Side, TimedTranscript, VoiceTranscript, tell,
 };
 use crate::services::computer::agent_computer::ModelChannel;
 use crate::services::meeting::audio_playback::AudioPlayback;
@@ -107,8 +109,12 @@ struct ConversationState {
     clock_ms: f64,
     /// The call's words in spoken order, for a session that keeps them.
     timed: TimedTranscript,
-    /// The captions last sent, the person's and the agent's.
-    captions: (String, String),
+    /// The captions last sent that hold words, one for each side.
+    captions: Vec<(Side, String)>,
+    /// Who could be heard when, on a group's call.
+    speakers: Option<SpeakerTimeline>,
+    /// The voices the model was last told of on it.
+    voices: CallVoices,
     /// When the person's microphone last held a loud window, for a session that keeps the
     /// call's words.
     spoke_at: Option<std::time::Instant>,
@@ -157,12 +163,16 @@ impl LiveConversation {
             spend: options.spend.clone(),
         });
         let playback = AudioPlayback::new(options.sink.clone(), options.sample_rate);
+        let state = ConversationState {
+            speakers: options.group.is_some().then(SpeakerTimeline::default),
+            ..Default::default()
+        };
         let conversation = Arc::new_cyclic(|this| LiveConversation {
             session,
             tools,
             playback,
             audio,
-            state: Mutex::new(ConversationState::default()),
+            state: Mutex::new(state),
             this: this.clone(),
             options,
         });
@@ -191,13 +201,27 @@ impl LiveConversation {
                     .enqueue(Bytes::from(self.audio.from_model(pcm)), SPEECH_ITEM);
                 self.advance_clock(pcm.len());
             }
-            LiveSessionEvent::Heard { text, start_ms } => {
+            LiveSessionEvent::Heard {
+                text,
+                start_ms,
+                said_in,
+            } => {
                 self.on_heard(text);
-                self.transcribe(Floor::Room, text, *start_ms);
+                self.transcribe(|state, clock_ms| {
+                    let last = state.timed.last_heard().and_then(Speaker::as_deref);
+                    let by = state.speakers.as_ref().map(|s| s.speaker(*said_in, last));
+                    state
+                        .timed
+                        .heard(by, text, start_ms.unwrap_or_default(), clock_ms);
+                });
             }
             LiveSessionEvent::Said { text, start_ms } => {
                 self.on_said();
-                self.transcribe(Floor::Agent, text, *start_ms);
+                self.transcribe(|state, clock_ms| {
+                    state
+                        .timed
+                        .agent(text, start_ms.unwrap_or_default(), clock_ms);
+                });
             }
             LiveSessionEvent::FunctionCall(call) => self.on_function_call(call),
             LiveSessionEvent::ResponseDone => {
@@ -240,11 +264,27 @@ impl LiveConversation {
     }
 
     fn on_said(&self) {
+        self.state.lock().voices.agent_spoke();
         self.take_turn();
     }
 
-    /// Put a transcript piece in order and caption it.
-    fn transcribe(&self, speaker: Floor, text: &str, start_ms: f64) {
+    /// Tell the model whose voice it hears, when `changed` answers that it is another one.
+    fn tell_voices(&self, changed: impl FnOnce(&mut CallVoices) -> bool) {
+        let Some(group) = &self.options.group else {
+            return;
+        };
+        let note = {
+            let voices = &mut self.state.lock().voices;
+            changed(voices).then(|| voices.note(&group.signed_in))
+        };
+        if let Some(note) = note {
+            self.notify(&note);
+        }
+    }
+
+    /// Put a transcript piece in order, as `put` does with the call's audio clock, and caption
+    /// it.
+    fn transcribe(&self, put: impl FnOnce(&mut ConversationState, f64)) {
         let Some(transcript) = self.options.transcript.clone() else {
             return;
         };
@@ -254,10 +294,7 @@ impl LiveConversation {
             return;
         }
         let clock = state.clock_ms;
-        match speaker {
-            Floor::Agent => state.timed.agent(text, start_ms, clock),
-            _ => state.timed.person(text, start_ms, clock),
-        }
+        put(&mut state, clock);
         let captions = changed_captions(&mut state);
         send_captions(&*transcript, captions);
     }
@@ -355,6 +392,8 @@ impl LiveConversation {
             return;
         }
         let audio = self.audio.to_model(pcm);
+        let ms = audio.len() as f64 / MODEL_BYTES_PER_MS;
+        self.tell_voices(|voices| voices.audio(ms) || voices.fell_silent());
         if held {
             self.session.send_audio(&vec![0; audio.len()]);
             return;
@@ -413,35 +452,30 @@ impl LiveConversation {
     }
 }
 
-/// The captions that changed since they were last sent: each side's words not stored yet.
-fn changed_captions(state: &mut ConversationState) -> Vec<(bool, String)> {
-    let mut changed = Vec::new();
-    for agent in [false, true] {
-        let caption = state.timed.caption(agent);
-        let sent = if agent {
-            &mut state.captions.1
-        } else {
-            &mut state.captions.0
-        };
-        if *sent != caption {
-            sent.clone_from(&caption);
-            changed.push((agent, caption));
-        }
-    }
-    changed
+/// The captions that changed since they were last sent: each side's words not stored yet,
+/// empty for a side that has none left.
+fn changed_captions(state: &mut ConversationState) -> Vec<(Side, String)> {
+    let captions = state.timed.captions();
+    let sent = std::mem::replace(&mut state.captions, captions);
+    let emptied = sent
+        .iter()
+        .filter(|(side, _)| !state.captions.iter().any(|(known, _)| known == side))
+        .map(|(side, _)| (side.clone(), String::new()));
+    let changed = state
+        .captions
+        .iter()
+        .filter(|caption| !sent.contains(caption))
+        .cloned();
+    emptied.chain(changed).collect()
 }
 
 /// Send captions. The agent's words arrive after their audio, so all of a caption of its
 /// speech has been heard.
-fn send_captions(
-    transcript: &dyn crate::lib::realtime_providers::voice_transcript::VoiceTranscript,
-    captions: Vec<(bool, String)>,
-) {
-    for (agent, caption) in captions {
-        if agent {
-            transcript.speaking(&caption, caption.chars().count());
-        } else {
-            transcript.listening(&caption);
+fn send_captions(transcript: &dyn VoiceTranscript, captions: Vec<(Side, String)>) {
+    for (side, caption) in captions {
+        match side {
+            Side::Agent => transcript.speaking(&caption, caption.chars().count()),
+            Side::Heard(by) => transcript.listening(by.as_deref(), &caption),
         }
     }
 }
@@ -593,6 +627,16 @@ impl VoiceSession for LiveConversation {
             return;
         }
         state.room.set_current_speaker(reading);
+    }
+
+    /// The change begins where the audio given to the model ends, since it comes ahead of the
+    /// audio it is in.
+    fn set_speaking(&self, speaking: Vec<Arc<Participant>>) {
+        let from_ms = self.session.given_ms();
+        if let Some(speakers) = &mut self.state.lock().speakers {
+            speakers.change(from_ms, speaking.clone());
+        }
+        self.tell_voices(|voices| voices.change(speaking));
     }
 
     fn current_speaker(&self) -> Option<SpeakerReading> {

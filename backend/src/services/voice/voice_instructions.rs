@@ -142,10 +142,12 @@ pub async fn build_voice_instructions(
                     height: desktop.height,
                 }),
                 in_chat: computer.in_chat,
+                screen_share: false,
             }),
             user_screen: *user_screen,
             conversation: thread_id.is_some(),
             kept: *kept,
+            group: None,
         }),
     };
     let history = match &input.call {
@@ -184,6 +186,7 @@ pub async fn build_voice_instructions(
 async fn conversation_history(thread_id: &str) -> anyhow::Result<Option<String>> {
     let thread = CONVERSATION_SERVICE.get_thread_context(thread_id).await?;
     Ok(voice_history_content(&VoiceHistoryInput {
+        sender_tags: false,
         compaction_summary: thread.compaction_summary,
         messages: thread
             .messages

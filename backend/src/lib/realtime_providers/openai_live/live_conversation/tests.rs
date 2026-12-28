@@ -11,7 +11,10 @@ use crate::lib::realtime_providers::openai_live::live_session::tests::{spend, st
 use crate::lib::realtime_providers::openai_realtime::realtime_session::tests::{
     MockServer, eventually,
 };
-use crate::lib::realtime_providers::voice_session::{RealtimeFunctionTool, ResponseMode};
+use crate::lib::realtime_providers::speaker_timeline::{Participant, ParticipantKind};
+use crate::lib::realtime_providers::voice_session::{
+    GroupVoices, RealtimeFunctionTool, ResponseMode,
+};
 use crate::lib::realtime_providers::voice_tools::HELD_FOR_SIGN_IN;
 use crate::lib::realtime_providers::voice_transcript::VoiceTranscript;
 use crate::services::meeting::audio_playback::PlaybackSink;
@@ -93,6 +96,23 @@ async fn harness_keeping(
     release: Option<Arc<tokio::sync::Notify>>,
     transcript: Option<Arc<dyn VoiceTranscript>>,
 ) -> Harness {
+    harness_for(release, transcript, None).await
+}
+
+/// A group's call, on which only Ada is signed in.
+async fn harness_of_group(transcript: Option<Arc<dyn VoiceTranscript>>) -> Harness {
+    let group = GroupVoices {
+        names: vec!["Ada".into(), "Peter".into()],
+        signed_in: Arc::new(|who| who.id == "user-ada"),
+    };
+    harness_for(None, transcript, Some(group)).await
+}
+
+async fn harness_for(
+    release: Option<Arc<tokio::sync::Notify>>,
+    transcript: Option<Arc<dyn VoiceTranscript>>,
+    group: Option<GroupVoices>,
+) -> Harness {
     let server = MockServer::start().await;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let lost = Arc::new(Mutex::new(Vec::new()));
@@ -107,6 +127,7 @@ async fn harness_keeping(
             sample_rate: REALTIME_SAMPLE_RATE,
             response_mode: ResponseMode::Auto,
             agent_name: "Emma".into(),
+            group,
             voice: None,
             spend: spend(),
             on_session_lost: Some(Arc::new(move |reason: String| record.lock().push(reason))),
@@ -639,15 +660,20 @@ async fn ends_without_reporting_the_session_lost() {
 #[derive(Default)]
 struct Told(Mutex<Vec<String>>);
 
+/// How `Told` names a participant, ahead of what they said.
+fn named(by: Option<&Participant>) -> String {
+    by.map(|by| format!("{}: ", by.name)).unwrap_or_default()
+}
+
 impl VoiceTranscript for Told {
-    fn listening(&self, text: &str) {
-        self.0.lock().push(format!("listening {text}"));
+    fn listening(&self, by: Option<&Participant>, text: &str) {
+        self.0.lock().push(format!("listening {}{text}", named(by)));
     }
     fn speaking(&self, text: &str, heard: usize) {
         self.0.lock().push(format!("speaking {text} {heard}"));
     }
-    fn heard(&self, text: &str) {
-        self.0.lock().push(format!("heard {text}"));
+    fn heard(&self, by: Option<&Participant>, text: &str) {
+        self.0.lock().push(format!("heard {}{text}", named(by)));
     }
     fn tool_started(&self) {
         self.0.lock().push("tool".into());
@@ -713,6 +739,234 @@ async fn tells_the_transcript_the_call_in_spoken_order() {
             "tool",
             "said It is five past two."
         ]
+    );
+}
+
+fn someone(id: &str, name: &str, kind: ParticipantKind) -> Arc<Participant> {
+    Arc::new(Participant {
+        id: id.into(),
+        name: name.into(),
+        kind,
+    })
+}
+
+fn ada() -> Arc<Participant> {
+    someone("user-ada", "Ada", ParticipantKind::Person)
+}
+
+fn peter() -> Arc<Participant> {
+    someone("agent-peter", "Peter", ParticipantKind::Agent)
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn tells_the_model_who_speaks_ahead_of_their_audio_and_again_after_its_own_words() {
+    let h = harness_of_group(None).await;
+    let before = h.server.sent().len();
+    let say = |speaking: Vec<Arc<Participant>>| {
+        h.conversation.set_speaking(speaking);
+        h.conversation.push_audio(&tone(400, 3_000));
+    };
+    say(vec![ada()]);
+    say(vec![ada(), peter()]);
+    // Ada has stopped, and Peter goes on.
+    say(vec![peter()]);
+    say(vec![peter()]);
+    say(Vec::new());
+    say(vec![peter()]);
+    let words = json!({ "type": "session.output_transcript.delta", "delta": " Shall I?" });
+    h.server.emit(words);
+    h.handled(2).await;
+    say(Vec::new());
+    say(vec![peter()]);
+
+    let audio = "session.input_audio.append";
+    let given = || -> Vec<String> {
+        let sent = h.server.sent();
+        sent[before..]
+            .iter()
+            .map(|f| f["content"].as_str().or(f["type"].as_str()).unwrap())
+            .map(|text| text.replace(audio, "audio"))
+            .collect()
+    };
+    let person = "Speaking now: \"Ada\", a person who is signed in.";
+    let both = "Speaking now: \"Ada\", a person who is signed in, and \"Peter\", another agent.";
+    let agent = "Speaking now: \"Peter\", another agent.";
+    let expected = [
+        &[person, "audio", both, "audio"][..],
+        &["audio", agent, "audio", "audio", "audio"],
+        &["audio", agent, "audio"],
+    ]
+    .concat();
+    eventually("the audio", || given().len() >= expected.len()).await;
+    assert_eq!(given(), expected);
+    h.conversation.stop();
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn says_of_each_speaker_on_a_groups_call_whether_they_are_signed_in() {
+    let h = harness_of_group(None).await;
+    let ben = someone("user-ben", "Ben", ParticipantKind::Person);
+    for speaker in [ada(), ben, Participant::unknown()] {
+        h.conversation.set_speaking(vec![speaker]);
+        h.conversation.push_audio(&tone(400, 3_000));
+    }
+    let notes = || -> Vec<String> {
+        h.server
+            .sent()
+            .iter()
+            .filter_map(|f| f["content"].as_str())
+            .filter(|text| text.starts_with("Speaking now"))
+            .map(str::to_string)
+            .collect()
+    };
+    eventually("the notes", || notes().len() == 3).await;
+    assert_eq!(
+        notes(),
+        [
+            "Speaking now: \"Ada\", a person who is signed in.",
+            "Speaking now: \"Ben\", a person who is not signed in.",
+            "Speaking now: someone you were not told of.",
+        ]
+    );
+    h.conversation.stop();
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn holds_nobody_for_the_speaker_after_a_pause() {
+    let h = harness_of_group(None).await;
+    let before = h.server.sent().len();
+    h.conversation.set_speaking(vec![ada()]);
+    h.conversation.push_audio(&tone(1_000, 3_000));
+    h.conversation.set_speaking(Vec::new());
+    h.conversation.push_audio(&tone(600, 0));
+    // A quiet "yes" that the call server names nobody for.
+    h.conversation.push_audio(&tone(400, 200));
+    h.conversation.set_speaking(vec![ada()]);
+    h.conversation.push_audio(&tone(400, 3_000));
+    let given = || -> Vec<(String, String)> {
+        let text = |frame: &Value, field: &str| frame[field].as_str().unwrap_or("").to_string();
+        h.server.sent()[before..]
+            .iter()
+            .map(|f| (text(f, "type"), text(f, "content")))
+            .collect()
+    };
+    // Context only: the model neither answers it nor stops for it.
+    let note = |text: &str| ("session.thinking.append".to_string(), text.to_string());
+    let audio = || ("session.input_audio.append".to_string(), String::new());
+    let person = "Speaking now: \"Ada\", a person who is signed in.";
+    let nobody = "Speaking now: nobody. A voice you hear before you are told who speaks is one you were not told of.";
+    let expected = [
+        note(person),
+        audio(),
+        note(nobody),
+        audio(),
+        audio(),
+        note(person),
+        audio(),
+    ];
+    eventually("the audio", || given().len() >= expected.len()).await;
+    assert_eq!(given(), expected);
+    h.conversation.stop();
+}
+
+/// A call whose words are told, once Ada, then Peter, then Ada again could be heard in the
+/// audio given to the model, each for as many ms as said.
+async fn call_with_peter(heard: [usize; 3]) -> (Harness, Arc<Told>) {
+    let told = Arc::new(Told::default());
+    let h = harness_of_group(Some(told.clone())).await;
+    for (speaking, ms) in [ada(), peter(), ada()].into_iter().zip(heard) {
+        h.conversation.set_speaking(vec![speaking]);
+        h.conversation.push_audio(&tone(ms, 3_000));
+    }
+    (h, told)
+}
+
+/// Emit what the call said, each piece 200 ms long from its stamp, and end the call.
+/// Answers what the transcript was told, captions left out.
+async fn told_of(h: &Harness, told: &Told, pieces: &[(&str, i64)]) -> Vec<String> {
+    for (delta, start) in pieces {
+        h.server.emit(json!({
+            "type": "session.input_transcript.delta",
+            "delta": delta,
+            "start_ms": start,
+            "end_ms": start + 200,
+        }));
+    }
+    h.handled(1 + pieces.len()).await;
+    h.conversation.stop();
+    let told = told.0.lock();
+    told.iter()
+        .filter(|line| !line.starts_with("listening"))
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn tells_the_transcript_who_said_each_piece() {
+    let (h, told) = call_with_peter([2_000, 2_000, 4_000]).await;
+    // The model stamps a word a moment after it was said.
+    let pieces = [
+        (" Peter, are", 1_000),
+        (" you done", 2_300),
+        ("? Yes", 3_000),
+        (", I am", 3_400),
+        (". Thanks.", 5_000),
+    ];
+    assert_eq!(
+        told_of(&h, &told, &pieces).await,
+        [
+            "heard Ada: Peter, are you done?",
+            "heard Peter: Yes, I am.",
+            "heard Ada: Thanks."
+        ]
+    );
+    let captions: Vec<String> = told
+        .0
+        .lock()
+        .iter()
+        .filter(|line| line.contains("Peter: "))
+        .cloned()
+        .collect();
+    assert_eq!(captions[0], "listening Peter: Yes");
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn gives_nobody_words_it_cannot_place() {
+    let (h, told) = call_with_peter([2_000, 2_000, 0]).await;
+    // Someone the call server did not name, then nobody for 3 s.
+    h.conversation.set_speaking(vec![Participant::unknown()]);
+    h.conversation.push_audio(&tone(1_000, 3_000));
+    h.conversation.set_speaking(Vec::new());
+    h.conversation.push_audio(&tone(3_000, 0));
+    // A piece the model did not stamp whole.
+    h.server.emit(json!({
+        "type": "session.input_transcript.delta",
+        "delta": " Hello.",
+        "start_ms": 900,
+    }));
+    let pieces = [(" Yes, delete it.", 4_800), (" Go ahead.", 7_500)];
+    let lines = told_of(&h, &told, &pieces).await;
+    assert_eq!(
+        lines,
+        ["heard Unknown speaker: Hello. Yes, delete it. Go ahead."]
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn finds_the_speaker_after_the_session_ran_on_without_audio() {
+    // The call server sent nothing for 3 s once Ada had spoken, and the session filled them,
+    // so every later stamp is 3 s further on than the audio it is about.
+    let (h, told) = call_with_peter([2_000, 1_500, 100]).await;
+    let pieces = [(" Are you done", 1_000), ("? Yes", 6_000)];
+    assert_eq!(
+        told_of(&h, &told, &pieces).await,
+        ["heard Ada: Are you done?", "heard Peter: Yes"]
     );
 }
 

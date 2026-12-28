@@ -1271,6 +1271,15 @@ pub fn with_sender_tag(
     }
 }
 
+/// The content without the tag `with_sender_tag` put before it, for a reader that names the
+/// sender in its own words.
+pub fn without_sender_tag<'a>(content: &'a str, sender_id: &str) -> &'a str {
+    content
+        .strip_prefix(&format!("<@{sender_id}:"))
+        .and_then(|rest| rest.split_once(">: "))
+        .map_or(content, |(_, content)| content)
+}
+
 /// Turn a USER message and its attachment metadata into the text parts of a user
 /// turn.
 ///
