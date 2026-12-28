@@ -91,8 +91,7 @@ final class WindowModel {
         making = nil
         isFinding = false
         findText = ""
-        app.voice.leave(composer)
-        if isQuickAsk { app.voice.endCall(in: thread) }
+        leaveVoice()
     }
 
     /// The app uses another runtime now, which has other conversations. Each draft stays with the runtime that it was written for.
@@ -245,9 +244,26 @@ final class WindowModel {
 
     /// Starts a voice chat. A call keeps its words in a conversation, so a new conversation is made before the call starts.
     func startCall() {
-        Task {
-            do { app.voice.toggleCall(thread: try await currentThread()) } catch { composer.error = error.localizedDescription }
+        guard starting == nil else { return }
+        starting = Task {
+            do {
+                let id = try await currentThread()
+                if !Task.isCancelled, app.voice.call.status == .idle { app.voice.toggleCall(thread: id) }
+            } catch { composer.error = error.localizedDescription }
+            if !Task.isCancelled { starting = nil }
         }
+    }
+
+    /// The call that waits for its conversation.
+    @ObservationIgnored private var starting: Task<Void, Never>?
+    var isStartingCall: Bool { starting != nil }
+
+    /// Ends what uses the microphone here, because the window closes or shows something else.
+    func leaveVoice() {
+        starting?.cancel()
+        starting = nil
+        app.voice.leave(composer)
+        if isQuickAsk { app.voice.endCall(in: thread) }
     }
 
     func stopReply() {

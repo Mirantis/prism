@@ -4,6 +4,9 @@ import SwiftUI
 struct TextPane: View {
     let app: AppModel
     @State private var link = ""
+    /// Why the kind of link was not added.
+    @State private var problem: String?
+    @Environment(\.theme) private var theme
 
     var body: some View {
         let store = app.settings
@@ -40,12 +43,14 @@ struct TextPane: View {
                 .control("trusted-link", "Trusted link", value: link, fill: { link = $0 })
             PressButton("add-link", "Add", action: add).disabled(link.isEmpty)
         }
+        if let problem { Text(problem).foregroundStyle(theme.err.color).control("link-problem", problem) }
     }
 
     private func add() {
         // The part of a link before its first colon says which app opens it.
         let next = String(link.trimmingCharacters(in: .whitespaces).lowercased().prefix { $0 != ":" })
-        guard !next.isEmpty, !app.settings[Settings.trustedLinks].contains(next) else { return }
+        problem = LinkOpener.refused.contains(next) ? "Links of the kind “\(next)” never open from a conversation." : nil
+        guard problem == nil, !next.isEmpty, !app.settings[Settings.trustedLinks].contains(next) else { return }
         app.settings[Settings.trustedLinks].append(next)
         link = ""
     }

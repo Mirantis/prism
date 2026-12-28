@@ -5,14 +5,15 @@ import AppKit
 @MainActor
 enum LinkOpener {
     private static let usual: Set<String> = ["http", "https", "mailto"]
+    /// A script or a file never opens from a conversation, whatever the settings say.
+    static let refused: Set<String> = ["javascript", "data", "file", "vbscript"]
 
     enum Decision: Equatable { case open, ask(String), refuse }
 
     static func decide(_ url: URL, policy: LinkPolicy, trusted: [String]) -> Decision {
         guard let scheme = url.scheme?.lowercased() else { return .refuse }
+        if refused.contains(scheme) { return .refuse }
         if usual.contains(scheme) || trusted.contains(scheme) { return .open }
-        // A script or a file never opens from a conversation.
-        if ["javascript", "data", "file", "vbscript"].contains(scheme) { return .refuse }
         switch policy {
         case .always: return .open
         case .never: return .refuse

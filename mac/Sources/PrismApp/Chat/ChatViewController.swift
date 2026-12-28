@@ -156,7 +156,17 @@ final class ChatViewController: NSViewController {
     /// Where the person reads. `nil` as the value means the newest message.
     var position: (key: String, value: TranscriptView.ReadingPosition?)? {
         guard let shown, !transcript.rows.isEmpty else { return nil }
-        return (shown, transcript.isAtEnd ? nil : transcript.readingPosition)
+        return (shown, transcript.isAtEnd ? nil : storedPosition)
+    }
+
+    /// The place of the reader by a message that the runtime has. A note, a day or an unsent message is not there after a relaunch.
+    private var storedPosition: TranscriptView.ReadingPosition? {
+        let rows = transcript.rows
+        guard let place = transcript.readingPosition, let index = rows.firstIndex(where: { $0.id == place.row }) else { return nil }
+        func isStored(_ row: TranscriptRow) -> Bool { if case .message(_, .stored) = row.kind { true } else { false } }
+        if isStored(rows[index]) { return place }
+        guard let near = rows[index...].first(where: isStored) ?? rows[..<index].last(where: isStored) else { return nil }
+        return TranscriptView.ReadingPosition(row: near.id, offset: 0)
     }
 
     func savePosition() {
@@ -168,18 +178,13 @@ final class ChatViewController: NSViewController {
         Task { [store] in
             guard let position = await store.get(TranscriptView.ReadingPosition.self, conversation.id, in: .position), shown == conversation.id, transcript.isAtEnd else { return }
             if transcript.restore(position) { return }
-            // The row is on an older page. A day's row has the id of the message under it.
-            let message = position.row.hasPrefix("day-") ? String(position.row.dropFirst(4)) : position.row
+            // The message is on an older page.
             for await isDone in Observations({ conversation.isLoaded || conversation.loadError != nil }) where isDone { break }
-            await app.chat.load(conversation, until: message)
+            await app.chat.load(conversation, until: position.row)
             // The person can have gone elsewhere or scrolled since then.
             guard shown == conversation.id, transcript.isAtEnd else { return }
             updateRows()
-            var place = position
-            if !transcript.restore(place) {
-                place.row = message
-                transcript.restore(place)
-            }
+            transcript.restore(position)
         }
     }
 

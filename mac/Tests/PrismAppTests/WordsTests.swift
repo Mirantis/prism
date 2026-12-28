@@ -74,6 +74,14 @@ import Testing
         for bad in ["prism://conversation/../etc", "prism://conversation", "prism://delete/\(id)", "https://conversation/\(id)"] { #expect(AppLink(URL(string: bad)!) == nil) }
     }
 
+    @Test func aFileOrAScriptNeverOpensFromAConversation() {
+        for link in ["file:///etc/hosts", "JavaScript:alert(1)", "data:text/html,x"] {
+            #expect(LinkOpener.decide(URL(string: link)!, policy: .always, trusted: ["file", "javascript", "data"]) == .refuse, "\(link)")
+        }
+        #expect(LinkOpener.decide(URL(string: "obsidian://open")!, policy: .ask, trusted: ["obsidian"]) == .open)
+        #expect(LinkOpener.decide(URL(string: "obsidian://open")!, policy: .ask, trusted: []) == .ask("obsidian"))
+    }
+
     @Test func aNotificationHasNoMarkup() {
         #expect(Signals.plain("## Done\n\n**All 12** tests [pass](https://example.com).") == "Done\n\nAll 12 tests pass.")
         #expect(Signals.plain("```swift\nlet a = 1\n```") == "let a = 1")

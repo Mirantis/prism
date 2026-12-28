@@ -72,9 +72,9 @@ import Testing
         await socket.stop()
     }
 
-    @Test func anotherProtocolVersionShowsUntilTheRuntimeIsUpdated() async throws {
+    @Test func anotherProtocolVersionStopsTheClientUntilSomebodyReconnects() async throws {
         let transport = ScriptedTransport()
-        let socket = socket(transport, Self.timing { $0.longestRetry = .milliseconds(5) })
+        let socket = socket(transport)
         await socket.start()
         try await transport.link(0).end(4426)
         var last: ConnectionStatus?
@@ -83,12 +83,12 @@ import Testing
             if last == .unsupported { break }
         }
         #expect(last == .unsupported)
+        await socket.probe()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(transport.count == 1)
+        await socket.reconnectNow()
         try await transport.link(1).welcome()
-        for await event in socket.events {
-            guard case .status(let status) = event else { continue }
-            #expect(status == .connected)
-            break
-        }
+        for await event in socket.events { if case .status(.connected) = event { break } }
         await socket.stop()
     }
 

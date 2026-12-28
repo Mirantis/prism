@@ -89,7 +89,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func windowWillClose(_ notification: Notification) {
         // Another window can have the same conversation, with a newer draft.
         if model.composer.isUnsaved { model.composer.saveNow() }
-        app.voice.leave(model.composer)
+        model.leaveVoice()
         chat.savePosition()
         trackers = []
         panel = nil

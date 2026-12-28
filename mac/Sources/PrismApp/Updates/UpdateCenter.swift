@@ -49,6 +49,16 @@ final class UpdateCenter {
         return runtimeVersion.map { Notice(title: "Update \(runtimeName)", detail: "Version \($0) is available.", action: hasAsked ? nil : "Update") }
     }
 
+    /// Connects again once the runtime runs its new version. It restarts when the agent is idle.
+    private func reconnect(after old: String?) async {
+        let chat = app.chat
+        for _ in 0..<120 {
+            try? await Task.sleep(for: .seconds(5))
+            guard app.chat === chat, chat.status == .unsupported else { return }
+            if let now = try? await chat.client.updateStatus().currentVersion, now != old { return await chat.reconnect() }
+        }
+    }
+
     /// Starts every update that waits. The runtime goes first, because the app's own update can end this process.
     func update() {
         problem = nil
@@ -56,7 +66,11 @@ final class UpdateCenter {
         Task {
             defer { hasAsked = false }
             if app.chat.status == .unsupported || [.available, .failed].contains(app.chat.update?.status) {
-                do { try await app.chat.client.applyUpdate() } catch {
+                do {
+                    let old = try? await app.chat.client.updateStatus().currentVersion
+                    try await app.chat.client.applyUpdate()
+                    if app.chat.status == .unsupported { Task { await reconnect(after: old) } }
+                } catch {
                     switch updater.state {
                     // The app's own update still goes on, and it can be the one that helps.
                     case .available, .ready, .downloading: break

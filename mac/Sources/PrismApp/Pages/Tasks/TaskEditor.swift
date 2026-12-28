@@ -15,6 +15,13 @@ struct TaskEditor: View {
     @State private var zone: String?
     @Environment(\.theme) private var theme
 
+    init(app: AppModel, task: ScheduledTask?, close: @escaping (_ saved: Bool) -> Void) {
+        (self.app, self.task, self.close) = (app, task, close)
+        guard let task else { return }
+        _input = State(initialValue: ScheduledTaskInput(name: task.name, schedule: task.schedule, instruction: task.instruction ?? "", deliverTo: task.deliverTo, channelIds: task.channelIds))
+        _interval = State(initialValue: task.checkIntervalMinutes.map(String.init) ?? "")
+    }
+
     private static let presets = ["0 9 * * *", "0 9 * * 1-5", "0 9 * * 1", "0 * * * *", "*/15 * * * *"]
 
     var body: some View {
@@ -28,11 +35,6 @@ struct TaskEditor: View {
             } else {
                 DeliveryField(app: app, id: "task-delivery", to: $input.deliverTo, channels: $input.channelIds, problem: problems["deliverTo"] ?? problems["channelIds"])
             }
-        }
-        .onAppear {
-            guard let task else { return }
-            input = ScheduledTaskInput(name: task.name, schedule: task.schedule, instruction: task.instruction ?? "", deliverTo: task.deliverTo, channelIds: task.channelIds)
-            interval = task.checkIntervalMinutes.map(String.init) ?? ""
         }
         .task { zone = try? await app.chat.client.details().timezone }
     }

@@ -222,6 +222,8 @@ import Testing
         #expect(await model.run("/roll 2d6", in: "t") { _ in })
         #expect(model.conversation("t").notes.map(\.text) == ["Rolled 2d6"])
         #expect(await model.run("/etc/hosts is a file", in: "t") { _ in } == false)
+        #expect(await model.run("/skills run Weekly Report", in: "t") { _ in })
+        #expect(calls.withLock { $0.contains("POST /agents/skills/Weekly%20Report/run") }, "\(calls.withLock { $0 })")
         #expect(calls.withLock { $0.contains("POST /agents/extensions/commands/roll/run") })
     }
 

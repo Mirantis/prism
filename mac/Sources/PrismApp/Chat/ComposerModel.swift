@@ -43,8 +43,8 @@ final class ComposerModel {
     private var thread: String?
     /// The store of the draft on the screen. It stays the same one when the app turns to another runtime.
     @ObservationIgnored private var store: LocalStore
-    /// The drafts of files that still upload for a conversation that the person left.
-    @ObservationIgnored private var left: [UUID: Place] = [:]
+    /// Files that still upload, or that failed, for a conversation that the person left. They come back with its draft.
+    @ObservationIgnored private var left: [(file: File, place: Place)] = []
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored var focus: () -> Void = {}
 
@@ -64,11 +64,12 @@ final class ComposerModel {
     /// Shows the draft of a conversation.
     func load(_ thread: String?) {
         if saving != nil { saveNow() }
-        for file in files where file.isUploading { left[file.id] = place }
+        left += files.filter { $0.attachment == nil }.map { ($0, place) }
         self.thread = thread
         store = app.store
         text = ""
-        files = []
+        files = left.filter { isShown($0.place) }.map(\.file)
+        left.removeAll { isShown($0.place) }
         error = nil
         saving?.cancel()
         saving = nil
@@ -221,12 +222,12 @@ final class ComposerModel {
                 if files.contains(where: { $0.id == id }) {
                     change(id) { $0.attachment = attachment }
                     save()
-                } else if let place = left.removeValue(forKey: id) {
-                    add(files: [attachment], to: place)
+                } else if let index = left.firstIndex(where: { $0.file.id == id }) {
+                    add(files: [attachment], to: left.remove(at: index).place)
                 }
             } catch {
-                left[id] = nil
                 change(id) { $0.error = error.localizedDescription }
+                if let index = left.firstIndex(where: { $0.file.id == id }) { left[index].file.error = error.localizedDescription }
             }
         }
         return true

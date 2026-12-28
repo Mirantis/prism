@@ -41,7 +41,6 @@ struct WebhookEditor: View {
                 } else { sender }
             }
         }
-        .onAppear(perform: read)
     }
 
     /// How the sender proves who it is.
@@ -78,12 +77,15 @@ struct WebhookEditor: View {
     }
     private var sendsOnly: Bool { deliverOnly && deliverTo != .none }
 
-    private func read() {
+    init(app: AppModel, hook: WebhookSubscription?, close: @escaping (_ saved: Bool) -> Void) {
+        (self.app, self.hook, self.close) = (app, hook, close)
         guard let hook else { return }
-        (deliverTo, deliverOnly, channels) = (hook.deliverTo, hook.deliverOnly, hook.slackChannelIds)
-        values = ["description": hook.description ?? "", "events": hook.events ?? "", "prompt": hook.prompt ?? "", "coalesceSeconds": hook.coalesceSeconds.map(String.init) ?? "",
+        _deliverTo = State(initialValue: hook.deliverTo)
+        _deliverOnly = State(initialValue: hook.deliverOnly)
+        _channels = State(initialValue: hook.slackChannelIds)
+        _values = State(initialValue: ["description": hook.description ?? "", "events": hook.events ?? "", "prompt": hook.prompt ?? "", "coalesceSeconds": hook.coalesceSeconds.map(String.init) ?? "",
                   "authType": hook.authType, "authHeader": hook.authHeader ?? "", "authPrefix": hook.authPrefix ?? "", "authAlgorithm": hook.authAlgorithm, "authEncoding": hook.authEncoding,
-                  "authSignedUrl": hook.authSignedUrl ?? ""]
+                  "authSignedUrl": hook.authSignedUrl ?? ""])
     }
 
     private func save() {

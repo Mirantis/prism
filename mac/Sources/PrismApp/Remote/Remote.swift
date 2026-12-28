@@ -8,15 +8,22 @@ final class Remote<Value: Sendable> {
     private(set) var error: String?
     private(set) var isBusy = false
     @ObservationIgnored private let read: () async throws -> Value
+    @ObservationIgnored private var reads = 0
+    /// The number of the read that `value` came from.
+    @ObservationIgnored private var shown = 0
 
     init(_ read: @escaping () async throws -> Value) { self.read = read }
 
     func load() async {
+        reads += 1
+        let number = reads
         do {
-            value = try await read()
-            error = nil
+            let next = try await read()
+            // A read that started later has the newer value.
+            guard number > shown else { return }
+            (value, error, shown) = (next, nil, number)
         } catch is CancellationError {
-        } catch { self.error = error.localizedDescription }
+        } catch { if number > shown { self.error = error.localizedDescription } }
     }
 
     /// Reads a value that changes by itself again. The last value and the reason of a failed change stay on the screen.

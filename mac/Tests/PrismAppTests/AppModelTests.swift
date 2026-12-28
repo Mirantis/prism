@@ -83,6 +83,48 @@ func testApp(_ environment: [String: String] = [:]) throws -> AppModel {
         #expect(composer.text == "Buy milk")
     }
 
+    @Test func aFileThatCouldNotUploadComesBackWithItsDraft() async throws {
+        let composer = ComposerModel(app: try testApp())
+        composer.load("a")
+        composer.text = "See this"
+        composer.add(Data("x".utf8), name: "notes.txt", type: .plainText)
+        composer.load("b")
+        #expect(composer.files.isEmpty)
+        composer.load("a")
+        #expect(composer.files.map(\.name) == ["notes.txt"])
+        // Nothing answers at the address of the test, so the upload fails.
+        composer.load("b")
+        try await Task.sleep(for: .milliseconds(300))
+        composer.load("a")
+        for _ in 0..<500 where composer.files.first?.error == nil { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(composer.files.first?.error != nil)
+    }
+
+    @Test func aCallThatWaitsForItsConversationEndsWithTheWindow() async throws {
+        let app = try testApp()
+        let window = WindowModel(app: app, thread: nil)
+        window.startCall()
+        #expect(window.isStartingCall && app.voice.isUsed(by: window))
+        window.leaveVoice()
+        #expect(!window.isStartingCall)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(app.voice.call.status == .idle)
+    }
+
+    @Test func anOlderAnswerDoesNotReplaceANewerOne() async {
+        var waiting: [CheckedContinuation<Int, Never>] = []
+        let remote = Remote { await withCheckedContinuation { waiting.append($0) } }
+        let first = Task { await remote.load() }
+        while waiting.count < 1 { await Task.yield() }
+        let second = Task { await remote.load() }
+        while waiting.count < 2 { await Task.yield() }
+        waiting[1].resume(returning: 2)
+        await second.value
+        waiting[0].resume(returning: 1)
+        await first.value
+        #expect(remote.value == 2)
+    }
+
     @Test func aCommandOfAMenuKeepsTheDraft() throws {
         let window = WindowModel(app: try testApp(), thread: "t")
         window.composer.text = "Half a thought"

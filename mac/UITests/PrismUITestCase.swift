@@ -9,19 +9,16 @@ class PrismUITestCase: XCTestCase {
     let notificationCenter = XCUIApplication(bundleIdentifier: "com.apple.notificationcenterui")
     /// Shows the question whether an app can use the microphone.
     let permissions = XCUIApplication(bundleIdentifier: "com.apple.UserNotificationCenter")
-    /// The app's own settings, under `mac` in the settings file.
-    var settings: [String: Any] { ["sounds": false] }
 
     override func setUp() async throws {
         continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment
         let address = try XCTUnwrap(environment["PRISM_HTTP_URL"], "Run these tests with `npm run test:ui:mac`.")
-        let folder = URL(filePath: try XCTUnwrap(environment["PRISM_TEST_FOLDER"])).appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appending(path: "settings.json")
-        try JSONSerialization.data(withJSONObject: ["mac": settings]).write(to: file)
+        // Xcode runs this process in a sandbox that writes no files outside it. The app makes its own data folder.
+        let folder = URL(filePath: try XCTUnwrap(environment["PRISM_TEST_FOLDER"]))
         prism.launchArguments = ["--show"]
-        prism.launchEnvironment = ["PRISM_HTTP_URL": address, "PRISM_SETTINGS": file.path, "PRISM_APP_DATA": folder.path]
+        prism.launchEnvironment = ["PRISM_HTTP_URL": address, "PRISM_SETTINGS": folder.appending(path: "settings.json").path,
+                                   "PRISM_APP_DATA": folder.appending(path: UUID().uuidString).path]
         prism.launch()
         XCTAssertTrue(composer.waitForExistence(timeout: 20))
     }

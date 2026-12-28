@@ -2,8 +2,7 @@ import XCTest
 
 @MainActor
 final class GlobalShortcutTests: PrismUITestCase {
-    override var settings: [String: Any] { ["sounds": false, "quickAskShortcut": "ctrl+opt+space"] }
-
+    /// The settings of `run-ui-tests.ts` have this shortcut.
     func testTheShortcutOpensQuickAskFromAnotherApp() {
         let count = prism.textViews.matching(identifier: "composer").count
         finder.activate()

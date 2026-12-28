@@ -65,8 +65,7 @@ final class QuickAskController: NSWindowController, NSWindowDelegate {
         model.panel = nil
         window?.orderOut(nil)
         // Nothing would show that the microphone is still on.
-        app.voice.leave(model.composer)
-        app.voice.endCall(in: model.thread)
+        model.leaveVoice()
         // The next question starts a conversation of its own.
         if model.conversation?.turn == .idle { model.open(thread: nil) }
     }

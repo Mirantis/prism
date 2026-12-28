@@ -34,6 +34,9 @@ async function main(): Promise<void> {
   const world = new World();
   await world.start();
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-ui-'));
+  // The app is not in Applications here, and its question about that would cover the window.
+  const settings = { sounds: false, quickAskShortcut: 'ctrl+opt+space', staysOutOfApplications: true };
+  fs.writeFileSync(path.join(folder, 'settings.json'), JSON.stringify({ mac: settings }));
   const result = path.join(MAC, '.build/ui-tests.xcresult');
   fs.rmSync(result, { recursive: true, force: true });
   // A test runner in Xcode cannot tell the model to answer, so a held answer goes after a few seconds.

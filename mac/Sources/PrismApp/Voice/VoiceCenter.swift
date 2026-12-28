@@ -67,7 +67,7 @@ final class VoiceCenter {
 
     /// True while a call or a dictation belongs to what this window shows.
     func isUsed(by window: WindowModel) -> Bool {
-        call.status != .idle && call.thread != nil && call.thread == window.thread || dictation.status != .idle && target?.composer === window.composer
+        window.isStartingCall || call.status != .idle && call.thread != nil && call.thread == window.thread || dictation.status != .idle && target?.composer === window.composer
     }
 
     func handle(_ moment: ChatModel.Moment) {

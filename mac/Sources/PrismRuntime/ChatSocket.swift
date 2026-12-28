@@ -26,6 +26,7 @@ public actor ChatSocket {
     private var retry: Task<Void, Never>?
     private var link: (any SocketLink)?
     private var isReady = false
+    private var isUnsupported = false
     private var cursor: (streamId: String, seq: Int)?
     private var attempts = 0
     private var requests = 0
@@ -60,37 +61,46 @@ public actor ChatSocket {
         output.finish()
     }
 
-    /// Skips the wait before the next attempt, for a Mac that woke up or got its network back.
+    /// Skips the wait before the next attempt. After `unsupported`, it connects again.
     public func reconnectNow() {
+        endWait()
+        guard isUnsupported else { return }
+        isUnsupported = false
+        loop = nil
+        start()
+    }
+
+    private func endWait() {
         attempts = 0
         retry?.cancel()
     }
 
     /// Checks at once whether an open connection still answers.
     public func probe() {
-        guard isReady, let link else { return reconnectNow() }
+        guard isReady, let link else { return endWait() }
         Task { await self.ping(link) }
     }
 
     private func keepConnected() async {
-        var isUnsupported = false
         while !Task.isCancelled {
-            if !isUnsupported { output.yield(.status(.connecting)) }
-            isUnsupported = await connect() == .unsupported
+            output.yield(.status(.connecting))
+            let ending = await connect()
             if Task.isCancelled { return }
-            output.yield(.status(isUnsupported ? .unsupported : .disconnected))
-            // An update of the runtime changes its version, so the app asks again from time to time.
-            await waitForRetry(isUnsupported ? timing.longestRetry : nextDelay())
+            if ending == .unsupported {
+                // Only an update helps, so nothing connects until somebody asks for it.
+                isUnsupported = true
+                output.yield(.status(.unsupported))
+                return
+            }
+            output.yield(.status(.disconnected))
+            await waitForRetry()
         }
     }
 
-    private func nextDelay() -> Duration {
+    private func waitForRetry() async {
         let factor = pow(2, Double(min(attempts, 10)))
+        let delay = min(timing.longestRetry, timing.firstRetry * factor) * Double.random(in: 0.5...1)
         attempts += 1
-        return min(timing.longestRetry, timing.firstRetry * factor) * Double.random(in: 0.5...1)
-    }
-
-    private func waitForRetry(_ delay: Duration) async {
         let wait = Task<Void, Never> { try? await Task.sleep(for: delay) }
         retry = wait
         await wait.value

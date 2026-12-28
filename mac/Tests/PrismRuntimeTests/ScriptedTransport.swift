@@ -20,6 +20,8 @@ final class ScriptedTransport: SocketTransport {
         throw Timeout()
     }
 
+    var count: Int { links.withLock(\.count) }
+
     struct Timeout: Error {}
 }
 

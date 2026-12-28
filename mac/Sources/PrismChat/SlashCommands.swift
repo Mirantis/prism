@@ -81,9 +81,11 @@ extension SlashCommand {
             }
             return "**Available skills** (\(skills.count))\n\n" + lines.joined(separator: "\n")
         case "run":
-            guard context.words.count > 1 else { return "Usage: /skills run <name>." }
-            try await client.runSkill(context.words[1], thread: context.thread)
-            return "Running skill “\(context.words[1])”…"
+            // A name can have spaces.
+            let name = context.arguments.dropFirst("run".count).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return "Usage: /skills run <name>." }
+            try await client.runSkill(name, thread: context.thread)
+            return "Running skill “\(name)”…"
         default: return "Usage: /skills [list] | /skills run <name>."
         }
     }

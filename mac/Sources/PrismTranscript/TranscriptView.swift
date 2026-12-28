@@ -139,6 +139,8 @@ public final class TranscriptView: NSScrollView {
     public struct ReadingPosition: Codable, Hashable, Sendable {
         public var row: String
         public var offset: CGFloat
+
+        public init(row: String, offset: CGFloat) { (self.row, self.offset) = (row, offset) }
     }
 
     var visibleTop: CGFloat { contentView.bounds.minY + contentInsets.top }
