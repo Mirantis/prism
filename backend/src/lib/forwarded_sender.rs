@@ -92,6 +92,14 @@ pub fn sender_of(headers: &HeaderMap) -> Option<ForwardedSender> {
     Some(ForwardedSender { id, name })
 }
 
+/// The id of the signed-in person as the ingress writes it, to compare with an id the platform
+/// gives. `sender_of` has the one to show, in which two ids can read alike.
+pub fn forwarded_id(headers: &HeaderMap) -> Option<String> {
+    [FORWARDED_USER_ID_HEADER, FORWARDED_USER_HEADER]
+        .into_iter()
+        .find_map(|name| header_of(headers, name).filter(|id| clean_sender(Some(id)).is_some()))
+}
+
 #[cfg(test)]
 mod tests {
     use http::HeaderValue;
@@ -104,6 +112,21 @@ mod tests {
             map.append(*name, HeaderValue::from_bytes(value).unwrap());
         }
         map
+    }
+
+    #[test]
+    fn keeps_the_id_of_the_person_as_the_ingress_writes_it() {
+        let (id, user) = ("x-forwarded-user-id", "x-forwarded-user");
+        for (given, expected) in [
+            (vec![(id, b"u:1".as_slice()), (user, b"ada")], Some("u:1")),
+            (vec![(id, b"::"), (user, b"f:9b2f:ada")], Some("f:9b2f:ada")),
+            (vec![(user, b":")], None),
+        ] {
+            let map = headers(&given);
+            assert_eq!(forwarded_id(&map).as_deref(), expected);
+            // A connection has both ids or none.
+            assert_eq!(sender_of(&map).is_some(), expected.is_some());
+        }
     }
 
     #[test]

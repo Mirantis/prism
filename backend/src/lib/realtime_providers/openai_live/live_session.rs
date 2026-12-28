@@ -15,9 +15,9 @@
 //!   tokens arrive with each forwarded `response.completed`.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use bytes::Bytes;
@@ -38,6 +38,7 @@ use crate::lib::realtime_providers::openai_realtime::openai_endpoint::{
 };
 use crate::lib::realtime_providers::openai_realtime::realtime_session::RealtimeFunctionCall;
 use crate::lib::realtime_providers::voice_session::RealtimeFunctionTool;
+use crate::lib::realtime_providers::voice_transcript::MODEL_BYTES_PER_MS;
 use crate::services::meeting::realtime_usage::{
     RealtimeSpend, record_realtime_seconds, record_realtime_usage,
 };
@@ -59,6 +60,20 @@ const VOICE_USD_PER_MINUTE: f64 = 0.05;
 
 /// The size of each `session.input_audio.append` a replay sends: 100 ms at 24 kHz.
 const REPLAY_CHUNK_BYTES: usize = 4_800;
+
+/// How long after a word was said the model stamps it, in ms: it writes a word down once it
+/// has heard it. Measured on `gpt-live-1.2` over lines of several voices that follow each
+/// other within 200 ms: this lag puts every word with its speaker, 100 ms less or more do not.
+const WORD_STAMP_LAG_MS: f64 = 500.0;
+
+/// The least time a transcript piece takes to arrive after the end it is stamped with, in
+/// ms, measured in real time.
+const PIECE_ARRIVES_MS: f64 = 250.0;
+
+/// How many of the last pieces say how far the session's timeline is ahead of the audio. Of
+/// any 20 in a row, measured, one arrived as soon as the soonest of its call. An odd stamp
+/// counts until this many follow it.
+const PIECES_KEPT: usize = 40;
 
 /// The backend's input limits for one session: "Backend response input history is limited
 /// to 128 items and 4194304 UTF-8 bytes per session."
@@ -117,13 +132,15 @@ pub enum LiveSessionEvent {
     /// session's audio clock in ms.
     Heard {
         text: String,
-        start_ms: f64,
+        start_ms: Option<f64>,
+        /// The stretch of the audio given to the model it was said in, in ms.
+        said_in: Option<(f64, f64)>,
     },
     /// A piece of what the agent said, and where it starts on the same clock. It arrives
     /// after its audio.
     Said {
         text: String,
-        start_ms: f64,
+        start_ms: Option<f64>,
     },
     FunctionCall(RealtimeFunctionCall),
     /// A backend response ended with nothing left to run.
@@ -178,6 +195,7 @@ struct SessionState {
     told_no_pictures: Cell<bool>,
     /// Whether the voice model was told the backend's input has no room for requests.
     told_no_requests: Cell<bool>,
+    given: GivenAudio,
     /// A backend response the inference gate held back, asked for once the gate opens.
     answer_owed: bool,
     /// Whether a task waits for the gate to open to ask for `answer_owed`.
@@ -193,7 +211,56 @@ struct SessionState {
     frames_handled: std::sync::atomic::AtomicUsize,
 }
 
+/// The audio given to the model, and where in it the words of a transcript piece were said.
+///
+/// The session stamps a piece on a timeline of its own, which runs on while it gets no audio:
+/// it fills the gap with silence. A piece that arrives sooner than one can shows how far that
+/// timeline is ahead of the audio given.
+#[derive(Debug, Default)]
+struct GivenAudio {
+    /// How much there is, in ms, and when the last of it was given.
+    ms: f64,
+    last_at: Option<Instant>,
+    /// How far ahead each of the last pieces shows the timeline to be at least, in ms.
+    ahead_ms: VecDeque<f64>,
+}
+
+impl GivenAudio {
+    fn give(&mut self, ms: f64, now: Instant) {
+        self.ms += ms;
+        self.last_at = Some(now);
+    }
+
+    /// Where the words of a piece were said that is stamped from `start_ms` to `end_ms` and
+    /// arrives at `now`.
+    fn said_in(&mut self, start_ms: f64, end_ms: f64, now: Instant) -> (f64, f64) {
+        let since_ms = self.last_at.map_or(0.0, |at| {
+            now.saturating_duration_since(at).as_secs_f64() * 1_000.0
+        });
+        if self.ahead_ms.len() == PIECES_KEPT {
+            self.ahead_ms.pop_front();
+        }
+        self.ahead_ms
+            .push_back(end_ms + PIECE_ARRIVES_MS - (self.ms + since_ms));
+        let ahead_ms = self.ahead_ms.iter().copied().fold(0.0, f64::max);
+        let earlier_ms = ahead_ms + WORD_STAMP_LAG_MS;
+        (start_ms - earlier_ms, end_ms - earlier_ms)
+    }
+}
+
 impl SessionState {
+    fn send_audio(&mut self, pcm24k: &[u8]) {
+        if !self.open || self.closed {
+            return;
+        }
+        self.given
+            .give(pcm24k.len() as f64 / MODEL_BYTES_PER_MS, Instant::now());
+        self.send(json!({
+            "type": "session.input_audio.append",
+            "audio": base64::engine::general_purpose::STANDARD.encode(pcm24k),
+        }));
+    }
+
     fn send(&self, payload: Value) {
         if !self.open || self.closed {
             return;
@@ -386,6 +453,7 @@ impl LiveSession {
                 refused: Cell::new(0),
                 told_no_pictures: Cell::new(false),
                 told_no_requests: Cell::new(false),
+                given: GivenAudio::default(),
                 answer_owed: false,
                 gate_waiter: false,
                 closing: false,
@@ -589,9 +657,18 @@ impl LiveSession {
                 .unwrap_or_default(),
             "session.input_transcript.delta" => str_field(event, "delta")
                 .map(|delta| {
+                    let start_ms = ms_field(event, "start_ms");
+                    let said_in =
+                        start_ms
+                            .zip(ms_field(event, "end_ms"))
+                            .map(|(start_ms, end_ms)| {
+                                let given = &mut self.state.lock().given;
+                                given.said_in(start_ms, end_ms, Instant::now())
+                            });
                     vec![LiveSessionEvent::Heard {
                         text: delta.to_string(),
-                        start_ms: start_ms(event),
+                        start_ms,
+                        said_in,
                     }]
                 })
                 .unwrap_or_default(),
@@ -599,7 +676,7 @@ impl LiveSession {
                 .map(|delta| {
                     vec![LiveSessionEvent::Said {
                         text: delta.to_string(),
-                        start_ms: start_ms(event),
+                        start_ms: ms_field(event, "start_ms"),
                     }]
                 })
                 .unwrap_or_default(),
@@ -754,10 +831,12 @@ impl LiveSession {
         if pcm24k.is_empty() {
             return;
         }
-        self.state.lock().send(json!({
-            "type": "session.input_audio.append",
-            "audio": base64::engine::general_purpose::STANDARD.encode(pcm24k),
-        }));
+        self.state.lock().send_audio(pcm24k);
+    }
+
+    /// How much of the call's audio the model has been given, in ms.
+    pub fn given_ms(&self) -> f64 {
+        self.state.lock().given.ms
     }
 
     /// Something the voice model knows from now on, without saying it.
@@ -868,12 +947,9 @@ impl LiveSession {
 
     /// Play recorded audio to the voice model, which hears it as if it were said now.
     pub fn replay_audio(&self, pcm24k: &[u8]) {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
         for chunk in pcm24k.chunks(REPLAY_CHUNK_BYTES) {
-            state.send(json!({
-                "type": "session.input_audio.append",
-                "audio": base64::engine::general_purpose::STANDARD.encode(chunk),
-            }));
+            state.send_audio(chunk);
         }
     }
 
@@ -1045,15 +1121,16 @@ fn tools_config(tools: &[RealtimeFunctionTool]) -> Value {
                     "name": t.name,
                     "description": t.description,
                     "parameters": t.parameters,
+                    // Keeps the optional fields of a schema optional, as in a chat turn.
+                    "strict": false,
                 })
             })
             .collect(),
     )
 }
 
-/// A transcript piece's `start_ms`, or 0 when it has none.
-fn start_ms(event: &Value) -> f64 {
-    event.get("start_ms").and_then(Value::as_f64).unwrap_or(0.0)
+fn ms_field(event: &Value, key: &str) -> Option<f64> {
+    event.get(key).and_then(Value::as_f64)
 }
 
 fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

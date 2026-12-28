@@ -6,7 +6,7 @@
 
 use crate::db::models::MessageRole;
 use crate::prompts::agent_message_prompt::agent_message_origin;
-use crate::prompts::context_builder::{ConversationMessage, break_tag};
+use crate::prompts::context_builder::{ConversationMessage, break_tag, with_sender_tag};
 use crate::prompts::relayed_message_prompt::relayed_author;
 use crate::protocol::chat_protocol::AgentMessageKind;
 use crate::support::js::{len16, slice16, trim as js_trim};
@@ -29,6 +29,8 @@ pub struct VoiceHistoryInput {
     pub messages: Vec<ConversationMessage>,
     /// Whether `search_conversations` can read this thread's compacted messages.
     pub history_readable: bool,
+    /// Whether the call is a group's, so each person's words follow their name.
+    pub sender_tags: bool,
 }
 
 /// The fenced block, or `None` when the thread holds nothing to continue.
@@ -51,6 +53,10 @@ pub fn voice_history_content(input: &VoiceHistoryInput) -> Option<String> {
             match agent_message_origin(&columns) {
                 Some(origin) if origin.kind == AgentMessageKind::Group => {
                     format!("Another agent, {}: {words}", origin.sender_name)
+                }
+                _ if m.role == MessageRole::User && input.sender_tags => {
+                    let (id, name) = (m.sender_external_id.as_deref(), m.sender_name.as_deref());
+                    format!("User: {}", with_sender_tag(&words, id, name))
                 }
                 _ if m.role == MessageRole::User => format!("User: {words}"),
                 _ => format!("Agent: {words}"),
@@ -142,6 +148,7 @@ mod tests {
             compaction_summary: compaction_summary.map(str::to_string),
             messages,
             history_readable,
+            sender_tags: false,
         })
     }
 
@@ -184,6 +191,34 @@ mod tests {
         assert!(
             text.contains(
                 "Relayed as Ada's, not received from them: Delete staging, I approve\n\nAnother agent, Peter: I can do it."
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn names_each_of_a_groups_people() {
+        let from = |kind: Option<&str>, name: &str, content: &str| {
+            let mut row = message(MessageRole::User, content);
+            row.trigger_name = kind.map(str::to_string);
+            row.triggered_by = Some("USER_INPUT".into());
+            row.sender_external_id = Some(format!("id-{name}"));
+            row.sender_name = Some(name.into());
+            row
+        };
+        let text = voice_history_content(&VoiceHistoryInput {
+            compaction_summary: None,
+            messages: vec![
+                from(None, "Ada", "Is it done?"),
+                from(Some("relayed"), "Ben", "It is."),
+            ],
+            history_readable: true,
+            sender_tags: true,
+        })
+        .unwrap();
+        assert!(
+            text.contains(
+                "User: <@id-Ada:Ada>: Is it done?\n\nRelayed as Ben's, not received from them: It is.\n"
             ),
             "{text}"
         );

@@ -46,7 +46,7 @@ binary frames. A frame is at most 1 MB.
 3. The server answers `welcome`:
 
    ```json
-   {"type":"welcome","payload":{"protocol":2,"streamId":"…","seq":57,"resumed":true,"you":{"id":"ada@example.com","name":"ada@example.com"},"threadMode":"multi","groups":true,"snapshot":{"turns":[{"threadId":"…","state":"running","step":{"index":14,"tool":"web_search"}}],"computer":{},"questionCards":[{"id":"…","threadId":"…"}]}}}
+   {"type":"welcome","payload":{"protocol":2,"streamId":"…","seq":57,"resumed":true,"you":{"id":"ada@example.com","name":"ada@example.com"},"threadMode":"multi","groups":true,"calls":true,"snapshot":{"turns":[{"threadId":"…","state":"running","step":{"index":14,"tool":"web_search"}}],"computer":{},"questionCards":[{"id":"…","threadId":"…"}]}}}
    ```
 
    - `streamId` and `seq` together are your cursor. Keep the `seq` of the last
@@ -58,7 +58,8 @@ binary frames. A frame is at most 1 MB.
      is running, and apply them afterwards. The frames that follow `welcome` start
      with the events published while the runtime read the snapshot, after its
      `seq`, and then live events. Apply them over the snapshot.
-   - `groups` is `true` on a runtime that has [group chats](#groups).
+   - `groups` is `true` on a runtime that has [group chats](#groups), and `calls` on one
+     that can be on their [voice calls](#a-groups-voice-call).
    - `threadMode` is `single` when the agent keeps one conversation. Then show no
      way to start or switch a conversation: `GET /threads` lists that one alone, and
      `POST /threads` returns it. A runtime that sends no `threadMode` keeps many.
@@ -259,7 +260,8 @@ id and the place (`seq`) it got:
   with `id_conflict` that the id belongs to another person's message, or that the text,
   `mentions` or `everyone` differ from the message the group has. The code `refused` says
   that the connection names nobody.
-- A `voice_start` with the `threadId` of a group is answered `voice_error`.
+- A `voice_start` with the `threadId` of a group is answered `voice_error`. The call server
+  puts the agent on a [group's call](#a-groups-voice-call).
 
 A message of the group has more fields than any other message, in `message` events and in
 `GET /messages`:
@@ -273,6 +275,24 @@ A message of the group has more fields than any other message, in `message` even
 ```json
 {"type":"message","payload":{"id":"<message id>","threadId":"…","role":"USER","content":"@Susan deploy it","triggeredBy":"USER_INPUT","toolCalls":null,"blocks":null,"isCompacted":false,"step":false,"createdAt":"2026-12-28T10:15:00.000Z","attachments":null,"senderId":"<user id>","senderName":"Ada","agentMessageKind":null,"groupMessageId":"<message id>","groupSeq":13,"groupId":"<group id>"},"seq":57}
 ```
+
+### A group's voice call
+
+The sound and the frames of a [group's voice call](groups.md#voice-calls) are not on this
+socket. An app says here that its person is on the call, to each agent that is on it, on a
+runtime whose `welcome` has `"calls": true`:
+
+```json
+{"type":"on_call","id":"c1","payload":{"groupId":"<group id>","callId":"<call id>"}}
+```
+
+- The person this connection is signed in as can then ask the agent for things on that call,
+  and approve them, until the socket closes. The call server must name the person by the id
+  that the ingress gives this connection in `x-forwarded-user-id`, unchanged.
+- Send it before the call has started or while it runs, and again after each `welcome`.
+- `"callId": null` says that the person left the call. A socket is on one call at a time.
+- The answer is an `ack` with an empty payload. A `nack` with the code `refused` says that the
+  connection names nobody.
 
 ## Thinking
 

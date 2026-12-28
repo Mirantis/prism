@@ -66,6 +66,7 @@ use crate::services::thread_reply_classifier_service::{
     ThreadAuthor, ThreadAuthorKind, ThreadLine, ThreadSurface, load_gate_agent,
 };
 use crate::services::thread_turn_service::THREAD_TURN_SERVICE;
+use crate::services::voice::voice_chat_service::VOICE_CHAT_SERVICE;
 use crate::support::after_accept::{spawn_after_accept, within_gate};
 use crate::support::js;
 use crate::types::PromptSource;
@@ -614,9 +615,9 @@ impl GroupService {
         Ok(Some(Left { group, now }))
     }
 
-    /// Stop the turns of the group's conversation, the running one and the waiting ones,
-    /// and its goal. Returns once every client was told that the conversation is idle, and
-    /// fails when that takes longer than `STOP_WAIT`.
+    /// End the group's voice call here, and stop the turns of its conversation, the running
+    /// one and the waiting ones, and its goal. Returns once every client was told that the
+    /// conversation is idle, and fails when that takes longer than `STOP_WAIT`.
     async fn stop_work(&self, group: &Group) -> anyhow::Result<()> {
         let thread_id = group.thread_id.as_str();
         if let Some(goal) = GOAL_SERVICE.get_goal_for_thread(thread_id).await? {
@@ -624,6 +625,8 @@ impl GroupService {
         }
         COMPACTION_SERVICE.cancel_idle(thread_id);
         let ended = async {
+            // A call holds the conversation until it ends.
+            VOICE_CHAT_SERVICE.leave_group_call(thread_id).await;
             INBOUND_MESSAGE_SERVICE.stop_until_idle(thread_id).await;
             // A compaction holds the conversation without a turn.
             THREAD_TURN_SERVICE.run(thread_id, async {}).await;

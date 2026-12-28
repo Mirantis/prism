@@ -227,6 +227,21 @@ pub struct DictationStopFrame {
     pub payload: DictationStopPayload,
 }
 
+/// The payload of `on_call`: whether the person on this connection is on a group's call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnCallPayload {
+    pub group_id: String,
+    /// The call, or `None` once they are on none.
+    pub call_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnCallFrame {
+    pub id: String,
+    pub payload: OnCallPayload,
+}
+
 /// Every frame a client may send after `hello`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -241,6 +256,8 @@ pub enum ClientFrame {
     VoiceStart(LooseFrame),
     #[serde(rename = "voice_stop")]
     VoiceStop(LooseFrame),
+    #[serde(rename = "on_call")]
+    OnCall(OnCallFrame),
     #[serde(rename = "dictation_start")]
     DictationStart(LooseFrame),
     #[serde(rename = "dictation_stop")]
@@ -256,6 +273,7 @@ impl ClientFrame {
             Self::Ping(_) => "ping",
             Self::VoiceStart(_) => "voice_start",
             Self::VoiceStop(_) => "voice_stop",
+            Self::OnCall(_) => "on_call",
             Self::DictationStart(_) => "dictation_start",
             Self::DictationStop(_) => "dictation_stop",
         }
@@ -268,6 +286,7 @@ impl ClientFrame {
             Self::Cancel(f) => &f.id,
             Self::Ping(f) => &f.id,
             Self::VoiceStart(f) | Self::VoiceStop(f) | Self::DictationStart(f) => &f.id,
+            Self::OnCall(f) => &f.id,
             Self::DictationStop(f) => &f.id,
         }
     }
@@ -343,7 +362,8 @@ pub fn parse_hello_frame(raw: &Value) -> Result<HelloFrame, String> {
 /// (`[]` when absent), and text or an attachment
 /// (`a message needs text or an attachment`, checked after the fields). One with a
 /// `group` (`SendGroup`) has no `threadId` and no attachments, and text of at most
-/// `MAX_GROUP_MESSAGE_CHARS` characters. A `cancel` payload has a uuid `threadId`.
+/// `MAX_GROUP_MESSAGE_CHARS` characters. A `cancel` payload has a uuid `threadId`, and an
+/// `on_call` payload a v4 uuid `groupId` and a `callId` that is a uuid or `null`.
 /// Voice and dictation payloads are any object (`{}` when absent);
 /// `dictation_stop`'s `commit` is a boolean when present. Unknown keys are dropped.
 /// `Err` holds the first issue's message, as the gateway's `nack` sends it, worded as
@@ -383,6 +403,26 @@ pub fn parse_client_frame(raw: &Value) -> Result<ClientFrame, String> {
                     payload: CancelPayload { thread_id },
                 })
             })
+        }
+        "on_call" => {
+            let id = zod::request_id(obj.get("id"), &mut issues);
+            let payload = zod::object(obj.get("payload"), &mut issues).and_then(|payload| {
+                let group_id = zod::matching(
+                    payload.get("groupId"),
+                    &UUID_V4,
+                    UUID_V4_MESSAGE,
+                    None,
+                    &mut issues,
+                );
+                let call_id = match payload.get("callId") {
+                    Some(Value::Null) => Some(None),
+                    some => zod::matching(some, &UUID, UUID_MESSAGE, None, &mut issues).map(Some),
+                };
+                let (group_id, call_id) = group_id.zip(call_id)?;
+                Some(OnCallPayload { group_id, call_id })
+            });
+            id.zip(payload)
+                .map(|(id, payload)| ClientFrame::OnCall(OnCallFrame { id, payload }))
         }
         "ping" => zod::request_id(obj.get("id"), &mut issues)
             .map(|id| ClientFrame::Ping(PingFrame { id })),
@@ -432,12 +472,13 @@ pub fn parse_client_frame(raw: &Value) -> Result<ClientFrame, String> {
 
 /// The `type` of every frame a client may send after `hello`, in the order the
 /// contract lists them.
-const CLIENT_FRAME_TYPES: [&str; 7] = [
+const CLIENT_FRAME_TYPES: [&str; 8] = [
     "send",
     "cancel",
     "ping",
     "voice_start",
     "voice_stop",
+    "on_call",
     "dictation_start",
     "dictation_stop",
 ];
@@ -1369,6 +1410,10 @@ pub struct WelcomePayload {
     /// The runtime has group chats. Left out by a runtime without them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub groups: bool,
+    /// The runtime can be on a group's voice call, and takes `on_call`. Left out by a runtime
+    /// without them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub calls: bool,
     pub snapshot: WelcomeSnapshot,
 }
 
@@ -1466,6 +1511,19 @@ pub enum DirectFrame {
     },
     VoiceClear,
     VoiceTranscript {
+        payload: Value,
+    },
+    /// Whether the agent shares its screen on a group's call. Only the call server's socket
+    /// gets it.
+    VoiceScreen {
+        payload: Value,
+    },
+    /// A finished utterance of a group's call. Only the call server's socket gets it.
+    VoiceSaid {
+        payload: Value,
+    },
+    /// Whether a tool call of the agent runs. Only the call server's socket gets it.
+    VoiceWorking {
         payload: Value,
     },
     DictationHello {
@@ -1573,6 +1631,13 @@ mod tests {
             serde_json::to_string(&DirectFrame::VoiceClear).unwrap(),
             r#"{"type":"voice_clear"}"#
         );
+        let screen = DirectFrame::VoiceScreen {
+            payload: json!({ "sharing": true }),
+        };
+        assert_eq!(
+            serde_json::to_string(&screen).unwrap(),
+            r#"{"type":"voice_screen","payload":{"sharing":true}}"#
+        );
         let nack = DirectFrame::Nack {
             re: None,
             payload: NackPayload {
@@ -1667,7 +1732,7 @@ mod tests {
             (json!([]), "Invalid input: expected object, received array"),
             (
                 json!({ "type": "chat" }),
-                "Invalid discriminator value. Expected 'send' | 'cancel' | 'ping' | 'voice_start' | 'voice_stop' | 'dictation_start' | 'dictation_stop'",
+                "Invalid discriminator value. Expected 'send' | 'cancel' | 'ping' | 'voice_start' | 'voice_stop' | 'on_call' | 'dictation_start' | 'dictation_stop'",
             ),
             (
                 json!({ "type": "ping" }),
@@ -1708,6 +1773,18 @@ mod tests {
                 "Invalid input: expected record, received array",
             ),
             (
+                json!({ "type": "on_call", "id": "o", "payload": { "groupId": "g", "callId": null } }),
+                "must be a uuid v4",
+            ),
+            (
+                json!({ "type": "on_call", "id": "o", "payload": { "groupId": MESSAGE_ID } }),
+                "Invalid input: expected string, received undefined",
+            ),
+            (
+                json!({ "type": "on_call", "id": "o", "payload": { "groupId": MESSAGE_ID, "callId": "c" } }),
+                "must be a uuid",
+            ),
+            (
                 json!({ "type": "dictation_stop", "id": "d", "payload": { "commit": "yes" } }),
                 "Invalid input: expected boolean, received string",
             ),
@@ -1738,6 +1815,24 @@ mod tests {
                 payload: DictationStopPayload { commit: None },
             })
         );
+        for call_id in [Some(THREAD_ID.to_string()), None] {
+            let frame = json!({
+                "type": "on_call",
+                "id": "o",
+                "payload": { "groupId": MESSAGE_ID, "callId": call_id },
+            });
+            let payload = OnCallPayload {
+                group_id: MESSAGE_ID.into(),
+                call_id,
+            };
+            assert_eq!(
+                parse_client_frame(&frame).unwrap(),
+                ClientFrame::OnCall(OnCallFrame {
+                    id: "o".into(),
+                    payload,
+                })
+            );
+        }
         let voice = parse_client_frame(&json!({ "type": "voice_stop", "id": "v" })).unwrap();
         assert_eq!(
             voice,

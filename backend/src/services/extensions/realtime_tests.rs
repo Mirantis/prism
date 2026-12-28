@@ -171,6 +171,7 @@ async fn an_extension_voice_session_plays_speech_and_runs_a_function() {
         sample_rate: 24_000,
         response_mode: ResponseMode::Open,
         agent_name: "Ada".into(),
+        group: None,
         voice: None,
         spend: RealtimeSpend::new(RealtimePurpose::VoiceChat, None),
         on_session_lost: None,

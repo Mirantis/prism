@@ -9,16 +9,19 @@
 
 use std::collections::VecDeque;
 
+use crate::lib::realtime_providers::speaker_timeline::{Participant, Speaker};
+
 /// Told about the words of a call. Captions arrive as the words do; the rest arrives once,
-/// in spoken order.
+/// in spoken order. `by` is who said them on a group's call, and `None` on a call with one
+/// person.
 pub trait VoiceTranscript: Send + Sync {
-    /// What the person has said of the utterance in progress.
-    fn listening(&self, text: &str);
+    /// What `by` has said of the utterance in progress.
+    fn listening(&self, by: Option<&Participant>, text: &str);
     /// What the agent has said of its answer in progress, and how many of those
     /// characters the person has heard.
     fn speaking(&self, text: &str, heard: usize);
-    /// The person finished an utterance.
-    fn heard(&self, text: &str);
+    /// `by` finished an utterance.
+    fn heard(&self, by: Option<&Participant>, text: &str);
     /// The agent started a tool call.
     fn tool_started(&self);
     /// The agent finished a stretch of speech; `text` is what the person heard of it.
@@ -30,7 +33,7 @@ pub trait VoiceTranscript: Send + Sync {
 /// One released part of the call, in spoken order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Spoken {
-    Heard(String),
+    Heard(Speaker, String),
     ToolStarted,
     Said(String),
     Told(u64),
@@ -40,7 +43,7 @@ impl Spoken {
     /// Hand this to the listener.
     pub fn tell(self, transcript: &dyn VoiceTranscript) {
         match self {
-            Spoken::Heard(text) => transcript.heard(&text),
+            Spoken::Heard(by, text) => transcript.heard(by.as_deref(), &text),
             Spoken::ToolStarted => transcript.tool_started(),
             Spoken::Said(text) => transcript.said(&text),
             Spoken::Told(mark) => transcript.told(mark),
@@ -67,8 +70,8 @@ pub const SETTLE_MS: f64 = 2_500.0;
 /// speaker who pauses longer starts a new one.
 pub const QUIET_MS: f64 = 3_000.0;
 
-/// The person's words that begin this soon after their last ones continue them, though the
-/// agent began speaking in between: the agent can start before the person has finished.
+/// Someone's words that begin this soon after their last ones continue them, though the
+/// agent began speaking in between: the agent can start before they have finished.
 pub const CONTINUE_MS: f64 = 1_000.0;
 
 /// A gap this long between the starts of the agent's words is a pause in its speech. A
@@ -78,15 +81,16 @@ pub const PAUSE_MS: f64 = 1_000.0;
 /// After the end of a sentence, a gap this long is a pause too.
 pub const SENTENCE_PAUSE_MS: f64 = 300.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Speaker {
-    Person,
+/// Whose words a call holds: the agent's, or those of someone it hears.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Side {
+    Heard(Speaker),
     Agent,
 }
 
 #[derive(Debug, Clone)]
 enum PieceKind {
-    Words(Speaker, String),
+    Words(Side, String),
     /// A tool call, which has no words of its own.
     Tool,
 }
@@ -101,14 +105,14 @@ struct Piece {
 }
 
 /// Transcript pieces stamped on the session's timeline, put in order once they have
-/// settled. Consecutive pieces of one speaker are one utterance; a tool call or the other
+/// settled. Consecutive pieces of one speaker are one utterance; a tool call or another
 /// speaker ends it.
 #[derive(Debug, Default)]
 pub struct TimedTranscript {
     pending: Vec<Piece>,
     /// Tool calls not placed yet, each as the latest start of the words received before it.
     tools: Vec<f64>,
-    utterance: Option<(Speaker, String)>,
+    utterance: Option<(Side, String)>,
     /// Where the last piece released began.
     last_ms: f64,
     /// Where the agent's last released words began, and whether they end a sentence.
@@ -126,31 +130,48 @@ pub struct TimedTranscript {
     agent_lag_ms: Option<(f64, f64)>,
     /// Set at the hang-up: the last stamp of the agent's words whose audio had played.
     agent_heard_until: Option<f64>,
-    /// The sound tags in the person's words.
-    person_tags: SoundTags,
+    /// The sound tags in the words heard, which arrive as one transcript.
+    heard_tags: SoundTags,
+    /// Who said the piece the last tag opened in.
+    tag_by: Speaker,
 }
 
 impl TimedTranscript {
-    /// The person's words that begin at `start_ms`, arriving at `clock_ms`. A piece left
-    /// with no letter or digit once its sound tags are removed is dropped.
-    pub fn person(&mut self, text: &str, start_ms: f64, clock_ms: f64) {
-        let after_space = self.person_tags.after_space;
-        let words = self.person_tags.strip(text);
+    /// Words `by` said that begin at `start_ms`, arriving at `clock_ms`. A piece left with no
+    /// letter or digit once its sound tags are removed is dropped.
+    pub fn heard(&mut self, by: Speaker, text: &str, start_ms: f64, clock_ms: f64) {
+        if text.contains('[') {
+            self.tag_by = by.clone();
+        }
+        let after_space = self.heard_tags.after_space;
+        let words = self.heard_tags.strip(text);
         if words != text && !words.chars().any(char::is_alphanumeric) {
             // Its whitespace was never given out.
-            self.person_tags.after_space = after_space;
+            self.heard_tags.after_space = after_space;
             return;
         }
-        self.push(Speaker::Person, &words, start_ms, clock_ms);
+        // The mark that ends a sentence arrives with the words after it.
+        if let Some(last) = self.last_heard()
+            && *last != by
+            && let Some((mark, rest)) = closing_mark(&words)
+        {
+            let last = Side::Heard(last.clone());
+            self.push(last, mark, start_ms, clock_ms);
+            if !rest.is_empty() {
+                self.push(Side::Heard(by), &format!(" {rest}"), start_ms, clock_ms);
+            }
+            return;
+        }
+        self.push(Side::Heard(by), &words, start_ms, clock_ms);
     }
 
     /// The agent's words that begin at `start_ms`, arriving at `clock_ms`.
     pub fn agent(&mut self, text: &str, start_ms: f64, clock_ms: f64) {
-        self.push(Speaker::Agent, text, start_ms, clock_ms);
+        self.push(Side::Agent, text, start_ms, clock_ms);
     }
 
     /// The agent started a tool call. It goes after the words received so far, at the next
-    /// pause in the agent's speech or before the person's next words.
+    /// pause in the agent's speech or before the next words it hears.
     pub fn tool(&mut self) {
         self.tools.push(self.latest_ms);
     }
@@ -166,7 +187,7 @@ impl TimedTranscript {
             .map_or(f64::NEG_INFINITY, |(least, _)| heard_ms - least);
         self.agent_heard_until = Some(until);
         self.pending.retain(|piece| {
-            !matches!(piece.kind, PieceKind::Words(Speaker::Agent, _)) || piece.start_ms <= until
+            !matches!(piece.kind, PieceKind::Words(Side::Agent, _)) || piece.start_ms <= until
         });
     }
 
@@ -178,31 +199,50 @@ impl TimedTranscript {
         self.told.push((mark, clock_ms));
     }
 
-    /// The words of one side not released yet, in spoken order.
-    pub fn caption(&self, agent: bool) -> String {
-        let speaker = if agent {
-            Speaker::Agent
-        } else {
-            Speaker::Person
-        };
-        let mut text = match &self.utterance {
-            Some((current, words)) if *current == speaker => words.clone(),
-            _ => String::new(),
-        };
+    /// The words not released yet, in spoken order, joined for each side that has some.
+    pub fn captions(&self) -> Vec<(Side, String)> {
         let mut pieces: Vec<&Piece> = self.pending.iter().collect();
         pieces.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
-        for piece in pieces {
-            if let PieceKind::Words(current, words) = &piece.kind
-                && *current == speaker
-            {
-                text.push_str(words);
+        let pending = pieces.into_iter().filter_map(|piece| match &piece.kind {
+            PieceKind::Words(side, words) => Some((side, words)),
+            PieceKind::Tool => None,
+        });
+        let mut captions: Vec<(Side, String)> = Vec::new();
+        for (side, words) in self
+            .utterance
+            .iter()
+            .map(|(side, words)| (side, words))
+            .chain(pending)
+        {
+            match captions.iter_mut().find(|(known, _)| known == side) {
+                Some((_, caption)) => caption.push_str(words),
+                None => captions.push((side.clone(), words.clone())),
             }
         }
-        text.trim().to_string()
+        captions.retain_mut(|(_, caption)| {
+            *caption = caption.trim().to_string();
+            !caption.is_empty()
+        });
+        captions
     }
 
-    fn push(&mut self, speaker: Speaker, text: &str, start_ms: f64, clock_ms: f64) {
-        if speaker == Speaker::Agent {
+    /// The last speaker heard, whose words go on until another's begin.
+    pub fn last_heard(&self) -> Option<&Speaker> {
+        let pending = self.pending.iter().filter_map(|piece| match &piece.kind {
+            PieceKind::Words(Side::Heard(by), _) => Some((piece.start_ms, by)),
+            _ => None,
+        });
+        match pending.max_by(|(a, _), (b, _)| a.total_cmp(b)) {
+            Some((_, by)) => Some(by),
+            None => match &self.utterance {
+                Some((Side::Heard(by), _)) => Some(by),
+                _ => None,
+            },
+        }
+    }
+
+    fn push(&mut self, side: Side, text: &str, start_ms: f64, clock_ms: f64) {
+        if side == Side::Agent {
             match self.agent_heard_until {
                 Some(until) if start_ms > until => return,
                 // The clock stops at the hang-up, so lag is measured only before it.
@@ -221,7 +261,7 @@ impl TimedTranscript {
         self.pending.push(Piece {
             start_ms,
             arrived_ms: clock_ms,
-            kind: PieceKind::Words(speaker, text.to_string()),
+            kind: PieceKind::Words(side, text.to_string()),
         });
     }
 
@@ -237,10 +277,11 @@ impl TimedTranscript {
 
     /// Everything, for a call that ended.
     pub fn finish(&mut self) -> Vec<Spoken> {
-        let held = self.person_tags.finish();
+        let held = self.heard_tags.finish();
         if held.chars().any(char::is_alphanumeric) {
             let (start_ms, clock_ms) = (self.latest_ms, self.arrived_ms);
-            self.push(Speaker::Person, &held, start_ms, clock_ms);
+            let by = Side::Heard(self.tag_by.take());
+            self.push(by, &held, start_ms, clock_ms);
         }
         let mut spoken = self.take(|_| true);
         spoken.extend(self.close_with_tools());
@@ -251,7 +292,7 @@ impl TimedTranscript {
         // Stable, so pieces stamped alike keep the order they arrived in.
         self.pending
             .sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
-        self.join_the_persons_words();
+        self.join_split_words();
         self.place_tools();
         let count = self
             .pending
@@ -266,15 +307,15 @@ impl TimedTranscript {
                     spoken.extend(self.close());
                     spoken.push(Spoken::ToolStarted);
                 }
-                PieceKind::Words(speaker, text) => {
-                    if speaker == Speaker::Agent {
+                PieceKind::Words(side, text) => {
+                    if side == Side::Agent {
                         self.last_agent = Some((piece.start_ms, ends_a_sentence(&text)));
                     }
                     match &mut self.utterance {
-                        Some((current, words)) if *current == speaker => words.push_str(&text),
+                        Some((current, words)) if *current == side => words.push_str(&text),
                         _ => {
                             spoken.extend(self.close());
-                            self.utterance = Some((speaker, text));
+                            self.utterance = Some((side, text));
                             self.utterance_arrived_ms = piece.arrived_ms;
                         }
                     }
@@ -285,19 +326,19 @@ impl TimedTranscript {
     }
 
     /// Put each tool call before the first piece after the words received before it that
-    /// is the person's or follows a pause in the agent's speech. A call with no such piece
-    /// yet waits for one.
+    /// was heard or follows a pause in the agent's speech. A call with no such piece yet
+    /// waits for one.
     fn place_tools(&mut self) {
         while let Some(&after_ms) = self.tools.first() {
             let mut previous_agent = self.last_agent;
             let mut at = None;
             for (index, piece) in self.pending.iter().enumerate() {
-                let PieceKind::Words(speaker, text) = &piece.kind else {
+                let PieceKind::Words(side, text) = &piece.kind else {
                     continue;
                 };
-                let boundary = match speaker {
-                    Speaker::Person => true,
-                    Speaker::Agent => previous_agent.is_none_or(|(previous_ms, sentence_end)| {
+                let boundary = match side {
+                    Side::Heard(_) => true,
+                    Side::Agent => previous_agent.is_none_or(|(previous_ms, sentence_end)| {
                         let gap = piece.start_ms - previous_ms;
                         gap >= PAUSE_MS || (sentence_end && gap >= SENTENCE_PAUSE_MS)
                     }),
@@ -306,7 +347,7 @@ impl TimedTranscript {
                     at = Some(index);
                     break;
                 }
-                if *speaker == Speaker::Agent {
+                if *side == Side::Agent {
                     previous_agent = Some((piece.start_ms, ends_a_sentence(text)));
                 }
             }
@@ -333,23 +374,26 @@ impl TimedTranscript {
         spoken
     }
 
-    /// Move a piece of the person's words back to their previous one when only the agent's
-    /// words lie between and it began within `CONTINUE_MS`. It takes that piece's stamp, so
-    /// a later sort keeps it there.
-    fn join_the_persons_words(&mut self) {
+    /// Move a piece of someone's words back to their previous one when only the agent's words
+    /// lie between and it began within `CONTINUE_MS`. It takes that piece's stamp, so a later
+    /// sort keeps it there.
+    fn join_split_words(&mut self) {
         let mut previous = match &self.utterance {
-            Some((Speaker::Person, _)) => Some((None, self.last_ms)),
+            Some((Side::Heard(by), _)) => Some((by.clone(), None, self.last_ms)),
             _ => None,
         };
         let mut index = 0;
         while index < self.pending.len() {
             match &self.pending[index].kind {
                 PieceKind::Tool => previous = None,
-                PieceKind::Words(Speaker::Agent, _) => {}
-                PieceKind::Words(Speaker::Person, _) => {
+                PieceKind::Words(Side::Agent, _) => {}
+                PieceKind::Words(Side::Heard(by), _) => {
+                    let by = by.clone();
                     let start_ms = self.pending[index].start_ms;
-                    let to = match previous {
-                        Some((at, previous_ms)) if start_ms - previous_ms < CONTINUE_MS => {
+                    let to = match &previous {
+                        Some((last, at, previous_ms))
+                            if *last == by && start_ms - previous_ms < CONTINUE_MS =>
+                        {
                             at.map_or(0, |at: usize| at + 1)
                         }
                         _ => index,
@@ -361,7 +405,8 @@ impl TimedTranscript {
                             .map_or(self.last_ms, |before| self.pending[before].start_ms);
                         self.pending.insert(to, piece);
                     }
-                    previous = Some((Some(to), self.pending[to].start_ms.max(start_ms)));
+                    let previous_ms = self.pending[to].start_ms.max(start_ms);
+                    previous = Some((by, Some(to), previous_ms));
                 }
             }
             index += 1;
@@ -370,7 +415,7 @@ impl TimedTranscript {
 
     /// The open utterance, after the messages it answers.
     fn close(&mut self) -> Vec<Spoken> {
-        let Some((speaker, words)) = self.utterance.take() else {
+        let Some((side, words)) = self.utterance.take() else {
             return Vec::new();
         };
         let words = words.trim();
@@ -378,8 +423,8 @@ impl TimedTranscript {
         if !words.chars().any(char::is_alphanumeric) {
             return Vec::new();
         }
-        if speaker == Speaker::Person {
-            return vec![Spoken::Heard(words.to_string())];
+        if let Side::Heard(by) = side {
+            return vec![Spoken::Heard(by, words.to_string())];
         }
         let began_ms = self.utterance_arrived_ms;
         let spread_ms = self.agent_lag_ms.map_or(0.0, |(least, most)| most - least);
@@ -475,16 +520,31 @@ impl SoundTags {
     }
 }
 
+/// The marks `text` begins with that close what was said before it, and the words after them.
+/// A mark that is part of a word, as in `.5`, closes nothing.
+fn closing_mark(text: &str) -> Option<(&str, &str)> {
+    const WIDE: [char; 4] = ['。', '、', '？', '！'];
+    let text = text.trim_start();
+    let rest = text
+        .trim_start_matches(['.', ',', '?', '!', ';', ':', '…'])
+        .trim_start_matches(WIDE);
+    let mark = &text[..text.len() - rest.len()];
+    // No space follows a mark as wide as the characters around it.
+    let closes = rest.is_empty() || rest.starts_with(char::is_whitespace) || mark.ends_with(WIDE);
+    (!mark.is_empty() && closes).then(|| (mark, rest.trim_start()))
+}
+
 fn ends_a_sentence(text: &str) -> bool {
     text.trim_end().ends_with(['.', '?', '!'])
 }
 
 #[derive(Debug, Clone)]
 enum Entry {
-    /// An utterance the person finished. `None` until its transcript arrives; dropped when
-    /// it has none.
-    Person {
+    /// An utterance `by` finished. `None` until its transcript arrives; dropped when it has
+    /// none.
+    Heard {
         item_id: String,
+        by: Speaker,
         text: Option<String>,
     },
     /// An audio item the agent speaks, done when its response ends or it is cut, and played
@@ -501,14 +561,14 @@ enum Entry {
 }
 
 /// Transcript parts that name their conversation item, released in the order the items
-/// began. The person's utterance waits for its transcript, which can arrive after the
-/// answer to it has started.
+/// began. An utterance heard waits for its transcript, which can arrive after the answer to
+/// it has started.
 #[derive(Debug, Default)]
 pub struct ItemTranscript {
     entries: VecDeque<Entry>,
     /// The agent's recent items released or cut, which take no more words.
     ended: VecDeque<String>,
-    /// The person's recent utterances, so one committed twice is kept once.
+    /// The recent utterances heard, so one committed twice is kept once.
     committed: VecDeque<String>,
 }
 
@@ -523,35 +583,67 @@ fn remember(ids: &mut VecDeque<String>, item_id: &str) {
 }
 
 impl ItemTranscript {
-    /// The person finished an utterance, which will be transcribed.
-    pub fn person_committed(&mut self, item_id: &str) {
+    /// `by` finished an utterance, which will be transcribed.
+    pub fn heard_committed(&mut self, item_id: &str, by: Speaker) {
         // An utterance with no id can never be given its words.
         if item_id.is_empty() || self.committed.iter().any(|id| id == item_id) {
             return;
         }
         remember(&mut self.committed, item_id);
-        self.entries.push_back(Entry::Person {
+        self.entries.push_back(Entry::Heard {
             item_id: item_id.to_string(),
+            by,
             text: None,
         });
     }
 
-    /// Whether an utterance of the person's waits for its transcript.
-    pub fn awaiting_person(&self) -> bool {
+    /// Whether an utterance heard waits for its transcript.
+    pub fn awaiting_heard(&self) -> bool {
         self.entries
             .iter()
-            .any(|entry| matches!(entry, Entry::Person { text: None, .. }))
+            .any(|entry| matches!(entry, Entry::Heard { text: None, .. }))
+    }
+
+    /// Who said the utterance `item_id`, while it waits to be released.
+    pub fn speaker_of(&self, item_id: &str) -> Option<&Speaker> {
+        let item_id = self.waiting_for(item_id);
+        self.entries.iter().find_map(|entry| match entry {
+            Entry::Heard {
+                item_id: id, by, ..
+            } if *id == item_id => Some(by),
+            _ => None,
+        })
+    }
+
+    /// The utterance a transcript of `item_id` is for. The words of one the hang-up closed can
+    /// come under an id the server gave no utterance, so they are for the only one that waits.
+    fn waiting_for(&self, item_id: &str) -> String {
+        let mut waiting = self.entries.iter().filter_map(|entry| match entry {
+            Entry::Heard {
+                item_id,
+                text: None,
+                ..
+            } => Some(item_id),
+            _ => None,
+        });
+        let known = self.committed.iter().any(|id| id == item_id);
+        match (waiting.next(), waiting.next()) {
+            (Some(only), None) if !known => only.clone(),
+            _ => item_id.to_string(),
+        }
     }
 
     /// An utterance's transcript; empty for one that has no words or is not kept.
-    pub fn person_text(&mut self, item_id: &str, text: &str) {
+    pub fn heard_text(&mut self, item_id: &str, text: &str) {
         let text = SoundTags::strip_all(text);
+        let item_id = self.waiting_for(item_id);
         for entry in &mut self.entries {
-            if let Entry::Person {
+            if let Entry::Heard {
                 item_id: id,
                 text: slot,
+                ..
             } = entry
-                && id == item_id
+                && *id == item_id
             {
                 *slot = Some(text.clone());
             }
@@ -628,7 +720,7 @@ impl ItemTranscript {
     /// Whether the item is still waiting to be released.
     pub fn holds(&self, item_id: &str) -> bool {
         self.entries.iter().any(|entry| {
-            matches!(entry, Entry::Agent { item_id: id, .. } | Entry::Person { item_id: id, .. } if id == item_id)
+            matches!(entry, Entry::Agent { item_id: id, .. } | Entry::Heard { item_id: id, .. } if id == item_id)
         })
     }
 
@@ -663,7 +755,7 @@ impl ItemTranscript {
         let mut spoken = Vec::new();
         while let Some(entry) = self.entries.front() {
             let ready = match entry {
-                Entry::Person { text, .. } => text.is_some(),
+                Entry::Heard { text, .. } => text.is_some(),
                 Entry::Agent { done, played, .. } => *done && *played,
                 Entry::Tool | Entry::Told(_) => true,
             };
@@ -692,9 +784,9 @@ impl ItemTranscript {
 
     fn spoken(entry: Entry) -> Option<Spoken> {
         match entry {
-            Entry::Person { text, .. } => {
+            Entry::Heard { by, text, .. } => {
                 let text = text?.trim().to_string();
-                (!text.is_empty()).then_some(Spoken::Heard(text))
+                (!text.is_empty()).then_some(Spoken::Heard(by, text))
             }
             Entry::Agent { text, .. } => {
                 let text = text.trim().to_string();
@@ -757,19 +849,20 @@ pub fn heard_chars(text: &str, played_ms: f64, total_ms: f64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lib::realtime_providers::speaker_timeline::ParticipantKind;
 
     #[test]
     fn orders_pieces_by_where_they_began_once_they_have_settled() {
         let mut transcript = TimedTranscript::default();
-        transcript.person(" Are they merged", 4_200.0, 5_000.0);
+        transcript.heard(None, " Are they merged", 4_200.0, 5_000.0);
         transcript.agent(" Sure—", 6_800.0, 7_600.0);
         // The person's last word arrives after the agent began, stamped before it.
-        transcript.person(" now?", 6_000.0, 7_800.0);
+        transcript.heard(None, " now?", 6_000.0, 7_800.0);
         transcript.agent("go ahead.", 7_000.0, 7_900.0);
         assert_eq!(transcript.release(10_200.0), vec![]);
         assert_eq!(
             transcript.release(10_400.0),
-            vec![Spoken::Heard("Are they merged now?".into())]
+            vec![Spoken::Heard(None, "Are they merged now?".into())]
         );
         assert_eq!(
             transcript.finish(),
@@ -780,7 +873,7 @@ mod tests {
     #[test]
     fn puts_a_tool_call_in_the_next_pause_of_the_agents_speech() {
         let mut transcript = TimedTranscript::default();
-        transcript.person(" What time is it?", 0.0, 1_000.0);
+        transcript.heard(None, " What time is it?", 0.0, 1_000.0);
         transcript.agent(" Sure, checking", 3_800.0, 5_500.0);
         transcript.tool();
         transcript.agent(" the clock now.", 4_200.0, 5_900.0);
@@ -788,7 +881,7 @@ mod tests {
         assert_eq!(
             transcript.finish(),
             vec![
-                Spoken::Heard("What time is it?".into()),
+                Spoken::Heard(None, "What time is it?".into()),
                 Spoken::Said("Sure, checking the clock now.".into()),
                 Spoken::ToolStarted,
                 Spoken::Said("It's two.".into()),
@@ -799,18 +892,18 @@ mod tests {
     #[test]
     fn puts_a_tool_call_before_the_persons_next_words() {
         let mut transcript = TimedTranscript::default();
-        transcript.person(" Hi.", 0.0, 500.0);
+        transcript.heard(None, " Hi.", 0.0, 500.0);
         transcript.agent(" One sec", 1_000.0, 1_500.0);
         transcript.tool();
         transcript.agent(" now.", 1_300.0, 1_800.0);
-        transcript.person(" Hello?", 2_400.0, 2_900.0);
+        transcript.heard(None, " Hello?", 2_400.0, 2_900.0);
         assert_eq!(
             transcript.finish(),
             vec![
-                Spoken::Heard("Hi.".into()),
+                Spoken::Heard(None, "Hi.".into()),
                 Spoken::Said("One sec now.".into()),
                 Spoken::ToolStarted,
-                Spoken::Heard("Hello?".into()),
+                Spoken::Heard(None, "Hello?".into()),
             ]
         );
     }
@@ -854,18 +947,18 @@ mod tests {
         transcript.told(1, 1_200.0);
         // Spoken before the message, though it arrives after it.
         transcript.agent(" o'clock.", 300.0, 2_000.0);
-        transcript.person(" Thanks.", 2_500.0, 3_000.0);
+        transcript.heard(None, " Thanks.", 2_500.0, 3_000.0);
         // Within `SETTLE_MS` of the message, so it may have begun before it.
         transcript.agent(" Sure.", 3_000.0, 3_500.0);
-        transcript.person(" Okay.", 4_500.0, 5_000.0);
+        transcript.heard(None, " Okay.", 4_500.0, 5_000.0);
         transcript.agent(" It is Wednesday.", 5_500.0, 6_000.0);
         assert_eq!(
             transcript.finish(),
             vec![
                 Spoken::Said("It is two o'clock.".into()),
-                Spoken::Heard("Thanks.".into()),
+                Spoken::Heard(None, "Thanks.".into()),
                 Spoken::Said("Sure.".into()),
-                Spoken::Heard("Okay.".into()),
+                Spoken::Heard(None, "Okay.".into()),
                 Spoken::Told(1),
                 Spoken::Said("It is Wednesday.".into()),
             ]
@@ -876,7 +969,7 @@ mod tests {
     fn does_not_count_words_that_arrive_late_as_an_answer() {
         let mut transcript = TimedTranscript::default();
         transcript.agent(" It is two.", 0.0, 1_000.0);
-        transcript.person(" And the date?", 8_000.0, 8_500.0);
+        transcript.heard(None, " And the date?", 8_000.0, 8_500.0);
         transcript.told(1, 10_000.0);
         // Begun before the message, and its words arrive 1.8 s later than usual.
         transcript.agent(" Let me see.", 9_800.0, 12_600.0);
@@ -884,7 +977,7 @@ mod tests {
             transcript.finish(),
             vec![
                 Spoken::Said("It is two.".into()),
-                Spoken::Heard("And the date?".into()),
+                Spoken::Heard(None, "And the date?".into()),
                 Spoken::Said("Let me see.".into()),
             ]
         );
@@ -896,7 +989,7 @@ mod tests {
         transcript.agent(" Hello", 0.0, 500.0);
         transcript.agent(" there.", 200.0, 700.0);
         assert_eq!(transcript.release(3_000.0), vec![]);
-        transcript.person(" Hi.", 1_500.0, 3_100.0);
+        transcript.heard(None, " Hi.", 1_500.0, 3_100.0);
         transcript.agent(" Bye.", 4_000.0, 5_000.0);
         assert_eq!(
             transcript.release(5_600.0),
@@ -905,8 +998,152 @@ mod tests {
         // Nothing arrives after the agent's last words, so they close once it is quiet.
         assert_eq!(
             transcript.release(8_000.0),
-            vec![Spoken::Heard("Hi.".into()), Spoken::Said("Bye.".into())]
+            vec![
+                Spoken::Heard(None, "Hi.".into()),
+                Spoken::Said("Bye.".into())
+            ]
         );
+    }
+
+    fn agent(name: &str) -> Speaker {
+        Some(std::sync::Arc::new(Participant {
+            id: name.to_lowercase(),
+            name: name.into(),
+            kind: ParticipantKind::Agent,
+        }))
+    }
+
+    #[test]
+    fn makes_the_words_of_each_speaker_an_utterance_of_their_own() {
+        let mut transcript = TimedTranscript::default();
+        transcript.heard(None, " Susan, what is", 0.0, 500.0);
+        transcript.heard(None, " the time?", 200.0, 700.0);
+        transcript.heard(agent("Susan"), " It is", 1_000.0, 1_500.0);
+        transcript.heard(agent("Susan"), " two.", 1_200.0, 1_700.0);
+        transcript.heard(agent("Peter"), " My clock says three.", 1_800.0, 2_300.0);
+        assert_eq!(
+            transcript.captions(),
+            [
+                (Side::Heard(None), "Susan, what is the time?".into()),
+                (Side::Heard(agent("Susan")), "It is two.".into()),
+                (Side::Heard(agent("Peter")), "My clock says three.".into()),
+            ]
+        );
+        assert_eq!(
+            transcript.finish(),
+            [
+                Spoken::Heard(None, "Susan, what is the time?".into()),
+                Spoken::Heard(agent("Susan"), "It is two.".into()),
+                Spoken::Heard(agent("Peter"), "My clock says three.".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn leaves_a_sentences_closing_mark_with_the_one_who_said_it() {
+        let mut transcript = TimedTranscript::default();
+        transcript.heard(None, " Is it two", 0.0, 500.0);
+        transcript.heard(agent("Susan"), "? Yes", 1_000.0, 1_500.0);
+        transcript.heard(agent("Susan"), ", exactly", 1_200.0, 1_700.0);
+        transcript.heard(None, ".", 2_000.0, 2_500.0);
+        transcript.heard(None, " Thanks", 2_200.0, 2_700.0);
+        assert_eq!(
+            transcript.finish(),
+            [
+                Spoken::Heard(None, "Is it two?".into()),
+                Spoken::Heard(agent("Susan"), "Yes, exactly.".into()),
+                Spoken::Heard(None, "Thanks".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn takes_a_mark_that_opens_a_word_for_no_closing_mark() {
+        assert_eq!(closing_mark(". Yes"), Some((".", "Yes")));
+        assert_eq!(closing_mark(" ?! "), Some(("?!", "")));
+        assert_eq!(closing_mark("。好的"), Some(("。", "好的")));
+        assert_eq!(closing_mark(" .5 percent"), None);
+        assert_eq!(closing_mark(" Yes."), None);
+    }
+
+    #[test]
+    fn leaves_a_tag_nobody_closed_with_the_one_whose_words_opened_it() {
+        let mut transcript = TimedTranscript::default();
+        transcript.heard(agent("Susan"), " Take the first [option", 0.0, 500.0);
+        transcript.agent(" Done.", 1_500.0, 2_000.0);
+        transcript.heard(None, " one", 3_000.0, 3_500.0);
+        assert_eq!(
+            transcript.finish(),
+            [
+                Spoken::Heard(agent("Susan"), "Take the first".into()),
+                Spoken::Said("Done.".into()),
+                Spoken::Heard(agent("Susan"), "option one".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn continues_only_the_same_speakers_words_after_the_agent_starts() {
+        let mut transcript = TimedTranscript::default();
+        transcript.heard(None, " Tell me", 0.0, 500.0);
+        transcript.agent(" All right.", 200.0, 700.0);
+        transcript.heard(agent("Peter"), " Me too.", 400.0, 900.0);
+        transcript.heard(None, " a story.", 600.0, 1_100.0);
+        assert_eq!(
+            transcript.finish(),
+            [
+                Spoken::Heard(None, "Tell me".into()),
+                Spoken::Said("All right.".into()),
+                Spoken::Heard(agent("Peter"), "Me too.".into()),
+                Spoken::Heard(None, "a story.".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_who_said_an_utterance_until_its_transcript_arrives() {
+        let mut items = ItemTranscript::default();
+        items.heard_committed("u1", agent("Peter"));
+        items.heard_committed("u2", None);
+        assert_eq!(items.speaker_of("u1"), Some(&agent("Peter")));
+        assert_eq!(items.speaker_of("u2"), Some(&None));
+        items.heard_text("u2", "Thanks.");
+        assert_eq!(items.release(), []);
+        items.heard_text("u1", "It is two.");
+        assert_eq!(
+            items.release(),
+            [
+                Spoken::Heard(agent("Peter"), "It is two.".into()),
+                Spoken::Heard(None, "Thanks.".into()),
+            ]
+        );
+        assert_eq!(items.speaker_of("u1"), None);
+    }
+
+    #[test]
+    fn gives_words_under_an_unknown_id_to_the_only_utterance_that_waits() {
+        let mut items = ItemTranscript::default();
+        items.heard_committed("u1", agent("Peter"));
+        assert_eq!(items.speaker_of("x1"), Some(&agent("Peter")));
+        items.heard_text("x1", "It is two.");
+        let two = Spoken::Heard(agent("Peter"), "It is two.".into());
+        assert_eq!(items.release(), [two]);
+        // Which of two they are for cannot be told.
+        items.heard_committed("u2", None);
+        items.heard_committed("u3", agent("Peter"));
+        assert_eq!(items.speaker_of("x2"), None);
+        items.heard_text("x2", "Delete it.");
+        // A second transcript of an utterance stored already is for no other one.
+        items.heard_text("u3", "Now?");
+        items.heard_text("u3", "Now?");
+        items.heard_text("u1", "It is two.");
+        assert_eq!(items.release(), []);
+        items.heard_text("u2", "Thanks.");
+        let rest = [
+            Spoken::Heard(None, "Thanks.".into()),
+            Spoken::Heard(agent("Peter"), "Now?".into()),
+        ];
+        assert_eq!(items.release(), rest);
     }
 
     #[test]
@@ -916,29 +1153,34 @@ mod tests {
         transcript.tool();
         transcript.agent(" checking.", 300.0, 1_300.0);
         transcript.agent(" It's two.", 2_000.0, 3_000.0);
-        assert_eq!(transcript.caption(true), "Okay, checking. It's two.");
+        assert_eq!(
+            transcript.captions(),
+            [(Side::Agent, "Okay, checking. It's two.".into())]
+        );
         assert_eq!(transcript.release(3_600.0), vec![]);
-        assert_eq!(transcript.caption(true), "Okay, checking. It's two.");
+        assert_eq!(
+            transcript.captions(),
+            [(Side::Agent, "Okay, checking. It's two.".into())]
+        );
         assert_eq!(
             transcript.release(5_600.0),
             vec![Spoken::Said("Okay, checking.".into()), Spoken::ToolStarted]
         );
-        assert_eq!(transcript.caption(true), "It's two.");
-        assert_eq!(transcript.caption(false), "");
+        assert_eq!(transcript.captions(), [(Side::Agent, "It's two.".into())]);
     }
 
     #[test]
     fn keeps_the_persons_last_words_with_them_when_the_agent_starts_before_they_end() {
         let mut transcript = TimedTranscript::default();
-        transcript.person(" Tell me a story,", 0.0, 1_000.0);
-        transcript.person(" two minutes", 400.0, 1_400.0);
+        transcript.heard(None, " Tell me a story,", 0.0, 1_000.0);
+        transcript.heard(None, " two minutes", 400.0, 1_400.0);
         transcript.agent(" All right.", 700.0, 1_700.0);
-        transcript.person(" long.", 900.0, 1_900.0);
+        transcript.heard(None, " long.", 900.0, 1_900.0);
         transcript.agent(" Once,", 1_200.0, 2_200.0);
         assert_eq!(
             transcript.finish(),
             vec![
-                Spoken::Heard("Tell me a story, two minutes long.".into()),
+                Spoken::Heard(None, "Tell me a story, two minutes long.".into()),
                 Spoken::Said("All right. Once,".into()),
             ]
         );
@@ -947,15 +1189,15 @@ mod tests {
     #[test]
     fn joins_the_persons_late_words_to_an_utterance_already_open() {
         let mut transcript = TimedTranscript::default();
-        transcript.person(" What is", 0.0, 500.0);
-        transcript.person(" two plus", 300.0, 800.0);
+        transcript.heard(None, " What is", 0.0, 500.0);
+        transcript.heard(None, " two plus", 300.0, 800.0);
         assert_eq!(transcript.release(3_300.0), vec![]);
         transcript.agent(" Four.", 600.0, 3_400.0);
-        transcript.person(" two?", 800.0, 3_500.0);
+        transcript.heard(None, " two?", 800.0, 3_500.0);
         assert_eq!(
             transcript.finish(),
             vec![
-                Spoken::Heard("What is two plus two?".into()),
+                Spoken::Heard(None, "What is two plus two?".into()),
                 Spoken::Said("Four.".into()),
             ]
         );
@@ -964,15 +1206,15 @@ mod tests {
     #[test]
     fn starts_a_new_utterance_for_words_the_person_says_after_a_pause() {
         let mut transcript = TimedTranscript::default();
-        transcript.person(" Hi.", 0.0, 500.0);
+        transcript.heard(None, " Hi.", 0.0, 500.0);
         transcript.agent(" Hello.", 500.0, 1_000.0);
-        transcript.person(" Bye.", 1_500.0, 2_000.0);
+        transcript.heard(None, " Bye.", 1_500.0, 2_000.0);
         assert_eq!(
             transcript.finish(),
             vec![
-                Spoken::Heard("Hi.".into()),
+                Spoken::Heard(None, "Hi.".into()),
                 Spoken::Said("Hello.".into()),
-                Spoken::Heard("Bye.".into()),
+                Spoken::Heard(None, "Bye.".into()),
             ]
         );
     }
@@ -980,13 +1222,13 @@ mod tests {
     #[test]
     fn drops_a_stray_mark_stamped_after_its_sentence() {
         let mut transcript = TimedTranscript::default();
-        transcript.person(" What is two plus two", 0.0, 500.0);
+        transcript.heard(None, " What is two plus two", 0.0, 500.0);
         transcript.agent(" Four.", 600.0, 1_100.0);
-        transcript.person("?", 2_400.0, 2_900.0);
+        transcript.heard(None, "?", 2_400.0, 2_900.0);
         assert_eq!(
             transcript.finish(),
             vec![
-                Spoken::Heard("What is two plus two".into()),
+                Spoken::Heard(None, "What is two plus two".into()),
                 Spoken::Said("Four.".into()),
             ]
         );
@@ -995,17 +1237,17 @@ mod tests {
     #[test]
     fn waits_for_the_persons_transcript_before_the_answer() {
         let mut transcript = ItemTranscript::default();
-        transcript.person_committed("u1");
+        transcript.heard_committed("u1", None);
         transcript.agent_text("a1", "It is ");
         transcript.agent_text("a1", "two.");
         transcript.response_done();
         transcript.played("a1");
         assert_eq!(transcript.release(), vec![]);
-        transcript.person_text("u1", " What time is it? ");
+        transcript.heard_text("u1", " What time is it? ");
         assert_eq!(
             transcript.release(),
             vec![
-                Spoken::Heard("What time is it?".into()),
+                Spoken::Heard(None, "What time is it?".into()),
                 Spoken::Said("It is two.".into()),
             ]
         );
@@ -1080,9 +1322,9 @@ mod tests {
     #[test]
     fn drops_an_utterance_with_no_words_and_one_never_transcribed() {
         let mut transcript = ItemTranscript::default();
-        transcript.person_committed("u1");
-        transcript.person_text("u1", "");
-        transcript.person_committed("u2");
+        transcript.heard_committed("u1", None);
+        transcript.heard_text("u1", "");
+        transcript.heard_committed("u2", None);
         assert_eq!(transcript.release(), vec![]);
         assert_eq!(transcript.finish(), vec![]);
     }
@@ -1112,17 +1354,17 @@ mod tests {
     #[test]
     fn keeps_the_words_of_an_item_heard_to_its_end_when_a_later_cut_names_it() {
         let mut items = ItemTranscript::default();
-        items.person_committed("p1");
+        items.heard_committed("p1", None);
         items.agent_text("a1", "All merged.");
         items.response_done();
         items.played("a1");
         // The item's audio total is gone once it played, so the cut names it with none.
         items.agent_cut("a1", 0.0, 0.0);
-        items.person_text("p1", "Are they merged?");
+        items.heard_text("p1", "Are they merged?");
         assert_eq!(
             items.release(),
             vec![
-                Spoken::Heard("Are they merged?".into()),
+                Spoken::Heard(None, "Are they merged?".into()),
                 Spoken::Said("All merged.".into())
             ]
         );
@@ -1131,28 +1373,28 @@ mod tests {
     #[test]
     fn keeps_no_sound_tags_and_lets_none_split_the_agents_words() {
         let mut transcript = TimedTranscript::default();
-        transcript.person(" [clear throat", 0.0, 400.0);
-        transcript.person("] Uh-huh", 300.0, 700.0);
+        transcript.heard(None, " [clear throat", 0.0, 400.0);
+        transcript.heard(None, "] Uh-huh", 300.0, 700.0);
         transcript.agent(" I heard you imitating", 1_000.0, 1_600.0);
-        transcript.person(" [exhale", 1_500.0, 1_700.0);
-        transcript.person("]", 1_600.0, 1_800.0);
+        transcript.heard(None, " [exhale", 1_500.0, 1_700.0);
+        transcript.heard(None, "]", 1_600.0, 1_800.0);
         transcript.agent(" a pig?", 1_700.0, 2_300.0);
-        transcript.person(" [laugh] Yeah, that's funny", 3_000.0, 3_500.0);
+        transcript.heard(None, " [laugh] Yeah, that's funny", 3_000.0, 3_500.0);
         assert_eq!(
             transcript.finish(),
             vec![
-                Spoken::Heard("Uh-huh".into()),
+                Spoken::Heard(None, "Uh-huh".into()),
                 Spoken::Said("I heard you imitating a pig?".into()),
-                Spoken::Heard("Yeah, that's funny".into()),
+                Spoken::Heard(None, "Yeah, that's funny".into()),
             ]
         );
         let mut items = ItemTranscript::default();
-        items.person_committed("p1");
-        items.person_text("p1", "[cough]");
+        items.heard_committed("p1", None);
+        items.heard_text("p1", "[cough]");
         assert_eq!(items.release(), vec![]);
         let mut items = ItemTranscript::default();
-        items.person_committed("p1");
-        items.person_text("p1", "[laugh].");
+        items.heard_committed("p1", None);
+        items.heard_text("p1", "[laugh].");
         assert_eq!(items.release(), vec![]);
         assert_eq!(SoundTags::strip_all("[laugh]."), "");
         assert_eq!(SoundTags::strip_all("..."), "...");
@@ -1162,12 +1404,13 @@ mod tests {
     #[test]
     fn keeps_the_words_after_a_bracket_that_opens_no_tag() {
         let mut transcript = TimedTranscript::default();
-        transcript.person(" Use option [b", 0.0, 400.0);
-        transcript.person(" for staging, please.", 300.0, 700.0);
-        transcript.person(" Thanks.", 600.0, 900.0);
+        transcript.heard(None, " Use option [b", 0.0, 400.0);
+        transcript.heard(None, " for staging, please.", 300.0, 700.0);
+        transcript.heard(None, " Thanks.", 600.0, 900.0);
         assert_eq!(
             transcript.finish(),
             vec![Spoken::Heard(
+                None,
                 "Use option b for staging, please. Thanks.".into()
             )]
         );
@@ -1178,17 +1421,17 @@ mod tests {
     fn drops_a_tag_with_only_a_mark_after_it_and_keeps_spaces_without_tags() {
         let mut transcript = TimedTranscript::default();
         transcript.agent(" It is", 0.0, 600.0);
-        transcript.person(" [laugh].", 100.0, 700.0);
+        transcript.heard(None, " [laugh].", 100.0, 700.0);
         transcript.agent(" two.", 300.0, 900.0);
         assert_eq!(transcript.finish(), vec![Spoken::Said("It is two.".into())]);
         let mut transcript = TimedTranscript::default();
-        transcript.person(" Yeah", 0.0, 300.0);
-        transcript.person(" [laugh", 200.0, 500.0);
-        transcript.person("] that's funny", 400.0, 700.0);
-        transcript.person(" Pick [b", 600.0, 900.0);
+        transcript.heard(None, " Yeah", 0.0, 300.0);
+        transcript.heard(None, " [laugh", 200.0, 500.0);
+        transcript.heard(None, "] that's funny", 400.0, 700.0);
+        transcript.heard(None, " Pick [b", 600.0, 900.0);
         assert_eq!(
             transcript.finish(),
-            vec![Spoken::Heard("Yeah that's funny Pick b".into())]
+            vec![Spoken::Heard(None, "Yeah that's funny Pick b".into())]
         );
         let mut tags = SoundTags::default();
         assert_eq!(tags.strip("Hello [laugh"), "Hello ");

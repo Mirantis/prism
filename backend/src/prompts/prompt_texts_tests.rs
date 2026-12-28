@@ -4,9 +4,13 @@
 //! the source of truth: a change to a prompt text edits the fixture and the code
 //! together.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 
 use super::*;
+use crate::lib::realtime_providers::speaker_timeline::{Participant, ParticipantKind};
+use crate::lib::realtime_providers::voice_session::SignedIn;
 use crate::lib::task_tool::Subagent;
 use crate::protocol::chat_protocol::AgentMessageKind;
 use crate::services::computer::computer_help_service::ComputerHelp;
@@ -233,6 +237,7 @@ fn prompt_texts_match_the_typescript() {
             user_screen,
             conversation,
             kept,
+            group: None,
         }))
     };
     check(
@@ -245,6 +250,7 @@ fn prompt_texts_match_the_typescript() {
                     height: 800,
                 }),
                 in_chat: false,
+                screen_share: false,
             }),
             true,
             true,
@@ -262,32 +268,105 @@ fn prompt_texts_match_the_typescript() {
             Some(VoiceComputer {
                 desktop: None,
                 in_chat: false,
+                screen_share: false,
             }),
             true,
             false,
             true,
         ),
     );
-    let in_chat = || {
+    let in_chat = |screen_share| {
         Some(VoiceComputer {
             desktop: Some(DesktopSize {
                 width: 1280,
                 height: 720,
             }),
             in_chat: true,
+            screen_share,
         })
     };
     check(
         "voiceChatInChat",
-        voice(ResponseMode::Open, in_chat(), false, true, true),
+        voice(ResponseMode::Open, in_chat(false), false, true, true),
     );
     check(
         "voiceChatInChatUserScreen",
-        voice(ResponseMode::Open, in_chat(), true, true, true),
+        voice(ResponseMode::Open, in_chat(false), true, true, true),
     );
     check(
         "voiceChatConversation",
         voice(ResponseMode::Addressed, None, false, true, false),
+    );
+    let participant = |name: &str, kind: ParticipantKind| -> Arc<Participant> {
+        Arc::new(Participant {
+            id: format!("id-{name}"),
+            name: name.into(),
+            kind,
+        })
+    };
+    let agent = |name: &str| participant(name, ParticipantKind::Agent);
+    let person = |name: &str| participant(name, ParticipantKind::Person);
+    let in_group = |model_takes_turns, computer, others| {
+        s(get_voice_chat_instructions(&VoiceChatInstructionsInput {
+            agent_name: "Prism".into(),
+            response_mode: ResponseMode::Addressed,
+            model_takes_turns,
+            computer,
+            user_screen: false,
+            conversation: true,
+            kept: true,
+            group: Some(GroupOnCall {
+                title: "GROUP".into(),
+                others,
+            }),
+        }))
+    };
+    check(
+        "voiceChatGroup",
+        in_group(
+            true,
+            in_chat(true),
+            vec![agent("AGENT"), person("PERSON1"), person("PERSON2")],
+        ),
+    );
+    check(
+        "voiceChatGroupGated",
+        in_group(false, None, vec![person("PERSON")]),
+    );
+    let signed_in: SignedIn = Arc::new(|who| who.name == "SIGNED-IN");
+    let on_group_call = [
+        person("SIGNED-IN"),
+        person("PERSON"),
+        agent("AGENT"),
+        Participant::unknown(),
+    ];
+    let one_by_one: Vec<Value> = on_group_call
+        .chunks(1)
+        .chain([&on_group_call[..2], &[]])
+        .map(|speaking| s(speaking_now(speaking, &signed_in)))
+        .collect();
+    check("speakingNowOnGroupCall", json!(one_by_one));
+    check(
+        "groupCallChanged",
+        json!([
+            group_call_changed(&on_group_call[..1], &[], &on_group_call[..3], &signed_in),
+            group_call_changed(&[], &on_group_call[1..3], &on_group_call[..1], &signed_in),
+            group_call_changed(&[], &on_group_call[..1], &[], &signed_in),
+        ]),
+    );
+    check(
+        "signInsChanged",
+        json!([
+            sign_ins_changed(&on_group_call[..2], true),
+            sign_ins_changed(&on_group_call[..1], false),
+        ]),
+    );
+    check(
+        "typedInGroupDuringCall",
+        json!([
+            typed_in_group_during_call("TEXT", Some("NA\"ME")),
+            typed_in_group_during_call("TEXT", None),
+        ]),
     );
     check("voiceTyped", s(typed_during_call("TEXT", None)));
     check(
@@ -357,6 +436,7 @@ fn prompt_texts_match_the_typescript() {
                     history_row("5", MessageRole::User, &"x".repeat(1100), false),
                 ],
                 history_readable: true,
+                sender_tags: false,
             }
         )),
     );

@@ -121,6 +121,30 @@ impl RoomReadings {
             return None;
         }
 
+        let keywords = self.new_keywords(agent_name, &others)?;
+        // The model has no other way to know who is present: the room arrives as one mixed
+        // audio channel with no speaker labels.
+        let note = format!(
+            "The people in the call with you are now: {}. The audio is still one mixed channel, so you cannot hear which of them is speaking — call `meeting_speaker` when you need to know who you are answering or who just spoke. Never guess at a name.",
+            others.join(", ")
+        );
+        self.roster = others;
+        Some(RosterChange { keywords, note })
+    }
+
+    /// Take the names of the others on a group's call, none included, and answer the
+    /// transcriber's keywords when they changed.
+    pub fn set_others(&mut self, agent_name: &str, names: &[String]) -> Option<Vec<String>> {
+        let mut others = names.to_vec();
+        others.sort_by(|a, b| locale_compare(&a.to_lowercase(), &b.to_lowercase()));
+        let keywords = self.new_keywords(agent_name, &others);
+        self.roster = others;
+        keywords
+    }
+
+    /// The agent's name, then `others`, cut to `KEYWORD_LIMIT`, when that differs from the
+    /// last list.
+    fn new_keywords(&mut self, agent_name: &str, others: &[String]) -> Option<Vec<String>> {
         let keywords: Vec<String> = std::iter::once(agent_name.to_string())
             .chain(others.iter().cloned())
             .take(KEYWORD_LIMIT)
@@ -130,14 +154,7 @@ impl RoomReadings {
             return None;
         }
         self.keyword_signature = Some(signature);
-        // The model has no other way to know who is present: the room arrives as one mixed
-        // audio channel with no speaker labels.
-        let note = format!(
-            "The people in the call with you are now: {}. The audio is still one mixed channel, so you cannot hear which of them is speaking — call `meeting_speaker` when you need to know who you are answering or who just spoke. Never guess at a name.",
-            others.join(", ")
-        );
-        self.roster = others;
-        Some(RosterChange { keywords, note })
+        Some(keywords)
     }
 }
 

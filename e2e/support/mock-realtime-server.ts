@@ -18,6 +18,10 @@
  * microphone starts no new turn. A `/next-tool-call` set while an answer waits makes that
  * answer call the tool when it is released. `POST /reset-steering` clears both.
  *
+ * On a call where the agent waits to be spoken to, the runtime asks beside the conversation
+ * whether an utterance was meant for the agent. The answer is NO, and YES once after
+ * `POST /address-next-turn`.
+ *
  * `GET /state` reports what it has seen, so a failing scenario can name the step
  * that did not complete: a `sessions` of zero means the runtime has no socket open,
  * an `inboundMs` of zero means the browser's microphone did not reach it, and a
@@ -32,12 +36,10 @@ import http from 'http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { MOCK_REALTIME_PORT } from './mock-realtime-port';
 import { MANAGED_VOICE_KEY, MANAGED_VOICE_PATH } from './managed-voice';
-import { MOCK_SPOKEN_ANSWER, MOCK_SPOKEN_QUESTION } from './mock-call-words';
+import { MOCK_SPOKEN_ANSWER, MOCK_SPOKEN_QUESTION, MOCK_UTTERANCE_MS } from './mock-call-words';
 
 /** pcm16 mono at the rate the Realtime API speaks, in both directions. */
 const SAMPLE_RATE = 24_000;
-/** How much non-silent audio closes an utterance. */
-const UTTERANCE_MS = 700;
 /** A sample this small is background noise, not speech. */
 const SILENCE_FLOOR = 500;
 /** The answer: a plain 440 Hz tone, long enough for the browser to measure it. */
@@ -69,6 +71,8 @@ const state = {
   toolOutputs: [] as { name: string; output: string }[],
   /** Whether an answer waits for `POST /release-answer`. */
   answerHeld: false,
+  /** The questions whether an utterance was meant for the agent, answered so far. */
+  addressedAsked: 0,
 };
 
 /** The call the next answer makes, set by `POST /next-tool-call`. */
@@ -77,12 +81,15 @@ let nextToolCall: { name: string; arguments: string } | null = null;
 let heldAnswer: (() => void) | null = null;
 /** Set from a steered call until its answer is released: the microphone starts no turn. */
 let steering = false;
+/** Set by `POST /address-next-turn`: the next utterance is meant for the agent. */
+let addressNextTurn = false;
 
 /** Clear what `/next-tool-call` set, so a failed scenario leaves the next one a plain model. */
 function resetSteering(): void {
   nextToolCall = null;
   heldAnswer = null;
   steering = false;
+  addressNextTurn = false;
   state.answerHeld = false;
 }
 
@@ -103,6 +110,12 @@ const server = http.createServer((req, res) => {
       res.writeHead(204);
       res.end();
     });
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/address-next-turn') {
+    addressNextTurn = true;
+    res.writeHead(204);
+    res.end();
     return;
   }
   if (req.method === 'POST' && req.url === '/reset-steering') {
@@ -170,7 +183,7 @@ wss.on('connection', (ws: WebSocket) => {
       audio?: string;
       event_id?: string;
       item?: unknown;
-      response?: { tool_choice?: string };
+      response?: { tool_choice?: string; conversation?: string; metadata?: Record<string, string> };
       session?: {
         audio?: {
           input?: { turn_detection?: unknown; transcription?: { model?: string; keywords?: unknown } };
@@ -242,9 +255,9 @@ wss.on('connection', (ws: WebSocket) => {
         announcedMs = heardMs;
         return;
       }
-      // One turn per `UTTERANCE_MS` of speech. The runtime answers a turn
+      // One turn per `MOCK_UTTERANCE_MS` of speech. The runtime answers a turn
       // boundary, so this is what makes the agent talk back.
-      if (heardMs - announcedMs >= UTTERANCE_MS) {
+      if (heardMs - announcedMs >= MOCK_UTTERANCE_MS) {
         announcedMs = heardMs;
         announceTurn(ws, `item_mock_${++turns}`, heardMs);
       }
@@ -254,6 +267,10 @@ wss.on('connection', (ws: WebSocket) => {
     if (event.type === 'response.create') {
       state.responsesRequested += 1;
       const responseId = `resp_mock_${++responses}`;
+      if (event.response?.conversation === 'none') {
+        answerAddressed(ws, responseId, event.response.metadata);
+        return;
+      }
       // A probe asks with `tool_choice: 'none'` and is never the answer a scenario steers.
       const probe = event.response?.tool_choice === 'none';
       if (nextToolCall && !probe) {
@@ -350,6 +367,22 @@ function announceTurn(ws: WebSocket, itemId: string, heardMs: number): void {
     transcript: MOCK_SPOKEN_QUESTION,
   });
   log(`turn ${itemId} committed after ${Math.round(heardMs)}ms of speech on this session`);
+}
+
+/**
+ * Answer the question whether an utterance was meant for the agent. The runtime finds the
+ * answer by the `metadata` it asked with.
+ */
+function answerAddressed(ws: WebSocket, responseId: string, metadata?: Record<string, string>): void {
+  const text = addressNextTurn ? 'YES' : 'NO';
+  addressNextTurn = false;
+  send(ws, { type: 'response.created', response: { id: responseId, metadata } });
+  send(ws, {
+    type: 'response.done',
+    response: { id: responseId, status: 'completed', metadata, output: [{ content: [{ text }] }] },
+  });
+  state.addressedAsked += 1;
+  log(`said that an utterance was ${text === 'YES' ? '' : 'not '}meant for the agent`);
 }
 
 /** Answer a committed dictation with a transcript of how much speech it held. */

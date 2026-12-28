@@ -1107,6 +1107,7 @@ impl MeetingBotService {
             // The name the prompt introduces it by: an agent that says one name and
             // answers to another would stay silent when addressed by the one it gave.
             agent_name: instructions.agent_name.clone(),
+            group: None,
             voice: Some(agent_voice.voice.clone()),
             spend: RealtimeSpend::new(RealtimePurpose::Meeting, None),
             on_session_lost: Some(Arc::new(move |reason| self.on_session_lost(epoch, reason))),

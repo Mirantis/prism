@@ -717,6 +717,12 @@ fn classifier_rules(precedence: &str) -> String {
 /// The section's end marker has the policy digest. A guide cannot close its own
 /// section early, because doing so needs a marker holding the digest of a document
 /// that includes that marker.
+/// The classifier's instructions, without an agent guide.
+#[cfg(test)]
+pub(crate) fn rules_for_test() -> String {
+    build_classifier_system(&resolve_policy(None))
+}
+
 fn build_classifier_system(policy: &ResolvedPolicy) -> String {
     let Some(text) = policy.text.as_deref() else {
         return format!(

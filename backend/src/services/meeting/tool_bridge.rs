@@ -91,6 +91,13 @@ pub async fn prepare_meeting_tools(
     input: MeetingToolBridgeInput,
     hook_run: ToolHookRun,
 ) -> anyhow::Result<PreparedTools> {
+    #[cfg(test)]
+    let given = testing::TOOLS.read().clone();
+    #[cfg(test)]
+    if let Some(tools) = given {
+        let tools = with_tool_hooks(tools, hook_run);
+        return Ok(prepare_collected_tools(tools, Vec::new(), &input).await);
+    }
     let collected = collect_tools(CollectToolsInput {
         computer_use: None,
         user_id: input.user_id.clone(),
@@ -176,6 +183,17 @@ async fn prepare_collected_tools(
         }
     );
     prepared
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use parking_lot::RwLock;
+
+    use crate::ai::ToolSet;
+
+    /// The tools of a call while this is set. Collecting the agent's own runs the coding
+    /// agents' CLIs and connects to its MCP servers.
+    pub(crate) static TOOLS: RwLock<Option<ToolSet>> = RwLock::new(None);
 }
 
 #[cfg(test)]

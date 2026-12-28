@@ -55,6 +55,7 @@ use crate::lib::realtime_providers::openai_realtime::openai_endpoint::{
     handshake_status, resolve_realtime_endpoint, run_realtime_socket, url_host,
 };
 use crate::lib::realtime_providers::voice_session::{RealtimeFunctionTool, RecordingSegment};
+use crate::lib::realtime_providers::voice_transcript::MODEL_BYTES_PER_MS;
 use crate::services::meeting::audio_playback::{PlaybackSnapshot, clock_ms};
 use crate::services::meeting::realtime_usage::{RealtimeSpend, record_realtime_usage};
 use crate::services::meeting::resampler::REALTIME_SAMPLE_RATE;
@@ -313,7 +314,8 @@ pub struct RealtimeSessionOptions {
     pub instructions: String,
     pub tools: Vec<RealtimeFunctionTool>,
     pub voice: Option<String>,
-    /// What the room calls the agent, handed to the transcriber as a keyword.
+    /// The names the call will hold, handed to the transcriber as keywords: what the room
+    /// calls the agent, then the others when they are known as the call starts.
     ///
     /// Names are the words a transcript gets wrong most: arbitrary, often short, and
     /// unstressed in the vocative ("hey Emma, …"), which is exactly where a speech
@@ -323,7 +325,7 @@ pub struct RealtimeSessionOptions {
     /// This no longer decides anything: nothing is judged from the transcript any
     /// more. It is kept because a log nobody can read the names in is a log that
     /// cannot be used to work out why a call went wrong.
-    pub agent_name: Option<String>,
+    pub names: Vec<String>,
     /// Injected in tests so they can point at a local mock server.
     pub endpoint_override: Option<RealtimeEndpoint>,
     /// Where the session's tokens are spent.
@@ -358,15 +360,28 @@ pub enum RealtimeSessionEvent {
         pcm: Bytes,
         item_id: String,
     },
-    SpeechStarted,
-    SpeechStopped,
-    /// The turn detector closed an utterance and added it to the conversation.
+    /// Someone started to speak, at this point of the audio given to the model in ms.
+    SpeechStarted {
+        at_ms: Option<f64>,
+    },
+    /// They stopped, on the same clock. The turn detector closes the utterance as `item_id`.
+    SpeechStopped {
+        item_id: String,
+        at_ms: Option<f64>,
+    },
+    /// The server had no audio for a `commit_input`, since the turn detector closed the
+    /// utterance first.
+    NothingToCommit,
+    /// The turn detector or a `commit_input` closed an utterance, which is now in the
+    /// conversation.
     ///
     /// Earlier than `Transcript` by however long transcription takes, and the only
     /// signal available before any words exist — which is what lets a one-to-one
     /// call answer as promptly as it did when the server created responses itself.
     UtteranceCommitted {
         item_id: String,
+        /// The item the utterance follows in the conversation; `None` for its first one.
+        previous_item_id: Option<String>,
     },
     /// A participant's finished utterance, transcribed. Empty when the transcription
     /// failed or heard no words.
@@ -485,6 +500,8 @@ struct SessionState {
     /// and the call goes mute for good.
     pending_creates: VecDeque<PendingCreate>,
     tools: Vec<RealtimeFunctionTool>,
+    /// The bytes of the call's audio given to the model so far.
+    given_bytes: usize,
     /// Frames written to the socket, so a test can wait for the server to hold them.
     #[cfg(test)]
     frames_sent: std::sync::atomic::AtomicUsize,
@@ -561,6 +578,7 @@ impl RealtimeSession {
                 main_create_counter: 0,
                 pending_creates: VecDeque::new(),
                 tools,
+                given_bytes: 0,
                 #[cfg(test)]
                 frames_sent: Default::default(),
                 #[cfg(test)]
@@ -764,13 +782,14 @@ impl RealtimeSession {
                 "model".into(),
                 Value::from(settings.transcription_model.clone()),
             );
-            if let Some(agent_name) = self
+            let names: Vec<&String> = self
                 .options
-                .agent_name
-                .as_deref()
-                .filter(|n| !n.is_empty() && takes_keywords(&settings.transcription_model))
-            {
-                transcription.insert("keywords".into(), json!([agent_name]));
+                .names
+                .iter()
+                .filter(|name| !name.is_empty())
+                .collect();
+            if !names.is_empty() && takes_keywords(&settings.transcription_model) {
+                transcription.insert("keywords".into(), json!(names));
             }
             input.insert("transcription".into(), Value::Object(transcription));
         }
@@ -895,11 +914,18 @@ impl RealtimeSession {
             }
 
             "input_audio_buffer.speech_started" => {
-                followup.events.push(RealtimeSessionEvent::SpeechStarted);
+                let at_ms = event.get("audio_start_ms").and_then(Value::as_f64);
+                followup
+                    .events
+                    .push(RealtimeSessionEvent::SpeechStarted { at_ms });
             }
 
             "input_audio_buffer.speech_stopped" => {
-                followup.events.push(RealtimeSessionEvent::SpeechStopped);
+                let item_id = str_field(event, "item_id").unwrap_or("").to_string();
+                let at_ms = event.get("audio_end_ms").and_then(Value::as_f64);
+                followup
+                    .events
+                    .push(RealtimeSessionEvent::SpeechStopped { item_id, at_ms });
             }
 
             // The turn detector decided the speaker was finished and committed the audio
@@ -908,9 +934,13 @@ impl RealtimeSession {
             // one.
             "input_audio_buffer.committed" => {
                 let item_id = str_field(event, "item_id").unwrap_or("").to_string();
+                let previous_item_id = str_field(event, "previous_item_id").map(str::to_string);
                 followup
                     .events
-                    .push(RealtimeSessionEvent::UtteranceCommitted { item_id });
+                    .push(RealtimeSessionEvent::UtteranceCommitted {
+                        item_id,
+                        previous_item_id,
+                    });
             }
 
             // Every item the conversation gains, which is what a gate probe's context
@@ -1266,6 +1296,12 @@ impl RealtimeSession {
 
             "error" => {
                 let err = event.get("error");
+                if err.and_then(|e| str_field(e, "code")) == Some("input_audio_buffer_commit_empty")
+                {
+                    log_debug!("[Realtime] The turn detector had closed the utterance already");
+                    followup.events.push(RealtimeSessionEvent::NothingToCommit);
+                    return followup;
+                }
                 let message = err
                     .and_then(|e| str_field(e, "message"))
                     .unwrap_or("unknown Realtime API error")
@@ -1369,10 +1405,21 @@ impl RealtimeSession {
         if pcm24k.is_empty() {
             return;
         }
-        self.send(json!({
+        let mut state = self.state.lock();
+        if !state.open || state.closed {
+            return;
+        }
+        state.given_bytes += pcm24k.len();
+        state.send(json!({
             "type": "input_audio_buffer.append",
             "audio": base64::engine::general_purpose::STANDARD.encode(pcm24k),
         }));
+    }
+
+    /// How much audio the model has been given, in ms: the clock its turn detector reports
+    /// speech on.
+    pub fn given_ms(&self) -> f64 {
+        self.state.lock().given_bytes as f64 / MODEL_BYTES_PER_MS
     }
 
     /// Ask the model to respond now (addressed-only mode drives turns this way).
@@ -1384,13 +1431,15 @@ impl RealtimeSession {
     /// quickly (a cache hit, or a rejected argument) gets here while the previous
     /// response is still open. Without the deferral its answer would never be spoken
     /// until some later turn happened to trigger a response.
-    pub fn request_response(&self) {
+    ///
+    /// Answers `false` when the inference gate is held, and asks nothing then.
+    pub fn request_response(&self) -> bool {
         // The one boundary every spoken answer crosses — a turn the policy allowed, a
         // verdict that landed late, the report on a recording. A secure takeover of the
         // computer stops the runtime, and an answer here can call the agent's tools.
         if INFERENCE_GATE.held() {
             log_info!("[Meeting:Resp] Not answering — the computer is held for a secure sign-in");
-            return;
+            return false;
         }
         let mut state = self.state.lock();
         if state.response_active {
@@ -1410,7 +1459,7 @@ impl RealtimeSession {
                 }
             );
             state.response_pending = true;
-            return;
+            return true;
         }
         // Marked active on *send*, not on the server's `response.created`. Waiting for
         // confirmation leaves a round-trip-wide window in which a second request looks
@@ -1425,6 +1474,7 @@ impl RealtimeSession {
         let event_id = format!("main_{}", state.main_create_counter);
         Self::note_create_sent(&mut state, &event_id, None, RESPONSE_CREATED_TIMEOUT_MS);
         state.send(json!({ "type": "response.create", "event_id": event_id }));
+        true
     }
 
     /// Ask the model a question beside the conversation and wait for its text.
@@ -1813,6 +1863,20 @@ impl RealtimeSession {
     pub fn send_context(&self, text: &str) {
         self.send(json!({
             "type": "conversation.item.create",
+            "item": {
+                "type": "message",
+                "role": "user",
+                "content": [{ "type": "input_text", "text": text }],
+            },
+        }));
+    }
+
+    /// As `send_context`, in front of what came after `previous_item_id`, or of the whole
+    /// conversation when it is `None`.
+    pub fn send_context_after(&self, previous_item_id: Option<&str>, text: &str) {
+        self.send(json!({
+            "type": "conversation.item.create",
+            "previous_item_id": previous_item_id.unwrap_or("root"),
             "item": {
                 "type": "message",
                 "role": "user",

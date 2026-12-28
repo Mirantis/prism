@@ -30,7 +30,7 @@ impl Default for RealtimeSessionOptions {
             instructions: String::new(),
             tools: Vec::new(),
             voice: None,
-            agent_name: None,
+            names: Vec::new(),
             endpoint_override: None,
             spend: spend(),
             transcribe: false,
@@ -490,7 +490,7 @@ mod configuration {
     async fn named_harness() -> Harness {
         let server = MockServer::start().await;
         let session = RealtimeSession::new(RealtimeSessionOptions {
-            agent_name: Some("Ada".into()),
+            names: vec!["Ada".into()],
             transcribe: true,
             endpoint_override: Some(server.endpoint()),
             ..Default::default()
@@ -624,17 +624,32 @@ mod events {
     async fn reports_a_committed_utterance_which_is_the_cue_to_decide_on_answering() {
         let h = harness().await;
         let events = h.record();
-        h.emit(json!({ "type": "input_audio_buffer.committed", "item_id": "item-7" }));
+        for (previous, item_id) in [(json!(null), "item-7"), (json!("item-7"), "item-8")] {
+            h.emit(json!({
+                "type": "input_audio_buffer.committed",
+                "previous_item_id": previous,
+                "item_id": item_id,
+            }));
+        }
         h.sync().await;
-        let committed: Vec<String> = events
+        let committed: Vec<(String, Option<String>)> = events
             .lock()
             .iter()
             .filter_map(|e| match e {
-                RealtimeSessionEvent::UtteranceCommitted { item_id } => Some(item_id.clone()),
+                RealtimeSessionEvent::UtteranceCommitted {
+                    item_id,
+                    previous_item_id,
+                } => Some((item_id.clone(), previous_item_id.clone())),
                 _ => None,
             })
             .collect();
-        assert_eq!(committed, vec!["item-7"]);
+        assert_eq!(
+            committed,
+            [
+                ("item-7".to_string(), None),
+                ("item-8".to_string(), Some("item-7".to_string())),
+            ]
+        );
         h.session.close();
     }
 
@@ -782,19 +797,44 @@ mod events {
     async fn surfaces_speech_start_and_stop() {
         let h = harness().await;
         let events = h.record();
-        h.emit(json!({ "type": "input_audio_buffer.speech_started" }));
-        h.emit(json!({ "type": "input_audio_buffer.speech_stopped" }));
+        h.emit(json!({ "type": "input_audio_buffer.speech_started", "audio_start_ms": 1200 }));
+        h.emit(json!({ "type": "input_audio_buffer.speech_stopped", "audio_end_ms": 2900, "item_id": "u1" }));
         h.sync().await;
-        let seen: Vec<&str> = events
+        let seen: Vec<(String, Option<f64>)> = events
             .lock()
             .iter()
             .map(|e| match e {
-                RealtimeSessionEvent::SpeechStarted => "start",
-                RealtimeSessionEvent::SpeechStopped => "stop",
-                _ => "other",
+                RealtimeSessionEvent::SpeechStarted { at_ms } => ("start".into(), *at_ms),
+                RealtimeSessionEvent::SpeechStopped { item_id, at_ms } => {
+                    (format!("stop {item_id}"), *at_ms)
+                }
+                _ => ("other".into(), None),
             })
             .collect();
-        assert_eq!(seen, vec!["start", "stop"]);
+        let expected = [("start", 1_200.0), ("stop u1", 2_900.0)];
+        assert_eq!(seen, expected.map(|(e, at)| (e.to_string(), Some(at))));
+        h.session.close();
+    }
+
+    #[tokio::test]
+    async fn takes_a_commit_without_audio_for_an_utterance_closed_already() {
+        let h = harness().await;
+        let events = h.record();
+        h.session.commit_input();
+        h.emit(json!({
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "code": "input_audio_buffer_commit_empty",
+                "message": "Error committing input audio buffer: buffer too small.",
+            },
+        }));
+        h.sync().await;
+        let events = events.lock();
+        assert!(matches!(
+            events[..],
+            [RealtimeSessionEvent::NothingToCommit]
+        ));
         h.session.close();
     }
 

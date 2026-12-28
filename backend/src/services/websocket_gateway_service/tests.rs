@@ -19,14 +19,17 @@ use crate::db::models::{
 };
 use crate::db::schema::{agent_workspaces, conversation_messages, conversation_threads};
 use crate::db::sql_types::DbDateTime;
+use crate::lib::realtime_providers::openai_realtime::realtime_session::tests::eventually;
 use crate::lib::tool_lifecycle::{ToolLifecycleEvent, ToolLifecycleEventType};
 use crate::protocol::chat_protocol::SequencedEvent;
 use crate::protocol::chat_protocol::{TurnEventPayload, TurnState};
+use crate::server::create_agent_messages_app;
 use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::context_usage_service::{ContextUsageEvent, ContextUsageSnapshot};
 use crate::services::conversation_service::ThreadCreated;
 use crate::services::groups::tests::{GROUP, SUSAN, World, thread as group_thread};
 use crate::services::message_delivery_service::MESSAGE_DELIVERY_SERVICE;
+use crate::services::voice::group_call_socket::tests::{CALL, Expected, Server, Voice, listen};
 use crate::services::websocket_adapter_service::WebSocketAdapterService;
 use crate::types::{InvokeRequest, InvokeStep, ToolCallRecord};
 
@@ -693,11 +696,10 @@ fn normalized(mut ours: Value, recorded: &Value) -> Value {
     match recorded["type"].as_str() {
         Some("welcome") => {
             ours["payload"]["streamId"] = recorded["payload"]["streamId"].clone();
-            if recorded["payload"].get("groups").is_none() {
-                ours["payload"]
-                    .as_object_mut()
-                    .unwrap()
-                    .shift_remove("groups");
+            for later in ["groups", "calls"] {
+                if recorded["payload"].get(later).is_none() {
+                    ours["payload"].as_object_mut().unwrap().shift_remove(later);
+                }
             }
             let computer = &recorded["payload"]["snapshot"]["computer"];
             ours["payload"]["snapshot"]["computer"] =
@@ -1399,6 +1401,138 @@ async fn refuses_a_message_to_a_group_the_agent_is_not_in() {
         json!({ "error": "Voice is not available in a group chat." })
     );
     client.close().await;
+}
+
+/// On one thread: the caller check of the call server's socket is this thread's.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_refused_chat_call_gives_no_sound_to_the_groups_call_and_does_not_end_it() {
+    let _world = World::new().await;
+    fresh_stream();
+    let _expected = Expected::set();
+    let voice = Voice::set();
+    let url = serve().await;
+    let mut client = ready(&url).await;
+    let calls = listen(create_agent_messages_app()).await;
+    let mut server = Server::live(&calls, json!([])).await;
+    let session = voice.session();
+
+    // Sent together, so the sound and the stop arrive before the start is refused.
+    let start = json!({ "type": "voice_start", "id": "v-1", "payload": {} });
+    let start = WsMessage::Text(start.to_string().into());
+    client.ws.feed(start).await.unwrap();
+    let sound = WsMessage::Binary(vec![9u8; 960].into());
+    client.ws.feed(sound).await.unwrap();
+    let stop = json!({ "type": "voice_stop", "id": "v-2", "payload": {} });
+    client.send(stop).await;
+    assert_eq!(
+        client.next(|f| f["type"] == "voice_error").await["payload"],
+        json!({ "error": "There is already a voice chat running. End that one first." })
+    );
+    client.close().await;
+
+    server.sound(1).await;
+    eventually("the group's sound", || !session.given().is_empty()).await;
+    assert_eq!(session.given(), ["sound 1"]);
+    assert!(!session.is_stopped());
+    server.send("voice_stop", json!({})).await;
+    server.rest().await;
+}
+
+/// On one thread: the caller check of the call server's socket is this thread's.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_person_signs_in_to_a_groups_call_until_they_leave_it_or_their_socket_closes() {
+    let _world = World::new().await;
+    fresh_stream();
+    let _expected = Expected::set();
+    let voice = Voice::set();
+    let url = serve().await;
+    let on_call = |id: &str, call: Value| json!({ "type": "on_call", "id": id, "payload": { "groupId": GROUP, "callId": call } });
+    let answer = async |client: &mut Client, frame: Value| {
+        let id = frame["id"].clone();
+        client.send(frame).await;
+        client.next(move |f| f["re"] == id).await
+    };
+
+    // A connection that does not say whose it is signs nobody in.
+    let mut nameless = ready(&url).await;
+    assert_eq!(nameless.frames[0]["payload"]["calls"], true);
+    let refused = answer(&mut nameless, on_call("c-0", json!(CALL))).await;
+    assert_eq!(refused["type"], "nack");
+    assert_eq!(refused["payload"]["code"], "refused");
+    let left = answer(&mut nameless, on_call("c-1", Value::Null)).await;
+    assert_eq!(left["type"], "ack");
+
+    // Before the call has started.
+    let mut ada = with_groups(&url, None).await;
+    let taken = answer(&mut ada, on_call("c-2", json!(CALL))).await;
+    assert_eq!(taken["type"], "ack");
+    assert_eq!(taken["payload"], json!({}));
+    let calls = listen(create_agent_messages_app()).await;
+    let mut server = Server::live(
+        &calls,
+        json!([{ "id": "user-ada", "kind": "person", "name": "Ada" }]),
+    )
+    .await;
+    let session = voice.session();
+    eventually("the first sign-in", || session.given().len() == 1).await;
+    // Leaving, joining again, and a closed socket, while it runs.
+    answer(&mut ada, on_call("c-3", Value::Null)).await;
+    answer(&mut ada, on_call("c-4", json!(CALL))).await;
+    ada.close().await;
+    eventually("the closed socket", || session.given().len() == 4).await;
+    let (on, off) = (
+        "Signed in to this call now: \"Ada\".",
+        "Not signed in to this call any more: \"Ada\".",
+    );
+    assert_eq!(session.given(), [on, off, on, off]);
+    server.send("voice_stop", json!({})).await;
+    server.rest().await;
+    nameless.close().await;
+}
+
+/// On one thread: the caller check of the call server's socket is this thread's.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_person_is_signed_in_under_the_id_the_ingress_gives_them() {
+    let _world = World::new().await;
+    fresh_stream();
+    let _expected = Expected::set();
+    let voice = Voice::set();
+    let url = serve().await;
+    let mut people = Vec::new();
+    // `u:1` and `u1` are two people, though a sender's id has no colon.
+    for id in ["f:9b2f:ada@example.com", "u1"] {
+        let mut person = Client::open(&url, &[("x-forwarded-user-id", id)]).await;
+        person.hello(None).await;
+        person.welcome().await;
+        let payload = json!({ "groupId": GROUP, "callId": CALL });
+        let signs_in = json!({ "type": "on_call", "id": "c-1", "payload": payload });
+        person.send(signs_in).await;
+        assert_eq!(person.next(|f| f["re"] == "c-1").await["type"], "ack");
+        people.push(person);
+    }
+    let calls = listen(create_agent_messages_app()).await;
+    let on_it = [
+        ("f:9b2f:ada@example.com", "Ada"),
+        ("f9b2fada@example.com", "Ben"),
+        ("u:1", "Cleo"),
+        ("u1", "Dan"),
+    ];
+    let on_it = on_it.map(|(id, name)| json!({ "id": id, "kind": "person", "name": name }));
+    let mut server = Server::live(&calls, json!(on_it)).await;
+    let session = voice.session();
+    eventually("who is signed in", || !session.given().is_empty()).await;
+    assert_eq!(
+        session.given(),
+        ["Signed in to this call now: \"Ada\", \"Dan\"."]
+    );
+    server.send("voice_stop", json!({})).await;
+    server.rest().await;
+    for person in people {
+        person.close().await;
+    }
 }
 
 /// The welcome of a socket that connects while a turn runs in the group and one waits in

@@ -47,6 +47,8 @@ export interface MockState {
   toolOutputs: { name: string; output: string }[];
   /** Whether an answer waits for `releaseAnswer`. */
   answerHeld: boolean;
+  /** The questions whether an utterance was meant for the agent, answered so far. */
+  addressedAsked: number;
 }
 
 /** What the page showed and complained about, for the same failure message. */
@@ -67,6 +69,7 @@ let baseline: MockState = {
   declaredTools: [],
   toolOutputs: [],
   answerHeld: false,
+  addressedAsked: 0,
 };
 
 export async function readState(): Promise<MockState> {
@@ -101,6 +104,7 @@ export function describeExchange(state: MockState): string {
     `(${state.recordingImages - baseline.recordingImages} pictures, ` +
     `${Math.round(state.recordingAudioMs - baseline.recordingAudioMs)}ms of narration), ` +
     `dictations transcribed=${state.dictationsTranscribed - baseline.dictationsTranscribed}, ` +
+    `utterances judged=${state.addressedAsked - baseline.addressedAsked}, ` +
     `voice=${state.voice || 'none'} ` +
     `(counted since this scenario started)`
   );
@@ -175,6 +179,12 @@ export async function callToolNext(name: string, args: Record<string, unknown> =
     body: JSON.stringify({ name, arguments: JSON.stringify(args) }),
   });
   if (!response.ok) throw new Error(`the voice model answered ${response.status} to a tool call`);
+}
+
+/** Make the model take the next utterance as meant for the agent. It takes every other one as not. */
+export async function addressNextTurn(): Promise<void> {
+  const response = await fetch(`${MOCK_URL}/address-next-turn`, { method: 'POST' });
+  if (!response.ok) throw new Error(`the voice model answered ${response.status} to an addressed turn`);
 }
 
 /** Send the answer that waits after a tool's result. */

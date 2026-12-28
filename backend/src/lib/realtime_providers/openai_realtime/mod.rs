@@ -6,5 +6,6 @@ pub mod openai_endpoint;
 pub mod openai_realtime_provider;
 pub mod realtime_session;
 pub mod response_policy;
+pub mod utterances;
 pub mod voice_conversation;
 // @generated-modules-end

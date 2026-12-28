@@ -12,6 +12,7 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::lib::realtime_providers::speaker_timeline::Participant;
 use crate::lib::realtime_providers::voice_transcript::VoiceTranscript;
 use crate::services::computer::agent_computer::ModelChannel;
 use crate::services::meeting::audio_playback::PlaybackSink;
@@ -40,6 +41,9 @@ pub trait VoiceSession: ModelChannel {
     fn set_audible(&self, audible: bool);
     /// Who the meeting platform last showed as speaking; `None` when it could not tell.
     fn set_current_speaker(&self, reading: Option<SpeakerReading>);
+    /// Who can be heard in the audio pushed from now on, on a group's call. The session tells
+    /// its model whose voice it hears.
+    fn set_speaking(&self, _speaking: Vec<Arc<Participant>>) {}
     /// The human who has the floor now, or `None`.
     fn current_speaker(&self) -> Option<SpeakerReading>;
     /// Who said what the agent is answering, or `None` when it could not be told.
@@ -48,6 +52,10 @@ pub trait VoiceSession: ModelChannel {
     fn roster(&self) -> Vec<String>;
     /// The names the room's platform shows, the agent's own included.
     fn set_participant_names(&self, names: &[String]);
+    /// The others on a group's call are now `names`, and `note` tells the model of the change.
+    fn set_others(&self, _names: &[String], note: &str) {
+        self.notify(note);
+    }
     /// How the runtime decides the agent's turns now, or `None` when the model takes its
     /// own turns.
     fn response_mode(&self) -> Option<EffectiveMode>;
@@ -109,6 +117,8 @@ pub struct VoiceSessionOptions {
     pub response_mode: ResponseMode,
     /// The name the agent answers to — the same one the room hears it introduce.
     pub agent_name: String,
+    /// Set for a group's call, whose call server says who speaks (`set_speaking`).
+    pub group: Option<GroupVoices>,
     pub voice: Option<String>,
     /// Where the session's tokens are spent.
     pub spend: RealtimeSpend,
@@ -119,6 +129,18 @@ pub struct VoiceSessionOptions {
     pub on_session_lost: Option<Arc<dyn Fn(String) + Send + Sync>>,
     /// Told the words of the call in spoken order. Only a voice chat keeps them.
     pub transcript: Option<Arc<dyn VoiceTranscript>>,
+}
+
+/// Whether someone on a group's call is signed in to it, so that their words have a user's
+/// authority.
+pub type SignedIn = Arc<dyn Fn(&Participant) -> bool + Send + Sync>;
+
+/// The voices on a group's call besides the agent's.
+#[derive(Clone)]
+pub struct GroupVoices {
+    /// The names of everyone on it as it starts.
+    pub names: Vec<String>,
+    pub signed_in: SignedIn,
 }
 
 impl VoiceSessionOptions {

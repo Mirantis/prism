@@ -1023,6 +1023,15 @@ fn drops_the_characters_that_would_break_the_tag_from_the_name() {
     );
 }
 
+#[test]
+fn takes_the_senders_own_tag_off_and_no_other() {
+    let tagged = with_sender_tag("see: a>: b", Some("user-7"), Some("Ana <Ex:ample>"));
+    assert_eq!(without_sender_tag(&tagged, "user-7"), "see: a>: b");
+    for text in ["ok", "<@user-8:Ben>: ok", "<@user-7> ok"] {
+        assert_eq!(without_sender_tag(text, "user-7"), text);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // attachments (metadata stubs)
 // ---------------------------------------------------------------------------
