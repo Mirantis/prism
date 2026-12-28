@@ -49,17 +49,21 @@ use crate::lib::telemetry::{agent_props, track_event};
 use crate::lib::token_bucket::TokenBucket;
 use crate::protocol::chat_protocol::{
     AckPayload, CLOSE_CODES, ClientFrame, DirectFrame, HELLO_TIMEOUT_MS, MAX_FRAME_BYTES, NackCode,
-    NackPayload, PROTOCOL_VERSION, SendAckPayload, SnapshotQuestionCard, SnapshotTurn, StreamEvent,
-    ThreadEventPayload, WelcomePayload, WelcomeSnapshot, WelcomeYou, parse_client_frame,
-    parse_hello_frame,
+    NackPayload, PROTOCOL_VERSION, SendAckPayload, SendGroup, SnapshotQuestionCard, SnapshotTurn,
+    StreamEvent, ThreadEventPayload, WelcomePayload, WelcomeSnapshot, WelcomeYou,
+    parse_client_frame, parse_hello_frame,
 };
 use crate::services::compaction_service::COMPACTION_SERVICE;
 use crate::services::computer::computer_help_service::COMPUTER_HELP_SERVICE;
 use crate::services::computer::computer_service::COMPUTER_SERVICE;
 use crate::services::context_usage_service::CONTEXT_USAGE_SERVICE;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
-use crate::services::event_stream_service::{EVENT_STREAM_SERVICE, StreamEntry, Unsubscribe};
+use crate::services::event_stream_service::{
+    EVENT_STREAM_SERVICE, StreamEntry, StreamView, Unsubscribe, computers_without_groups,
+};
 use crate::services::extensions::page_service::PAGE_SERVICE;
+use crate::services::groups::group_service::{GROUP_SERVICE, SentGroupMessage};
+use crate::services::groups::group_threads::{group_of, is_group_thread};
 use crate::services::inbound_message_service::{
     INBOUND_MESSAGE_SERVICE, InboundMessage, InboundMessageError, InboundSender,
 };
@@ -130,7 +134,9 @@ pub struct ChatSocket {
     ready: AtomicBool,
     /// Set while a `hello` is being answered, so a second one cannot start another.
     greeting: AtomicBool,
-    /// Who the ingress says is on this connection. Display and attribution only.
+    /// Set when the `hello` asked for groups.
+    groups: AtomicBool,
+    /// Who the ingress says is on this connection (`sender_of`).
     sender: Option<ForwardedSender>,
     hello_timer: Mutex<Option<AbortHandle>>,
     /// Stops this socket's stream subscription.
@@ -143,6 +149,15 @@ pub struct ChatSocket {
 impl ChatSocket {
     fn is_open(&self) -> bool {
         self.open.load(Ordering::SeqCst)
+    }
+
+    /// The events this socket gets.
+    fn view(&self) -> StreamView {
+        if self.groups.load(Ordering::SeqCst) {
+            StreamView::WithGroups
+        } else {
+            StreamView::WithoutGroups
+        }
     }
 
     /// Queue a frame for the writer, counting it as unsent until it is written.
@@ -212,9 +227,16 @@ struct VoiceStarting {
 #[derive(Debug, Clone)]
 struct SentMessage {
     id: String,
-    thread_id: String,
+    /// The conversation it is for, or the group.
+    to: SentTo,
     content: String,
     attachment_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+enum SentTo {
+    Thread(String),
+    Group(SendGroup),
 }
 
 /// The rectangle a client will show the agent's screen in, in its own device pixels.
@@ -499,6 +521,7 @@ impl WebSocketGatewayService {
     fn subscribe_events(&'static self) {
         THREAD_TITLE_SERVICE.events.on_change(|change| {
             EVENT_STREAM_SERVICE.publish(StreamEvent::Thread(ThreadEventPayload {
+                group_id: None,
                 thread_id: change.thread_id.clone(),
                 title: Some(change.title.clone()),
                 created_at: None,
@@ -508,6 +531,7 @@ impl WebSocketGatewayService {
 
         CONVERSATION_SERVICE.events.on_thread(|created| {
             EVENT_STREAM_SERVICE.publish(StreamEvent::Thread(ThreadEventPayload {
+                group_id: None,
                 thread_id: created.thread_id.clone(),
                 title: created.title.clone(),
                 created_at: Some(crate::support::iso(&created.created_at)),
@@ -616,9 +640,10 @@ impl WebSocketGatewayService {
         }
     }
 
-    /// The waiting question cards for the `welcome` snapshot. A failed read is
-    /// logged and sends an empty list; the history still shows each card.
-    async fn waiting_question_cards(&self) -> Vec<SnapshotQuestionCard> {
+    /// The waiting question cards for the `welcome` snapshot, with the ones in group
+    /// conversations when `view` has them. A failed read is logged and sends an empty
+    /// list; the history still shows each card.
+    async fn waiting_question_cards(&self, view: StreamView) -> Vec<SnapshotQuestionCard> {
         let Some(agent_id) = CONFIG.agent_id().filter(|id| !id.is_empty()) else {
             return Vec::new();
         };
@@ -628,7 +653,9 @@ impl WebSocketGatewayService {
         {
             Ok(cards) => cards
                 .into_iter()
+                .filter(|card| view == StreamView::WithGroups || !is_group_thread(&card.thread_id))
                 .map(|card| SnapshotQuestionCard {
+                    group_id: group_of(&card.thread_id),
                     id: card.id,
                     thread_id: card.thread_id,
                 })
@@ -755,6 +782,7 @@ impl WebSocketGatewayService {
             is_alive: AtomicBool::new(true),
             ready: AtomicBool::new(false),
             greeting: AtomicBool::new(false),
+            groups: AtomicBool::new(false),
             sender,
             hello_timer: Mutex::new(None),
             unsubscribe: Mutex::new(None),
@@ -1057,19 +1085,28 @@ impl WebSocketGatewayService {
             timer.abort();
         }
         ws.greeting.store(true, Ordering::SeqCst);
+        ws.groups
+            .store(hello.payload.groups == Some(true), Ordering::SeqCst);
 
         let ws = Arc::clone(ws);
         tokio::spawn(async move {
+            let view = ws.view();
             // Read the position and the turns at it together, so the replay after that
             // position starts from those turns.
             let (read_from, turns_at_read) = EVENT_STREAM_SERVICE.exclusive(|| {
                 (
-                    (EVENT_STREAM_SERVICE.stream_id(), EVENT_STREAM_SERVICE.seq()),
+                    (
+                        EVENT_STREAM_SERVICE.stream_id_of(view),
+                        EVENT_STREAM_SERVICE.seq_of(view),
+                    ),
                     INBOUND_MESSAGE_SERVICE.turns(),
                 )
             });
-            let computer = self.computer_state().await;
-            let question_cards = self.waiting_question_cards().await;
+            let computer = self.computer_state().await.map(|state| match view {
+                StreamView::WithGroups => state,
+                StreamView::WithoutGroups => computers_without_groups(&state).unwrap_or(state),
+            });
+            let question_cards = self.waiting_question_cards(view).await;
             #[cfg(test)]
             if let Some(after_read) = testing::AFTER_SNAPSHOT_READ.read().clone() {
                 after_read();
@@ -1081,13 +1118,13 @@ impl WebSocketGatewayService {
             let resume = hello.payload.resume.clone();
             let replayed = EVENT_STREAM_SERVICE.exclusive(|| {
                 let replay = resume.as_ref().and_then(|resume| {
-                    EVENT_STREAM_SERVICE.replay_after(&resume.stream_id, resume.seq)
+                    EVENT_STREAM_SERVICE.replay_after(view, &resume.stream_id, resume.seq)
                 });
                 // Without a resume, the events published while the snapshot was read.
                 let missed = match &replay {
                     Some(_) => None,
                     None => EVENT_STREAM_SERVICE
-                        .replay_after(&read_from.0, read_from.1)
+                        .replay_after(view, &read_from.0, read_from.1)
                         .map(|missed| (read_from.1, missed)),
                 };
                 let turns = match &missed {
@@ -1096,7 +1133,11 @@ impl WebSocketGatewayService {
                 };
                 let turns = turns
                     .into_iter()
+                    .filter(|turn| {
+                        view == StreamView::WithGroups || !is_group_thread(&turn.thread_id)
+                    })
                     .map(|turn| SnapshotTurn {
+                        group_id: group_of(&turn.thread_id),
                         thread_id: turn.thread_id,
                         state: turn.state,
                         step: turn.step,
@@ -1107,16 +1148,17 @@ impl WebSocketGatewayService {
                     &DirectFrame::Welcome {
                         payload: WelcomePayload {
                             protocol: PROTOCOL_VERSION,
-                            stream_id: EVENT_STREAM_SERVICE.stream_id(),
+                            stream_id: EVENT_STREAM_SERVICE.stream_id_of(view),
                             seq: missed
                                 .as_ref()
-                                .map_or_else(|| EVENT_STREAM_SERVICE.seq(), |(seq, _)| *seq),
+                                .map_or_else(|| EVENT_STREAM_SERVICE.seq_of(view), |(seq, _)| *seq),
                             resumed: replay.is_some(),
                             you: WelcomeYou {
                                 id: ws.sender.as_ref().map(|s| s.id.clone()),
                                 name: ws.sender.as_ref().map(|s| s.name.clone()),
                             },
                             thread_mode: CONFIG.thread_mode,
+                            groups: true,
                             snapshot: WelcomeSnapshot {
                                 turns,
                                 computer,
@@ -1206,7 +1248,10 @@ impl WebSocketGatewayService {
                         &frame.id,
                         SentMessage {
                             id: message.id,
-                            thread_id: message.thread_id,
+                            to: match message.group {
+                                Some(group) => SentTo::Group(group),
+                                None => SentTo::Thread(message.thread_id.unwrap_or_default()),
+                            },
                             content: message.content,
                             attachment_ids: message.attachment_ids,
                         },
@@ -1259,36 +1304,64 @@ impl WebSocketGatewayService {
     }
 
     /// Store the message and confirm it (`ack` with `messageId`, `seq`, `queued`,
-    /// `duplicate`), or say why not: an `InboundMessageError` is answered with its own
-    /// code and message, anything else is logged as
+    /// `duplicate`, and `threadId` and `groupId` on a message to a group), or say why
+    /// not: an `InboundMessageError` is answered with its own code and message,
+    /// anything else is logged as
     /// `Could not accept message {id}: {message}` and answered `failed`
     /// `The message could not be saved. Try again.`.
     async fn handle_send(&self, ws: &Arc<ChatSocket>, re: &str, message: SentMessage) {
         let id = message.id.clone();
-        let accepted = INBOUND_MESSAGE_SERVICE
-            .accept(InboundMessage {
-                id: message.id,
-                thread_id: message.thread_id,
-                content: message.content,
-                attachment_ids: message.attachment_ids,
-                sender: ws.sender.as_ref().map(|sender| InboundSender {
-                    id: sender.id.clone(),
-                    name: sender.name.clone(),
-                }),
-                agent_message: None,
-                runtime_written: false,
-                task_notification: None,
-                extension_context: None,
-            })
-            .await;
+        let sender = ws.sender.as_ref().map(|sender| InboundSender {
+            id: sender.id.clone(),
+            name: sender.name.clone(),
+        });
+        let group_id = match &message.to {
+            SentTo::Group(group) => Some(group.id.clone()),
+            SentTo::Thread(_) => None,
+        };
+        let accepted = match message.to {
+            SentTo::Thread(thread_id) => {
+                INBOUND_MESSAGE_SERVICE
+                    .accept(InboundMessage {
+                        id: message.id,
+                        thread_id,
+                        content: message.content,
+                        attachment_ids: message.attachment_ids,
+                        sender,
+                        agent_message: None,
+                        runtime_written: false,
+                        task_notification: None,
+                        extension_context: None,
+                    })
+                    .await
+            }
+            SentTo::Group(group) => {
+                GROUP_SERVICE
+                    .accept(SentGroupMessage {
+                        id: message.id,
+                        group_id: group.id,
+                        seq: group.seq,
+                        text: message.content,
+                        mentions: group.mentions,
+                        everyone: group.everyone,
+                        sender,
+                    })
+                    .await
+            }
+        };
         match accepted {
             Ok(accepted) => self.send_to(
                 ws,
                 &DirectFrame::Ack {
                     re: re.to_string(),
                     payload: AckPayload::Send(SendAckPayload {
-                        message_id: accepted.message.id,
-                        seq: accepted.seq,
+                        thread_id: group_id
+                            .is_some()
+                            .then(|| accepted.message.thread_id.clone()),
+                        group_id,
+                        message_id: accepted.message.id.clone(),
+                        // At or after the message's own event, which was published before.
+                        seq: EVENT_STREAM_SERVICE.seq_of(ws.view()),
                         queued: accepted.queued,
                         duplicate: accepted.duplicate,
                     }),
@@ -1327,18 +1400,22 @@ impl WebSocketGatewayService {
     /// One stream event, to one socket. A socket more than `MAX_BUFFERED_BYTES`
     /// behind is closed (`slowConsumer`, `too far behind`, logged as
     /// `Closing a chat socket {n} bytes behind`) rather than queued to: it resumes
-    /// from the replay window on reconnect.
+    /// from the replay window on reconnect. An event the socket's view leaves out is
+    /// not sent.
     fn send_entry(&self, ws: &Arc<ChatSocket>, entry: &StreamEntry) {
         if !ws.is_open() {
             return;
         }
+        let Some(frame) = entry.frame_in(ws.view()) else {
+            return;
+        };
         let buffered = ws.buffered_amount.load(Ordering::SeqCst);
         if buffered > MAX_BUFFERED_BYTES {
             log_warn!("Closing a chat socket {} bytes behind", buffered);
             ws.close(CLOSE_CODES.slow_consumer, "too far behind");
             return;
         }
-        ws.send_text(entry.frame.clone());
+        ws.send_text(frame);
     }
 
     /// Open a voice chat for the client on this socket.
@@ -1350,8 +1427,9 @@ impl WebSocketGatewayService {
     /// through would take the running call's audio path with it.
     ///
     /// Refusals, in order: no agent (`Agent runtime is still initializing; retry
-    /// shortly`), an unsupported mode (`mode must be "open" or "addressed"`), a
-    /// dictation on this socket (`A dictation is running on this connection. Finish it
+    /// shortly`), an unsupported mode (`mode must be "open" or "addressed"`), a group's
+    /// conversation (`Voice is not available in a group chat.`), a dictation on this
+    /// socket (`A dictation is running on this connection. Finish it
     /// first.`), a voice socket already taken (`A voice chat is already running on this
     /// connection. Stop it first.` for this socket, else `There is already a voice chat
     /// running. End that one first.`). A start whose client left meanwhile is stopped
@@ -1384,6 +1462,11 @@ impl WebSocketGatewayService {
             ListeningModeRequest::Unset => None,
             ListeningModeRequest::Mode(mode) => Some(mode),
         };
+
+        if string_field(payload, "threadId").is_some_and(|id| is_group_thread(&id)) {
+            voice_error("Voice is not available in a group chat.");
+            return;
+        }
 
         // The socket's binary frames are one microphone, so they can feed one session.
         if self.dictations.lock().contains_key(&ws.id) {

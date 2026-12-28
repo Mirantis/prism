@@ -53,6 +53,9 @@ pub enum PendingWorkKind {
     Monitor,
     #[serde(rename = "routed-event")]
     RoutedEvent,
+    /// A stored group message on which the agent has not decided whether it acts.
+    #[serde(rename = "group-message")]
+    GroupMessage,
 }
 
 impl PendingWorkKind {
@@ -65,6 +68,7 @@ impl PendingWorkKind {
             PendingWorkKind::Heartbeat => "heartbeat",
             PendingWorkKind::Monitor => "monitor",
             PendingWorkKind::RoutedEvent => "routed-event",
+            PendingWorkKind::GroupMessage => "group-message",
         }
     }
 }
@@ -74,8 +78,8 @@ crate::support::display_as_str!(PendingWorkKind);
 /// Each kind of work that survives a restart, in the order the boot gives it
 /// back: a resumed reply or run can poll a coding task, so the tasks come back
 /// first. A routed event comes back last, since it can start an exchange on a
-/// thread whose interrupted reply resumes before it.
-pub const PENDING_WORK_KINDS: [PendingWorkKind; 7] = [
+/// thread whose interrupted reply resumes before it, and so can a group message.
+pub const PENDING_WORK_KINDS: [PendingWorkKind; 8] = [
     PendingWorkKind::CodingTask,
     PendingWorkKind::Chat,
     PendingWorkKind::Webhook,
@@ -83,6 +87,7 @@ pub const PENDING_WORK_KINDS: [PendingWorkKind; 7] = [
     PendingWorkKind::Heartbeat,
     PendingWorkKind::Monitor,
     PendingWorkKind::RoutedEvent,
+    PendingWorkKind::GroupMessage,
 ];
 
 /// Boots that may give one piece of work back. Work that stops its own process
@@ -785,6 +790,7 @@ mod tests {
                 (PendingWorkKind::Heartbeat, vec![], vec![]),
                 (PendingWorkKind::Monitor, vec![], vec![]),
                 (PendingWorkKind::RoutedEvent, vec![], vec![]),
+                (PendingWorkKind::GroupMessage, vec![], vec![]),
             ]
         );
     }

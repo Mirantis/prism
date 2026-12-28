@@ -21,7 +21,8 @@ const FORWARDED_USER_DISPLAY_NAME_HEADER: &str = "x-forwarded-user-display-name"
 static SENDER_UNSAFE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[<>:\x00-\x1f\x7f]").expect("valid regex"));
 
-/// Who the ingress says sent a request. Display and attribution only.
+/// Who the ingress says sent a request: the id that a group knows the person by, and the
+/// name to show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForwardedSender {
     pub id: String,
@@ -34,8 +35,9 @@ pub fn header_of(headers: &HeaderMap, name: &str) -> Option<String> {
     header_text(headers, name)
 }
 
-/// A header value made safe to show: no angle brackets, colons or control characters, and capped.
-fn clean_sender(value: Option<&str>) -> Option<String> {
+/// A name or id made safe to show: no angle brackets, colons or control characters, and
+/// capped.
+pub fn clean_sender(value: Option<&str>) -> Option<String> {
     let value = value.filter(|v| !v.is_empty())?;
     let cleaned = SENDER_UNSAFE.replace_all(value, "");
     let capped: String = js::trim(&cleaned).chars().take(MAX_SENDER_CHARS).collect();
@@ -74,10 +76,11 @@ fn decoded_display_name(value: Option<&str>) -> Option<String> {
 /// person's user id. The name is their display name. Each falls back to
 /// `x-forwarded-user`, the person's email or user id, when the ingress omits it.
 ///
-/// **Attribution and display only.** The ingress writes the headers for a private
-/// port after it signed the caller in, and strips any copy a client sent. A
-/// runtime reached some other way — local development, or bound wider on purpose
-/// — would read whatever a client wrote, so nothing is ever decided on them.
+/// The ingress writes the headers for a private port after it signed the caller in, and
+/// strips any copy a client sent. The name is for display. The id decides whose words a
+/// group's message is (`group_service.rs`): the agent takes a message as a request only
+/// when it comes from its author. A runtime reached some other way, such as in local
+/// development, reads what the client wrote, so its port belongs behind the ingress.
 pub fn sender_of(headers: &HeaderMap) -> Option<ForwardedSender> {
     let legacy = clean_sender(header_of(headers, FORWARDED_USER_HEADER).as_deref());
     let id = clean_sender(header_of(headers, FORWARDED_USER_ID_HEADER).as_deref())

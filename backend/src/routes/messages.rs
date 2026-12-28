@@ -44,7 +44,8 @@ fn page_limit(raw: Option<String>) -> i64 {
 ///
 /// With `threadId`, a cheap ownership check (no message load) answers 404
 /// `Thread not found` when the thread does not belong to this agent and user;
-/// without it, the latest thread (created when there is none).
+/// without it, the latest thread (created when there is none). The thread can be a
+/// group's conversation.
 async fn list_messages(query: QueryParams) -> Response {
     match messages_page(&query).await {
         Ok(response) => response,
@@ -67,7 +68,7 @@ async fn messages_page(query: &QueryParams) -> anyhow::Result<Response> {
     let thread_id = match query.str("threadId").filter(|id| !id.is_empty()) {
         Some(requested) => {
             let owned = CONVERSATION_SERVICE
-                .get_owned_thread_id(&CONFIG.owner_user_id(), &agent_id, requested)
+                .get_readable_thread_id(&CONFIG.owner_user_id(), &agent_id, requested)
                 .await?;
             match owned {
                 Some(owned) => owned,

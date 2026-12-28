@@ -17,7 +17,8 @@
 //! Webhook ingestion (POST /agents/webhooks/:name) has a listener of its own on
 //! `WEBHOOK_PORT`, so a deployment can expose it to senders and keep the port
 //! above private. Messages from the other agents of the project
-//! (POST /agents/agent-messages) have one too, on `AGENT_MESSAGES_PORT`
+//! (POST /agents/agent-messages) and what the delivery service says of the agent's
+//! groups (POST /agents/groups) have one too, on `AGENT_MESSAGES_PORT`
 //! (`create_agent_messages_app`), so a deployment can route them apart from the API.
 //!
 //! Auth is handled by the routing in front of the runtime; the container itself
@@ -99,6 +100,8 @@ fn api_routes() -> Router {
         // Whether this agent is working, for the other agents of the project
         // (GET /agents/state). Their messages arrive on `AGENT_MESSAGES_PORT`.
         .merge(routes::agent_state::router())
+        // The group chats the agent is in (GET /agents/groups).
+        .merge(routes::groups::router())
         // Whether the LLM provider has what it needs (GET /agents/llm-provider).
         .merge(routes::llm_provider::router())
         // Whether a client still has to show the telemetry notice (/agents/telemetry/notice).
@@ -214,13 +217,13 @@ pub async fn health() -> Json<Value> {
     )
 }
 
-/// The agent-messages listener's app: `POST /agents/agent-messages` alone, on
-/// `AGENT_MESSAGES_PORT`, with JSON bodies up to
+/// The agent-messages listener's app: `POST /agents/agent-messages` and
+/// `POST /agents/groups` alone, on `AGENT_MESSAGES_PORT`, with JSON bodies up to
 /// `AGENT_MESSAGES_BODY_LIMIT_BYTES`. No browser calls it, so it has no origin
-/// guard and no CORS; the route checks who posted (`routes/agent_messages`).
+/// guard and no CORS; each route checks who posted (`routes/agent_messages`).
 pub fn create_agent_messages_app() -> Router {
     with_json_body(
-        finish(routes::agent_messages::router()),
+        finish(routes::agent_messages::router().merge(routes::group_deliveries::router())),
         JsonOptions::limit(AGENT_MESSAGES_BODY_LIMIT_BYTES),
     )
 }
@@ -364,6 +367,12 @@ mod tests {
         req.headers_mut()
             .insert("x-forwarded-user", "person@example.com".parse().unwrap());
         assert_eq!(send(app(), req).await.status, 403);
+
+        // The groups are delivered here and listed on the API's port.
+        let res = send(app(), request("POST", "/agents/groups", Some(json!({})))).await;
+        assert_eq!(res.status, 503);
+        let listed = send(app(), request("GET", "/agents/groups", None)).await;
+        assert_eq!(listed.status, 404);
 
         assert_eq!(
             send(app(), request("GET", "/agents/state", None))

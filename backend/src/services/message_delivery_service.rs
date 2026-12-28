@@ -25,6 +25,8 @@ use crate::services::channel_adapter_interface::{
     DeliverableMessage,
 };
 use crate::services::conversation_service::{AddedMessage, CONVERSATION_SERVICE, MessageInput};
+use crate::services::groups::group_outbox::{GROUP_OUTBOX, is_group_post, store_with_post};
+use crate::services::groups::group_threads::active_group;
 use crate::types::{StoredMessages, ToolCallRecord};
 use crate::{log_error, log_info, log_warn};
 
@@ -68,6 +70,8 @@ pub struct PublishOptions {
     pub step: bool,
     /// What the message adds to the model's conversation, as sent.
     pub model_messages: Option<StoredMessages>,
+    /// The reply of a turn that failed or was stopped. A group does not get it.
+    pub unfinished: bool,
     /// Per-message context: routing (channel/channelId/channelThreadId) + rendering
     /// hints (e.g. `include_feedback`). The caller (conversation engine for
     /// user turns; heartbeat/cron leave it unset) is the single owner of
@@ -204,8 +208,17 @@ impl MessageDeliveryService {
         input.blocks = options.blocks.clone().map(Value::Array);
         input.step = Some(options.step);
         input.model_messages = options.model_messages.clone();
-        let AddedMessage { message, .. } =
-            CONVERSATION_SERVICE.add_message(&thread_id, input).await?;
+        // What the agent says in a group's conversation goes to the group. The post is
+        // recorded with the message, so a restart loses neither.
+        let group = active_group(&thread_id).filter(|_| is_group_post(content, &options));
+        let message = match &group {
+            Some(group_id) => store_with_post(&thread_id, input, group_id).await?,
+            None => {
+                let AddedMessage { message, .. } =
+                    CONVERSATION_SERVICE.add_message(&thread_id, input).await?;
+                message
+            }
+        };
 
         // 2. Link any agent-shared files to this message and load their metadata
         // (no bytes) so adapters can render/upload them. `link_to_message` only claims
@@ -239,6 +252,9 @@ impl MessageDeliveryService {
         // decides what to do with it.
         self.deliver_to_all(user_id, &deliverable, options.channel_context.as_ref())
             .await;
+        if let Some(group_id) = &group {
+            GROUP_OUTBOX.send_soon(group_id);
+        }
         // Nobody listening is not an error.
         let _ = self.published.send(message.clone());
 

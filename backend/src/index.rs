@@ -69,6 +69,8 @@ use crate::services::cron_scheduler_service::{
 };
 use crate::services::extensions::extension_service::EXTENSION_SERVICE;
 use crate::services::goal_service::GOAL_SERVICE;
+use crate::services::groups::group_outbox::GROUP_OUTBOX;
+use crate::services::groups::group_service::GROUP_SERVICE;
 use crate::services::heartbeat_service::{HEARTBEAT_SERVICE, HeartbeatSchedule};
 use crate::services::inbound_message_service::INBOUND_MESSAGE_SERVICE;
 use crate::services::meeting::meeting_bot_service::MEETING_BOT_SERVICE;
@@ -411,6 +413,10 @@ fn resumers() -> HashMap<PendingWorkKind, PendingWorkResumer> {
         }),
     );
     resumers.insert(
+        PendingWorkKind::GroupMessage,
+        Arc::new(|items, _given_up| GROUP_SERVICE.resume(items).boxed()),
+    );
+    resumers.insert(
         PendingWorkKind::Monitor,
         Arc::new(|items, given_up| {
             async move {
@@ -612,6 +618,9 @@ async fn initialize() -> anyhow::Result<()> {
         log_info!("The agent's computer is unavailable");
     }
 
+    // Before anything publishes an event, which has to be known as a group's or not.
+    GROUP_SERVICE.load().await?;
+
     // Read before the channels connect, so a message that arrives during the boot is
     // new work and never also resumed.
     let interrupted = PENDING_WORK_SERVICE.interrupted().await?;
@@ -625,6 +634,7 @@ async fn initialize() -> anyhow::Result<()> {
     PENDING_WORK_SERVICE
         .resume_all(interrupted, resumers())
         .await;
+    GROUP_OUTBOX.resume().await?;
 
     // Boot keeps the schedule the last run set, so a restart cannot defer a check,
     // and an overdue one runs promptly.

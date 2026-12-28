@@ -34,6 +34,7 @@ use crate::lib::tool_lifecycle::{
 };
 use crate::prompts::agent_message_prompt::{agent_message_columns, render_agent_message};
 use crate::prompts::context_builder::{ConversationMessage as HistoryRow, SteeringMessage};
+use crate::prompts::relayed_message_prompt::RELAYED_TRIGGER_NAME;
 use crate::prompts::resume_prompt::RESUMED_REPLY_NOTICE;
 use crate::prompts::task_notification_prompt::TASK_NOTIFICATION_TRIGGER;
 use crate::protocol::chat_protocol::TurnStep;
@@ -63,9 +64,9 @@ use crate::services::thread_title_service::THREAD_TITLE_SERVICE;
 use crate::services::thread_turn_service::{PendingMessage, THREAD_TURN_SERVICE, ThreadClaim};
 use crate::support::{js, now_ms};
 use crate::types::{
-    AgentMessageOrigin, HistoryReadListener, InvokeError, InvokeErrorType, InvokeMode,
-    InvokeRequest, InvokeStep, PromptSource, ResumedReply, SteeringSource, StoredMessages,
-    TaskNotificationOrigin, ToolCallRecord,
+    AgentMessageOrigin, AnsweringMessages, HistoryReadListener, InvokeError, InvokeErrorType,
+    InvokeMode, InvokeRequest, InvokeStep, PromptSource, ResumedReply, SteeringSource,
+    StoredMessages, TaskNotificationOrigin, ToolCallRecord,
 };
 use crate::{log_error, log_info};
 
@@ -480,6 +481,8 @@ struct StreamTurnParams {
     steering: SteeringSource,
     /// A handed-over message the history holds is answered from there.
     on_history_read: HistoryReadListener,
+    /// The messages the current turn answers.
+    answering: AnsweringMessages,
     prompt_message_id: Option<String>,
 }
 
@@ -858,6 +861,12 @@ impl ConversationEngineService {
                 .filter(m::thread_id.eq(id))
                 .filter(m::role.eq(MessageRole::User))
                 .filter(m::triggered_by.eq(MessageTrigger::UserInput))
+                // Without a copy the runtime has not received from its author.
+                .filter(
+                    m::trigger_name
+                        .is_null()
+                        .or(m::trigger_name.ne(RELAYED_TRIGGER_NAME)),
+                )
                 .filter(m::internal_step.eq(false))
                 .count()
                 .get_result(conn)?)
@@ -1365,6 +1374,10 @@ impl ConversationEngineService {
                                 take(&exchange, claim.drain(Some(&selected)).unwrap_or_default());
                             })
                         };
+                        let answering: AnsweringMessages = {
+                            let exchange = Arc::clone(&exchange);
+                            Arc::new(move || exchange.lock().turn_ids.clone())
+                        };
                         let spend = SpendContext {
                             request_id: request_id.clone(),
                             thread_id: Some(thread_id.clone()),
@@ -1395,6 +1408,7 @@ impl ConversationEngineService {
                                 )),
                                 steering,
                                 on_history_read,
+                                answering,
                                 prompt_message_id: prompt_message_id.clone(),
                             })
                             .boxed(),
@@ -1916,6 +1930,7 @@ impl ConversationEngineService {
             on_tool_event: Some(step_reporter(thread_id, params.on_tool_event.clone())),
             steering: Some(Arc::clone(&params.steering)),
             on_history_read: Some(Arc::clone(&params.on_history_read)),
+            answering: Some(Arc::clone(&params.answering)),
             ..InvokeRequest::default()
         };
         let _step_ended = StepEnded(thread_id.clone());
@@ -2146,6 +2161,7 @@ impl ConversationEngineService {
                         MessageTrigger::UserInput,
                         PublishOptions {
                             reply_id: Some(params.reply_id),
+                            unfinished: error.is_some() || !completed || stopped.is_cancelled(),
                             tool_calls: non_empty(&buffered_tool_calls),
                             attachment_ids: non_empty(&attachment_ids),
                             model_messages: buffered.stored.clone(),

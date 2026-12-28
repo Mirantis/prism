@@ -63,7 +63,8 @@ use crate::services::generated_ui::generated_ui_reference::UI_REFERENCE;
 use crate::services::heartbeat_service::{HEARTBEAT_PROMPT, HEARTBEAT_SERVICE};
 use crate::services::llm_call_service::{CountedUsage, LlmCallPurpose, counting_usage};
 use crate::services::thread_reply_classifier_service::{
-    ClassifyInput, GateAgent, ThreadAction, ThreadLine, ThreadPlatform, decide_thread_action,
+    ClassifyInput, GateAgent, ThreadAction, ThreadLine, ThreadPlatform, ThreadSurface,
+    decide_thread_action,
 };
 use crate::services::web_chat_label::WEB_CHAT_LABEL;
 use crate::services::webhook_service::{render_webhook_batch_prompt, render_webhook_turn_prompt};
@@ -779,24 +780,42 @@ async fn summarize(params: SummarizeParams) -> anyhow::Result<Value> {
     Ok(Value::String(result.text().to_string()))
 }
 
+/// Where a judged thread is: a chat platform's, or a group chat's.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum GatePlace {
+    Slack,
+    Teams,
+    Group,
+}
+
 #[derive(Deserialize)]
 struct ThreadGateParams {
-    platform: ChatPlatform,
+    platform: GatePlace,
     agent: GateAgent,
+    /// The names of a group's other agents.
+    #[serde(default)]
+    others: Vec<String>,
     lines: Vec<ThreadLine>,
 }
 
 /// The thread reply classifier's verdict on the last of `lines`.
 async fn thread_gate(params: ThreadGateParams) -> anyhow::Result<Value> {
-    let name = match params.platform {
-        ChatPlatform::Slack => "Slack",
-        ChatPlatform::Teams => "Microsoft Teams",
+    let channel = |channel: ChatPlatform, name: &str| {
+        ThreadSurface::Channel(ThreadPlatform {
+            channel,
+            name: name.to_string(),
+        })
+    };
+    let surface = match params.platform {
+        GatePlace::Slack => channel(ChatPlatform::Slack, "Slack"),
+        GatePlace::Teams => channel(ChatPlatform::Teams, "Microsoft Teams"),
+        GatePlace::Group => ThreadSurface::Group {
+            others: params.others,
+        },
     };
     let action = decide_thread_action(&ClassifyInput {
-        platform: ThreadPlatform {
-            channel: params.platform,
-            name: name.to_string(),
-        },
+        surface,
         agent_id: eval_agent_id()?,
         agent: params.agent,
         lines: params.lines,
@@ -1019,6 +1038,26 @@ mod tests {
             },
         });
         assert_eq!(schema_description_chars(&schema), 6);
+    }
+
+    #[test]
+    fn reads_a_group_chat_of_the_reply_gate() {
+        let group: ThreadGateParams = serde_json::from_value(json!({
+            "platform": "group",
+            "agent": { "name": "Nova", "role": "You plan the work." },
+            "others": ["Rune"],
+            "lines": [{ "author": { "kind": "person", "name": "Ana Example" }, "text": "hey guys" }],
+        }))
+        .unwrap();
+        assert!(matches!(group.platform, GatePlace::Group));
+        assert_eq!(group.others, ["Rune"]);
+        let channel: ThreadGateParams = serde_json::from_value(json!({
+            "platform": "slack",
+            "agent": { "name": "Atlas", "role": "" },
+            "lines": [],
+        }))
+        .unwrap();
+        assert!(channel.others.is_empty());
     }
 
     #[test]

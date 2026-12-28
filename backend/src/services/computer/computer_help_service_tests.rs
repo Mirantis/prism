@@ -17,6 +17,7 @@ fn card(id: &str, status: HelpStatus) -> ComputerHelp {
         site: None,
         status,
         thread_id: None,
+        group_id: None,
         origin_channel: None,
         origin_channel_id: None,
         broadcast: None,

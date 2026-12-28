@@ -20,6 +20,7 @@ use crate::lib::llm_providers::llm_provider::{
 };
 use crate::lib::mcp_client::{MCPConnectionConfig, get_mcp_tools};
 use crate::lib::pending_file_writes::PendingFileWrites;
+use crate::lib::spend_context::current_spend_context;
 use crate::lib::task_tool::Invoker;
 use crate::lib::task_tool::create_task_tool;
 use crate::lib::tool_names::{cap_tool_names, to_model_tool_name};
@@ -33,6 +34,7 @@ use crate::services::conversation_search_service::{CONVERSATION_SEARCH_SERVICE, 
 use crate::services::delivery_target_service::PostingCeiling;
 use crate::services::extensions::extension_tools::extension_tools;
 use crate::services::feedback_service::feedback_available;
+use crate::services::groups::group_colleagues::asking_in_the_group;
 use crate::services::outbound_message_service::SEND_MESSAGE_TOOL_NAME;
 use crate::services::plugin_mcp_service::PLUGIN_MCP_SERVICE;
 use crate::services::task_notification_service::TaskNotificationTarget;
@@ -355,6 +357,12 @@ pub async fn collect_tools(input: CollectToolsInput) -> anyhow::Result<Collected
         }
         None => ToolSet::new(),
     };
+    // A sub-run has no conversation of its own, and asks for the one it runs in.
+    let held_in = input
+        .thread_id
+        .clone()
+        .or_else(|| current_spend_context().and_then(|context| context.thread_id));
+    let nexus_tools = asking_in_the_group(nexus_tools, held_in.as_deref());
 
     // Tools contributed by installed Agent Plugins, already namespaced by plugin and
     // server and in a stable order.

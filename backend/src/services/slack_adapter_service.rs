@@ -86,7 +86,7 @@ use crate::services::slack_working_indicator::{
 };
 use crate::services::thread_reply_classifier_service::{
     ClassifyInput, THREAD_REPLY_CLASSIFIER_SERVICE, THREAD_TRANSCRIPT_LINES, ThreadAction,
-    ThreadAuthor, ThreadAuthorKind, ThreadLine, ThreadPlatform, load_gate_agent,
+    ThreadAuthor, ThreadAuthorKind, ThreadLine, ThreadPlatform, ThreadSurface, load_gate_agent,
 };
 use crate::support::js::{slice16, trim as js_trim};
 use crate::types::ChannelTriggerMessage;
@@ -3710,10 +3710,10 @@ impl SlackAdapterService {
 
         Ok(THREAD_REPLY_CLASSIFIER_SERVICE
             .classify(&ClassifyInput {
-                platform: ThreadPlatform {
+                surface: ThreadSurface::Channel(ThreadPlatform {
                     channel: ChatPlatform::Slack,
                     name: "Slack".to_string(),
-                },
+                }),
                 agent_id: agent_id.to_string(),
                 agent,
                 lines,

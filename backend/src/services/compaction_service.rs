@@ -88,7 +88,7 @@ use crate::lib::tool_collection::{CollectToolsInput, collect_tools, with_tools_c
 use crate::lib::tool_output_limiter::{ToolOutputCaptureOptions, with_tool_output_capture};
 use crate::lib::tool_search::plan::{PlanToolSearchInput, ToolSearchTelemetry, plan_tool_search};
 use crate::prompts::channel_prompt::get_channel_behavior_instructions;
-use crate::prompts::compaction_prompt::COMPACTION_PROMPT;
+use crate::prompts::compaction_prompt::compaction_prompt;
 use crate::prompts::context_builder::ConversationMessage as HistoryRow;
 use crate::prompts::context_builder::{
     PromptMode, SUMMARY_MESSAGE_OPENING, build_conversation_history, build_system_prompt_parts,
@@ -102,6 +102,7 @@ use crate::services::context_usage_service::{
 use crate::services::conversation_search_service::SearchScope;
 use crate::services::conversation_service::{CONVERSATION_SERVICE, MessageStored};
 use crate::services::generated_ui::generated_ui_schema::is_generated_ui;
+use crate::services::groups::group_threads::is_group_thread;
 use crate::services::llm_call_service::{LLM_CALL_SERVICE, LlmCallPurpose};
 use crate::services::message_delivery_service::MESSAGE_DELIVERY_SERVICE;
 use crate::services::thread_turn_service::THREAD_TURN_SERVICE;
@@ -579,9 +580,9 @@ fn compaction_telemetry(params: &mut GenerateTextOptions, user_id: &str, thread_
 }
 
 /// The compaction prompt as the last user message, with the cache breakpoint.
-fn compaction_prompt_message(cache_point: &CachePointFragment) -> ModelMessage {
+fn compaction_prompt_message(cache_point: &CachePointFragment, thread_id: &str) -> ModelMessage {
     ModelMessage::User(UserModelMessage {
-        content: UserContent::Text(COMPACTION_PROMPT.to_string()),
+        content: UserContent::Text(compaction_prompt(is_group_thread(thread_id))),
         provider_options: Some(cache_point.to_provider_options()),
     })
 }
@@ -657,10 +658,10 @@ impl CompactionService {
     /// `maybe_auto_compact` never sees them. After such a row is stored, the
     /// conversation is sized as its last measurement plus an estimate of the rows
     /// stored since, and one at or over the threshold is compacted before the next turn
-    /// reads it. A chat turn's own rows are measured at its end. Synchronous, never
-    /// fails.
+    /// reads it. A chat turn's own rows are measured at its end, and a row no turn
+    /// answers is sized here too. Synchronous, never fails.
     pub fn after_message_stored(&'static self, stored: MessageStored) {
-        if stored.triggered_by == MessageTrigger::UserInput {
+        if stored.triggered_by == MessageTrigger::UserInput && !stored.unanswered {
             return;
         }
         if crate::config::CONFIG.compaction_threshold_percent.is_none() {
@@ -1298,7 +1299,7 @@ impl CompactionService {
             channel_label.is_some(),
         );
         let mut messages = history.messages;
-        messages.push(compaction_prompt_message(&cache_point));
+        messages.push(compaction_prompt_message(&cache_point, thread_id));
         messages.extend(history.trailing_tool_changes);
 
         let mut params = GenerateTextOptions::new(model);
@@ -1401,7 +1402,7 @@ impl CompactionService {
             if !assistant_text.is_empty() {
                 messages.push(ModelMessage::assistant(assistant_text));
             }
-            messages.push(compaction_prompt_message(&fork.cache_point));
+            messages.push(compaction_prompt_message(&fork.cache_point, &thread_id));
 
             let mut params = GenerateTextOptions::new(Arc::clone(&fork.model));
             params.system = Some(Instructions::Messages(fork.system.clone()));
@@ -1497,7 +1498,7 @@ impl CompactionService {
             let meta = compaction_meta(&thread_id);
             let summary = loop {
                 let mut messages = history.clone();
-                messages.push(compaction_prompt_message(&fork.cache_point));
+                messages.push(compaction_prompt_message(&fork.cache_point, &thread_id));
                 let mut params = GenerateTextOptions::new(Arc::clone(&fork.model));
                 params.system = Some(Instructions::Messages(fork.system.clone()));
                 params.messages = Some(messages);

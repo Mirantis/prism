@@ -25,6 +25,7 @@ use crate::protocol::chat_protocol::{TurnEventPayload, TurnState};
 use crate::services::agent_workspace_service::AGENT_WORKSPACE_SERVICE;
 use crate::services::context_usage_service::{ContextUsageEvent, ContextUsageSnapshot};
 use crate::services::conversation_service::ThreadCreated;
+use crate::services::groups::tests::{GROUP, SUSAN, World, thread as group_thread};
 use crate::services::message_delivery_service::MESSAGE_DELIVERY_SERVICE;
 use crate::services::websocket_adapter_service::WebSocketAdapterService;
 use crate::types::{InvokeRequest, InvokeStep, ToolCallRecord};
@@ -193,6 +194,7 @@ impl Client {
 
 fn turn_event() -> StreamEvent {
     StreamEvent::Turn(TurnEventPayload {
+        group_id: None,
         thread_id: THREAD.into(),
         state: TurnState::Running,
         outcome: None,
@@ -213,9 +215,12 @@ async fn answers_hello_with_the_stream_position_and_who_is_connected() {
     assert_eq!(welcome["payload"]["protocol"], PROTOCOL_VERSION);
     assert_eq!(
         welcome["payload"]["streamId"],
-        EVENT_STREAM_SERVICE.stream_id()
+        EVENT_STREAM_SERVICE.stream_id_of(StreamView::WithoutGroups)
     );
-    assert_eq!(welcome["payload"]["seq"], EVENT_STREAM_SERVICE.seq());
+    assert_eq!(
+        welcome["payload"]["seq"],
+        EVENT_STREAM_SERVICE.seq_of(StreamView::WithoutGroups)
+    );
     assert_eq!(welcome["payload"]["resumed"], false);
     // The ingress gives an email, which is the id and the name. Brackets and colons
     // are stripped: it is shown, never parsed.
@@ -398,6 +403,7 @@ async fn sends_every_event_to_every_client_and_resumes_a_returning_one() {
     assert_eq!(welcome["payload"]["resumed"], true);
     assert_eq!(welcome["payload"]["seq"], missed[1].seq);
     let live = EVENT_STREAM_SERVICE.publish(StreamEvent::Thread(ThreadEventPayload {
+        group_id: None,
         thread_id: THREAD.into(),
         title: Some("Hello".into()),
         created_at: None,
@@ -608,7 +614,11 @@ const SESSION: &str = include_str!("../../protocol/fixtures/v2-session.json");
 /// Whether `stream` holds an event `matches` accepts.
 fn published(matches: impl Fn(&SequencedEvent) -> bool) -> bool {
     EVENT_STREAM_SERVICE
-        .replay_after(&EVENT_STREAM_SERVICE.stream_id(), 0)
+        .replay_after(
+            StreamView::WithoutGroups,
+            &EVENT_STREAM_SERVICE.stream_id_of(StreamView::WithoutGroups),
+            0,
+        )
         .unwrap_or_default()
         .iter()
         .any(|entry| matches(&entry.event))
@@ -641,7 +651,7 @@ fn recorded_model() -> crate::services::conversation_engine_service::testing::In
                 .await;
             }
             let computers_before = EVENT_STREAM_SERVICE
-                .replay_after(&EVENT_STREAM_SERVICE.stream_id(), 0)
+                .replay_after(StreamView::WithoutGroups, &EVENT_STREAM_SERVICE.stream_id_of(StreamView::WithoutGroups), 0)
                 .unwrap_or_default()
                 .iter()
                 .filter(|e| e.event.event.type_name() == "computer")
@@ -659,7 +669,7 @@ fn recorded_model() -> crate::services::conversation_engine_service::testing::In
             COMPUTER_SERVICE.emit_change();
             wait_until("the computer state", || {
                 EVENT_STREAM_SERVICE
-                    .replay_after(&EVENT_STREAM_SERVICE.stream_id(), 0)
+                    .replay_after(StreamView::WithoutGroups, &EVENT_STREAM_SERVICE.stream_id_of(StreamView::WithoutGroups), 0)
                     .unwrap_or_default()
                     .iter()
                     .filter(|e| e.event.event.type_name() == "computer")
@@ -683,6 +693,12 @@ fn normalized(mut ours: Value, recorded: &Value) -> Value {
     match recorded["type"].as_str() {
         Some("welcome") => {
             ours["payload"]["streamId"] = recorded["payload"]["streamId"].clone();
+            if recorded["payload"].get("groups").is_none() {
+                ours["payload"]
+                    .as_object_mut()
+                    .unwrap()
+                    .shift_remove("groups");
+            }
             let computer = &recorded["payload"]["snapshot"]["computer"];
             ours["payload"]["snapshot"]["computer"] =
                 only_keys_of(&ours["payload"]["snapshot"]["computer"], computer);
@@ -770,7 +786,8 @@ async fn plays_the_recorded_session_frame_for_frame() {
                 // A resume names this process's stream, which the recording cannot.
                 let mut frame = entry["frame"].clone();
                 if let Some(resume) = frame["payload"].get_mut("resume") {
-                    resume["streamId"] = json!(EVENT_STREAM_SERVICE.stream_id());
+                    resume["streamId"] =
+                        json!(EVENT_STREAM_SERVICE.stream_id_of(StreamView::WithoutGroups));
                 }
                 clients.get_mut(name).unwrap().send(frame).await;
             }
@@ -1108,7 +1125,7 @@ async fn a_welcome_without_a_resume_is_followed_by_the_events_published_while_th
     seed().await;
     let url = serve().await;
     EVENT_STREAM_SERVICE.publish(turn_event());
-    let before = EVENT_STREAM_SERVICE.seq();
+    let before = EVENT_STREAM_SERVICE.seq_of(StreamView::WithoutGroups);
     let published = Arc::new(parking_lot::Mutex::new(None));
     let during_read = published.clone();
     *testing::AFTER_SNAPSHOT_READ.write() = Some(Arc::new(move || {
@@ -1187,4 +1204,308 @@ async fn a_turn_completed_while_the_snapshot_is_read_is_running_in_the_welcome_a
  {
     let _db = crate::db::testing::test_db();
     a_turn_that_ends_while_the_snapshot_is_read(false, "completed").await;
+}
+
+// Groups
+// ============================================================================
+
+/// A client that asks for groups, as Ada.
+async fn with_groups(url: &str, resume: Option<(String, i64)>) -> Client {
+    let mut client = Client::open(url, &[("x-forwarded-user-id", "user-ada")]).await;
+    let mut payload = json!({
+        "protocol": PROTOCOL_VERSION,
+        "client": { "name": "test" },
+        "groups": true,
+    });
+    if let Some((stream_id, seq)) = resume {
+        payload["resume"] = json!({ "streamId": stream_id, "seq": seq });
+    }
+    client
+        .send(json!({ "type": "hello", "id": "hello-1", "payload": payload }))
+        .await;
+    client.welcome().await;
+    client
+}
+
+fn group_send(id: &str, message: Value) -> Value {
+    json!({ "type": "send", "id": id, "payload": { "message": message } })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial]
+async fn only_a_socket_that_asks_for_groups_gets_their_events() {
+    let world = World::new().await;
+    fresh_stream();
+    let url = serve().await;
+    let mut plain = ready(&url).await;
+    let mut groups = with_groups(&url, None).await;
+    assert_eq!(plain.frames[0]["payload"]["groups"], true);
+    assert_eq!(groups.frames[0]["payload"]["groups"], true);
+
+    let first = EVENT_STREAM_SERVICE.publish(turn_event());
+    groups
+        .send(group_send(
+            "g-1",
+            json!({
+                "id": MESSAGE,
+                "content": "@Susan hi",
+                "attachmentIds": [],
+                "group": { "id": GROUP, "seq": 13, "mentions": [SUSAN], "everyone": false },
+            }),
+        ))
+        .await;
+    let ack = groups.next(|f| f["re"] == "g-1").await;
+    let thread_id = group_thread().await;
+    let mut confirmed = ack["payload"].clone();
+    let at = confirmed.as_object_mut().unwrap().shift_remove("seq");
+    assert!(at.unwrap().as_i64().unwrap() > first.seq);
+    assert_eq!(
+        confirmed,
+        json!({ "messageId": MESSAGE, "queued": false, "duplicate": false, "threadId": thread_id, "groupId": GROUP })
+    );
+    let shown = groups.next(|f| f["type"] == "message").await;
+    assert_eq!(shown["payload"]["threadId"], json!(thread_id));
+    assert_eq!(shown["payload"]["groupMessageId"], MESSAGE);
+    assert_eq!(shown["payload"]["groupSeq"], 13);
+    assert_eq!(shown["payload"]["senderId"], "user-ada");
+    groups
+        .next(|f| f["type"] == "turn" && f["payload"]["threadId"] == json!(thread_id))
+        .await;
+    // The agent's answer, once the group has it.
+    groups.next(|f| f["payload"]["groupSeq"] == 100).await;
+    drop(world);
+
+    // The other socket sees neither the events nor a gap in its numbers.
+    EVENT_STREAM_SERVICE.publish(turn_event());
+    plain.next(|f| f["seq"] == 2).await;
+    let seen: Vec<&Value> = plain.frames[1..]
+        .iter()
+        .map(|f| &f["payload"]["threadId"])
+        .collect();
+    assert_eq!(seen, [&json!(THREAD), &json!(THREAD)]);
+    let numbers: Vec<i64> = groups
+        .frames
+        .iter()
+        .filter_map(|f| f["seq"].as_i64())
+        .collect();
+    let expected: Vec<i64> = (1..=numbers.len() as i64).collect();
+    assert_eq!(numbers, expected);
+    plain.close().await;
+    groups.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial]
+async fn a_socket_resumes_the_stream_it_read_and_no_other() {
+    let _world = World::new().await;
+    fresh_stream();
+    let url = serve().await;
+    let thread_id = group_thread().await;
+    let of_group = || {
+        StreamEvent::Turn(TurnEventPayload {
+            group_id: None,
+            thread_id: thread_id.clone(),
+            state: TurnState::Running,
+            outcome: None,
+            error: None,
+            step: None,
+        })
+    };
+    let cursor = |client: &Client| {
+        let id = client.frames[0]["payload"]["streamId"].as_str().unwrap();
+        (id.to_string(), 0)
+    };
+    let (plain, groups) = (ready(&url).await, with_groups(&url, None).await);
+    let (plain_cursor, groups_cursor) = (cursor(&plain), cursor(&groups));
+    plain.close().await;
+    groups.close().await;
+    EVENT_STREAM_SERVICE.publish(of_group());
+    EVENT_STREAM_SERVICE.publish(turn_event());
+
+    let mut plain = Client::open(&url, &[]).await;
+    plain.hello(Some(plain_cursor.clone())).await;
+    assert_eq!(plain.welcome().await["payload"]["resumed"], true);
+    assert_eq!(plain.welcome().await["payload"]["seq"], 1);
+    assert_eq!(
+        plain.next(|f| f["type"] == "turn").await["payload"]["threadId"],
+        THREAD
+    );
+
+    let mut groups = with_groups(&url, Some(groups_cursor)).await;
+    assert_eq!(groups.frames[0]["payload"]["resumed"], true);
+    assert_eq!(groups.frames[0]["payload"]["seq"], 2);
+    groups.next(|f| f["seq"] == 2).await;
+
+    // An app that starts to ask for groups reads the history again.
+    let upgraded = with_groups(&url, Some(plain_cursor)).await;
+    assert_eq!(upgraded.frames[0]["payload"]["resumed"], false);
+    for client in [plain, groups, upgraded] {
+        client.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial]
+async fn the_welcome_has_a_groups_cards_only_for_a_socket_that_asks_for_groups() {
+    let _world = World::new().await;
+    fresh_stream();
+    let url = serve().await;
+    let thread_id = group_thread().await;
+    let card = "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e";
+    seed_card(&thread_id, card, "waiting", 1).await;
+    let plain = ready(&url).await;
+    assert_eq!(
+        plain.frames[0]["payload"]["snapshot"]["questionCards"],
+        json!([])
+    );
+    let groups = with_groups(&url, None).await;
+    assert_eq!(
+        groups.frames[0]["payload"]["snapshot"]["questionCards"],
+        json!([{ "id": card, "threadId": thread_id, "groupId": GROUP }])
+    );
+    plain.close().await;
+    groups.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial]
+async fn refuses_a_message_to_a_group_the_agent_is_not_in() {
+    let _world = World::new().await;
+    fresh_stream();
+    let url = serve().await;
+    let mut client = with_groups(&url, None).await;
+    let group = "0d9a3c52-6c0b-4b55-9a8e-5b8f3f0c1d22";
+    client
+        .send(group_send(
+            "g-2",
+            json!({
+                "id": MESSAGE,
+                "content": "hi",
+                "group": { "id": group, "seq": 1, "mentions": [], "everyone": true },
+            }),
+        ))
+        .await;
+    let nack = client.next(|f| f["re"] == "g-2").await;
+    assert_eq!(
+        nack["payload"],
+        json!({ "code": "unknown_thread", "message": "This agent is not in that group." })
+    );
+    // Nor does a call start in a group's conversation.
+    client
+        .send(json!({ "type": "voice_start", "id": "v-1", "payload": { "threadId": group_thread().await } }))
+        .await;
+    assert_eq!(
+        client.next(|f| f["type"] == "voice_error").await["payload"],
+        json!({ "error": "Voice is not available in a group chat." })
+    );
+    client.close().await;
+}
+
+/// The welcome of a socket that connects while a turn runs in the group and one waits in
+/// an ordinary conversation, each with a card and a request for help.
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial]
+async fn the_welcome_names_the_group_of_each_item_and_of_no_other() {
+    let world = World::new().await;
+    fresh_stream();
+    let url = serve().await;
+    let group_thread = group_thread().await;
+    let own = crate::services::question_cards::question_card_service::tests::THREAD;
+    let (theirs, ours) = (
+        "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e",
+        "2c3d4e5f-6a7b-4c8d-ae9f-1a2b3c4d5e6f",
+    );
+    for (thread_id, group_id) in [(group_thread.as_str(), Some(GROUP)), (own, None)] {
+        let mut help = json!({
+            "type": "computer_help",
+            "id": format!("help-{}", group_id.is_some()),
+            "reason": "Sign in",
+            "status": "waiting",
+            "threadId": thread_id,
+        });
+        if let Some(group_id) = group_id {
+            help["groupId"] = json!(group_id);
+        }
+        let mut row = NewConversationMessage::new(
+            thread_id,
+            MessageRole::Agent,
+            "Sign in",
+            MessageTrigger::UserInput,
+        );
+        row.blocks = Some(json!([help]));
+        crate::db::run(move |conn| {
+            diesel::insert_into(conversation_messages::table)
+                .values(&row)
+                .execute(conn)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+    let release = world.hold_turns();
+    let mut first = with_groups(&url, None).await;
+    first
+        .send(group_send(
+            "g-1",
+            json!({
+                "id": MESSAGE,
+                "content": "@Susan hi",
+                "group": { "id": GROUP, "seq": 1, "mentions": [SUSAN], "everyone": false },
+            }),
+        ))
+        .await;
+    first.next(|f| f["re"] == "g-1").await;
+    first
+        .send(group_send(
+            "o-1",
+            json!({ "id": "3d4e5f6a-7b8c-4d9e-8fa0-2b3c4d5e6f7a", "threadId": own_uuid().await, "content": "hi" }),
+        ))
+        .await;
+    first.next(|f| f["re"] == "o-1").await;
+
+    // After the messages, since a person's message closes the cards that wait.
+    seed_card(&group_thread, theirs, "waiting", 1).await;
+    seed_card(own, ours, "waiting", 2).await;
+
+    let groups = with_groups(&url, None).await;
+    let snapshot = &groups.frames[0]["payload"]["snapshot"];
+    for list in [
+        &snapshot["turns"],
+        &snapshot["questionCards"],
+        &snapshot["computer"]["help"],
+    ] {
+        let items = list.as_array().unwrap();
+        assert_eq!(items.len(), 2, "{list}");
+        for item in items {
+            if item["threadId"] == json!(group_thread) {
+                assert_eq!(item["groupId"], GROUP, "{item}");
+            } else {
+                assert!(item.get("groupId").is_none(), "{item}");
+            }
+        }
+    }
+    let plain = ready(&url).await;
+    let welcome = plain.frames[0].to_string();
+    assert!(
+        !welcome.contains(&group_thread) && !welcome.contains("groupId"),
+        "{welcome}"
+    );
+    release.add_permits(8);
+    for client in [first, groups, plain] {
+        client.close().await;
+    }
+}
+
+/// The ordinary conversation of the tests, under an id a frame can name.
+async fn own_uuid() -> String {
+    let mut thread = NewConversationThread::new(CONFIG.agent_id().unwrap(), CONFIG.owner_user_id());
+    thread.id = OTHER_THREAD.into();
+    crate::db::run(move |conn| {
+        diesel::insert_into(conversation_threads::table)
+            .values(&thread)
+            .execute(conn)?;
+        Ok(thread.id)
+    })
+    .await
+    .unwrap()
 }

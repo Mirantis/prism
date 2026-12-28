@@ -68,6 +68,7 @@ use crate::prompts::context_builder::{
     is_new_conversation, recalled_memory_content, recent_memory_content,
 };
 use crate::prompts::early_stopping_prompt::EARLY_STOPPING_PROMPT;
+use crate::prompts::group_prompt::ACT_NOW;
 use crate::prompts::resume_prompt::RESUMED_RUN_NOTICE;
 use crate::prompts::task_tool_prompt::get_task_tool_instructions;
 use crate::protocol::chat_protocol::{TURN_FAILED, turn_error};
@@ -191,12 +192,21 @@ pub async fn build_turn_request(
     // turn can store its last reply after this prompt's row and the ones handed over
     // with it, so those are restated in order, files included (see InvokeRequest).
     // A follow-up also restates the messages handed to it after the previous reply,
-    // which it reads as history, so the newest instruction stays last.
+    // which it reads as history, so the newest instruction stays last. A group's
+    // history can hold messages for others after the ones the turn answers, so those
+    // are restated alone.
     let chat = request.mode == InvokeMode::Chat;
-    let restated = if chat && !request.append_prompt {
-        restated_after_reply(context, request.prompt_message_id.as_deref(), sender_tags)
-    } else {
+    let answering: Option<Vec<String>> = context
+        .group
+        .as_ref()
+        .and(request.answering.as_ref())
+        .map(|answering| answering());
+    let restated = if !chat || request.append_prompt {
         Vec::new()
+    } else if let (Some(answering), Some(_)) = (&answering, &request.prompt_message_id) {
+        restated_in_group(context, answering, sender_tags)
+    } else {
+        restated_after_reply(context, request.prompt_message_id.as_deref(), sender_tags)
     };
     if !restated.is_empty() {
         messages.extend(restated);
@@ -207,6 +217,7 @@ pub async fn build_turn_request(
         messages.extend(restated_after_follow_up(
             context,
             request.appended_message_ids.as_deref().unwrap_or(&[]),
+            answering.as_deref(),
             sender_tags,
         ));
     }
@@ -246,12 +257,39 @@ fn restated_after_reply(
         .collect()
 }
 
+/// The rows a turn in a group's conversation answers, when the history has messages for
+/// others after them; otherwise none.
+fn restated_in_group(
+    context: &AgentContext,
+    answering: &[String],
+    sender_tags: bool,
+) -> Vec<ModelMessage> {
+    let mut later = context
+        .recent_messages
+        .iter()
+        .filter(|row| !row.internal_step)
+        .skip_while(|row| !answering.contains(&row.id));
+    if later.all(|row| answering.contains(&row.id)) {
+        return Vec::new();
+    }
+    let answered = context
+        .recent_messages
+        .iter()
+        .filter(|row| answering.contains(&row.id))
+        .filter_map(|row| build_user_message(row, sender_tags));
+    std::iter::once(ModelMessage::user(ACT_NOW))
+        .chain(answered)
+        .collect()
+}
+
 /// The user rows stored after both the last agent row and the rows of a
 /// follow-up's appended prompt, as history renders them; none when history
 /// has none of those rows, as a thread provider that gives rows its own ids reads it.
+/// In a group, only the ones the turn answers.
 fn restated_after_follow_up(
     context: &AgentContext,
     appended_message_ids: &[String],
+    answering: Option<&[String]>,
     sender_tags: bool,
 ) -> Vec<ModelMessage> {
     let rows = &context.recent_messages;
@@ -271,6 +309,7 @@ fn restated_after_follow_up(
     rows[after..]
         .iter()
         .filter(|row| row.role == MessageRole::User)
+        .filter(|row| answering.is_none_or(|answering| answering.contains(&row.id)))
         .filter_map(|row| build_user_message(row, sender_tags))
         .collect()
 }

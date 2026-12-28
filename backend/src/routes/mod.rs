@@ -23,6 +23,8 @@ pub mod extension_triggers;
 pub mod extensions;
 pub mod feedback;
 pub mod generated_ui;
+pub mod group_deliveries;
+pub mod groups;
 pub mod heartbeat_delivery;
 pub mod llm_provider;
 pub mod locked_in;

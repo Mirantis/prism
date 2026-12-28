@@ -19,6 +19,7 @@ use crate::services::conversation_engine_service::{
     CONVERSATION_ENGINE_SERVICE, ChatInput, ChatWork, StoredMessage, UserMessageInput,
 };
 use crate::services::conversation_service::CONVERSATION_SERVICE;
+use crate::services::groups::group_threads::{active_group, is_group_thread};
 use crate::services::message_delivery_service::MESSAGE_DELIVERY_SERVICE;
 use crate::services::pending_work_service::{
     PENDING_WORK_SERVICE, PendingWorkItem, PendingWorkKind,
@@ -106,6 +107,17 @@ pub async fn resume_replies(items: Vec<PendingWorkItem>) -> anyhow::Result<()> {
                 "Not continuing the reply on thread {}: single-thread mode hides it",
                 thread_id
             );
+            PENDING_WORK_SERVICE.end(
+                PendingWorkKind::Chat,
+                messages
+                    .iter()
+                    .map(|message| message.id.clone())
+                    .collect::<Vec<String>>(),
+            );
+            continue;
+        }
+        // Nor does one go on in a group that the agent has left.
+        if is_group_thread(&thread_id) && active_group(&thread_id).is_none() {
             PENDING_WORK_SERVICE.end(
                 PendingWorkKind::Chat,
                 messages

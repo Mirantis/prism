@@ -153,14 +153,26 @@ pub struct AgentMessageBody {
 }
 
 /// The first issue zod 4 reports for the body: where it is and what it says.
-struct Issue {
+pub(super) struct Issue {
     path: Vec<String>,
     message: String,
 }
 
-type Checked<T> = Result<T, Issue>;
+impl Issue {
+    /// `<path joined with '.' or 'body'>: <zod message>`, which the route answers 400.
+    pub(super) fn text(&self) -> String {
+        let path = if self.path.is_empty() {
+            "body".to_string()
+        } else {
+            self.path.join(".")
+        };
+        format!("{path}: {}", self.message)
+    }
+}
 
-fn issue(path: &[&str], message: impl Into<String>) -> Issue {
+pub(super) type Checked<T> = Result<T, Issue>;
+
+pub(super) fn issue(path: &[&str], message: impl Into<String>) -> Issue {
     Issue {
         path: path.iter().map(|p| p.to_string()).collect(),
         message: message.into(),
@@ -180,7 +192,7 @@ fn received(value: Option<&Value>) -> &'static str {
     }
 }
 
-fn invalid_type(path: &[&str], expected: &str, value: Option<&Value>) -> Issue {
+pub(super) fn invalid_type(path: &[&str], expected: &str, value: Option<&Value>) -> Issue {
     issue(
         path,
         format!(
@@ -190,14 +202,14 @@ fn invalid_type(path: &[&str], expected: &str, value: Option<&Value>) -> Issue {
     )
 }
 
-fn string<'a>(path: &[&str], value: Option<&'a Value>) -> Checked<&'a str> {
+pub(super) fn string<'a>(path: &[&str], value: Option<&'a Value>) -> Checked<&'a str> {
     match value {
         Some(Value::String(text)) => Ok(text),
         other => Err(invalid_type(path, "string", other)),
     }
 }
 
-fn max_chars(path: &[&str], text: &str, max: usize) -> Checked<()> {
+pub(super) fn max_chars(path: &[&str], text: &str, max: usize) -> Checked<()> {
     if js::len16(text) > max {
         return Err(issue(
             path,
@@ -207,7 +219,7 @@ fn max_chars(path: &[&str], text: &str, max: usize) -> Checked<()> {
     Ok(())
 }
 
-fn matching(
+pub(super) fn matching(
     path: &[&str],
     value: Option<&Value>,
     pattern: &Regex,
@@ -221,7 +233,7 @@ fn matching(
 }
 
 /// `oneLine(max)`: a string of at most `max` characters, put on one line, not blank.
-fn one_line_field(path: &[&str], value: Option<&Value>, max: usize) -> Checked<String> {
+pub(super) fn one_line_field(path: &[&str], value: Option<&Value>, max: usize) -> Checked<String> {
     let text = string(path, value)?;
     max_chars(path, text, max)?;
     let line = one_line(text);
@@ -232,7 +244,11 @@ fn one_line_field(path: &[&str], value: Option<&Value>, max: usize) -> Checked<S
 }
 
 /// A `.strict()` object's unknown keys, reported after its fields.
-fn unrecognized(path: &[&str], object: &Map<String, Value>, known: &[&str]) -> Checked<()> {
+pub(super) fn unrecognized(
+    path: &[&str],
+    object: &Map<String, Value>,
+    known: &[&str],
+) -> Checked<()> {
     let keys: Vec<String> = object
         .keys()
         .filter(|key| !known.contains(&key.as_str()))
@@ -248,7 +264,10 @@ fn unrecognized(path: &[&str], object: &Map<String, Value>, known: &[&str]) -> C
     ))
 }
 
-fn object<'a>(path: &[&str], value: Option<&'a Value>) -> Checked<&'a Map<String, Value>> {
+pub(super) fn object<'a>(
+    path: &[&str],
+    value: Option<&'a Value>,
+) -> Checked<&'a Map<String, Value>> {
     match value {
         Some(Value::Object(map)) => Ok(map),
         other => Err(invalid_type(path, "object", other)),
@@ -346,18 +365,10 @@ fn check_body(body: Option<&Value>) -> Checked<AgentMessageBody> {
     })
 }
 
-/// Validate a request body as the zod schema does. A refusal is the first issue
-/// as `<path joined with '.' or 'body'>: <zod message>`, which the route answers
-/// 400.
+/// Validate a request body as the zod schema does. A refusal is the first issue's
+/// text.
 pub fn parse_agent_message(body: Option<&Value>) -> Result<AgentMessageBody, String> {
-    check_body(body).map_err(|issue| {
-        let path = if issue.path.is_empty() {
-            "body".to_string()
-        } else {
-            issue.path.join(".")
-        };
-        format!("{path}: {}", issue.message)
-    })
+    check_body(body).map_err(|issue| issue.text())
 }
 
 /// What each refusal of the inbound service is over HTTP.
@@ -395,8 +406,9 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
     }
 }
 
-/// POST /agents/agent-messages
-async fn receive_agent_message(headers: HeaderMap, body: JsonBody) -> Response {
+/// The answer to a request that is not the delivery service's, or `None` when it is.
+/// Both routes of the agent-messages listener ask it before they read the body.
+pub(super) fn refused_delivery(headers: &HeaderMap) -> Option<Response> {
     // The ingress names a person signed in to it with these headers. People talk
     // to the agent in the conversation, and refusing them here keeps a browser
     // from posting as another agent.
@@ -404,35 +416,45 @@ async fn receive_agent_message(headers: HeaderMap, body: JsonBody) -> Response {
         .iter()
         .any(|name| headers.contains_key(*name))
     {
-        return error_json(
+        return Some(error_json(
             403,
             "Only another agent of the project sends agent messages.",
-        );
+        ));
     }
 
     // The ingress admits every member of the project, their API tokens and other
-    // agents among them, so only the token it names says who sent this. Checked
-    // before anything in the body is read.
-    let token_id = header(&headers, TOKEN_ID_HEADER);
-    if let Some(refusal) = not_the_delivery_service(
-        CONFIG.agent_messages_token_id.as_deref(),
-        token_id.as_deref(),
-    ) {
-        let mut fields = json!({ "reason": refusal.reason, "status": refusal.status });
-        if let Some(token_id) = &token_id {
-            fields["tokenId"] = Value::String(js::slice16(token_id, 0, 12));
-        }
-        log_warn!(fields, "[AgentMessages] Refused a delivery");
-        return error_json(
-            refusal.status,
-            if refusal.status == 503 {
-                "Agent messages are not set up on this agent yet."
-            } else {
-                "Only the delivery service posts agent messages."
-            },
-        );
+    // agents among them, so only the token it names says who sent this.
+    let token_id = header(headers, TOKEN_ID_HEADER);
+    let refusal = not_the_delivery_service(token_id_of_service().as_deref(), token_id.as_deref())?;
+    let mut fields = json!({ "reason": refusal.reason, "status": refusal.status });
+    if let Some(token_id) = &token_id {
+        fields["tokenId"] = Value::String(js::slice16(token_id, 0, 12));
     }
+    log_warn!(fields, "[AgentMessages] Refused a delivery");
+    Some(error_json(
+        refusal.status,
+        if refusal.status == 503 {
+            "Agent messages are not set up on this agent yet."
+        } else {
+            "Only the delivery service posts agent messages."
+        },
+    ))
+}
 
+/// The id of the delivery service's API token, which a test may set.
+fn token_id_of_service() -> Option<String> {
+    #[cfg(test)]
+    if let Some(token_id) = testing::TOKEN_ID.with_borrow(Clone::clone) {
+        return Some(token_id);
+    }
+    CONFIG.agent_messages_token_id.clone()
+}
+
+/// POST /agents/agent-messages
+async fn receive_agent_message(headers: HeaderMap, body: JsonBody) -> Response {
+    if let Some(refused) = refused_delivery(&headers) {
+        return refused;
+    }
     let body = match parse_agent_message(body.0.as_ref()) {
         Ok(body) => body,
         Err(error) => return error_json(400, error),
@@ -517,6 +539,17 @@ async fn store(agent_id: &str, body: &AgentMessageBody) -> anyhow::Result<AgentM
         queued: acceptance.queued,
         duplicate: acceptance.duplicate,
     })
+}
+
+/// What tests set in place of the configuration.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The delivery service's token id, in place of `AGENT_MESSAGES_TOKEN_ID`.
+        pub(crate) static TOKEN_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ pub fn agent_message_kind(
     Some(match trigger_name {
         Some("ask") => AgentMessageKind::Ask,
         Some("notice") => AgentMessageKind::Notice,
+        Some("group") => AgentMessageKind::Group,
         _ => AgentMessageKind::Message,
     })
 }

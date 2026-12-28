@@ -16,10 +16,12 @@
 //! handed to that turn, which reads it at its next step. A message for another
 //! conversation waits until the running turn ends, and every client sees it as
 //! queued. The waiting is what "Prism is stopped" means while a person holds the
-//! computer: the turn that asked for help is still running.
+//! computer: the turn that asked for help is still running. A person's message waits
+//! ahead of the turns that another agent's message started.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use diesel::prelude::*;
 use futures::FutureExt;
@@ -55,10 +57,11 @@ use crate::services::conversation_thread_activity_service::{
 };
 use crate::services::event_stream_service::EVENT_STREAM_SERVICE;
 use crate::services::extensions::hooks::{PromptOutcome, prompt_submit};
+use crate::services::groups::group_threads::{active_group, is_group_thread};
 use crate::services::message_delivery_service::MESSAGE_DELIVERY_SERVICE;
 use crate::services::pending_work_service::{PENDING_WORK_SERVICE, PendingWorkKind};
 use crate::services::web_chat_label::web_chat_label;
-use crate::services::web_thread::web_thread;
+use crate::services::web_thread::is_web_thread;
 use crate::support::after_accept::{AcceptGate, spawn_after_accept, within_gate};
 use crate::types::{AgentMessageOrigin, PromptSource, ResumedReply, TaskNotificationOrigin};
 use crate::{log_error, log_info};
@@ -98,8 +101,6 @@ pub struct InboundMessage {
 #[derive(Debug, Clone)]
 pub struct Acceptance {
     pub message: ConversationMessage,
-    /// A stream position at or after the stored message's `message` event.
-    pub seq: i64,
     pub queued: bool,
     pub duplicate: bool,
     /// Holds back the work the message started (its turn, its title) until the
@@ -109,6 +110,22 @@ pub struct Acceptance {
 }
 
 impl Acceptance {
+    /// The acceptance of a message another service stored. `gate` holds back the work
+    /// the message started.
+    pub(crate) fn gated(
+        message: ConversationMessage,
+        queued: bool,
+        duplicate: bool,
+        gate: AcceptGate,
+    ) -> Self {
+        Self {
+            message,
+            queued,
+            duplicate,
+            gate: Some(gate),
+        }
+    }
+
     /// Let the work the message started run now, for a caller that has nothing to
     /// confirm first.
     pub fn release_turn(&mut self) {
@@ -135,6 +152,9 @@ impl InboundMessageError {
 
 /// The refusal of a message that arrives before the agent is loaded.
 pub const STARTING: &str = "The agent is still starting. Try again shortly.";
+
+/// How often a conversation that has to become idle is stopped again.
+const STOP_AGAIN: Duration = Duration::from_millis(20);
 
 /// How a turn ended, as every client is told it.
 #[derive(Debug, Clone)]
@@ -301,6 +321,28 @@ struct Waiting {
     /// What the `prompt-submit` hooks of the extensions and the plugins added to the
     /// message.
     context: Option<String>,
+    /// Another agent asks for the turn, so a person's message goes ahead of it.
+    yields: bool,
+}
+
+impl Waiting {
+    /// `message` in the queue, with nothing else known of it.
+    fn of(message: InboundMessage) -> Self {
+        Self {
+            title_set: None,
+            resumed: None,
+            context: None,
+            yields: message.agent_message.is_some(),
+            message,
+        }
+    }
+
+    /// A person wrote the message.
+    fn is_persons(&self) -> bool {
+        !self.yields
+            && self.message.agent_message.is_none()
+            && self.message.task_notification.is_none()
+    }
 }
 
 /// A conversation with work queued or running.
@@ -429,8 +471,13 @@ impl InboundMessageService {
         let Some(agent_id) = CONFIG.agent_id().filter(|id| !id.is_empty()) else {
             return Err(InboundMessageError::new(NackCode::Unavailable, STARTING).into());
         };
-        // The same bar as a send: a client stops only this agent's web conversations.
+        // A client stops only the conversations it can write in.
         self.check_thread(thread_id, &agent_id).await?;
+        Ok(self.stop(thread_id))
+    }
+
+    /// `cancel` for the runtime itself, on any conversation.
+    pub(crate) fn stop(&self, thread_id: &str) -> bool {
         let dropped: Vec<Waiting> = {
             let mut waiting = self.waiting.lock();
             let mut dropped = Vec::new();
@@ -454,17 +501,28 @@ impl InboundMessageService {
         if !dropped.is_empty() {
             self.announce(thread_id);
         }
-        Ok(stopped || !dropped.is_empty())
+        stopped || !dropped.is_empty()
+    }
+
+    /// Stop the conversation's work, and return once every client was told that it is idle.
+    /// A turn that is only starting takes no stop yet, so the stop repeats until none is left.
+    pub(crate) async fn stop_until_idle(&self, thread_id: &str) {
+        loop {
+            self.stop(thread_id);
+            // `announce` holds the stream until its event is out.
+            if !EVENT_STREAM_SERVICE.exclusive(|| self.has_work(thread_id)) {
+                return;
+            }
+            tokio::time::sleep(STOP_AGAIN).await;
+        }
     }
 
     /// Continue a reply a restart interrupted, in its turn: it waits like any
     /// message, behind the ones accepted before it.
     pub fn resume(&'static self, message: &ConversationMessage, resumed: ResumedReply) {
         let waiting = Waiting {
-            message: stored_inbound(message),
-            title_set: None,
             resumed: Some(resumed),
-            context: None,
+            ..Waiting::of(stored_inbound(message))
         };
         tokio::spawn(async move {
             self.schedule_stored(waiting).await;
@@ -475,15 +533,27 @@ impl InboundMessageService {
     /// turn running on its thread reads it at its next step, and otherwise it waits
     /// like any message, behind the ones accepted before it.
     pub fn answer_stored(&'static self, message: &ConversationMessage) {
-        let waiting = Waiting {
-            message: stored_inbound(message),
-            title_set: None,
-            resumed: None,
-            context: None,
-        };
+        let waiting = Waiting::of(stored_inbound(message));
         tokio::spawn(async move {
             self.schedule_stored(waiting).await;
         });
+    }
+
+    /// Start a turn on a message another service stored and owes an answer, or hand it to
+    /// the turn running on its thread. With `yields`, it waits behind the messages of
+    /// people. Answers whether it waits.
+    pub(crate) async fn schedule_message(
+        &'static self,
+        message: InboundMessage,
+        context: Option<String>,
+        yields: bool,
+    ) -> bool {
+        self.schedule_stored(Waiting {
+            context,
+            yields,
+            ..Waiting::of(message)
+        })
+        .await
     }
 
     /// Every conversation with work queued or running, for a client that just connected.
@@ -504,6 +574,11 @@ impl InboundMessageService {
             return Err(InboundMessageError::new(NackCode::Unavailable, STARTING).into());
         };
         self.check_thread(&inbound.thread_id, &agent_id).await?;
+        // A message to a group comes through `GROUP_SERVICE`, which knows whom it names.
+        // What the runtime writes for a person there, such as a card's answer, comes here.
+        if is_group_thread(&inbound.thread_id) && !inbound.runtime_written {
+            return Err(unknown_thread());
+        }
 
         if let Some(existing) = find_message(&inbound.id).await? {
             return self.accept_duplicate(existing, inbound).await;
@@ -553,15 +628,13 @@ impl InboundMessageService {
 
         let queued = self
             .schedule_stored(Waiting {
-                message: inbound,
                 title_set: stored.title_set,
-                resumed: None,
                 context,
+                ..Waiting::of(inbound)
             })
             .await;
         Ok(Acceptance {
             message: stored.message,
-            seq: EVENT_STREAM_SERVICE.seq(),
             queued,
             duplicate: false,
             gate: None,
@@ -612,11 +685,7 @@ impl InboundMessageService {
 
         track_received(&inbound, true);
 
-        let mut queued = self
-            .announced
-            .lock()
-            .get(&inbound.thread_id)
-            .is_some_and(|announced| announced.state == TurnState::Queued);
+        let mut queued = self.is_queued(&inbound.thread_id);
         if !self.has_work(&inbound.thread_id)
             && !self.has_answer(&existing).await?
             && self.turn_reads_thread(&existing).await?
@@ -625,14 +694,7 @@ impl InboundMessageService {
                 "Message {} was stored but never answered; scheduling it now",
                 existing.id
             );
-            queued = self
-                .schedule_stored(Waiting {
-                    message: inbound,
-                    title_set: None,
-                    resumed: None,
-                    context: None,
-                })
-                .await;
+            queued = self.schedule_stored(Waiting::of(inbound)).await;
         }
         // Shown again: if the first attempt failed after storing the row, no client
         // has seen it yet. Clients replace a message they already have.
@@ -641,7 +703,6 @@ impl InboundMessageService {
             .await?;
         Ok(Acceptance {
             message: existing,
-            seq: EVENT_STREAM_SERVICE.seq(),
             queued,
             duplicate: true,
             gate: None,
@@ -678,7 +739,16 @@ impl InboundMessageService {
         )
     }
 
-    /// Only this agent's web conversations that clients may see take messages from the socket.
+    /// Whether a conversation has work queued.
+    pub(crate) fn is_queued(&self, thread_id: &str) -> bool {
+        self.announced
+            .lock()
+            .get(thread_id)
+            .is_some_and(|announced| announced.state == TurnState::Queued)
+    }
+
+    /// A client writes in, stops and answers cards of this agent's web conversations that
+    /// clients may see, and the conversations of the groups the agent is in.
     pub async fn check_thread(&self, thread_id: &str, agent_id: &str) -> anyhow::Result<()> {
         let filter = CONVERSATION_SERVICE
             .client_thread_filter(agent_id, &CONFIG.owner_user_id())
@@ -687,20 +757,19 @@ impl InboundMessageService {
         let thread = crate::db::run(move |conn| {
             Ok(t::conversation_threads
                 .filter(t::id.eq(id))
-                .filter(web_thread())
                 .select(crate::db::models::ConversationThread::as_select())
                 .first(conn)
                 .optional()?)
         })
         .await?;
-        let known =
-            thread.is_some_and(|thread| filter.allows(&thread) && thread.agent_id == agent_id);
+        let known = thread.is_some_and(|thread| {
+            let writable =
+                is_web_thread(thread.thread_source, thread.external_thread_id.as_deref())
+                    || active_group(&thread.id).is_some();
+            writable && filter.allows(&thread) && thread.agent_id == agent_id
+        });
         if !known {
-            return Err(InboundMessageError::new(
-                NackCode::UnknownThread,
-                "That conversation does not exist.",
-            )
-            .into());
+            return Err(unknown_thread());
         }
         Ok(())
     }
@@ -764,13 +833,21 @@ impl InboundMessageService {
     }
 
     /// Run the message now when no turn is running, else queue it behind the
-    /// running one. Answers whether it was queued.
+    /// running one, a person's ahead of the ones that yield. Answers whether it was
+    /// queued.
     fn run_or_queue(&'static self, waiting: Waiting) -> bool {
         let thread_id = waiting.message.thread_id.clone();
         let to_run = {
             let mut running = self.running_thread_id.lock();
             if running.is_some() {
-                self.waiting.lock().push_back(waiting);
+                let mut queue = self.waiting.lock();
+                let at = if waiting.is_persons() {
+                    queue.iter().position(|other| other.yields)
+                } else {
+                    None
+                };
+                let at = at.unwrap_or(queue.len());
+                queue.insert(at, waiting);
                 None
             } else {
                 *running = Some(thread_id.clone());
@@ -909,6 +986,7 @@ impl InboundMessageService {
                     outcome: None,
                     error: None,
                     step: None,
+                    group_id: None,
                 };
                 let mut outcomes = self.outcomes.lock();
                 if state == TurnState::Idle && before == TurnState::Running {
@@ -952,6 +1030,7 @@ impl InboundMessageService {
                 outcome: None,
                 error: None,
                 step,
+                group_id: None,
             }));
         });
     }
@@ -992,6 +1071,11 @@ impl Default for InboundMessageService {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The refusal of a conversation that takes no message from a client.
+fn unknown_thread() -> anyhow::Error {
+    InboundMessageError::new(NackCode::UnknownThread, "That conversation does not exist.").into()
 }
 
 /// The stored message with this id, if there is one.

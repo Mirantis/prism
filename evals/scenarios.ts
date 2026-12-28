@@ -24,6 +24,7 @@ import {
 } from './harness';
 import { placesOf, reachedUser, runAutonomous, type AutonomousRun, type Outcome, type Place } from './delivery';
 import { THREAD_GATE_SCENARIOS } from './thread-gate';
+import { GROUP_GATE_SCENARIOS } from './group-gate';
 import type { AttachmentMeta, ModelTier, PostingCeiling } from './types';
 import { COLLEAGUE_SCENARIOS } from './colleague-scenarios';
 import { attachmentRefId, findImageRefs, isLocalPath } from './inline-images';
@@ -1047,6 +1048,7 @@ export const SCENARIOS: Scenario[] = [
   },
   ...DELIVERY_SCENARIOS,
   ...THREAD_GATE_SCENARIOS,
+  ...GROUP_GATE_SCENARIOS,
   {
     id: 'delivery.cron-bound-continuation',
     expect: 'A task that continues a conversation answers in its reply and posts nothing with send_message.',

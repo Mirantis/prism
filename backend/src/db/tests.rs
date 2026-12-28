@@ -145,6 +145,9 @@ fn loads_every_model_from_the_migrated_schema_and_models_every_column() {
         pending_work => PendingWork,
         extensions => Extension,
         extension_store_entries => ExtensionStoreEntry,
+        groups => Group,
+        group_messages => GroupMessage,
+        group_outbox => GroupPost,
     );
     modeled.sort();
     let stored = texts(

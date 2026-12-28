@@ -446,6 +446,7 @@ mod tests {
     fn reports_a_failed_exchange_with_the_default_error() {
         let service = reporting();
         service.end_exchange(&TurnEventPayload {
+            group_id: None,
             thread_id: "thread-1".into(),
             state: crate::protocol::chat_protocol::TurnState::Idle,
             outcome: Some(TurnOutcome::Failed),

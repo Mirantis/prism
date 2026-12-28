@@ -28,7 +28,9 @@ use crate::prompts::agent_message_prompt::{
     AgentMessageColumns, agent_message_columns, agent_message_origin, render_agent_message,
 };
 use crate::prompts::computer_prompt::{COMPUTER_INSTRUCTIONS, REMOTE_COMPUTER_INSTRUCTIONS};
+use crate::prompts::group_prompt::{get_group_instructions, group_list_section};
 use crate::prompts::memory_block_tags::{RECALLED_TAG, RECENT_TAG, memory_block_opening};
+use crate::prompts::relayed_message_prompt::{relayed_author, render_relayed_message};
 use crate::prompts::webhook_prompt_tags::{WEBHOOK_EVENT_DATA_TAG, WEBHOOK_PROMPT_TAG};
 use crate::services::attachment_service::{
     AttachmentCategory, AttachmentMeta, human_file_size, is_bedrock_image_type,
@@ -270,6 +272,15 @@ pub async fn build_system_prompt_parts(
     // Concise delivery instructions (chat only, non-verbose)
     if mode == PromptMode::Chat && !context.verbose {
         stable_sections.push(get_concise_delivery_instructions());
+    }
+
+    // A turn in a group's conversation.
+    if let Some(group) = &context.group {
+        stable_sections.push(get_group_instructions(group));
+    }
+    // The date of a group's last message changes, so the list follows the stable prefix.
+    if mode == PromptMode::Chat && !context.groups.is_empty() {
+        dynamic_sections.push(group_list_section(&context.groups));
     }
 
     // The places differ per task and per webhook, so they follow the stable prefix.
@@ -1268,14 +1279,17 @@ pub fn with_sender_tag(
 /// content on demand via hydrate_attachment / view_file tools.
 ///
 /// A message from another agent is one part: its text and stubs inside the tag
-/// that names the sender.
+/// that names the sender. So is a group message the runtime has not received from its
+/// author.
 pub(crate) fn build_user_content_parts(
     msg: &ConversationMessage,
     sender_tags: bool,
 ) -> Vec<String> {
-    let origin = agent_message_origin(&msg.agent_message_columns());
-    // Another agent's row holds its sender in the same columns, and renders inside its own tag.
-    let content = if sender_tags && origin.is_none() {
+    let columns = msg.agent_message_columns();
+    let origin = agent_message_origin(&columns);
+    let relayed = relayed_author(&columns);
+    // Both hold their sender in the same columns, and render inside a tag of their own.
+    let content = if sender_tags && origin.is_none() && relayed.is_none() {
         with_sender_tag(
             &msg.content,
             msg.sender_external_id.as_deref(),
@@ -1289,9 +1303,11 @@ pub(crate) fn build_user_content_parts(
         texts.push(content);
     }
     texts.extend(msg.attachments.iter().flatten().map(attachment_stub));
-    match origin {
-        Some(origin) if !texts.is_empty() => vec![render_agent_message(&origin, &texts.join("\n"))],
-        _ => texts,
+    match (origin, relayed) {
+        _ if texts.is_empty() => texts,
+        (Some(origin), _) => vec![render_agent_message(&origin, &texts.join("\n"))],
+        (None, Some(name)) => vec![render_relayed_message(name, &texts.join("\n"))],
+        (None, None) => texts,
     }
 }
 

@@ -259,6 +259,7 @@ model ConversationThread {
   channelMessages ChannelMessage[]
   goals           Goal[]
   cronTasks       CronTask[]
+  group           Group?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -278,7 +279,9 @@ model ConversationMessage {
   triggeredBy MessageTrigger
   // The webhook subscription that produced a WEBHOOK message. The model's
   // history names it; clients show the content alone. On an AGENT_MESSAGE row it
-  // is the kind: `message`, `ask` (the sender waits for an answer) or `notice`.
+  // is the kind: `message`, `ask` (the sender waits for an answer), `notice` or
+  // `group`. On a USER_INPUT row, `relayed` marks a group message the runtime has
+  // not received from its author.
   triggerName String?
   toolCalls   Json?
   blocks      Json?
@@ -305,6 +308,8 @@ model ConversationMessage {
   webhookRun    WebhookRun?
   searchEntry   MessageSearchEntry?
   modelMessages MessageModelMessages?
+  groupMessage  GroupMessage?
+  groupPost     GroupPost?
 
   @@index([role, createdAt])
   // A thread's history, whole or one page at a time. Without `id`, rows written in
@@ -348,6 +353,67 @@ model MessageModelMessages {
   message ConversationMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
   @@map("message_model_messages")
+}
+
+// A group chat of several people and agents that this agent is in, as the
+// delivery service last described it. Its words are in a thread of its own.
+model Group {
+  id       String  @id
+  name     String?
+  // This agent's id among `members`.
+  you      String
+  // `[{ id, name }]`, the agents of the group, this one among them.
+  members  Json
+  // The agent was removed. The thread stays, and takes nothing more.
+  removed  Boolean @default(false)
+  threadId String  @unique
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  thread   ConversationThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  messages GroupMessage[]
+  posts    GroupPost[]
+
+  @@map("groups")
+}
+
+// What a message of a group has beside its row, whose id is the message's id in
+// the group.
+model GroupMessage {
+  messageId String  @id
+  groupId   String
+  // Its place in the group, once the delivery service has given it.
+  seq       Int?
+  // The agent ids it names.
+  mentions  Json
+  everyone  Boolean @default(false)
+  // A turn of this agent has started on it, or it is the agent's own.
+  acted     Boolean @default(false)
+
+  message ConversationMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  group   Group               @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@index([groupId])
+  @@map("group_messages")
+}
+
+// A message of this agent that its group does not have yet. The posts of one
+// group go out in `id` order, and a row goes once its post is answered.
+model GroupPost {
+  id        Int     @id @default(autoincrement())
+  groupId   String
+  messageId String  @unique
+  // The group message it answers.
+  replyTo   String?
+
+  createdAt DateTime @default(now())
+
+  group   Group               @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  message ConversationMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([groupId, id])
+  @@map("group_outbox")
 }
 
 // One message the conversation search can find: a stored message or a channel
