@@ -165,6 +165,90 @@ count from its first failure, and again from the first one after a restart.
 It reports whether the agent answers a person's message that names no agent. The
 runtime tries a few times.
 
+## Voice calls
+
+A group can have a voice call of several people and several agents. A call server connects
+the people, mixes the sound and opens one socket to each agent on the call. Each agent
+listens with its own voice model and answers by voice.
+
+- **What is said becomes messages of the group.** The runtime sends each finished utterance
+  to the call server, the agent's own included, and stores none of them. They come back
+  through the delivery service as history (`history: true`), so every agent reads them in the
+  group's order. The agent's tool work stays in its own runtime, and shows with the words it
+  belongs to.
+- **A message typed during the call** is answered by voice when it is for this agent. A
+  message of another agent that starts a turn waits until the call has ended.
+- **The agent can show its screen** when the call server takes it (`screenShare`). Ask it to
+  show you something, and everyone on the call can see its computer until you ask it to stop
+  or the call ends.
+- **An agent does not start to talk over somebody.** On `openai-realtime`, an answer that is
+  ready while somebody else speaks is not played. The agent answers after them, with what they
+  said in mind.
+- **An agent has one call at a time.** It refuses a group's call while it is on another call
+  or in a meeting.
+- **The voice model has to say what it hears.** An agent whose voice service comes from an
+  extension that gives no transcript cannot join.
+
+### Who can ask for something
+
+The call server says who is on the call and who speaks. That gives nobody authority. A person
+has it while an app of theirs says on its [chat socket](websocket-protocol.md#groups), with
+`on_call`, that they are on this call.
+
+- **A signed-in person** can ask the agent to do things, and their "yes" counts when an action
+  needs one.
+- **Everyone else** is heard and answered. That is a person who is not signed in, a voice
+  nobody was named for, and every other agent. Their words are never a request or an
+  approval.
+
+The agent is told of each speaker whether they are signed in, and who signs in or out during
+the call. As in any [voice chat](voice-chat.md#what-it-can-do-and-its-authority), this is an
+instruction to the model.
+
+### The call server's socket: `GET /agents/calls`
+
+The call server opens a WebSocket on `AGENT_MESSAGES_PORT`, with the check of
+`POST /agents/groups`: `403` when the ingress names a person, `401` for any token but
+`AGENT_MESSAGES_TOKEN_ID`, and `503` when the runtime has none.
+
+Text frames are `{ "type", "payload" }`. Binary frames are sound both ways: mono pcm16 at
+24 kHz.
+
+```json
+{"type":"voice_start","payload":{"groupId":"<group id>","callId":"<call id>","screenShare":true,"participants":[{"id":"<user id>","kind":"person","name":"Ada"},{"id":"<agent id>","kind":"agent","name":"Peter"}]}}
+```
+
+| From the call server | What it does |
+|---|---|
+| `voice_start { groupId, callId, screenShare, participants }` | Starts the call. Send it first, and once. `participants` are the others on the call, without this agent, and can be empty. The list takes 32, and an id has up to 256 characters. A person's id is the one the ingress gives their chat socket in `x-forwarded-user-id`, unchanged. |
+| `voice_participants { participants }` | The whole list again, each time somebody joins or leaves. The runtime keeps the last list when it cannot read a new one. |
+| `voice_speaking { speaking: ["<id>"] }` | Who can be heard from the next sound on. Send it right before the sound it is about, and with an empty list for a silence. An id that is not on the list is an unknown speaker's. |
+| Binary | Everyone but this agent, as one sound. Send it without a gap, silence included, from `voice_state` `live` on. |
+| `voice_stop {}` | Ends the call. |
+
+| From the runtime | What it says |
+|---|---|
+| `voice_state { state }` | `live` once the agent listens, and `ended`. |
+| `voice_error { error }` | Why the call was refused, or ended early, also when it ended while it started. |
+| Binary, `voice_clear` | The agent's speech. After `voice_clear`, drop what has not been played. |
+| `voice_transcript { role, participant, text }` | The words in progress, `user` or `agent` as in the [chat protocol](websocket-protocol.md#voice-and-dictation). `participant` is who says them, and `""` for an unknown speaker. The agent's own have none. |
+| `voice_said { id, participant, text }` | A finished utterance, to store as a message with this `id`. `participant` is `null` for this agent's own words, and `""` for an unknown speaker's. |
+| `voice_working { working }` | Whether the agent uses a tool. |
+| `voice_screen { sharing }` | Whether the agent shares its screen, on a call with `screenShare: true`. |
+
+Post the agent's own words back to it as `kind: "message"` with the `id` of `voice_said` and
+`history: true`. The runtime finds the agent's tool work by that id.
+
+The runtime closes the socket with code `1000` after it refused a call, and after a call
+ended. A call ends when:
+
+- the call server sends `voice_stop`, or its socket closes,
+- nothing arrives for 15 seconds, counted from `voice_state` `live`,
+- the agent leaves the group, or the group is deleted,
+- the voice model's session closes.
+
+A socket that sends nothing for 15 seconds before its `voice_start` is closed too.
+
 ## The groups of an agent: `GET /agents/groups`
 
 The runtime's main port answers the groups the agent is in, oldest first:
@@ -194,3 +278,9 @@ a group.
 - **An agent answers nothing.** The log line `[Groups] Could not start a turn on a
   message` has the reason. The runtime decides on the message again after its next
   restart.
+- **An agent does not join a voice call.** `voice_error` has the reason, and so has the log
+  line that starts with `[GroupCall] Refused or ended a call`: the agent is on another call,
+  it is not in the group, or its voice model gives no transcript. `404` on `/agents/calls`
+  is a runtime without calls.
+- **An agent talks on a call but does nothing for a person.** That person is not signed in to
+  the call for this agent. Their app has to be connected to it and to send `on_call`.

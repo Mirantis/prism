@@ -36,6 +36,11 @@
 //! leaves open after everyone has stopped. The model reads who said an utterance in front of
 //! it.
 //!
+//! An answer on a group's call does not start over somebody else. One that arrives while
+//! others can be heard waits, unheard. It plays when they made only a short sound and stopped.
+//! It is given up when they said words, and the agent owes it: it answers once their utterance
+//! has closed and everyone is quiet, without the question whether it was said to it.
+//!
 //! The one subtlety left is the ordering between a new utterance and a pending pause.
 //! When the model starts speaking again while a barge-in pause is still undecided,
 //! the stale audio has to be dropped *before* the new audio queues, or the two get
@@ -140,6 +145,14 @@ struct ConversationState {
     speakers: Option<SpeakerTimeline>,
     /// The voices heard now on it, to tell when another one joins.
     voices: CallVoices,
+    /// Since when the answer in the playback waits for the others to stop, on the clock of the
+    /// audio given to the model.
+    waiting_from_ms: Option<f64>,
+    /// Set from when a waiting answer is given up until another one is asked for.
+    owed: bool,
+    /// Set when the answer started within a speech the turn detector holds open, so that it
+    /// does not report the start of the next one.
+    in_open_speech: bool,
     /// The item a cut ended while it was captioned, so its caption is emptied once its words
     /// are stored.
     clear_caption: Option<String>,
@@ -157,6 +170,14 @@ const SPEECH_MS: f64 = 200.0;
 /// How long everyone has been quiet when an utterance still open is closed here, in ms. The
 /// turn detector waits 4 s at most, but closes none while the account is over its token limit.
 const QUIET_MS: f64 = 5_000.0;
+
+/// How long everyone on a group's call has been quiet when an answer can start, in ms. Longer
+/// than the pause between two sentences.
+const PAUSE_MS: f64 = 500.0;
+
+/// How long an answer waits for the server to report a sound that goes on as speech, or an
+/// utterance as closed, in ms. The server reports both well within this time.
+const REPORT_MS: f64 = 1_500.0;
 
 /// How long a call that ends waits for the transcript of the person's last words.
 const HEAR_OUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -227,7 +248,7 @@ impl VoiceConversation {
                     let this = this.clone();
                     Arc::new(move || {
                         if let Some(conversation) = this.upgrade() {
-                            conversation.commit_interrupt();
+                            conversation.commit_interrupt(false);
                         }
                     })
                 },
@@ -321,7 +342,7 @@ impl VoiceConversation {
                 })
                 .collect()
         };
-        // Read outside the state lock, so the two locks are never held together.
+        // Read outside the state lock.
         let speaking = self.playback.is_speaking();
         let played: Vec<String> = waiting
             .into_iter()
@@ -374,15 +395,21 @@ impl VoiceConversation {
     /// Drop the audio not played yet, tell the model how far each item got, and keep in the
     /// transcript only the words the person heard. The share of the text kept is the share
     /// of the audio played. The text runs ahead of the audio, so a cut can keep a word or
-    /// two the person did not hear.
-    fn cut_speech(&self) -> Vec<PlaybackSnapshot> {
+    /// two the person did not hear. An answer that is `owed` is asked for again.
+    fn cut_speech(&self, owed: bool) -> Vec<PlaybackSnapshot> {
         let cut = self.cuts.lock();
-        self.state.lock().cutting = true;
+        {
+            let mut state = self.state.lock();
+            state.cutting = true;
+            state.waiting_from_ms = None;
+        }
         let items = self.playback.flush();
         self.session.interrupt(&items);
         {
             let mut state = self.state.lock();
             state.cutting = false;
+            // After the interrupt, which would cancel the answer asked for again.
+            state.owed |= owed;
             cut_items(&mut state, &items);
             mark_told_later(&mut state);
             if let Some((id, _, _)) = state.captioned.take() {
@@ -398,8 +425,8 @@ impl VoiceConversation {
     /// actually got — otherwise its context claims words the room never heard. A turn can
     /// hold several audio items (a native preamble, then the answer), so every one of them
     /// is reported.
-    fn commit_interrupt(&self) {
-        let items = self.cut_speech();
+    fn commit_interrupt(&self, owed: bool) {
+        let items = self.cut_speech(owed);
         self.state.lock().interruptions += 1;
         let heard: f64 = items.iter().map(|i| i.played_ms).sum();
         log_info!(
@@ -413,6 +440,70 @@ impl VoiceConversation {
             && let Some(finished) = self.options.on_response_finished.clone()
         {
             self.tools.after_running(finished());
+        }
+    }
+
+    /// Whether an answer can start on a group's call. It cannot once somebody has said words
+    /// that no closed utterance holds, since it was asked for before them. `None` while a sound
+    /// can still become words, or a pause can end. `from_ms` is where the wait for it began.
+    fn can_start(&self, state: &ConversationState, from_ms: f64) -> Option<bool> {
+        let Some(speakers) = &state.speakers else {
+            return Some(true);
+        };
+        let now_ms = self.session.given_ms();
+        let in_speech = state.utterances.in_speech();
+        if in_speech && speakers.voice_ms(state.utterances.open_from_ms(), now_ms) >= SPEECH_MS {
+            return Some(false);
+        }
+        let quiet = speakers.quiet_ms(now_ms) >= PAUSE_MS;
+        let unbroken_ms = speakers.unbroken_ms(now_ms, PAUSE_MS);
+        let noise = !in_speech && unbroken_ms.min(now_ms - from_ms) >= REPORT_MS;
+        (quiet || noise).then_some(true)
+    }
+
+    /// Whether to ask again for an answer that was given up. Not for each utterance that closes
+    /// while people talk over each other, but once in the pause after them.
+    fn asks_again(&self, state: &ConversationState) -> bool {
+        let from_ms = state.utterances.open_from_ms();
+        // The last utterance is not in the conversation before the server has closed it.
+        let closing = state.utterances.closing() && self.session.given_ms() - from_ms < REPORT_MS;
+        state.owed
+            && !closing
+            && !INFERENCE_GATE.held()
+            && self.can_start(state, from_ms) == Some(true)
+    }
+
+    /// Play the answer that waits, or give it up, once it is certain which. Ask again for one
+    /// that was given up.
+    fn settle_answer(&self) {
+        // The output of a tool that still runs asks for an answer by itself.
+        let running = self.tools.running();
+        let mut state = self.state.lock();
+        if state.stopped {
+            return;
+        }
+        let Some(from_ms) = state.waiting_from_ms else {
+            if self.asks_again(&state) {
+                state.owed = false;
+                drop(state);
+                if !self.answer("owed") {
+                    self.state.lock().owed = true;
+                }
+            }
+            return;
+        };
+        let Some(plays) = self.can_start(&state, from_ms) else {
+            return;
+        };
+        state.waiting_from_ms = None;
+        if plays {
+            state.in_open_speech = state.utterances.in_speech();
+            // Under the lock, so that it cannot undo the pause for somebody who speaks now.
+            self.playback.resume();
+        } else {
+            drop(state);
+            log_info!("[Meeting] Gave an answer up unheard, because somebody else is speaking");
+            self.commit_interrupt(!running);
         }
     }
 
@@ -432,11 +523,16 @@ impl VoiceConversation {
         match event {
             RealtimeSessionEvent::Audio { pcm, item_id } => self.on_audio(pcm, item_id),
             RealtimeSessionEvent::SpeechStarted { at_ms } => {
-                {
+                let waiting = {
                     let mut state = self.state.lock();
                     state.utterances.speech_started(*at_ms);
+                    state.in_open_speech = false;
+                    state.waiting_from_ms.is_some()
+                };
+                // Nobody hears an answer that waits, so there is nothing to interrupt.
+                if !waiting {
+                    self.barge_in.on_speech_started();
                 }
-                self.barge_in.on_speech_started();
             }
             RealtimeSessionEvent::SpeechStopped { item_id, at_ms } => {
                 {
@@ -616,8 +712,21 @@ impl VoiceConversation {
             self.barge_in.on_utterance_started();
             self.state.lock().current_item_id = Some(item_id.to_string());
         }
+        // Speech that others can hear already goes on, and somebody else can interrupt it.
+        let waits = is_new_item && !self.playback.is_speaking() && {
+            let mut state = self.state.lock();
+            state.in_open_speech = state.utterances.in_speech();
+            self.can_start(&state, self.session.given_ms()) != Some(true)
+        };
+        if waits {
+            self.playback.pause();
+        }
         self.playback
             .enqueue(Bytes::from(self.audio.from_model(pcm24k)), item_id);
+        if waits {
+            self.state.lock().waiting_from_ms = Some(self.session.given_ms());
+            self.settle_answer();
+        }
     }
 
     fn on_function_call(&self, call: &RealtimeFunctionCall) {
@@ -671,8 +780,14 @@ impl VoiceConversation {
                 state.unattributed_utterances += 1;
             }
         }
+        // The answer that is owed covers this utterance as well.
+        if self.state.lock().owed {
+            return;
+        }
         match decision {
-            TurnDecision::Respond => self.answer("open-mode"),
+            TurnDecision::Respond => {
+                self.answer("open-mode");
+            }
             TurnDecision::Gate => {
                 if let Some(this) = self.this.upgrade() {
                     let item_id = item_id.to_string();
@@ -763,8 +878,9 @@ impl VoiceConversation {
                 return;
             }
 
-            // The call ended under the probe. Nothing to answer into.
-            if state.stopped {
+            // The call ended under the probe. Nothing to answer into. An answer that is owed
+            // covers this utterance as well.
+            if state.stopped || state.owed {
                 return;
             }
             state.newest_item_id.clone()
@@ -810,11 +926,13 @@ impl VoiceConversation {
     /// Ask for a response, and record how long the room waited to get one.
     ///
     /// `via` names what decided it — `open-mode` when a one-to-one call answers at the
-    /// turn boundary without asking anything, `gate` when a verdict was fetched. The
-    /// two cost the room very differently, and the point of measuring is to tell them
-    /// apart: the first is free, the second is a model round trip the room sits through
-    /// in silence.
-    fn answer(&self, via: &str) {
+    /// turn boundary without asking anything, `gate` when a verdict was fetched, `owed` when
+    /// the answer before was given up unheard. They cost the room very differently, and the
+    /// point of measuring is to tell them apart: only the gate is a model round trip the room
+    /// sits through in silence.
+    ///
+    /// Answers `false` when the inference gate is held, and asks nothing then.
+    fn answer(&self, via: &str) -> bool {
         let now = clock_ms();
         {
             let mut state = self.state.lock();
@@ -833,14 +951,18 @@ impl VoiceConversation {
         // during an interruption is somebody else.
         let answering = self.current_speaker();
         self.state.lock().answering = answering;
-        self.session.request_response();
+        self.session.request_response()
     }
 
     /// Hand a call's output back. Declarations a `load_tools` call changed are sent first,
     /// so the response the output asks for can call what loaded.
     fn answer_call(&self, call_id: &str, outcome: CallOutcome) {
-        if self.state.lock().stopped {
-            return;
+        {
+            let mut state = self.state.lock();
+            if state.stopped {
+                return;
+            }
+            state.owed = false;
         }
         if let Some(declarations) = outcome.changed_tools {
             self.session.set_tools(declarations.as_ref().clone());
@@ -939,6 +1061,8 @@ impl VoiceSession for VoiceConversation {
         {
             self.close_utterance(&mut state);
         }
+        drop(state);
+        self.settle_answer();
     }
 
     /// Show the model a recording of the user's own screen, with the narration over it.
@@ -968,7 +1092,8 @@ impl VoiceSession for VoiceConversation {
         if self.state.lock().stopped || !self.session.is_open() {
             return;
         }
-        let items = self.cut_speech();
+        let items = self.cut_speech(false);
+        self.state.lock().owed = false;
         if items.is_empty() {
             return;
         }
@@ -983,8 +1108,12 @@ impl VoiceSession for VoiceConversation {
 
     /// Ask the model to speak now (used to greet the room on admission).
     fn speak_now(&self) {
-        if self.state.lock().stopped {
-            return;
+        {
+            let mut state = self.state.lock();
+            if state.stopped {
+                return;
+            }
+            state.owed = false;
         }
         self.session.request_response();
     }
@@ -1018,12 +1147,22 @@ impl VoiceSession for VoiceConversation {
         if state.stopped || state.speakers.is_none() {
             return;
         }
+        let heard = !speaking.is_empty();
         if state.voices.change(speaking.clone()) {
             self.close_utterance(&mut state);
         }
         let from_ms = self.session.given_ms();
         if let Some(speakers) = &mut state.speakers {
             speakers.change(from_ms, speaking);
+        }
+        // Nothing else reports who talks over an answer that started in an open speech.
+        let unreported =
+            state.in_open_speech && state.utterances.in_speech() && state.waiting_from_ms.is_none();
+        drop(state);
+        if unreported && heard {
+            self.barge_in.on_speech_started();
+        } else if unreported {
+            self.barge_in.on_speech_stopped();
         }
     }
 

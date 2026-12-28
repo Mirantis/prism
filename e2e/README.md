@@ -52,6 +52,9 @@ endpoint served by `support/mock-realtime-server.ts`. That server requires the
 Azure route and matching decoy credential, and the microphone is Chromium's own synthetic
 capture device.
 
+The scenario for a group's voice call (`group-calls.feature`) uses the same server. Its steps
+play the call server and the delivery service, so it needs no model account at all.
+
 On a host with no Playwright-managed browser, name a system Chromium instead:
 
 ```bash

@@ -5,14 +5,16 @@
 //! long as this service is not `idle`, so the places that word is written are the places
 //! the lock is released.
 //!
-//! Two surfaces reach it and the session is the same either way. A client on the chat
+//! It has three surfaces, and the session is the same on each. A client on the chat
 //! socket sends its audio on the socket it already has. The Computer page has a socket of its own,
-//! because it also carries a computer's screen, and asks for that computer here.
+//! because it also carries a computer's screen, and asks for that computer here. The call
+//! server of a group's call has one too (`group_call_socket`), and its call has no caller.
 //!
 //! A call continues the text conversation it was started from: the session opens with
 //! the end of that conversation, what is said and every tool call are stored in it as
 //! they happen (`voice_turns`), and the call holds the thread's turn, so a message sent
-//! there during the call is answered by voice.
+//! there during the call is answered by voice. A group's call does the same in the group's
+//! conversation, except that its words go to the call server (`group_call`).
 //!
 //! Signalling is somebody else's job. This service is handed a `VoiceChatSignal` to talk
 //! back through, so the socket the client is on stays somebody else's to own.
@@ -28,18 +30,20 @@ use bytes::Bytes;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::config::{CONFIG, ThreadMode};
 use crate::db::models::ThreadSource;
 use crate::lib::forwarded_sender::ForwardedSender;
 use crate::lib::log_redaction::err_json;
 use crate::lib::realtime_providers::get_realtime_provider::get_realtime_provider;
+use crate::lib::realtime_providers::speaker_timeline::ParticipantKind;
 use crate::lib::realtime_providers::voice_session::{
-    ResponseMode, VoiceSession, VoiceSessionOptions, mean_gate_latency_ms,
+    GroupVoices, ResponseMode, VoiceSession, VoiceSessionOptions, mean_gate_latency_ms,
 };
 use crate::lib::realtime_providers::voice_transcript::VoiceTranscript;
 use crate::lib::telemetry::track_event;
+use crate::prompts::voice_chat_prompt::GroupOnCall;
 use crate::services::computer::agent_computer::{AgentComputer, ModelChannel};
 use crate::services::computer::computer_access::{ComputerCaller, ComputerUse};
 use crate::services::computer::computer_help_service::COMPUTER_HELP_SERVICE;
@@ -49,6 +53,7 @@ use crate::services::computer::picture_stream::ScreenFrame;
 use crate::services::computer::supported::has_computer;
 use crate::services::conversation_service::CONVERSATION_SERVICE;
 use crate::services::extensions::tool_hooks::with_tool_hooks;
+use crate::services::groups::group_threads::active_group;
 use crate::services::meeting::audio_playback::clock_ms;
 use crate::services::meeting::realtime_usage::{RealtimePurpose, RealtimeSpend};
 use crate::services::meeting::tool_bridge::{
@@ -56,23 +61,26 @@ use crate::services::meeting::tool_bridge::{
 };
 use crate::services::voice::agent_voice::voice_for_agent;
 use crate::services::voice::call_computer::{CallComputer, desktop_size, offers_user_screen};
+use crate::services::voice::call_participants::CallParticipants;
+use crate::services::voice::group_call::{GroupCall, GroupCallTurns, VoiceSaid};
 use crate::services::voice::realtime_tools::{RealtimeToolsOptions, prepare_realtime_tools};
 use crate::services::voice::screen_recording::{
     RecordingEndReason, RecordingResult, ScreenRecording, ScreenRecordingOptions, format_offset,
 };
+use crate::services::voice::screen_share::with_screen_share;
 use crate::services::voice::socket_audio::{
     SocketAudio, SocketAudioChannel, SocketAudioEvents, VOICE_AUDIO_FORMAT, is_audio_frame_usable,
     max_frame_bytes,
 };
 use crate::services::voice::voice_chat_tools::{
-    VOICE_CHAT_TRUNCATION_GUIDANCE, prepare_voice_chat_tools,
+    VOICE_CHAT_TRUNCATION_GUIDANCE, prepare_voice_chat_tools, with_working,
 };
 use crate::services::voice::voice_instructions::{
     DesktopSize, VoiceCall, VoiceCallComputer, VoiceInstructionsInput, build_voice_instructions,
 };
 use crate::services::voice::voice_session_lock::{VOICE_SESSION_LOCK, VoiceSessionKind};
 use crate::services::voice::voice_turns::{
-    ConversationTurns, ThreadHold, VoiceCaption, VoiceTurns,
+    ConversationTurns, ThreadHold, TurnStore, TypedIn, VoiceCaption, VoiceTurns,
 };
 use crate::tools::computer::{VoiceChannel, get_computer_tools};
 use crate::{log_error, log_info, log_warn};
@@ -186,6 +194,8 @@ impl VoiceChatState {
 pub enum VoiceChatSurface {
     Chat,
     Computer,
+    /// The call server of a group's call.
+    Group,
 }
 
 impl VoiceChatSurface {
@@ -193,6 +203,7 @@ impl VoiceChatSurface {
         match self {
             VoiceChatSurface::Chat => "chat",
             VoiceChatSurface::Computer => "computer",
+            VoiceChatSurface::Group => "group",
         }
     }
 }
@@ -216,6 +227,15 @@ pub trait VoiceChatSignal: SocketAudioChannel {
     fn error(&self, message: &str);
     /// The words of an utterance in progress, for the client to show until its row arrives.
     fn caption(&self, caption: &VoiceCaption);
+    /// Whether the agent shares its screen now, on a group's call whose call server can show it.
+    fn screen_share(&self, _sharing: bool) {}
+    /// Something was said on a group's call, for the call server to store. Answers whether it
+    /// was sent.
+    fn said(&self, _said: &VoiceSaid) -> bool {
+        false
+    }
+    /// Whether a tool call of the agent runs, on a group's call.
+    fn working(&self, _working: bool) {}
 }
 
 /// Where the agent's screen and the sound of its desktop go.
@@ -306,6 +326,8 @@ pub struct StartVoiceChatInput {
     pub user_screen: bool,
     /// The person on the call, as their connection names them.
     pub sender: Option<ForwardedSender>,
+    /// The group's call this is, for the surface `Group`. `thread_id` is its conversation.
+    pub group: Option<Arc<GroupCall>>,
 }
 
 /// How a session ended, as reported in telemetry.
@@ -356,6 +378,8 @@ struct VoiceChatServiceState {
     recording_client: Option<String>,
     signal: Option<Arc<dyn VoiceChatSignal>>,
     user_id: Option<String>,
+    /// The group's call this is, from the start of the session.
+    group: Option<Arc<GroupCall>>,
     /// Where the call's turns are stored, for a call that continues a stored conversation.
     turns: Option<Arc<VoiceTurns>>,
     /// The call's turn on that conversation.
@@ -380,6 +404,13 @@ impl Default for VoiceChatService {
     }
 }
 
+impl VoiceChatServiceState {
+    /// The group's call that runs now, with its session.
+    fn group_session(&self) -> Option<(Arc<GroupCall>, Arc<dyn VoiceSession>)> {
+        self.group.clone().zip(self.conversation.clone())
+    }
+}
+
 impl VoiceChatService {
     pub fn new() -> Self {
         Self {
@@ -394,6 +425,7 @@ impl VoiceChatService {
                 recording_client: None,
                 signal: None,
                 user_id: None,
+                group: None,
                 turns: None,
                 hold: None,
                 started_at: None,
@@ -417,9 +449,9 @@ impl VoiceChatService {
     /// Open a session for the client that asked for one.
     ///
     /// A refusal is an `error` frame, never an error result — every reason this cannot run is
-    /// something the user needs told in words — so the answer comes back as `true` when
-    /// this request opened the session, which is what lets signalling tell its own session
-    /// from one it was refused.
+    /// something the user needs told in words — so the answer is the number of the session
+    /// this request opened, or `None`. It lets signalling tell its own session from one it was
+    /// refused, and `end` ends that session and no other.
     ///
     /// The refusals: `I'm in a meeting call right now. That has to end before I can talk
     /// here.`, `I'm still writing up the last voice chat. Try again in a few seconds.` and
@@ -429,7 +461,7 @@ impl VoiceChatService {
     /// `Could not start the voice chat: {message}`. A live session logs
     /// `[VoiceChat] Session is live` with `tools`, `mode`, `surface`, `computer` and
     /// `computer_tools`, and emits `voice chat started`.
-    pub async fn start(&'static self, input: StartVoiceChatInput) -> bool {
+    pub async fn start(&'static self, input: StartVoiceChatInput) -> Option<u64> {
         if !VOICE_SESSION_LOCK.try_acquire(VoiceSessionKind::VoiceChat) {
             let ending = self.state.lock().state == ServiceState::Ending;
             input.signal.error(
@@ -441,7 +473,7 @@ impl VoiceChatService {
                     "There is already a voice chat running. End that one first."
                 },
             );
-            return false;
+            return None;
         }
 
         // Resolved once and passed to both halves: the prompt tells the model it is being
@@ -449,13 +481,19 @@ impl VoiceChatService {
         // explains gaps in a conversation that has none, or waits to be named in a room that
         // will not name it.
         let mode = input.mode.unwrap_or_default();
-        let surface = input.surface.unwrap_or(VoiceChatSurface::Chat);
+        let surface = match &input.group {
+            Some(_) => VoiceChatSurface::Group,
+            None => input.surface.unwrap_or(VoiceChatSurface::Chat),
+        };
         let sample_rate = input.sample_rate.unwrap_or(VOICE_AUDIO_FORMAT.sample_rate);
         let epoch = {
             let mut state = self.state.lock();
             state.state = ServiceState::Starting;
             state.epoch += 1;
             state.rate = sample_rate;
+            // Set before `start_session` checks that the agent is in the group, so an agent
+            // that leaves meanwhile is found by one of the two.
+            state.group = input.group.clone();
             state.epoch
         };
 
@@ -479,7 +517,16 @@ impl VoiceChatService {
             )
             .await;
         match result {
-            Ok(started) => started,
+            Ok(true) => Some(epoch),
+            Ok(false) => {
+                // Whoever ended this start knows why, except the call server.
+                if let Some(reason) = input.group.as_ref().and_then(|group| group.ended()) {
+                    input
+                        .signal
+                        .error(&format!("Could not start the voice chat: {reason}"));
+                }
+                None
+            }
             Err(err) => {
                 let message = err.to_string();
                 log_error!(
@@ -517,7 +564,7 @@ impl VoiceChatService {
                 input
                     .signal
                     .error(&format!("Could not start the voice chat: {message}"));
-                false
+                None
             }
         }
     }
@@ -562,6 +609,12 @@ impl VoiceChatService {
         }
 
         let thread_id = conversation_for(input).await?;
+        if let Some(group) = &input.group {
+            anyhow::ensure!(
+                active_group(&group.thread_id).as_ref() == Some(&group.group_id),
+                "this agent is not in the group"
+            );
+        }
         // The call's run, which every tool set of the call shares.
         let hook_run = voice_hook_run(thread_id.clone());
         let conversation_cell = locals.conversation_cell.clone();
@@ -572,9 +625,9 @@ impl VoiceChatService {
                 .and_then(Weak::upgrade)
                 .map(|conversation| conversation as Arc<dyn ModelChannel>)
         });
-        // A call from the chat works on the runtime's computer the way a typed turn does,
-        // in the conversation the call continues, so that conversation shows the computer.
-        if surface == VoiceChatSurface::Chat && !input.computer && has_computer() {
+        // A call from the chat or a group works on the runtime's computer the way a typed turn
+        // does, in the conversation the call continues, so that conversation shows the computer.
+        if surface != VoiceChatSurface::Computer && !input.computer && has_computer() {
             let call_computer = CallComputer::new(
                 ComputerCaller {
                     user_id: input.user_id.clone(),
@@ -601,6 +654,10 @@ impl VoiceChatService {
             }
             _ => None,
         };
+        anyhow::ensure!(
+            input.group.is_none() || kept_thread_id.is_some(),
+            "this agent's voice model does not say what it heard, which a group's call needs"
+        );
         // The request the call's turn on its thread spends on.
         let call_request_id = uuid::Uuid::new_v4().to_string();
         // Turns true once the call has its thread's mutex. A turn that runs at the start of
@@ -608,18 +665,32 @@ impl VoiceChatService {
         let (taken, taken_by_call) = tokio::sync::watch::channel(false);
         let turns = kept_thread_id.as_ref().map(|thread_id| {
             let signal = input.signal.clone();
+            let conversation = ConversationTurns {
+                agent_id: input.agent_id.clone(),
+                user_id: input.user_id.clone(),
+                thread_id: thread_id.clone(),
+                request_id: call_request_id.clone(),
+                sender: input.sender.clone(),
+            };
+            let (store, taken): (Arc<dyn TurnStore>, _) = match &input.group {
+                Some(_) => {
+                    let signal = input.signal.clone();
+                    let turns = GroupCallTurns {
+                        conversation,
+                        signal,
+                    };
+                    // The group orders the words itself, so none waits for the thread.
+                    (Arc::new(turns), None)
+                }
+                None => (Arc::new(conversation), Some(taken_by_call)),
+            };
             VoiceTurns::new(
-                Arc::new(ConversationTurns {
-                    agent_id: input.agent_id.clone(),
-                    user_id: input.user_id.clone(),
-                    thread_id: thread_id.clone(),
-                    request_id: call_request_id.clone(),
-                    sender: input.sender.clone(),
-                }),
+                store,
                 Arc::new(move |caption: VoiceCaption| signal.caption(&caption)),
-                Some(taken_by_call),
+                taken,
             )
         });
+        let screen_share = input.group.as_ref().is_some_and(|group| group.screen_share);
         let computer = locals.computer.clone();
         let user_screen = offers_user_screen(computer.is_some(), locals.call_computer.as_deref());
         let voice = build_voice_instructions(VoiceInstructionsInput {
@@ -636,14 +707,20 @@ impl VoiceChatService {
                             height: computer.height(),
                         }),
                         in_chat: false,
+                        screen_share: false,
                     }),
                     (None, Some(_)) => Some(VoiceCallComputer {
                         desktop: desktop_size(),
                         in_chat: true,
+                        screen_share,
                     }),
                     (None, None) => None,
                 },
                 user_screen,
+                group: input.group.as_ref().map(|group| GroupOnCall {
+                    title: group.title.clone(),
+                    others: group.participants(),
+                }),
             },
         })
         .await?;
@@ -683,16 +760,30 @@ impl VoiceChatService {
             )
         });
         let computer_tools = page_computer_tools.or_else(|| {
-            locals
-                .call_computer
-                .as_ref()
-                .map(|call_computer| call_computer.tools())
+            let tools = locals.call_computer.as_ref()?.tools();
+            if !screen_share {
+                return Some(tools);
+            }
+            let signal = input.signal.clone();
+            // The computer can take longer to open than the call lasts.
+            let tell = Arc::new(move |sharing| {
+                if self.state.lock().epoch == epoch {
+                    signal.screen_share(sharing);
+                }
+            });
+            Some(with_screen_share(tools, hook_run.clone(), tell))
         });
         let tools = prepare_voice_chat_tools(
             agent_tools,
             computer_tools,
             turns.as_ref().map(|turns| turns.recorder()),
         );
+        let tools = if input.group.is_some() {
+            let signal = input.signal.clone();
+            with_working(tools, Arc::new(move |working| signal.working(working)))
+        } else {
+            tools
+        };
 
         let channel: Arc<dyn SocketAudioChannel> = input.signal.clone();
         let transport = Arc::new(SocketAudio::new(
@@ -717,7 +808,14 @@ impl VoiceChatService {
             sample_rate,
             response_mode: mode.response_mode(),
             agent_name: voice.agent_name.clone(),
-            group: None,
+            group: input.group.as_ref().map(|group| GroupVoices {
+                names: group
+                    .participants()
+                    .iter()
+                    .map(|one| one.name.clone())
+                    .collect(),
+                signed_in: group.signed_in(),
+            }),
             voice: Some(agent_voice.voice.clone()),
             spend: RealtimeSpend::new(RealtimePurpose::VoiceChat, thread_id.clone()),
             on_session_lost: Some(Arc::new(move |reason: String| {
@@ -781,7 +879,12 @@ impl VoiceChatService {
                         ThreadHold::take(
                             thread_id,
                             call_request_id.clone(),
-                            input.sender.clone(),
+                            match &input.group {
+                                Some(_) => TypedIn::Group,
+                                None => TypedIn::Conversation {
+                                    caller: input.sender.clone(),
+                                },
+                            },
                             Arc::new(move |messages: &[String], mark: u64| {
                                 session.ask(messages, Some(mark))
                             }),
@@ -827,6 +930,8 @@ impl VoiceChatService {
             }),
         );
 
+        self.sign_ins_changed();
+
         if let Some(greeting) = input.greeting.as_deref().filter(|g| !g.is_empty()) {
             conversation.notify(greeting);
             conversation.speak_now();
@@ -852,6 +957,16 @@ impl VoiceChatService {
         props.insert("locked_in".to_string(), voice.locked_in.to_string());
         props.insert("response_mode".to_string(), mode.as_str().to_string());
         props.insert("surface".to_string(), surface.as_str().to_string());
+        if let Some(group) = &input.group {
+            let others = group.participants();
+            let agents = others
+                .iter()
+                .filter(|other| other.kind == ParticipantKind::Agent)
+                .count();
+            props.insert("other_agents".to_string(), agents.to_string());
+            let people = others.len() - agents;
+            props.insert("other_people".to_string(), people.to_string());
+        }
         props.insert("computer".to_string(), computer.is_some().to_string());
         // True also for a call from the chat, which uses the runtime's computer.
         props.insert("computer_tools".to_string(), has_computer_tools.to_string());
@@ -918,6 +1033,60 @@ impl VoiceChatService {
         if let Some(transport) = transport {
             transport.push(pcm);
         }
+    }
+
+    /// Who can be heard in the audio that follows this, as the call server says
+    /// (`voice_speaking`). Dropped when no session is running, as its audio is.
+    pub fn set_speaking(&self, payload: &Map<String, Value>) {
+        let session = self.state.lock().group_session();
+        if let Some((group, conversation)) = session
+            && let Some(speaking) = group.speaking(payload)
+        {
+            conversation.set_speaking(speaking);
+        }
+    }
+
+    /// Everyone on the group's call now, as the call server says (`voice_participants`).
+    /// Does nothing once session `epoch` is over.
+    pub fn set_participants(&self, epoch: u64, participants: CallParticipants) {
+        let session = {
+            let state = self.state.lock();
+            state.group_session().filter(|_| state.epoch == epoch)
+        };
+        if let Some((group, conversation)) = session {
+            group.set_participants(participants, &*conversation);
+        }
+    }
+
+    /// Somebody signed in to a group's call, or is no longer (`on_call`). The call's model is
+    /// told.
+    pub fn sign_ins_changed(&self) {
+        let session = self.state.lock().group_session();
+        if let Some((group, conversation)) = session {
+            group.tell_sign_ins(&*conversation);
+        }
+    }
+
+    /// End the call of the group whose conversation is `thread_id`, when this agent is on it:
+    /// it leaves the group. The ending runs to its end also when the caller stops waiting.
+    pub async fn leave_group_call(&'static self, thread_id: &str) {
+        let epoch = {
+            let state = self.state.lock();
+            if state
+                .group
+                .as_ref()
+                .is_none_or(|group| group.thread_id != thread_id)
+            {
+                return;
+            }
+            state.epoch
+        };
+        let ending = tokio::spawn(self.end(
+            epoch,
+            VoiceChatEndStatus::Completed,
+            "the agent left the group",
+        ));
+        let _ = ending.await;
     }
 
     /// A recording frame from the page showing the computer.
@@ -1039,7 +1208,13 @@ impl VoiceChatService {
         }
     }
 
-    /// End the session, from the client asking or from its socket closing.
+    /// Whether the session is a group's call, which the call server's socket feeds and ends.
+    pub fn is_group_call(&self) -> bool {
+        self.state.lock().group.is_some()
+    }
+
+    /// End the client's session, from the client asking or from its socket closing. A group's
+    /// call goes on: the call server ends that one by its number (`end`).
     ///
     /// The status is the caller's to state, since only the caller knows which of the two it
     /// is, and a call the user ended and a call whose connection dropped are read differently
@@ -1049,7 +1224,13 @@ impl VoiceChatService {
         reason: Option<&str>,
         status: Option<VoiceChatEndStatus>,
     ) -> anyhow::Result<()> {
-        let epoch = self.state.lock().epoch;
+        let epoch = {
+            let state = self.state.lock();
+            if state.group.is_some() {
+                return Ok(());
+            }
+            state.epoch
+        };
         self.end(
             epoch,
             status.unwrap_or(VoiceChatEndStatus::Completed),
@@ -1175,13 +1356,14 @@ impl VoiceChatService {
     }
 
     /// The one ending, used by the client's stop, a client that went away, a Realtime session
-    /// that died and process shutdown alike.
+    /// that died and process shutdown alike. It ends session `epoch`, and nothing once that
+    /// one is over.
     ///
     /// The client is told why before it is told it is over, so a failure reads as a failure
     /// rather than as an ending it asked for. Logs `[VoiceChat] Session ended` with `status`
     /// and `reason`, and emits `voice chat ended`. The voice comes back whatever happens on
     /// the way out.
-    async fn end(&self, epoch: u64, status: VoiceChatEndStatus, reason: &str) {
+    pub async fn end(&self, epoch: u64, status: VoiceChatEndStatus, reason: &str) {
         // Everything after this belongs to a session that is over: `Ending` and the bumped
         // epoch together stop a teardown-triggered event, and a second `stop()` arriving
         // while the transport closes, from becoming a second ending.
@@ -1195,6 +1377,9 @@ impl VoiceChatService {
             }
             state.state = ServiceState::Ending;
             state.epoch += 1;
+            if let Some(group) = &state.group {
+                group.end(reason);
+            }
             let ended = EndedSession {
                 conversation: state.conversation.clone(),
                 transport: state.transport.clone(),
@@ -1341,6 +1526,7 @@ impl VoiceChatService {
         state.recording = None;
         state.recording_client = None;
         state.signal = None;
+        state.group = None;
         state.user_id = None;
         state.turns = None;
         state.hold = None;

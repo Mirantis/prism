@@ -19,7 +19,8 @@
 //! above private. Messages from the other agents of the project
 //! (POST /agents/agent-messages) and what the delivery service says of the agent's
 //! groups (POST /agents/groups) have one too, on `AGENT_MESSAGES_PORT`
-//! (`create_agent_messages_app`), so a deployment can route them apart from the API.
+//! (`create_agent_messages_app`), so a deployment can route them apart from the API. The
+//! call server of a group's voice call connects there as well (GET /agents/calls).
 //!
 //! Auth is handled by the routing in front of the runtime; the container itself
 //! trusts every incoming connection, with two exceptions. The origin guard answers
@@ -217,13 +218,17 @@ pub async fn health() -> Json<Value> {
     )
 }
 
-/// The agent-messages listener's app: `POST /agents/agent-messages` and
-/// `POST /agents/groups` alone, on `AGENT_MESSAGES_PORT`, with JSON bodies up to
+/// The agent-messages listener's app: `POST /agents/agent-messages`, `POST /agents/groups`
+/// and the socket `GET /agents/calls` alone, on `AGENT_MESSAGES_PORT`, with JSON bodies up to
 /// `AGENT_MESSAGES_BODY_LIMIT_BYTES`. No browser calls it, so it has no origin
-/// guard and no CORS; each route checks who posted (`routes/agent_messages`).
+/// guard and no CORS; each route checks who called (`routes/agent_messages`).
 pub fn create_agent_messages_app() -> Router {
     with_json_body(
-        finish(routes::agent_messages::router().merge(routes::group_deliveries::router())),
+        finish(
+            routes::agent_messages::router()
+                .merge(routes::group_deliveries::router())
+                .merge(routes::group_calls::router()),
+        ),
         JsonOptions::limit(AGENT_MESSAGES_BODY_LIMIT_BYTES),
     )
 }

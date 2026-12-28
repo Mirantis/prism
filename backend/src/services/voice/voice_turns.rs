@@ -19,12 +19,15 @@ use crate::db::models::{MessageRole, MessageTrigger};
 use crate::lib::forwarded_sender::ForwardedSender;
 use crate::lib::realtime_providers::speaker_timeline::Participant;
 use crate::lib::realtime_providers::voice_transcript::VoiceTranscript;
-use crate::prompts::context_builder::{SteeringMessage, build_steering_message};
-use crate::prompts::voice_chat_prompt::typed_during_call;
+use crate::prompts::context_builder::{
+    SteeringMessage, build_steering_message, without_sender_tag,
+};
+use crate::prompts::voice_chat_prompt::{typed_during_call, typed_in_group_during_call};
 use crate::services::attachment_service::ATTACHMENT_SERVICE;
 use crate::services::channel_adapter_interface::{ChannelContext, ChannelName};
 use crate::services::compaction_service::COMPACTION_SERVICE;
 use crate::services::conversation_service::{CONVERSATION_SERVICE, MessageInput, hidden_step_id};
+use crate::services::groups::group_threads::{active_group, is_group_thread};
 use crate::services::inbound_message_service::{INBOUND_MESSAGE_SERVICE, find_message};
 use crate::services::message_delivery_service::{MESSAGE_DELIVERY_SERVICE, PublishOptions};
 use crate::services::pending_work_service::{PENDING_WORK_SERVICE, PendingWorkKind};
@@ -461,6 +464,15 @@ impl VoiceTranscript for VoiceTurns {
 /// ended, or the messages do not fit in what the call can take.
 pub type CallInbox = Arc<dyn Fn(&[String], u64) -> bool + Send + Sync>;
 
+/// Whose conversation a call continues, for the messages typed into it during the call.
+#[derive(Debug, Clone)]
+pub enum TypedIn {
+    /// The agent's own conversation with the person who started the call, when known.
+    Conversation { caller: Option<ForwardedSender> },
+    /// A group's. Each message there names its author.
+    Group,
+}
+
 /// The call's turn on its thread. It holds the thread's claim, so a message a person sends
 /// to the thread while the call runs is handed to the call and answered by voice, and a
 /// message from another agent or the runtime waits for a text turn after the call. It holds the thread's mutex
@@ -479,7 +491,7 @@ impl ThreadHold {
     pub fn take(
         thread_id: String,
         request_id: String,
-        caller: Option<ForwardedSender>,
+        typed_in: TypedIn,
         inbox: CallInbox,
         answered: watch::Receiver<u64>,
         taken: watch::Sender<bool>,
@@ -490,7 +502,7 @@ impl ThreadHold {
         let task = tokio::spawn(hold(
             thread_id,
             request_id,
-            caller,
+            typed_in,
             inbox,
             answered,
             HoldSignals {
@@ -547,7 +559,7 @@ struct HoldSignals {
 async fn hold(
     thread_id: String,
     request_id: String,
-    caller: Option<ForwardedSender>,
+    typed_in: TypedIn,
     inbox: CallInbox,
     mut answered: watch::Receiver<u64>,
     signals: HoldSignals,
@@ -591,7 +603,7 @@ async fn hold(
                     continue;
                 }
                 marks += 1;
-                let (taken, refused) = tell(&inbox, messages, marks, caller.as_ref()).await;
+                let (taken, refused) = tell(&inbox, messages, marks, &typed_in).await;
                 untold.extend(refused);
                 if !taken.is_empty() {
                     told.push((marks, taken));
@@ -653,14 +665,14 @@ async fn tell(
     inbox: &CallInbox,
     messages: Vec<PendingMessage>,
     mark: u64,
-    caller: Option<&ForwardedSender>,
+    typed_in: &TypedIn,
 ) -> (Vec<PendingMessage>, Vec<PendingMessage>) {
     if messages.is_empty() {
         return (Vec::new(), Vec::new());
     }
     let mut spoken = Vec::with_capacity(messages.len());
     for message in &messages {
-        spoken.push(spoken_form(message, caller).await);
+        spoken.push(spoken_form(message, typed_in).await);
     }
     if !inbox(&spoken, mark) {
         return (Vec::new(), messages);
@@ -706,7 +718,7 @@ async fn stored_row(id: &str) -> Option<crate::db::models::ConversationMessage> 
 /// file it has, marked as typed, and named when someone other than the caller wrote it.
 /// The context the `prompt-submit` hooks added follows it, as it follows the message in
 /// a text turn.
-async fn spoken_form(message: &PendingMessage, caller: Option<&ForwardedSender>) -> String {
+async fn spoken_form(message: &PendingMessage, typed_in: &TypedIn) -> String {
     let attachments = match ATTACHMENT_SERVICE
         .get_meta_by_ids(&message.attachment_ids)
         .await
@@ -740,7 +752,19 @@ async fn spoken_form(message: &PendingMessage, caller: Option<&ForwardedSender>)
         },
         _ => message.text.clone(),
     };
-    let typed = typed_during_call(&text, typist(message.sender.as_ref(), caller));
+    let sender = message.sender.as_ref();
+    let typed = match typed_in {
+        TypedIn::Conversation { caller } => {
+            typed_during_call(&text, typist(sender, caller.as_ref()))
+        }
+        TypedIn::Group => match sender {
+            Some(sender) => typed_in_group_during_call(
+                without_sender_tag(&text, &sender.id),
+                Some(&sender.name),
+            ),
+            None => typed_in_group_during_call(&text, None),
+        },
+    };
     match &message.context {
         Some(context) => format!("{typed}\n\n{context}"),
         None => typed,
@@ -769,6 +793,9 @@ fn written_by_a_person(message: &PendingMessage) -> bool {
 async fn answer_after_call(messages: Vec<PendingMessage>) {
     for message in messages {
         match stored_row(&message.id).await {
+            // The call ended because the agent left the group.
+            Some(row)
+                if is_group_thread(&row.thread_id) && active_group(&row.thread_id).is_none() => {}
             Some(row) => INBOUND_MESSAGE_SERVICE.answer_stored(&row),
             None => log_warn!(
                 "[VoiceChat] Message {} arrived as the call ended and was not stored",
@@ -795,6 +822,10 @@ mod tests {
             truncated: None,
             not_run: false,
         }
+    }
+
+    fn typed_by_the_caller(caller: Option<ForwardedSender>) -> TypedIn {
+        TypedIn::Conversation { caller }
     }
 
     fn caller_said(text: &str) -> TurnRow {
@@ -1114,7 +1145,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-taken".into(),
             "call-8".into(),
-            None,
+            typed_by_the_caller(None),
             told_into(&Arc::new(Mutex::new(Vec::new()))),
             watch::channel(0).1,
             taken,
@@ -1210,7 +1241,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-hold".into(),
             "call-2".into(),
-            None,
+            typed_by_the_caller(None),
             told_into(&heard),
             watch::channel(0).1,
             watch::channel(false).0,
@@ -1248,7 +1279,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-hold-other".into(),
             "call-3".into(),
-            None,
+            typed_by_the_caller(None),
             told_into(&heard),
             watch::channel(0).1,
             watch::channel(false).0,
@@ -1332,7 +1363,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-hold-two".into(),
             "call-6".into(),
-            Some(ada()),
+            typed_by_the_caller(Some(ada())),
             told_into(&heard),
             watch::channel(0).1,
             watch::channel(false).0,
@@ -1370,7 +1401,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-hold-context".into(),
             "call-context".into(),
-            None,
+            typed_by_the_caller(None),
             told_into(&heard),
             watch::channel(0).1,
             watch::channel(false).0,
@@ -1408,7 +1439,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-hold-again".into(),
             "call-7".into(),
-            Some(ada()),
+            typed_by_the_caller(Some(ada())),
             told_into(&heard),
             watch::channel(0).1,
             watch::channel(false).0,
@@ -1456,7 +1487,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-busy".into(),
             "call-3".into(),
-            None,
+            typed_by_the_caller(None),
             told_into(&heard),
             watch::channel(0).1,
             watch::channel(false).0,
@@ -1484,7 +1515,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-ending".into(),
             "call-4".into(),
-            None,
+            typed_by_the_caller(None),
             told_into(&heard),
             watch::channel(0).1,
             watch::channel(false).0,
@@ -1523,7 +1554,13 @@ mod tests {
     #[tokio::test]
     async fn hands_back_the_messages_a_stopped_session_did_not_take() {
         let refused: CallInbox = Arc::new(|_: &[String], _: u64| false);
-        let (taken, untold) = tell(&refused, vec![typed("m-refused")], 1, None).await;
+        let (taken, untold) = tell(
+            &refused,
+            vec![typed("m-refused")],
+            1,
+            &typed_by_the_caller(None),
+        )
+        .await;
         assert!(taken.is_empty());
         assert_eq!(untold, vec![typed("m-refused")]);
     }
@@ -1563,7 +1600,7 @@ mod tests {
         let hold = ThreadHold::take(
             "t-told".into(),
             "call-5".into(),
-            None,
+            typed_by_the_caller(None),
             told_into(&heard),
             answers,
             watch::channel(false).0,

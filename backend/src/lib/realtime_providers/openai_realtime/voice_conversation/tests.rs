@@ -138,6 +138,32 @@ impl Harness {
         }));
     }
 
+    fn speech_started(&self, at_ms: i64) {
+        self.server
+            .emit(json!({ "type": "input_audio_buffer.speech_started", "audio_start_ms": at_ms }));
+    }
+
+    /// `speaking` can be heard for `ms`, in the frames a call sends.
+    fn hear(&self, speaking: &[Arc<Participant>], ms: usize) {
+        self.conversation.set_speaking(speaking.to_vec());
+        for _ in 0..ms / 20 {
+            self.conversation.push_audio(&[0u8; 960]);
+        }
+    }
+
+    /// Two seconds of an answer arrive as `item_id` of `response_id`.
+    async fn answer_arrives(&self, response_id: &str, item_id: &str) {
+        self.server
+            .emit(json!({ "type": "response.created", "response": { "id": response_id } }));
+        self.server.emit(json!({
+            "type": "response.output_audio.delta",
+            "response_id": response_id,
+            "item_id": item_id,
+            "delta": base64::engine::general_purpose::STANDARD.encode(vec![0u8; 96_000]),
+        }));
+        self.settle().await;
+    }
+
     fn transcribe(&self, item_id: &str, text: &str) {
         self.server.emit(json!({
             "type": "conversation.item.input_audio_transcription.completed",
@@ -527,6 +553,7 @@ async fn does_not_tell_the_model_it_is_alone_when_the_scrape_found_only_itself()
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn asks_about_the_utterance_that_just_closed_and_answers_when_told_to() {
     let h = harness().await;
     h.commit("item-1");
@@ -549,6 +576,7 @@ async fn asks_about_the_utterance_that_just_closed_and_answers_when_told_to() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn stays_quiet_when_the_utterance_was_not_for_the_agent() {
     let h = harness().await;
     h.commit("item-2");
@@ -561,6 +589,7 @@ async fn stays_quiet_when_the_utterance_was_not_for_the_agent() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn answers_an_utterance_once_even_if_the_turn_closes_twice() {
     let h = harness().await;
     h.commit("item-3");
@@ -575,6 +604,7 @@ async fn answers_an_utterance_once_even_if_the_turn_closes_twice() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn drops_a_verdict_once_a_later_utterance_has_closed() {
     let h = harness().await;
     h.commit("item-first");
@@ -595,6 +625,7 @@ async fn drops_a_verdict_once_a_later_utterance_has_closed() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn does_not_let_a_duplicated_commit_rewind_the_supersession_guard() {
     let h = harness().await;
     h.commit("item-a");
@@ -616,6 +647,7 @@ async fn does_not_let_a_duplicated_commit_rewind_the_supersession_guard() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn counts_a_verdict_that_never_came_so_a_deaf_agent_is_visible() {
     let h = harness().await;
     h.commit("item-4");
@@ -668,6 +700,7 @@ async fn keeps_the_last_speaker_when_a_read_comes_back_empty() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn counts_how_often_a_closed_utterance_had_a_speaker_attached() {
     let h = harness().await;
     h.conversation
@@ -683,6 +716,7 @@ async fn counts_how_often_a_closed_utterance_had_a_speaker_attached() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn counts_an_unattributed_utterance_when_the_platform_said_nothing() {
     let h = harness().await;
     h.commit("item-41");
@@ -743,6 +777,7 @@ async fn sends_nothing_after_the_conversation_stops() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn declares_what_a_load_tools_call_loaded_before_it_sends_the_calls_output() {
     let declaration = |name: &str| RealtimeFunctionTool {
         name: name.into(),
@@ -817,6 +852,7 @@ async fn closes_without_reporting_a_lost_session_and_answers_nothing_after() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn runs_a_tool_inside_the_sessions_spend_context() {
     use crate::lib::spend_context::{
         SpendContext, SpendSource, SpendSourceKind, current_spend_context,
@@ -1011,6 +1047,7 @@ async fn gives_whoever_starts_to_speak_an_utterance_of_their_own() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn puts_who_speaks_in_front_of_each_utterance_before_it_asks_about_it() {
     let h = harness_with(REALTIME_SAMPLE_RATE, |o| o.group = group(&["Ada", "Peter"])).await;
     let before = h.sent().len();
@@ -1097,6 +1134,334 @@ async fn closes_an_utterance_the_turn_detector_leaves_open() {
     h.conversation.stop();
 }
 
+/// A sink that counts the bytes it is given.
+#[derive(Default)]
+struct Played(Mutex<usize>);
+
+impl PlaybackSink for Played {
+    fn write(&self, chunk: Bytes) -> anyhow::Result<()> {
+        *self.0.lock() += chunk.len();
+        Ok(())
+    }
+}
+
+/// A group's call that has asked for an answer, and what it plays.
+async fn answering_a_group(
+    change: impl FnOnce(&mut VoiceSessionOptions),
+) -> (Harness, Arc<Played>) {
+    let played = Arc::new(Played::default());
+    let sink = played.clone();
+    let h = harness_with(REALTIME_SAMPLE_RATE, |o| {
+        o.group = group(&["Ada", "Peter"]);
+        o.sink = sink;
+        change(o);
+    })
+    .await;
+    h.conversation.speak_now();
+    h.settle().await;
+    assert_eq!(h.spoken_requests().len(), 1);
+    (h, played)
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn gives_an_answer_up_for_somebodys_words_and_answers_when_their_utterance_closes() {
+    for speaker in [peter(), ada(), Participant::unknown()] {
+        let (h, played) = answering_a_group(|_| {}).await;
+        h.speech_started(0);
+        h.settle().await;
+        h.hear(&[speaker], 1_000);
+        h.answer_arrives("r-1", "a-1").await;
+        assert_eq!(h.of_type("response.cancel").len(), 1);
+        let cut = h.of_type("conversation.item.truncate");
+        assert_eq!((cut.len(), &cut[0]["audio_end_ms"]), (1, &json!(0)));
+
+        // The agent owes the answer, so the model is not asked whether it was addressed.
+        h.hear(&[], 600);
+        h.settle().await;
+        assert_eq!(h.spoken_requests().len(), 1);
+        h.speech_stopped("u1", 1_000);
+        h.commit_after(None, "u1");
+        h.settle().await;
+        h.hear(&[], 20);
+        h.settle().await;
+        assert_eq!((h.spoken_requests().len(), h.probes().len()), (2, 0));
+        assert_eq!(*played.0.lock(), 0);
+        h.answer_arrives("r-2", "a-2").await;
+        assert!(*played.0.lock() > 0);
+
+        // It owes one answer, not two.
+        h.commit_after(Some("u1"), "u2");
+        h.settle().await;
+        assert_eq!((h.spoken_requests().len(), h.probes().len()), (2, 1));
+        h.conversation.stop();
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn asks_again_once_when_people_talk_over_each_other() {
+    let (h, played) = answering_a_group(|_| {}).await;
+    let requests = || (h.spoken_requests().len(), h.probes().len());
+    let mut previous = None;
+    for (item_id, from) in [("u1", 0), ("u2", 1_000), ("u3", 2_000)] {
+        h.speech_started(from);
+        h.settle().await;
+        h.hear(&[peter(), ada()], 1_000);
+        if item_id == "u1" {
+            h.answer_arrives("r-1", "a-1").await;
+        }
+        h.speech_stopped(item_id, from + 1_000);
+        h.commit_after(previous, item_id);
+        previous = Some(item_id);
+        h.settle().await;
+        assert_eq!(requests(), (1, 0));
+    }
+    h.hear(&[], 480);
+    h.settle().await;
+    assert_eq!(requests(), (1, 0));
+    h.hear(&[], 3_000);
+    h.settle().await;
+    assert_eq!(requests(), (2, 0));
+    assert_eq!(*played.0.lock(), 0);
+    h.conversation.stop();
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn asks_again_after_a_secure_sign_in_and_not_after_a_stop() {
+    for stops in [false, true] {
+        let (h, _) = answering_a_group(|_| {}).await;
+        h.speech_started(0);
+        h.settle().await;
+        h.hear(&[peter()], 1_000);
+        h.answer_arrives("r-1", "a-1").await;
+        h.speech_stopped("u1", 1_000);
+        if stops {
+            h.conversation.stop_speaking();
+        } else {
+            INFERENCE_GATE.hold();
+        }
+        h.commit_after(None, "u1");
+        h.settle().await;
+        h.hear(&[], 1_000);
+        INFERENCE_GATE.free();
+        h.settle().await;
+        // After a stop, the model is asked again whether an utterance is for the agent.
+        let probes = usize::from(stops);
+        assert_eq!((h.spoken_requests().len(), h.probes().len()), (1, probes));
+        h.hear(&[], 1_000);
+        h.settle().await;
+        let asked = if stops { 1 } else { 2 };
+        assert_eq!(
+            (h.spoken_requests().len(), h.probes().len()),
+            (asked, probes)
+        );
+        h.conversation.stop();
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn a_breath_in_a_new_speech_does_not_undo_the_pause_for_it() {
+    let (h, _) = answering_a_group(|_| {}).await;
+    h.speech_started(0);
+    h.settle().await;
+    h.hear(&[ada()], 100);
+    h.hear(&[], 500);
+    h.answer_arrives("r-1", "a-1").await;
+    // The turn detector closes the short sound, and hears the next speech start itself.
+    h.speech_stopped("u1", 100);
+    h.commit_after(None, "u1");
+    h.speech_started(600);
+    h.settle().await;
+    h.hear(&[ada()], 60);
+    h.hear(&[], 20);
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert_eq!(h.conversation.statistics().interruptions, 1);
+    h.conversation.stop();
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn interrupts_an_answer_that_started_in_an_open_speech() {
+    let (h, played) = answering_a_group(|_| {}).await;
+    // The turn detector takes a short sound for speech, and does not say that it ends.
+    h.speech_started(0);
+    h.settle().await;
+    h.hear(&[ada()], 100);
+    h.hear(&[], 500);
+    h.answer_arrives("r-1", "a-1").await;
+    assert!(*played.0.lock() > 0);
+
+    // Another short sound, and then words.
+    let grace = std::time::Duration::from_millis(600);
+    h.hear(&[ada()], 60);
+    h.hear(&[], 20);
+    tokio::time::sleep(grace).await;
+    assert_eq!(h.conversation.statistics().interruptions, 0);
+    h.hear(&[ada()], 60);
+    tokio::time::sleep(grace).await;
+    assert_eq!(h.conversation.statistics().interruptions, 1);
+    h.conversation.stop();
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn does_not_start_an_answer_in_a_pause_between_two_sentences() {
+    // The answer arrives in the pause.
+    let (h, played) = answering_a_group(|_| {}).await;
+    h.speech_started(0);
+    h.settle().await;
+    h.hear(&[peter()], 1_000);
+    h.hear(&[], 300);
+    h.answer_arrives("r-1", "a-1").await;
+    h.hear(&[peter()], 1_000);
+    assert_eq!(*played.0.lock(), 0);
+    assert_eq!(h.conversation.statistics().interruptions, 1);
+    h.conversation.stop();
+
+    // The answer arrives before it, with the first sound, ahead of the turn detector.
+    let (h, played) = answering_a_group(|_| {}).await;
+    h.hear(&[peter()], 100);
+    h.answer_arrives("r-1", "a-1").await;
+    h.hear(&[], 300);
+    h.hear(&[peter()], 100);
+    assert_eq!(h.conversation.statistics().interruptions, 0);
+    h.speech_started(400);
+    h.settle().await;
+    h.hear(&[peter()], 1_000);
+    assert_eq!(*played.0.lock(), 0);
+    assert_eq!(h.conversation.statistics().interruptions, 1);
+    h.conversation.stop();
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn plays_an_answer_that_waited_for_a_short_sound() {
+    let (h, played) = answering_a_group(|_| {}).await;
+    h.hear(&[ada()], 100);
+    h.answer_arrives("r-1", "a-1").await;
+    // What the turn detector makes of the sound does not end the wait.
+    h.speech_started(0);
+    h.speech_stopped("u1", 100);
+    h.settle().await;
+    h.hear(&[], 480);
+    // Longer than somebody has to talk over an answer to interrupt it.
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert_eq!(*played.0.lock(), 0);
+    h.hear(&[], 40);
+    assert!(*played.0.lock() > 0);
+    assert_eq!(h.conversation.statistics().interruptions, 0);
+    h.conversation.stop();
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn does_not_wait_for_ever_for_a_noise() {
+    let (h, played) = answering_a_group(|_| {}).await;
+    h.hear(&[ada()], 1_000);
+    h.answer_arrives("r-1", "a-1").await;
+    h.hear(&[ada()], 1_400);
+    assert_eq!(*played.0.lock(), 0);
+    h.hear(&[ada()], 100);
+    assert!(*played.0.lock() > 0);
+    h.conversation.stop();
+
+    // Somebody who has just begun is no noise, however long ago the last utterance closed.
+    let (h, played) = answering_a_group(|_| {}).await;
+    h.hear(&[], 5_000);
+    h.hear(&[ada()], 100);
+    h.answer_arrives("r-1", "a-1").await;
+    h.hear(&[ada()], 1_300);
+    assert_eq!(*played.0.lock(), 0);
+    h.conversation.stop();
+
+    // Nor to ask again for an answer.
+    let (h, _) = answering_a_group(|_| {}).await;
+    h.speech_started(0);
+    h.settle().await;
+    h.hear(&[ada()], 1_000);
+    h.answer_arrives("r-1", "a-1").await;
+    h.speech_stopped("u1", 1_000);
+    h.commit_after(None, "u1");
+    h.settle().await;
+    h.hear(&[ada()], 1_400);
+    h.settle().await;
+    assert_eq!(h.spoken_requests().len(), 1);
+    h.hear(&[ada()], 100);
+    h.settle().await;
+    assert_eq!(h.spoken_requests().len(), 2);
+    h.conversation.stop();
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn gives_up_the_answer_to_a_tool_call_as_well_and_lets_a_running_tool_ask_for_it() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let waits = release.clone();
+    let (h, played) = answering_a_group(move |o| {
+        o.tools.execute = Arc::new(move |_name: String, _args: String, _channel| {
+            let waits = waits.clone();
+            async move {
+                waits.notified().await;
+                ToolRun::succeeded("It is done.".to_string())
+            }
+            .boxed()
+        });
+    })
+    .await;
+    h.server
+        .emit(json!({ "type": "response.created", "response": { "id": "r-1" } }));
+    h.server.emit(json!({
+        "type": "response.function_call_arguments.done",
+        "response_id": "r-1",
+        "call_id": "c-1",
+        "name": "check",
+        "arguments": "{}",
+    }));
+    h.speech_started(0);
+    h.settle().await;
+    h.hear(&[peter()], 1_000);
+    // "Let me check." The tool still runs, so the agent owes nothing.
+    h.answer_arrives("r-1", "a-1").await;
+    assert_eq!(h.conversation.statistics().interruptions, 1);
+    h.commit_after(None, "u1");
+    h.settle().await;
+    assert_eq!((h.spoken_requests().len(), h.probes().len()), (1, 1));
+    h.answer_gate("NO").await;
+
+    release.notify_one();
+    eventually("the answer asked for by the tool", || {
+        h.spoken_requests().len() == 2
+    })
+    .await;
+    h.speech_started(1_000);
+    h.settle().await;
+    h.hear(&[peter()], 1_000);
+    h.answer_arrives("r-2", "a-2").await;
+    assert_eq!(h.conversation.statistics().interruptions, 2);
+    h.commit_after(Some("u1"), "u2");
+    h.settle().await;
+    h.hear(&[], 520);
+    h.settle().await;
+    assert_eq!((h.spoken_requests().len(), h.probes().len()), (3, 1));
+    assert_eq!(*played.0.lock(), 0);
+    h.conversation.stop();
+}
+
+#[tokio::test]
+#[serial_test::serial(inference_gate)]
+async fn starts_an_answer_at_once_on_a_call_with_one_person() {
+    let (h, played) = answering_a_group(|o| o.group = None).await;
+    h.speech_started(0);
+    h.settle().await;
+    h.hear(&[ada()], 1_000);
+    h.answer_arrives("r-1", "a-1").await;
+    assert!(*played.0.lock() > 0);
+    h.conversation.stop();
+}
+
 #[tokio::test]
 async fn takes_no_silence_for_the_last_words_of_a_groups_call() {
     let told = Arc::new(Told::default());
@@ -1134,6 +1499,7 @@ async fn names_nobody_on_a_call_with_one_person() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn does_not_count_a_response_asked_for_before_a_message_as_its_answer() {
     let told = Arc::new(Told::default());
     let transcript: Arc<dyn VoiceTranscript> = told.clone();
@@ -1412,6 +1778,7 @@ async fn hands_the_computer_back_after_a_cancelled_tool_call() {
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn hands_the_computer_back_when_the_api_refuses_the_answer_to_a_tool_call() {
     let finished = Arc::new(Mutex::new(0));
     let counted = finished.clone();
@@ -1491,6 +1858,7 @@ async fn hands_the_computer_back_when_someone_talks_over_the_answer_to_a_tool_ca
 }
 
 #[tokio::test]
+#[serial_test::serial(inference_gate)]
 async fn keeps_the_computer_when_someone_talks_over_an_answer_whose_call_still_runs() {
     let finished = Arc::new(Mutex::new(0));
     let counted = finished.clone();

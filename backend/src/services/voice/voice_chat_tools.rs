@@ -131,6 +131,58 @@ pub fn prepare_voice_chat_tools(
     }
 }
 
+/// Tells `working` when the first of the calls in progress starts, and when the last of them
+/// ends.
+pub fn with_working(
+    tools: PreparedTools,
+    working: Arc<dyn Fn(bool) + Send + Sync>,
+) -> PreparedTools {
+    let running = Arc::new(Mutex::new(0usize));
+    let execute = tools.execute.clone();
+    PreparedTools {
+        execute: Arc::new(move |name, arguments_json, channel| {
+            let call = Running::start(running.clone(), working.clone());
+            let run = execute(name, arguments_json, channel);
+            async move {
+                let _call = call;
+                run.await
+            }
+            .boxed()
+        }),
+        ..tools
+    }
+}
+
+/// A call in progress, until it is dropped: a call that is given up ends as well.
+struct Running {
+    count: Arc<Mutex<usize>>,
+    working: Arc<dyn Fn(bool) + Send + Sync>,
+}
+
+impl Running {
+    fn start(count: Arc<Mutex<usize>>, working: Arc<dyn Fn(bool) + Send + Sync>) -> Self {
+        {
+            // Told under the lock, so a start and an end are told in their order.
+            let mut running = count.lock();
+            *running += 1;
+            if *running == 1 {
+                working(true);
+            }
+        }
+        Self { count, working }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut running = self.count.lock();
+        *running -= 1;
+        if *running == 0 {
+            (self.working)(false);
+        }
+    }
+}
+
 /// A call as a chat turn stores it: its input as JSON text, and the text the model read.
 fn call_record(name: &str, arguments_json: &str, run: &ToolRun) -> ToolCallRecord {
     let input = serde_json::from_str(arguments_json)
@@ -179,6 +231,43 @@ mod tests {
             catalog: None,
         };
         (prepared, ran)
+    }
+
+    #[tokio::test]
+    async fn says_when_the_first_tool_starts_and_when_the_last_one_ends() {
+        let (first, second) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        let (base, _) = set(&[]);
+        let holds = [first.clone(), second.clone()];
+        let base = PreparedTools {
+            execute: Arc::new(move |name: String, _arguments: String, _channel| {
+                let hold = holds[usize::from(name == "second")].clone();
+                async move {
+                    hold.notified().await;
+                    ToolRun::succeeded(name)
+                }
+                .boxed()
+            }),
+            ..base
+        };
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let record = told.clone();
+        let tools = with_working(base, Arc::new(move |working| record.lock().push(working)));
+        let run = |name: &'static str| {
+            let tools = tools.clone();
+            tokio::spawn(async move { tools.execute(name, "{}", None).await })
+        };
+        let (a, b) = (run("first"), run("second"));
+        tokio::task::yield_now().await;
+        first.notify_one();
+        a.await.unwrap();
+        assert_eq!(*told.lock(), [true]);
+        // A run that is given up ends as well.
+        b.abort();
+        assert!(b.await.unwrap_err().is_cancelled());
+        assert_eq!(*told.lock(), [true, false]);
     }
 
     fn names(tools: &PreparedTools) -> Vec<String> {

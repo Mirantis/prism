@@ -1431,13 +1431,15 @@ impl RealtimeSession {
     /// quickly (a cache hit, or a rejected argument) gets here while the previous
     /// response is still open. Without the deferral its answer would never be spoken
     /// until some later turn happened to trigger a response.
-    pub fn request_response(&self) {
+    ///
+    /// Answers `false` when the inference gate is held, and asks nothing then.
+    pub fn request_response(&self) -> bool {
         // The one boundary every spoken answer crosses — a turn the policy allowed, a
         // verdict that landed late, the report on a recording. A secure takeover of the
         // computer stops the runtime, and an answer here can call the agent's tools.
         if INFERENCE_GATE.held() {
             log_info!("[Meeting:Resp] Not answering — the computer is held for a secure sign-in");
-            return;
+            return false;
         }
         let mut state = self.state.lock();
         if state.response_active {
@@ -1457,7 +1459,7 @@ impl RealtimeSession {
                 }
             );
             state.response_pending = true;
-            return;
+            return true;
         }
         // Marked active on *send*, not on the server's `response.created`. Waiting for
         // confirmation leaves a round-trip-wide window in which a second request looks
@@ -1472,6 +1474,7 @@ impl RealtimeSession {
         let event_id = format!("main_{}", state.main_create_counter);
         Self::note_create_sent(&mut state, &event_id, None, RESPONSE_CREATED_TIMEOUT_MS);
         state.send(json!({ "type": "response.create", "event_id": event_id }));
+        true
     }
 
     /// Ask the model a question beside the conversation and wait for its text.

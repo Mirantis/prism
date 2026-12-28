@@ -105,6 +105,12 @@ part of reaches it without the name being repeated. Expect two things: the agent
 stays quiet for long stretches, which is it working, and each answer starts about
 a second later than in a conversation.
 
+## A group's call
+
+A [group chat](groups.md#voice-calls) has calls of its own, with several people and several
+agents. A call server connects each agent to it. The agent acts for every person who is
+signed in to the call, and what is said becomes messages of the group.
+
 ## What it can do, and its authority
 
 The agent brings the tools it has in a call: its shell, its memory, its

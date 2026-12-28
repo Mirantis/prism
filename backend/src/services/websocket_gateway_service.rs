@@ -38,7 +38,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::CONFIG;
-use crate::lib::forwarded_sender::{ForwardedSender, header_of, sender_of};
+use crate::lib::forwarded_sender::{ForwardedSender, forwarded_id, header_of, sender_of};
 use crate::lib::log_redaction::err_json;
 use crate::lib::origin_guard::is_allowed_origin;
 use crate::lib::realtime_providers::dictation::{
@@ -49,8 +49,8 @@ use crate::lib::telemetry::{agent_props, track_event};
 use crate::lib::token_bucket::TokenBucket;
 use crate::protocol::chat_protocol::{
     AckPayload, CLOSE_CODES, ClientFrame, DirectFrame, HELLO_TIMEOUT_MS, MAX_FRAME_BYTES, NackCode,
-    NackPayload, PROTOCOL_VERSION, SendAckPayload, SendGroup, SnapshotQuestionCard, SnapshotTurn,
-    StreamEvent, ThreadEventPayload, WelcomePayload, WelcomeSnapshot, WelcomeYou,
+    NackPayload, OnCallPayload, PROTOCOL_VERSION, SendAckPayload, SendGroup, SnapshotQuestionCard,
+    SnapshotTurn, StreamEvent, ThreadEventPayload, WelcomePayload, WelcomeSnapshot, WelcomeYou,
     parse_client_frame, parse_hello_frame,
 };
 use crate::services::compaction_service::COMPACTION_SERVICE;
@@ -71,11 +71,13 @@ use crate::services::meeting::resampler::MEETING_SAMPLE_RATE;
 use crate::services::question_cards::question_card_service::QUESTION_CARD_SERVICE;
 use crate::services::thread_title_service::THREAD_TITLE_SERVICE;
 use crate::services::update::update_service::UPDATE_SERVICE;
-use crate::services::voice::socket_audio::{SocketAudioChannel, VOICE_AUDIO_FORMAT};
+use crate::services::voice::group_call;
+use crate::services::voice::socket_audio::{AudioBacklog, SocketAudioChannel, VOICE_AUDIO_FORMAT};
 use crate::services::voice::voice_chat_service::{
     ScreenRect, StartVoiceChatInput, VOICE_CHAT_SERVICE, VoiceChatEndStatus, VoiceChatLiveInfo,
     VoiceChatSignal, VoiceChatState, VoiceChatSurface, VoiceListeningMode,
 };
+use crate::services::voice::voice_frames::{caption_frame, error_frame, state_frame};
 use crate::services::voice::voice_turns::VoiceCaption;
 use crate::support::js;
 use crate::{log_error, log_info, log_warn};
@@ -106,13 +108,9 @@ const HEARTBEAT_INTERVAL_MS: u64 = 30_000;
 /// connection is dropped, as the `ws` server waits.
 const CLOSE_TIMEOUT_MS: u64 = 30_000;
 
-/// How much of the agent's speech may sit unsent on a socket before frames are dropped.
-///
-/// Two seconds at the one rate the protocol carries. A client that cannot keep up is
-/// behind on the conversation, not merely behind on the audio: what is queued is already
-/// stale by the time it plays, and the queue grows for as long as the call runs. Dropping
-/// keeps the delay bounded, which is what a media transport would have done here.
-const MAX_BUFFERED_AUDIO_BYTES: usize = VOICE_AUDIO_FORMAT.sample_rate as usize * 2 * 2;
+/// Why an `on_call` is refused on a socket whose connection names nobody.
+const NO_SENDER_ON_CALL: &str =
+    "This connection does not say who you are, so it cannot join a call.";
 
 /// One chat socket: its state, and the handle the gateway sends through.
 pub struct ChatSocket {
@@ -138,6 +136,8 @@ pub struct ChatSocket {
     groups: AtomicBool,
     /// Who the ingress says is on this connection (`sender_of`).
     sender: Option<ForwardedSender>,
+    /// Their id as the ingress writes it (`forwarded_id`).
+    person_id: Option<String>,
     hello_timer: Mutex<Option<AbortHandle>>,
     /// Stops this socket's stream subscription.
     unsubscribe: Mutex<Option<Unsubscribe>>,
@@ -255,43 +255,20 @@ enum ListeningModeRequest {
     Unsupported,
 }
 
-/// How the voice service answers the client that asked for the session: the
-/// `VoiceChatSignal` the gateway hands `VOICE_CHAT_SERVICE.start`.
-///
-/// `send_audio` sends pcm as a binary frame, dropping it while more than
-/// `MAX_BUFFERED_AUDIO_BYTES` sit unsent (logged once per stall as
-/// `Dropping voice audio: {n} bytes are still unsent on the client socket`);
-/// `send_clear` sends `voice_clear`; `state` frees the voice socket on `ended`
-/// and sends `voice_state` with the info spread in; `error` sends `voice_error`.
+/// How the voice service answers the client on a chat socket (`voice_frames`): the
+/// `VoiceChatSignal` the gateway hands `VOICE_CHAT_SERVICE.start`. `ended` frees the voice
+/// socket.
 struct SocketVoiceSignal {
     ws: Arc<ChatSocket>,
-    /// Whether the speech is being dropped right now, so a stalled client costs one
-    /// log line rather than fifty a second. Per signal, which is per session.
-    dropping: AtomicBool,
+    backlog: AudioBacklog,
 }
 
 impl SocketAudioChannel for SocketVoiceSignal {
     fn send_audio(&self, pcm: Bytes) {
-        if !self.ws.is_open() {
-            return;
+        let unsent = self.ws.buffered_amount.load(Ordering::SeqCst);
+        if self.ws.is_open() && self.backlog.has_room(unsent) {
+            self.ws.send_binary(pcm);
         }
-        // A socket that is not draining takes the speech into memory instead, and the
-        // agent talks for as long as the call lasts. Drop the frame rather than queue it:
-        // what is already queued plays later than it was meant to, and adding to it makes
-        // the lag permanent. The client hears a gap, which is what a lost packet sounds
-        // like on any other transport.
-        let buffered = self.ws.buffered_amount.load(Ordering::SeqCst);
-        if buffered > MAX_BUFFERED_AUDIO_BYTES {
-            if !self.dropping.swap(true, Ordering::SeqCst) {
-                log_warn!(
-                    "Dropping voice audio: {} bytes are still unsent on the client socket",
-                    buffered
-                );
-            }
-            return;
-        }
-        self.dropping.store(false, Ordering::SeqCst);
-        self.ws.send_binary(pcm);
     }
 
     fn send_clear(&self) {
@@ -310,37 +287,15 @@ impl VoiceChatSignal for SocketVoiceSignal {
                 *voice_socket = None;
             }
         }
-        // `desktop` rides the live state: the client needs it before it decides whether
-        // to offer the pointer and the keyboard on the screen it is about to show.
-        let mut payload = Map::new();
-        payload.insert("state".into(), json!(state.as_str()));
-        if let Some(Value::Object(fields)) = info.map(|info| json!(info)) {
-            payload.extend(fields);
-        }
-        WEB_SOCKET_GATEWAY_SERVICE.send_to(
-            &self.ws,
-            &DirectFrame::VoiceState {
-                payload: Value::Object(payload),
-            },
-        );
+        WEB_SOCKET_GATEWAY_SERVICE.send_to(&self.ws, &state_frame(state, info));
     }
 
     fn error(&self, message: &str) {
-        WEB_SOCKET_GATEWAY_SERVICE.send_to(
-            &self.ws,
-            &DirectFrame::VoiceError {
-                payload: json!({ "error": message }),
-            },
-        );
+        WEB_SOCKET_GATEWAY_SERVICE.send_to(&self.ws, &error_frame(message));
     }
 
     fn caption(&self, caption: &VoiceCaption) {
-        WEB_SOCKET_GATEWAY_SERVICE.send_to(
-            &self.ws,
-            &DirectFrame::VoiceTranscript {
-                payload: json!(caption),
-            },
-        );
+        WEB_SOCKET_GATEWAY_SERVICE.send_to(&self.ws, &caption_frame(caption));
     }
 }
 
@@ -720,7 +675,7 @@ impl WebSocketGatewayService {
     /// and answered `403 Forbidden` with `Connection: close`. An accepted one is
     /// upgraded with the first subprotocol it offers and a `MAX_FRAME_BYTES` message
     /// limit, and handed to
-    /// `handle_connection` with the sender its headers name.
+    /// `handle_connection` with the person its headers name.
     pub async fn handle_upgrade(req: Request) -> Response {
         let headers = req.headers();
         let origin = header_of(headers, "origin");
@@ -746,7 +701,7 @@ impl WebSocketGatewayService {
                 .expect("a static response builds");
         }
 
-        let sender = sender_of(headers);
+        let (sender, person_id) = (sender_of(headers), forwarded_id(headers));
         let upgrade = match crate::services::websocket_upgrades::accept_upgrade(req).await {
             Ok(upgrade) => upgrade,
             Err(refusal) => return refusal,
@@ -754,7 +709,9 @@ impl WebSocketGatewayService {
         upgrade
             .max_message_size(MAX_FRAME_BYTES)
             .max_frame_size(MAX_FRAME_BYTES)
-            .on_upgrade(move |socket| WEB_SOCKET_GATEWAY_SERVICE.handle_connection(socket, sender))
+            .on_upgrade(move |socket| {
+                WEB_SOCKET_GATEWAY_SERVICE.handle_connection(socket, sender, person_id)
+            })
     }
 
     /// A new socket. It may say nothing but `hello` until it is answered, and has
@@ -769,7 +726,12 @@ impl WebSocketGatewayService {
     /// (`the client disconnected`, `disconnected`; a failure logged as
     /// `Failed to end the voice chat of a disconnected client`); its dictation is
     /// cancelled (`disconnected`); and `WebSocket disconnected - code: {code}` is logged.
-    async fn handle_connection(&'static self, socket: WebSocket, sender: Option<ForwardedSender>) {
+    async fn handle_connection(
+        &'static self,
+        socket: WebSocket,
+        sender: Option<ForwardedSender>,
+        person_id: Option<String>,
+    ) {
         let (mut sink, mut stream) = socket.split();
         let (outbound, mut queue) = mpsc::unbounded_channel::<Message>();
         let ws = Arc::new(ChatSocket {
@@ -784,6 +746,7 @@ impl WebSocketGatewayService {
             greeting: AtomicBool::new(false),
             groups: AtomicBool::new(false),
             sender,
+            person_id,
             hello_timer: Mutex::new(None),
             unsubscribe: Mutex::new(None),
             sends: Mutex::new(TokenBucket::new(10.0, 20.0)),
@@ -906,6 +869,9 @@ impl WebSocketGatewayService {
     /// What a socket's end does to the gateway's state.
     fn on_close(&'static self, ws: &Arc<ChatSocket>, code: u16) {
         self.remove_connection(ws);
+        if group_call::socket_closed(ws.id) {
+            VOICE_CHAT_SERVICE.sign_ins_changed();
+        }
         // The client that was talking is gone, so the call is over: this socket is the
         // only way it could stop the session or hear that it ended.
         let still_opening = {
@@ -1159,6 +1125,7 @@ impl WebSocketGatewayService {
                             },
                             thread_mode: CONFIG.thread_mode,
                             groups: true,
+                            calls: true,
                             snapshot: WelcomeSnapshot {
                                 turns,
                                 computer,
@@ -1292,6 +1259,8 @@ impl WebSocketGatewayService {
             ClientFrame::VoiceStop(_) => {
                 tokio::spawn(async move { self.handle_voice_stop(&ws).await });
             }
+
+            ClientFrame::OnCall(frame) => self.handle_on_call(&ws, &frame.id, &frame.payload),
 
             ClientFrame::DictationStart(_) => {
                 self.handle_dictation_start(&ws, &CONFIG.owner_user_id())
@@ -1441,14 +1410,7 @@ impl WebSocketGatewayService {
         user_id: &str,
         payload: &Map<String, Value>,
     ) {
-        let voice_error = |error: &str| {
-            self.send_to(
-                ws,
-                &DirectFrame::VoiceError {
-                    payload: json!({ "error": error }),
-                },
-            )
-        };
+        let voice_error = |error: &str| self.send_to(ws, &error_frame(error));
         let Some(agent_id) = CONFIG.agent_id().filter(|id| !id.is_empty()) else {
             voice_error("Agent runtime is still initializing; retry shortly");
             return;
@@ -1523,10 +1485,11 @@ impl WebSocketGatewayService {
             greeting: string_field(payload, "greeting"),
             user_screen: payload.get("userScreen") == Some(&Value::Bool(true)),
             sender: ws.sender.clone(),
+            group: None,
         };
         let ws = Arc::clone(ws);
         tokio::spawn(async move {
-            let started = VOICE_CHAT_SERVICE.start(input).await;
+            let started = VOICE_CHAT_SERVICE.start(input).await.is_some();
 
             let cancelled = {
                 let mut starting = self.voice_starting.lock();
@@ -1593,6 +1556,30 @@ impl WebSocketGatewayService {
         });
     }
 
+    /// The person on this socket is on a group's call, or on none of that group any more.
+    /// Their words on it have a user's authority until then, or until the socket closes. It
+    /// can arrive before the agent is on the call.
+    fn handle_on_call(&self, ws: &Arc<ChatSocket>, re: &str, payload: &OnCallPayload) {
+        match (&payload.call_id, &ws.person_id) {
+            (Some(call_id), Some(person_id)) => {
+                group_call::sign_in(ws.id, person_id, &payload.group_id, call_id)
+            }
+            (Some(_), None) => {
+                self.nack(ws, Some(re), NackCode::Refused, NO_SENDER_ON_CALL);
+                return;
+            }
+            (None, _) => group_call::sign_out(ws.id, &payload.group_id),
+        }
+        VOICE_CHAT_SERVICE.sign_ins_changed();
+        self.send_to(
+            ws,
+            &DirectFrame::Ack {
+                re: re.to_string(),
+                payload: AckPayload::Empty {},
+            },
+        );
+    }
+
     /// One frame of the client's microphone: to the socket's dictation, else to the
     /// voice session when this socket holds it.
     ///
@@ -1604,15 +1591,21 @@ impl WebSocketGatewayService {
             dictation.push_audio(&data);
             return;
         }
-        let holds = self
-            .voice_socket
-            .lock()
-            .as_ref()
-            .is_some_and(|holder| Arc::ptr_eq(holder, ws));
-        if !holds {
+        if !self.holds_voice(ws) {
             return;
         }
         VOICE_CHAT_SERVICE.push_audio(data);
+    }
+
+    /// Whether the voice session is this socket's. A group's call is the call server's, also
+    /// while a socket has asked for a call and is not refused yet.
+    fn holds_voice(&self, ws: &Arc<ChatSocket>) -> bool {
+        !VOICE_CHAT_SERVICE.is_group_call()
+            && self
+                .voice_socket
+                .lock()
+                .as_ref()
+                .is_some_and(|holder| Arc::ptr_eq(holder, ws))
     }
 
     /// End the session this socket opened. A stop from any other socket does nothing;
@@ -1630,12 +1623,7 @@ impl WebSocketGatewayService {
                 return;
             }
         }
-        let holds = self
-            .voice_socket
-            .lock()
-            .as_ref()
-            .is_some_and(|holder| Arc::ptr_eq(holder, ws));
-        if !holds {
+        if !self.holds_voice(ws) {
             return;
         }
         if let Err(error) = VOICE_CHAT_SERVICE.stop(None, None).await {
@@ -1647,7 +1635,7 @@ impl WebSocketGatewayService {
     fn voice_signal(&self, ws: &Arc<ChatSocket>) -> Arc<SocketVoiceSignal> {
         Arc::new(SocketVoiceSignal {
             ws: ws.clone(),
-            dropping: AtomicBool::new(false),
+            backlog: AudioBacklog::default(),
         })
     }
 

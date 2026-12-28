@@ -83,6 +83,40 @@ pub fn is_audio_frame_usable(pcm: &[u8], max_bytes: usize) -> bool {
     true
 }
 
+/// How much of the agent's speech may wait unsent on a socket, in bytes: two seconds of it.
+/// A call that much behind is not one either side can hold a conversation over.
+const MAX_UNSENT_AUDIO_BYTES: usize = VOICE_AUDIO_FORMAT.sample_rate as usize * 2 * 2;
+
+/// The speech a socket has not sent yet, for the owner of a socket that takes it too slowly.
+///
+/// Such a socket takes the speech into memory instead, and the agent talks for as long as the
+/// call lasts. A frame is dropped rather than queued: what is already queued plays later than
+/// it was meant to, and adding to it makes the lag permanent. The client hears a gap, which is
+/// what a lost packet sounds like on any other transport.
+#[derive(Debug, Default)]
+pub struct AudioBacklog {
+    /// Whether speech is being dropped now, so a stalled client costs one log line rather
+    /// than fifty a second.
+    dropping: AtomicBool,
+}
+
+impl AudioBacklog {
+    /// Whether the socket takes the next frame, with `unsent` bytes waiting on it.
+    pub fn has_room(&self, unsent: usize) -> bool {
+        let full = unsent > MAX_UNSENT_AUDIO_BYTES;
+        if full && !self.dropping.swap(true, Ordering::SeqCst) {
+            log_warn!(
+                "Dropping voice audio: {} bytes are still unsent on the client socket",
+                unsent
+            );
+        }
+        if !full {
+            self.dropping.store(false, Ordering::SeqCst);
+        }
+        !full
+    }
+}
+
 /// What the transport needs from whoever owns the socket.
 pub trait SocketAudioChannel: Send + Sync {
     /// Send one frame of the agent's speech.

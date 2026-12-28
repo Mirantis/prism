@@ -109,6 +109,19 @@ impl SpeakerTimeline {
         }
     }
 
+    /// How long somebody has been heard at `now_ms`, over silences shorter than `pause_ms`.
+    pub fn unbroken_ms(&self, now_ms: f64, pause_ms: f64) -> f64 {
+        let mut from_ms = None;
+        for (from, to, speaking) in self.stretches() {
+            if !speaking.is_empty() {
+                from_ms.get_or_insert(from);
+            } else if to.min(now_ms) - from >= pause_ms {
+                from_ms = None;
+            }
+        }
+        from_ms.map_or(0.0, |from| now_ms - from)
+    }
+
     /// How long anybody can be heard between two places, in ms.
     pub fn voice_ms(&self, start_ms: f64, end_ms: f64) -> f64 {
         self.stretches()
@@ -243,6 +256,18 @@ mod tests {
         call.change(12_000.0, vec![who("Ada")]);
         assert_eq!(call.quiet_ms(13_000.0), 0.0);
         assert_eq!(SpeakerTimeline::default().quiet_ms(0.0), f64::INFINITY);
+    }
+
+    #[test]
+    fn says_how_long_a_sound_goes_on_without_a_pause() {
+        let mut call = call();
+        assert_eq!(call.unbroken_ms(4_000.0, 500.0), 3_000.0);
+        assert_eq!(call.unbroken_ms(5_400.0, 500.0), 4_400.0);
+        assert_eq!(call.unbroken_ms(10_500.0, 500.0), 0.0);
+        call.change(10_300.0, vec![who("Ada")]);
+        assert_eq!(call.unbroken_ms(10_500.0, 500.0), 1_500.0);
+        assert_eq!(call.unbroken_ms(10_500.0, 300.0), 200.0);
+        assert_eq!(SpeakerTimeline::default().unbroken_ms(900.0, 500.0), 0.0);
     }
 
     #[test]

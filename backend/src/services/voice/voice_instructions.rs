@@ -19,7 +19,7 @@ use crate::prompts::context_builder::{
 };
 use crate::prompts::meeting_prompt::{MeetingInstructionsInput, get_meeting_instructions};
 use crate::prompts::voice_chat_prompt::{
-    DesktopSize as PromptDesktopSize, VoiceChatInstructionsInput, VoiceComputer,
+    DesktopSize as PromptDesktopSize, GroupOnCall, VoiceChatInstructionsInput, VoiceComputer,
     get_voice_chat_instructions,
 };
 use crate::prompts::voice_delivery_prompt::ResponseMode as PromptResponseMode;
@@ -40,6 +40,8 @@ pub struct VoiceCallComputer {
     pub desktop: Option<DesktopSize>,
     /// Whether the call is in the chat, where the computer opens on first use.
     pub in_chat: bool,
+    /// Whether a group's call shows the screen while the agent shares it.
+    pub screen_share: bool,
 }
 
 /// Which call the prompt describes.
@@ -60,6 +62,8 @@ pub enum VoiceCall {
         thread_id: Option<String>,
         /// Whether what is said and done in the call is stored in that conversation.
         kept: bool,
+        /// The group whose call this is.
+        group: Option<GroupOnCall>,
     },
 }
 
@@ -126,6 +130,7 @@ pub async fn build_voice_instructions(
             user_screen,
             thread_id,
             kept,
+            group,
         } => get_voice_chat_instructions(&VoiceChatInstructionsInput {
             agent_name: context.agent_name.clone(),
             // A voice chat is never `auto`: that mode resolves from a participant count,
@@ -142,19 +147,20 @@ pub async fn build_voice_instructions(
                     height: desktop.height,
                 }),
                 in_chat: computer.in_chat,
-                screen_share: false,
+                screen_share: computer.screen_share,
             }),
             user_screen: *user_screen,
             conversation: thread_id.is_some(),
             kept: *kept,
-            group: None,
+            group: group.clone(),
         }),
     };
     let history = match &input.call {
         VoiceCall::VoiceChat {
             thread_id: Some(thread_id),
+            group,
             ..
-        } if !thread_id.is_empty() => conversation_history(thread_id).await?,
+        } if !thread_id.is_empty() => conversation_history(thread_id, group.is_some()).await?,
         _ => None,
     };
     let opening: Vec<String> = [
@@ -183,10 +189,10 @@ pub async fn build_voice_instructions(
 
 /// The end of the conversation a voice chat continues, in words only. Its history is
 /// readable only when the thread's source is the database.
-async fn conversation_history(thread_id: &str) -> anyhow::Result<Option<String>> {
+async fn conversation_history(thread_id: &str, group: bool) -> anyhow::Result<Option<String>> {
     let thread = CONVERSATION_SERVICE.get_thread_context(thread_id).await?;
     Ok(voice_history_content(&VoiceHistoryInput {
-        sender_tags: false,
+        sender_tags: group,
         compaction_summary: thread.compaction_summary,
         messages: thread
             .messages
