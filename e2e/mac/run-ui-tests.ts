@@ -5,7 +5,7 @@
  * machine. `PRISM_ALLOW_UI_TESTS=1` says that this is one.
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +16,18 @@ const MAC = path.resolve(import.meta.dirname, '../../mac');
 if (process.env.GITHUB_ACTIONS !== 'true' && process.env.PRISM_ALLOW_UI_TESTS !== '1') {
   console.error('These tests take the keyboard and the pointer. Run them in a virtual machine, with PRISM_ALLOW_UI_TESTS=1.');
   process.exit(1);
+}
+
+/** `xcodebuild -quiet` names the tests that failed and leaves out why. The result has the reasons. */
+function sayFailures(result: string): void {
+  try {
+    const summary = JSON.parse(execFileSync('xcrun', ['xcresulttool', 'get', 'test-results', 'summary', '--path', result], { encoding: 'utf8' })) as {
+      testFailures?: Array<{ testName: string; failureText: string }>;
+    };
+    for (const failure of summary.testFailures ?? []) console.error(`${failure.testName}: ${failure.failureText}`);
+  } catch (error) {
+    console.error(`The reasons could not be read: ${String(error)}`);
+  }
 }
 
 async function main(): Promise<void> {
@@ -38,6 +50,7 @@ async function main(): Promise<void> {
       child.on('exit', resolve);
     });
     process.exitCode = status ?? 1;
+    if (status !== 0) sayFailures(result);
   } finally {
     clearInterval(releases);
     await world.stop();

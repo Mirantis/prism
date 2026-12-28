@@ -83,6 +83,11 @@ fn seed() {
         run.error = Some("The run stopped.".into());
         run.finished_at = Some(chrono::Utc::now());
         diesel::insert_into(webhook_runs::table).values(&run).execute(conn)?;
+        // The process has one database, and the voice tests that run beside this one record their model calls in it.
+        diesel::sql_query(
+            "CREATE TRIGGER only_these_calls BEFORE INSERT ON llm_calls BEGIN SELECT RAISE(IGNORE); END",
+        )
+        .execute(conn)?;
         Ok(())
     })
     .expect("seed the database");
@@ -361,6 +366,7 @@ impl DataFolder {
             std::env::remove_var("PRISM_SKILLS_DIR");
             std::env::remove_var("PRISM_PLUGINS_DIR");
         }
+        forget_catalogs();
         DataFolder {
             _folder: folder,
             previous,
@@ -379,7 +385,14 @@ impl Drop for DataFolder {
                 }
             }
         }
+        forget_catalogs();
     }
+}
+
+/// The catalogs trust their last look at the disk for a moment, which can be another test's folder.
+fn forget_catalogs() {
+    crate::services::plugin_catalog_service::PLUGIN_CATALOG_SERVICE.invalidate();
+    crate::services::skill_catalog_service::SKILL_CATALOG_SERVICE.invalidate();
 }
 
 const PLUGIN: &str = r#"{
